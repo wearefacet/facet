@@ -59,9 +59,13 @@ end
 def cr_watcher_write_bundle(db, domain, root) : String
   result = Facet::Domain::Portable::Export.call(db, domain, with_documents: true)
   result = result.as(Facet::Domain::Portable::Export::Result)
-  path = File.join(root, domain)
-  Facet::Domain::Portable::Archive.write(result.bundle, path)
-  path
+  begin
+    path = File.join(root, domain)
+    Facet::Domain::Portable::Archive.write(result.bundle, path)
+    path
+  ensure
+    result.bundle.close
+  end
 end
 
 def cr_watcher_build(root) : Facet::Dev::DomainWatcher
@@ -89,6 +93,16 @@ def cr_watch_root(& : String ->) : Nil
   ensure
     FileUtils.rm_r(root) if Dir.exists?(root)
   end
+end
+
+private def cr_record_clean(domain : String) : Nil
+  Facet::Dev::CheckReport.record(
+    Facet::Domain::Check::Result.new(
+      domain: domain,
+      domain_issues: [] of Facet::Domain::Check::Issue,
+      doctypes: [] of Facet::Domain::Check::DoctypeResult,
+    ),
+  )
 end
 
 # ── Store specs ─────────────────────────────────────────────────────────────
@@ -214,6 +228,34 @@ describe "Facet::Dev::CheckReport (store)" do
     Facet::Dev::CheckReport.record_failure(domain)
 
     Facet::Dev::CheckReport.fetch(domain).should be_nil
+  end
+
+  it "evicts the least recently used entry above the development cap" do
+    suffix = unique_suffix
+    domains = Array.new(Facet::Dev::CheckReport::MAX_ENTRIES) { |i| "chk-lru-#{i}-#{suffix}" }
+    domains.each { |domain| cr_record_clean(domain) }
+
+    # Refresh the oldest entry. The next insert must evict the second-oldest
+    # entry instead of the recently read first entry.
+    Facet::Dev::CheckReport.fetch(domains[0]).should_not be_nil
+    newest = "chk-lru-new-#{suffix}"
+    cr_record_clean(newest)
+
+    Facet::Dev::CheckReport.fetch(domains[1]).should be_nil
+    Facet::Dev::CheckReport.fetch(domains[0]).should_not be_nil
+    Facet::Dev::CheckReport.fetch(newest).should_not be_nil
+  end
+
+  it "clears reports and recency state explicitly" do
+    first = "chk-clear-a-#{unique_suffix}"
+    second = "chk-clear-b-#{unique_suffix}"
+    cr_record_clean(first)
+    cr_record_clean(second)
+
+    Facet::Dev::CheckReport.clear
+
+    Facet::Dev::CheckReport.fetch(first).should be_nil
+    Facet::Dev::CheckReport.fetch(second).should be_nil
   end
 end
 
@@ -394,6 +436,62 @@ describe "DomainWatcher check-report integration" do
         # the stale one instead of accumulating onto it.
         latest.issue_count.should eq(0)
         latest.doctypes.any?(&.issues.any?(&.message.includes?("achk2.Missing"))).should be_false
+      end
+    end
+  end
+end
+
+describe "DomainWatcher check-report removal" do
+  after_each do
+    Facet::Dev::CheckReport.clear
+  end
+
+  it "drops the report when the final bundle is removed and keeps the domain" do
+    cr_watch_root do |root|
+      Facet::Database.with_db do |db|
+        cr_watcher_reseed_core(db)
+        domain = "achkremove"
+        cr_watcher_seed_domain(db, domain)
+        bundle = cr_watcher_write_bundle(db, domain, root)
+        Facet::Domain::Scratch.dispose!(db, domain)
+        watcher = cr_watcher_build(root)
+        cr_watcher_polls(watcher)
+        Facet::Dev::CheckReport.fetch(domain).should_not be_nil
+
+        FileUtils.rm_r(bundle)
+        watcher.sync_now
+
+        Facet::Dev::CheckReport.fetch(domain).should be_nil
+        db.query_one?(
+          "SELECT 1 FROM projections WHERE domain = 'core' AND doc_type = 'Domain' AND id = $1 AND deleted_at IS NULL",
+          domain,
+          as: Int32,
+        ).should_not be_nil
+      end
+    end
+  end
+
+  it "keeps a shared-domain report until its last child is removed" do
+    cr_watch_root do |root|
+      Facet::Database.with_db do |db|
+        cr_watcher_reseed_core(db)
+        domain = "achkshared"
+        cr_watcher_seed_domain(db, domain)
+        first = cr_watcher_write_bundle(db, domain, root)
+        second = File.join(root, "zzz_shared")
+        FileUtils.cp_r(first, second)
+        Facet::Domain::Scratch.dispose!(db, domain)
+        watcher = cr_watcher_build(root)
+        cr_watcher_polls(watcher)
+        Facet::Dev::CheckReport.fetch(domain).should_not be_nil
+
+        FileUtils.rm_r(first)
+        watcher.sync_now
+        Facet::Dev::CheckReport.fetch(domain).should_not be_nil
+
+        FileUtils.rm_r(second)
+        watcher.sync_now
+        Facet::Dev::CheckReport.fetch(domain).should be_nil
       end
     end
   end

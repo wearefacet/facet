@@ -51,6 +51,7 @@ end
 describe "portable import legacy template backfill" do
   it "skips the post-commit backfill when root inspection of the stored template fails" do
     with_db do |db|
+      bundle : Facet::Domain::Portable::Archive::Bundle?
       portable_reseed_core(db)
       source_domain = "legacysrc#{unique_suffix}"
       target_domain = "legacytgt#{unique_suffix}"
@@ -105,6 +106,8 @@ describe "portable import legacy template backfill" do
         db, target_domain, "Widget", imported_id
       )
       row.content["name"].as_s.should eq("Acme")
+    ensure
+      bundle.try(&.close)
     end
   end
 end

@@ -47,6 +47,8 @@ module Facet
       # `"0"` so a new binding converges from retained history.
       getter group_start_id : String
 
+      @lifecycle_mutex : Mutex? = nil
+
       def initialize(
         config : Config = Config.new,
         service_id : String = Random.new.hex(8),
@@ -61,6 +63,7 @@ module Facet
         @stream_subscribers = {} of String => Subscriber::Stream
         @started = false
         @mutex = Mutex.new
+        @lifecycle_mutex = Mutex.new
         @redis = ::Redis::Client.new(URI.parse(config.url))
       end
 
@@ -135,12 +138,19 @@ module Facet
         id
       end
 
-      # Publish to a named channel.
+      # Publish to a generic channel listed in `event.generic_streams`.
+      # Unlisted channels are rejected before XADD. MAXLEN remains the burst cap.
       def publish(
         channel : String,
         payload : ::JSON::Any,
         headers : Hash(String, ::JSON::Any) = {} of String => ::JSON::Any,
       ) : String
+        if @config.generic_stream_retention(channel).nil?
+          raise ArgumentError.new(
+            "generic stream '#{channel}' is not configured in event.generic_streams"
+          )
+        end
+
         message = Message.new(content: payload, headers: headers)
         packed = message.pack
 
@@ -152,32 +162,34 @@ module Facet
       # ── Start / Stop ──────────────────────────────────────────────────
 
       def start : Nil
-        @mutex.synchronize do
-          return if @started
-          @started = true
-        end
+        lifecycle_mutex.synchronize do
+          @mutex.synchronize do
+            return if @started
+            @started = true
+          end
 
-        by_domain = @subscriptions.group_by(&.domain)
+          by_domain = @mutex.synchronize { @subscriptions.group_by(&.domain) }
+          by_domain.each do |domain, subs|
+            channels = subs.map(&.channel).uniq!
+            subscriber = build_stream_subscriber(domain)
 
-        by_domain.each do |domain, subs|
-          channels = subs.map(&.channel).uniq!
-          subscriber = build_stream_subscriber(domain)
-
-          channels.each { |ch| subscriber.subscribe(ch) }
-
-          subscriber.start
-          @stream_subscribers[domain] = subscriber
+            channels.each { |ch| subscriber.subscribe(ch) }
+            subscriber.start
+            @mutex.synchronize { @stream_subscribers[domain] = subscriber }
+          end
         end
       end
 
       def stop : Nil
-        @mutex.synchronize do
-          return unless @started
-          @started = false
+        lifecycle_mutex.synchronize do
+          subscribers = @mutex.synchronize do
+            return if !@started && @stream_subscribers.empty?
+            @started = false
+            @stream_subscribers.values
+          end
+          subscribers.each(&.stop)
+          @mutex.synchronize { @stream_subscribers.clear }
         end
-
-        @stream_subscribers.each_value(&.stop)
-        @stream_subscribers.clear
       end
 
       # Installs a channel-provider callback on the stream subscriber for the
@@ -187,8 +199,10 @@ module Facet
       #
       # Must be called after `start`. No-op if the domain has no subscriber.
       def set_channel_provider(domain : String, provider : Proc(Array(String))) : Nil
-        subscriber = @stream_subscribers[domain]?
-        subscriber.try(&.channel_provider=(provider))
+        lifecycle_mutex.synchronize do
+          subscriber = @mutex.synchronize { @stream_subscribers[domain]? }
+          subscriber.try(&.channel_provider=(provider))
+        end
       end
 
       # Installs the callback invoked with the channels a provider-driven
@@ -200,8 +214,10 @@ module Facet
       #
       # Must be called after `start`. No-op if the domain has no subscriber.
       def set_channel_add_callback(domain : String, callback : Proc(Array(String), Nil)) : Nil
-        subscriber = @stream_subscribers[domain]?
-        subscriber.try(&.on_channels_added=(callback))
+        lifecycle_mutex.synchronize do
+          subscriber = @mutex.synchronize { @stream_subscribers[domain]? }
+          subscriber.try(&.on_channels_added=(callback))
+        end
       end
 
       # Creates and starts the stream subscriber for `domain` if it does not
@@ -221,15 +237,16 @@ module Facet
         provider : Proc(Array(String)),
         on_channels_added : Proc(Array(String), Nil),
       ) : Nil
-        @mutex.synchronize do
-          next if @stream_subscribers[domain]?
+        lifecycle_mutex.synchronize do
+          existing = @mutex.synchronize { @stream_subscribers[domain]? }
+          next if existing
 
           subscriber = build_stream_subscriber(domain)
           channels.each { |ch| subscriber.subscribe(ch) }
           subscriber.channel_provider = provider
           subscriber.on_channels_added = on_channels_added
           subscriber.start
-          @stream_subscribers[domain] = subscriber
+          @mutex.synchronize { @stream_subscribers[domain] = subscriber }
 
           # First subscriber for this domain, created after boot — the sync
           # fiber noticed a consumer that appeared at runtime. With the
@@ -239,6 +256,28 @@ module Facet
           if @group_start_id == "$"
             Log.warn { "#{subscriber.consumer_kind} subscriber for domain '#{domain}' created after boot — stream entries published before now are skipped (groups start at '$', no replay)" }
           end
+        end
+      end
+
+      # Removes one domain subscriber and all of its dispatch records. The
+      # subscriber stops and joins its fibers outside the registry lock, so a
+      # channel callback cannot deadlock the removal. Other domains stay live.
+      # Unknown domains are a no-op. A later ensure creates a fresh subscriber.
+      def remove_stream_subscriber(domain : String) : Nil
+        lifecycle_mutex.synchronize do
+          subscriber = @mutex.synchronize { @stream_subscribers[domain]? }
+          unless subscriber
+            remove_domain_subscriptions(domain)
+            return
+          end
+
+          # Stop before dropping the owner reference. A rejected stop leaves
+          # the subscriber registered so an external caller can retry it.
+          subscriber.stop
+          @mutex.synchronize { @stream_subscribers.delete(domain) }
+          # A channel callback that was already in flight cannot leave a
+          # dispatch record behind after the subscriber has drained.
+          remove_domain_subscriptions(domain)
         end
       end
 
@@ -263,7 +302,7 @@ module Facet
       # caller owns subscribing channels, installing the provider / add
       # callback, starting it, and recording it in `@stream_subscribers`.
       private def build_stream_subscriber(domain : String) : Subscriber::Stream
-        Subscriber::Stream.new(
+        subscriber = Subscriber::Stream.new(
           redis_url: @config.url,
           consumer_name: "#{@consumer_group_prefix}#{domain}",
           consumer_id: @service_id,
@@ -279,6 +318,17 @@ module Facet
         ) do |channel, message|
           dispatch_message(channel, message, domain)
         end
+        subscriber.on_channels_removed = ->(removed : Array(String)) do
+          removed.each { |channel| remove_channel_subscription(domain, channel) }
+        end
+        subscriber
+      end
+
+      # Serializes subscriber lifecycle changes without holding the dispatch
+      # registry lock during fiber joins. The lazy form also supports spec
+      # subclasses that bypass this initializer.
+      private def lifecycle_mutex : Mutex
+        @lifecycle_mutex ||= Mutex.new
       end
 
       private def find_partition(key : String) : Int32

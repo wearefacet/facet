@@ -3,6 +3,7 @@
 
 require "json"
 require "http"
+require "../telemetry"
 require "../rbac/auth_context"
 require "../rbac/active_role"
 require "../event/message"
@@ -102,7 +103,10 @@ module Facet
         end
 
         @socket.on_message do |data|
-          handle_frame(data)
+          Facet::Telemetry.trace_root("websocket.frame") do |span|
+            span["websocket.frame.direction"] = "inbound"
+            Facet::Telemetry.suppress { handle_frame(data) }
+          end
         end
 
         @socket.on_close do |_, _|
@@ -180,15 +184,17 @@ module Facet
       # ── Private ──────────────────────────────────────────────────────────
 
       private def writer_loop : Nil
-        loop do
-          msg = @mailbox.receive?
-          break if msg.nil? # mailbox closed → shutdown
+        Facet::Telemetry.suppress do
+          loop do
+            msg = @mailbox.receive?
+            break if msg.nil? # mailbox closed → shutdown
 
-          begin
-            @socket.send(build_facet(msg).to_json)
-          rescue e : IO::Error
-            Log.warn { "Write error in writer fiber — closing socket: #{e.message}" }
-            break
+            begin
+              @socket.send(build_facet(msg).to_json)
+            rescue e : IO::Error
+              Log.warn { "Write error in writer fiber — closing socket: #{e.message}" }
+              break
+            end
           end
         end
       ensure

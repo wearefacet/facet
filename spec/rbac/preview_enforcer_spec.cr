@@ -447,18 +447,19 @@ module Facet::RBAC
       end
     end
 
-    # ── ReadEnforcer.readable_doctypes (B-99) ──────────────────────────
+    # ── ReadEnforcer.each_readable_doctype (B-99) ─────────────────────
 
-    # `readable_doctypes` fans out the cross-doctype read surfaces
+    # `each_readable_doctype` fans out the cross-doctype read surfaces
     # (`Document::Backrefs`, MCP `search_documents`). `AuthContext#can?`
     # raises on a preview principal by contract, so the enumeration must
     # branch on `preview?` — a backrefs call during preview 500'd here.
-    describe ".readable_doctypes — preview principal" do
+    describe ".each_readable_doctype — preview principal" do
       it "returns only the bound draft's doctypes and raises nothing" do
         with_preview_fixture do |_f|
           with_db do |db|
-            result = ReadEnforcer.readable_doctypes(db, preview_ctx)
-            result.should eq([{"_abc", "Widget"}])
+            pairs = [] of {String, String}
+            ReadEnforcer.each_readable_doctype(db, preview_ctx) { |batch| pairs.concat(batch) }
+            pairs.should eq([{"_abc", "Widget"}])
           end
         end
       end
@@ -466,7 +467,8 @@ module Facet::RBAC
       it "excludes other drafts' and live domains' doctypes" do
         with_preview_fixture do |_f|
           with_db do |db|
-            pairs = ReadEnforcer.readable_doctypes(db, preview_ctx)
+            pairs = [] of {String, String}
+            ReadEnforcer.each_readable_doctype(db, preview_ctx) { |batch| pairs.concat(batch) }
             pairs.map(&.[0]).should_not contain("_xyz")
             pairs.map(&.[0]).should_not contain("live")
           end

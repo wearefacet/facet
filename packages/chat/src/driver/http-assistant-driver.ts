@@ -146,12 +146,38 @@ export class HttpAssistantDriver implements AssistantDriver {
 	// ── Turn routes ──────────────────────────────────────────────
 
 	async listTurns(conversationId: string): Promise<Turn[]> {
-		const res = await this.request(
-			`${this.baseUrl}/Api/assistant/conversations/${encodeURIComponent(conversationId)}/turns`,
-			{ method: 'GET' }
-		);
-		await this.assertOk(res);
-		return ((await res.json()) as { data: Turn[] }).data;
+		const path = `${this.baseUrl}/Api/assistant/conversations/${encodeURIComponent(conversationId)}/turns`;
+		const turns: Turn[] = [];
+		const turnIds = new Set<string>();
+		const cursors = new Set<string>();
+		let cursor: string | null = null;
+
+		do {
+			const query = cursor ? `?${new URLSearchParams({ cursor })}` : '';
+			const res = await this.request(`${path}${query}`, { method: 'GET' });
+			await this.assertOk(res);
+			const body = (await res.json()) as {
+				data: Turn[];
+				meta?: { more?: boolean; next_cursor?: string | null };
+			};
+			for (const turn of body.data) {
+				if (turnIds.has(turn.id)) continue;
+				turnIds.add(turn.id);
+				turns.push(turn);
+			}
+
+			const nextCursor = body.meta?.next_cursor ?? null;
+			if (body.meta?.more && !nextCursor) {
+				throw new Error('Turn page reports more results without a next cursor.');
+			}
+			if (nextCursor && cursors.has(nextCursor)) {
+				throw new Error('Turn pagination repeated a cursor.');
+			}
+			if (nextCursor) cursors.add(nextCursor);
+			cursor = nextCursor;
+		} while (cursor);
+
+		return turns;
 	}
 
 	async latestTurn(conversationId: string): Promise<TurnSummary | null> {

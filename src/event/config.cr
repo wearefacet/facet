@@ -3,6 +3,40 @@
 
 module Facet
   module Event
+    # Deployment configuration for one generic Redis stream.
+    struct GenericStreamConfig
+      getter channel : String
+      getter retention_seconds : Int64
+
+      def initialize(@channel : String, @retention_seconds : Int64)
+        if channel.strip.empty?
+          raise ArgumentError.new("event.generic_streams channel must not be blank")
+        end
+        if retention_seconds <= 0
+          raise ArgumentError.new("event.generic_streams retention_seconds must be greater than zero")
+        end
+      end
+
+      def self.from_yaml(raw : YAML::Any) : self
+        channel = raw["channel"]?.try(&.as_s)
+        if channel.nil?
+          raise ArgumentError.new("event.generic_streams channel is required")
+        end
+
+        retention_seconds = raw["retention_seconds"]?.try(&.as_i64)
+        if retention_seconds.nil?
+          raise ArgumentError.new("event.generic_streams retention_seconds is required")
+        end
+
+        new(channel, retention_seconds)
+      end
+
+      def self.list_from_yaml(raw : YAML::Any?) : Array(GenericStreamConfig)
+        return [] of GenericStreamConfig if raw.nil? || raw.raw.nil?
+        raw.as_a.map { |entry| from_yaml(entry) }
+      end
+    end
+
     # Configuration for the Event system.
     #
     # Loaded from the `event:` section of `config.{env}.yml`.
@@ -19,12 +53,12 @@ module Facet
       # this length.
       getter maxlen : Int64
 
-      # Time-based eviction window, in seconds. `Cron::EventTrim` runs
-      # `XTRIM <key> MINID <now - retention>` (the exact form, no `~`) on
-      # every stream key, so a stream holds `rate * retention` entries in
+      # Time-based eviction window for managed resource streams, in seconds.
+      # `Cron::EventTrim` runs `XTRIM <key> MINID <now - retention>` (the
+      # exact form, no `~`), so a stream holds `rate * retention` entries in
       # steady state instead of sitting at its `maxlen` cap. Defaults to 600
-      # (10 minutes). `0` disables the trim before any Redis call — `maxlen`
-      # is then the only bound.
+      # (10 minutes). `0` disables the resource-stream trim; generic streams
+      # use their explicit `generic_streams` configuration instead.
       getter retention_seconds : Int64
 
       # Cron expression that schedules `Cron::EventLagCheck` (the
@@ -61,6 +95,10 @@ module Facet
       # Stream subscriber tuning.
       getter stream : StreamConfig
 
+      # Generic stream retention loaded from `event.generic_streams` in every
+      # process. Input and output arrays are copies, so runtime code cannot
+      # alter the deployment policy. The default list is empty.
+
       def initialize(
         @url : String = "redis://localhost:6379/0",
         @partitions : Int32 = 16,
@@ -72,7 +110,10 @@ module Facet
         @group_reconcile_idle_s : Int64 = 3600_i64,
         @lag_warn_entries : Int64 = 100_000_i64,
         @stream : StreamConfig = StreamConfig.new,
+        @generic_streams : Array(GenericStreamConfig) = [] of GenericStreamConfig,
       )
+        @generic_streams = @generic_streams.dup
+        validate_generic_streams
       end
 
       def self.from_yaml(raw : YAML::Any) : self
@@ -86,8 +127,29 @@ module Facet
           group_reconcile_cron: raw["group_reconcile_cron"]?.try(&.as_s) || "0 * * * *",
           group_reconcile_idle_s: raw["group_reconcile_idle_s"]?.try(&.as_i64) || 3600_i64,
           lag_warn_entries: raw["lag_warn_entries"]?.try(&.as_i64) || 100_000_i64,
-          stream: StreamConfig.from_yaml(raw["stream"]?)
+          stream: StreamConfig.from_yaml(raw["stream"]?),
+          generic_streams: GenericStreamConfig.list_from_yaml(raw["generic_streams"]?)
         )
+      end
+
+      # Returns a snapshot of the deployment-loaded generic stream entries.
+      def generic_streams : Array(GenericStreamConfig)
+        @generic_streams.dup
+      end
+
+      # Returns the configured retention for a generic channel, if present.
+      def generic_stream_retention(channel : String) : Int64?
+        @generic_streams.find { |stream| stream.channel == channel }.try(&.retention_seconds)
+      end
+
+      private def validate_generic_streams : Nil
+        seen = {} of String => Bool
+        @generic_streams.each do |stream|
+          if seen.has_key?(stream.channel)
+            raise ArgumentError.new("duplicate event.generic_streams channel '#{stream.channel}'")
+          end
+          seen[stream.channel] = true
+        end
       end
 
       struct StreamConfig

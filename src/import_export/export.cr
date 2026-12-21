@@ -37,9 +37,49 @@ module Facet
       # Accepted output formats.
       FORMATS = Set{"csv", "json"}
 
-      # Rows read per keyset query. The transaction stays open across
-      # batches, so keep the value generous but bounded.
-      BATCH_SIZE = 500
+      # Rows held per output batch. One cursor stays open across batches,
+      # so keep the value generous but bounded.
+      BATCH_SIZE    =           500
+      BATCH_BYTES   = 8_388_608_i64
+      MAX_ROW_BYTES = 8_388_608_i64
+
+      # Concern defaults. Specs and callers can also pass explicit limits.
+      class_property batch_rows : Int32 = BATCH_SIZE
+      class_property batch_bytes : Int64 = BATCH_BYTES
+      class_property max_row_bytes : Int64 = MAX_ROW_BYTES
+
+      class RowTooLarge < Exception
+        def initialize(label : String, bytes : Int64, limit : Int64)
+          super("document export row #{label}: row size #{bytes} bytes exceeds the #{limit}-byte per-row limit")
+        end
+      end
+
+      private record Budget,
+        rows : Int32,
+        bytes : Int64,
+        max_row_bytes : Int64 do
+        def row_limit : Int64
+          Math.min(bytes, max_row_bytes)
+        end
+      end
+
+      private class BatchAccumulator
+        getter rows : Int32 = 0
+        getter bytes : Int64 = 0_i64
+
+        def initialize(@budget : Budget)
+        end
+
+        def add?(amount : Int64, label : String) : Bool
+          limit = @budget.row_limit
+          raise RowTooLarge.new(label, amount, limit) if amount > limit
+          return false if @rows > 0 && (@rows >= @budget.rows || @bytes + amount > @budget.bytes)
+
+          @rows += 1
+          @bytes += amount
+          true
+        end
+      end
 
       # The export snapshot contract, passed to `Database.with_transaction`:
       # one read transaction, one point-in-time snapshot, no writes possible
@@ -67,14 +107,14 @@ module Facet
       # `format` is `csv` or `json`. `filters` use the same filter grammar as
       # the list action (`Document::FilterCompiler`); they narrow the
       # caller's read scopes, never widen them — a malformed money filter
-      # answers `422` with the param named. `batch_size` exists for tests;
-      # production callers take the default.
+      # answers `422` with the param named. `batch_size`, `batch_bytes`, and
+      # `max_row_bytes` bound each output batch and each single row.
       #
       # `columns` selects the CSV columns (a non-nil selection with a
       # non-csv format answers `422` — the JSON export's full-content shape
       # stays explicit). `sort` is the list operation's sort grammar; it
-      # orders the run through `Document::List.build_order_clause`, with the
-      # id-order keyset kept whenever the sort reduces to plain `id ASC`. A
+      # orders the run through `Document::List.build_order_clause`, with
+      # id order kept whenever the sort reduces to plain `id ASC`. A
       # sort entry the definition cannot serve (unknown field, non-scalar
       # type) answers `422` — it never silently reorders or silently keeps
       # id order (B-158).
@@ -87,7 +127,9 @@ module Facet
         format : String,
         filters : Hash(String, JSON::Any) = {} of String => JSON::Any,
         auth_context : RBAC::AuthContext = RBAC::AuthContext.system,
-        batch_size : Int32 = BATCH_SIZE,
+        batch_size : Int32? = nil,
+        batch_bytes : Int64? = nil,
+        max_row_bytes : Int64? = nil,
         columns : Array(String)? = nil,
         sort : Array(String)? = nil,
         timezone : String? = nil,
@@ -109,6 +151,9 @@ module Facet
           end
         end
 
+        budget = budget_for(batch_size, batch_bytes, max_row_bytes)
+        return budget if budget.is_a?(Facet::ServiceError)
+
         Facet::Telemetry.trace("document.export") do |span|
           span["domain"] = domain
           span["doc_type"] = doc_type
@@ -125,12 +170,10 @@ module Facet
             return Facet::ServiceError.new(403, "Forbidden")
           end
 
-          # Suppress span creation over the row stream: one `db.query` span
-          # per batch, retained in the `document.export` trace until the
-          # export ends, would grow the heap with the batch count. The outer
-          # span and its `row_count` attribute stay on the trace.
+          # Keep the row cursor out of the trace. The outer span and its
+          # `row_count` attribute stay on the trace.
           result = Facet::Telemetry.suppress do
-            run(db, domain, doc_type, format, definition, filters, auth_context, batch_size, columns, sort, location)
+            run(db, domain, doc_type, format, definition, filters, auth_context, budget, columns, sort, location)
           end
           span["row_count"] = result.row_count.to_s if result.is_a?(Result)
           result
@@ -139,11 +182,24 @@ module Facet
 
       # ── Private ──────────────────────────────────────────────────────────
 
+      private def self.budget_for(
+        batch_size : Int32?,
+        batch_bytes : Int64?,
+        max_row_bytes : Int64?,
+      ) : Budget | Facet::ServiceError
+        rows = batch_size || batch_rows
+        bytes = batch_bytes || self.batch_bytes
+        row_bytes = max_row_bytes || self.max_row_bytes
+        return Facet::ServiceError.new(422, "batch_size must be greater than zero") if rows <= 0
+        return Facet::ServiceError.new(422, "batch_bytes must be greater than zero") if bytes <= 0
+        return Facet::ServiceError.new(422, "max_row_bytes must be greater than zero") if row_bytes <= 0
+        Budget.new(rows, bytes, row_bytes)
+      end
+
       # Opens the snapshot transaction, compiles the query, streams the rows
       # into a temp file. On any error the temp file is deleted; on success
       # it stays on disk for the caller. `columns` / `location` shape the
-      # CSV view export; `sort` picks the pagination path (`nil` keeps the
-      # id-order keyset, any other order walks OFFSET pages).
+      # CSV view export; `sort` picks the cursor order (`nil` keeps id order).
       private def self.run(
         db : DB::Connection,
         domain : String,
@@ -152,7 +208,7 @@ module Facet
         definition : Doctype::DoctypeDefinition,
         filters : Hash(String, JSON::Any),
         auth_context : RBAC::AuthContext,
-        batch_size : Int32,
+        budget : Budget,
         columns : Array(String)?,
         sort : Array(String)?,
         location : Time::Location?,
@@ -180,10 +236,13 @@ module Facet
         file = File.tempfile("facet-export", ".#{format}")
         begin
           row_count = Database.with_transaction(db, isolation: TRANSACTION_ISOLATION) do
-            stream(db, format, file, definition, auth_context, where_sql, base_params, batch_size, columns, order_clause, location)
+            stream(db, format, file, definition, auth_context, where_sql, base_params, budget, columns, order_clause, location)
           end
           file.flush
           Result.new(path: file.path, format: format, row_count: row_count)
+        rescue ex : RowTooLarge
+          File.delete?(file.path)
+          Facet::ServiceError.new(422, ex.message.to_s)
         rescue ex
           File.delete?(file.path)
           raise ex
@@ -193,12 +252,10 @@ module Facet
       end
 
       # The ORDER BY clause for the sorted path, `nil` when the run keeps
-      # the id-order keyset. A sort that reduces to plain `id ASC` —
-      # absent, empty, or the bare `id` entry — yields `nil`, so the
-      # no-sort case keeps the cheap keyset scan instead of a slower OFFSET
-      # walk in the same order. A real sort never reduces to `id ASC` on
-      # its own: entries ride with their direction (`id DESC`), and
-      # multi-entry sorts keep every expression. An entry the definition
+      # id order. A sort that reduces to plain `id ASC` — absent, empty, or
+      # the bare `id` entry — yields `nil`. A real sort never reduces to
+      # `id ASC` on its own: entries ride with their direction (`id DESC`),
+      # and multi-entry sorts keep every expression. An entry the definition
       # cannot serve answers `422` through `build_order_clause` (B-158);
       # the caller surfaces it instead of running in the wrong order.
       private def self.order_clause_for(sort : Array(String)?, definition : Doctype::DoctypeDefinition, auth_context : RBAC::AuthContext) : String? | Facet::ServiceError
@@ -249,121 +306,60 @@ module Facet
         auth_context : RBAC::AuthContext,
         where_sql : String,
         base_params : Array(::DB::Any),
-        batch_size : Int32,
+        budget : Budget,
         columns : Array(String)?,
         order_clause : String?,
         location : Time::Location?,
       ) : Int64
         if format == "csv"
-          stream_csv(db, file, definition, auth_context, where_sql, base_params, batch_size, columns, order_clause, location)
+          stream_csv(db, file, definition, auth_context, where_sql, base_params, budget, columns, order_clause, location)
         else
-          stream_json(db, file, definition, auth_context, where_sql, base_params, batch_size)
+          stream_json(db, file, definition, auth_context, where_sql, base_params, budget)
         end
       end
 
-      # Reads batches and yields each to the given block until the keyset
-      # query comes back empty. Each batch chains on the last id of the
-      # previous one, so the global row order is `id` ascending across batch
-      # boundaries.
+      # Reads one ordered cursor and yields bounded row batches. A row that
+      # crosses the byte or row cap starts the next batch. The cursor stays
+      # open across yields, so no source row is decoded more than once.
       private def self.each_batch(
         db : DB::Connection,
         where_sql : String,
         base_params : Array(::DB::Any),
-        batch_size : Int32,
+        budget : Budget,
+        order_clause : String? = nil,
         & : Array(Row) -> Nil
       ) : Nil
-        last_id = ""
-        loop do
-          rows = read_batch(db, where_sql, base_params, last_id, batch_size)
-          break if rows.empty?
-          yield rows
-          last_id = rows.last.id
-        end
-      end
-
-      # Keyset scan: `... AND id > $last ORDER BY id LIMIT batch`. The first
-      # batch binds an empty string — ids are non-empty ULIDs, so the
-      # comparison selects every row.
-      private def self.read_batch(
-        db : DB::Connection,
-        where_sql : String,
-        base_params : Array(::DB::Any),
-        last_id : String,
-        batch_size : Int32,
-      ) : Array(Row)
+        order = order_clause ? "#{order_clause}, id ASC" : "id ASC"
         rows = [] of Row
-        params = base_params + [last_id]
-        db.query(
-          <<-SQL,
-            SELECT id, content, meta, created_at, updated_at
-            FROM projections
-            WHERE #{where_sql} AND id > $#{base_params.size + 1}
-            ORDER BY id ASC
-            LIMIT #{batch_size}
-          SQL
-
-
-          args: params
-        ) do |rs|
-          rs.each do
-            rows << row_from(rs)
-          end
-        end
-        rows
-      end
-
-      # OFFSET batching for the sorted path: walks the same snapshot in the
-      # caller's order, one page of `batch_size` at a time. The trailing
-      # `id ASC` in the ORDER BY is the deterministic tiebreaker, and the
-      # whole export runs inside one REPEATABLE READ transaction — the
-      # snapshot is stable, so pages never overlap or skip rows.
-      private def self.each_batch_offset(
-        db : DB::Connection,
-        where_sql : String,
-        base_params : Array(::DB::Any),
-        order_clause : String,
-        batch_size : Int32,
-        & : Array(Row) -> Nil
-      ) : Nil
-        offset = 0
-        loop do
-          rows = read_batch_offset(db, where_sql, base_params, order_clause, offset, batch_size)
-          break if rows.empty?
-          yield rows
-          offset += batch_size
-        end
-      end
-
-      private def self.read_batch_offset(
-        db : DB::Connection,
-        where_sql : String,
-        base_params : Array(::DB::Any),
-        order_clause : String,
-        offset : Int32,
-        batch_size : Int32,
-      ) : Array(Row)
-        rows = [] of Row
+        accumulator = BatchAccumulator.new(budget)
         db.query(
           <<-SQL,
             SELECT id, content, meta, created_at, updated_at
             FROM projections
             WHERE #{where_sql}
-            ORDER BY #{order_clause}, id ASC
-            LIMIT #{batch_size} OFFSET #{offset}
+            ORDER BY #{order}
           SQL
 
 
           args: base_params
         ) do |rs|
           rs.each do
-            rows << row_from(rs)
+            row = row_from(rs)
+            amount = row_bytes(row)
+            unless accumulator.add?(amount, row.id)
+              yield rows
+              rows = [] of Row
+              accumulator = BatchAccumulator.new(budget)
+              accumulator.add?(amount, row.id)
+            end
+            rows << row
           end
         end
-        rows
+        yield rows unless rows.empty?
       end
 
       # One projection row off a positioned result set — the column order
-      # is fixed by both read paths' SELECT.
+      # is fixed by the cursor SELECT.
       private def self.row_from(rs) : Row
         Row.new(
           id: rs.read(String),
@@ -374,12 +370,14 @@ module Facet
         )
       end
 
+      private def self.row_bytes(row : Row) : Int64
+        row.id.bytesize.to_i64 + row.content.to_json.bytesize.to_i64 + row.meta.to_json.bytesize.to_i64
+      end
+
       # Streams every row through the CSV codec. Without a column
-      # selection the header comes from the definition and the pagination
-      # stays the id-order keyset; a selection switches to the view row
-      # codec and — under a user sort — the OFFSET batching, both inside
-      # the same snapshot transaction. An empty doctype writes the header
-      # and nothing else.
+      # selection the header comes from the definition; a selection switches
+      # to the view row codec. Both use the same snapshot and cursor batches.
+      # An empty doctype writes the header and nothing else.
       private def self.stream_csv(
         db : DB::Connection,
         file : File,
@@ -387,7 +385,7 @@ module Facet
         auth_context : RBAC::AuthContext,
         where_sql : String,
         base_params : Array(::DB::Any),
-        batch_size : Int32,
+        budget : Budget,
         columns : Array(String)?,
         order_clause : String?,
         location : Time::Location?,
@@ -399,20 +397,11 @@ module Facet
           csv.row(Facet::ImportExport::CsvSerializer.header(definition, auth_context))
         end
         row_count = 0_i64
-        if order_clause
-          each_batch_offset(db, where_sql, base_params, order_clause, batch_size) do |rows|
-            rows.each do |row|
-              csv.row(encode_csv_row(row, definition, auth_context, columns, location))
-            end
-            row_count += rows.size
+        each_batch(db, where_sql, base_params, budget, order_clause) do |rows|
+          rows.each do |row|
+            csv.row(encode_csv_row(row, definition, auth_context, columns, location))
           end
-        else
-          each_batch(db, where_sql, base_params, batch_size) do |rows|
-            rows.each do |row|
-              csv.row(encode_csv_row(row, definition, auth_context, columns, location))
-            end
-            row_count += rows.size
-          end
+          row_count += rows.size
         end
         row_count
       end
@@ -448,13 +437,13 @@ module Facet
         auth_context : RBAC::AuthContext,
         where_sql : String,
         base_params : Array(::DB::Any),
-        batch_size : Int32,
+        budget : Budget,
       ) : Int64
         json = JSON::Builder.new(file)
         json.start_document
         row_count = 0_i64
         json.array do
-          each_batch(db, where_sql, base_params, batch_size) do |rows|
+          each_batch(db, where_sql, base_params, budget) do |rows|
             rows.each do |row|
               write_json_row(json, row, auth_context, definition)
               row_count += 1

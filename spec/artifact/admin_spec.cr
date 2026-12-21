@@ -84,6 +84,22 @@ private def adm_insert_reference(db, artifact_id : String, domain : String, reso
   )
 end
 
+private def adm_insert_grant_set(db, artifact_id : String, owner_id : String, count : Int32) : Array(String)
+  ids = [] of String
+  count.times { ids << adm_insert_grant(db, artifact_id, owner_id, "permanent") }
+  ids
+end
+
+private def adm_insert_reference_set(db, artifact_id : String, count : Int32) : Array(String)
+  ids = [] of String
+  count.times do
+    resource_id = Facet::Util::ScriptHelpers.ulid
+    adm_insert_reference(db, artifact_id, ART_DOMAIN, resource_id, "file", with_projection: false)
+    ids << resource_id
+  end
+  ids
+end
+
 # Builds an authenticated context for a freshly-seeded role with the given
 # permissions.
 private def adm_auth(db, account_id : String, role_id : String, perms : Array(JSON::Any)) : Facet::RBAC::AuthContext
@@ -351,6 +367,88 @@ describe Facet::Artifact::Admin do
       refs.items.first.display_name.should be_nil
     end
   end
+
+  it "returns no next cursor for exactly 500 grants and references" do
+    with_db do |db|
+      art = adm_insert_artifact(db, "adminspec-exact-cap.png")
+      owner = adm_insert_owner(db, art)
+      adm_insert_grant_set(db, art, owner, 500)
+      adm_insert_reference_set(db, art, 500)
+
+      grants = Facet::Artifact::Admin.grants(db, Facet::RBAC::AuthContext.system, art)
+        .as(Facet::Artifact::Admin::GrantsResult)
+      grants.total.should eq(500)
+      grants.items.size.should eq(500)
+      grants.next_cursor.should be_nil
+
+      refs = Facet::Artifact::Admin.references(db, Facet::RBAC::AuthContext.system, art)
+        .as(Facet::Artifact::Admin::ReferencesResult)
+      refs.total.should eq(500)
+      refs.items.size.should eq(500)
+      refs.next_cursor.should be_nil
+    end
+  end
+
+  it "keeps shared reference keys complete across the page boundary" do
+    with_db do |db|
+      art = adm_insert_artifact(db, "adminspec-shared-reference-keys.png")
+      resource_id = Facet::Util::ScriptHelpers.ulid
+      timestamp = Time.utc(2026, 1, 2, 3, 4, 5, nanosecond: 123456000)
+      expected = [] of Tuple(String, String)
+
+      501.times do |i|
+        domain_number = 100 - (i // 7)
+        domain = "domain-#{domain_number.to_s.rjust(3, '0')}"
+        field = "field-#{6 - (i % 7)}"
+        adm_insert_reference(db, art, domain, resource_id, field, with_projection: false)
+        expected << {domain, field}
+      end
+      db.exec("UPDATE artifact_references SET last_reference_at = $2 WHERE artifact_id = $1", art, timestamp)
+
+      actual = [] of Tuple(String, String)
+      page_sizes = [] of Int32
+      cursor : String? = nil
+      loop do
+        result = Facet::Artifact::Admin.references(db, Facet::RBAC::AuthContext.system, art, cursor: cursor)
+        page = result.as(Facet::Artifact::Admin::ReferencesResult)
+        page.total.should eq(501)
+        page_sizes << page.items.size
+        page.items.each do |row|
+          row.resource_id.should eq(resource_id)
+          row.last_reference_at.should eq(timestamp)
+          actual << {row.domain, row.resource_field}
+        end
+        cursor = page.next_cursor
+        break if cursor.nil?
+        page_sizes.size.should be < 2
+      end
+
+      page_sizes.should eq([500, 1])
+      actual.should eq(expected)
+      actual.uniq.size.should eq(501)
+    end
+  end
+
+  it "rejects invalid and cross-scope sub-list cursors" do
+    with_db do |db|
+      art = adm_insert_artifact(db, "adminspec-invalid-cursor.png")
+      system = Facet::RBAC::AuthContext.system
+
+      grants = Facet::Artifact::Admin.grants(db, system, art, cursor: "bad")
+      grants.as(Facet::ServiceError).status.should eq(422)
+      refs = Facet::Artifact::Admin.references(db, system, art, cursor: "bad")
+      refs.as(Facet::ServiceError).status.should eq(422)
+
+      grant_cursor = Facet::Util::KeysetCursor.encode(
+        "artifact-grants:#{art}", Time.utc(2026, 1, 2), "grant-1"
+      )
+      cross_scope = Facet::Artifact::Admin.references(db, system, art, cursor: grant_cursor)
+      cross_scope.as(Facet::ServiceError).status.should eq(422)
+
+      denied = Facet::Artifact::Admin.grants(db, Facet::RBAC::AuthContext.denied, art, cursor: "bad")
+      denied.as(Facet::ServiceError).status.should eq(403)
+    end
+  end
 end
 
 describe "GET /Api/Artifacts" do
@@ -491,6 +589,70 @@ describe "GET /Api/Artifacts/:id/grants and /references" do
     missing = Facet::Util::ScriptHelpers.ulid
     resp = call_api_as(HTTP::Request.new("GET", "/Api/Artifacts/#{missing}/grants"), Facet::RBAC::AuthContext.denied)
     assert_http_status(resp, 403)
+  end
+
+  it "round trips 501 grants with equal timestamps and ID tie-breaking" do
+    with_db do |db|
+      art = adm_insert_artifact(db, "adminspec-page-grants.png")
+      owner = adm_insert_owner(db, art)
+      ids = adm_insert_grant_set(db, art, owner, 501)
+      timestamp = Time.utc(2026, 1, 2, 3, 4, 5, nanosecond: 123456000)
+      db.exec("UPDATE artifact_grants SET created_at = $2 WHERE artifact_id = $1", art, timestamp)
+      expected = ids.sort.reverse!
+
+      resp = call_api(HTTP::Request.new("GET", "/Api/Artifacts/#{art}/grants"))
+      assert_http_status(resp, 200)
+      body = JSON.parse(resp.body)
+      body["data"].as_a.map(&.["id"].as_s).should eq(expected.first(500))
+      body["meta"]["count"].as_i.should eq(500)
+      body["meta"]["more"].as_bool.should be_true
+      cursor = body["meta"]["next_cursor"].as_s
+
+      resp = call_api(HTTP::Request.new("GET", "/Api/Artifacts/#{art}/grants?cursor=#{cursor}"))
+      assert_http_status(resp, 200)
+      body = JSON.parse(resp.body)
+      body["data"].as_a.map(&.["id"].as_s).should eq(expected.last(1))
+      body["meta"]["count"].as_i.should eq(500)
+      body["meta"]["more"].as_bool.should be_true
+      body["meta"]["next_cursor"].as_nil.should be_nil
+    end
+  end
+
+  it "round trips 501 references with equal timestamps and ID tie-breaking" do
+    with_db do |db|
+      art = adm_insert_artifact(db, "adminspec-page-references.png")
+      ids = adm_insert_reference_set(db, art, 501)
+      timestamp = Time.utc(2026, 1, 2, 3, 4, 5, nanosecond: 123456000)
+      db.exec("UPDATE artifact_references SET last_reference_at = $2 WHERE artifact_id = $1", art, timestamp)
+      expected = ids.sort.reverse!
+
+      resp = call_api(HTTP::Request.new("GET", "/Api/Artifacts/#{art}/references"))
+      assert_http_status(resp, 200)
+      body = JSON.parse(resp.body)
+      body["data"].as_a.map(&.["resource_id"].as_s).should eq(expected.first(500))
+      body["meta"]["count"].as_i.should eq(500)
+      body["meta"]["more"].as_bool.should be_true
+      cursor = body["meta"]["next_cursor"].as_s
+
+      resp = call_api(HTTP::Request.new("GET", "/Api/Artifacts/#{art}/references?cursor=#{cursor}"))
+      assert_http_status(resp, 200)
+      body = JSON.parse(resp.body)
+      body["data"].as_a.map(&.["resource_id"].as_s).should eq(expected.last(1))
+      body["meta"]["count"].as_i.should eq(500)
+      body["meta"]["more"].as_bool.should be_true
+      body["meta"]["next_cursor"].as_nil.should be_nil
+    end
+  end
+
+  it "answers 422 for invalid cursors on both sub-list routes" do
+    with_db do |db|
+      art = adm_insert_artifact(db, "adminspec-route-invalid-cursor.png")
+
+      resp = call_api(HTTP::Request.new("GET", "/Api/Artifacts/#{art}/grants?cursor=bad"))
+      assert_http_status(resp, 422)
+      resp = call_api(HTTP::Request.new("GET", "/Api/Artifacts/#{art}/references?cursor=bad"))
+      assert_http_status(resp, 422)
+    end
   end
 end
 

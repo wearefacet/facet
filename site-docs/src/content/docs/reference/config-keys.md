@@ -33,6 +33,9 @@ The loaders read the keys below:
 | (root) | `host` | string | "localhost:3000" | Host and port the server binds to; may carry a scheme when a reverse proxy terminates TLS. |
 | (root) | `snapshot_every` | integer | 10 | Mutations between automatic projection snapshots. |
 | (root) | `trusted_proxies` | string list | [] | Reverse-proxy addresses whose X-Forwarded-For chains the server trusts. |
+| app_hosting | `domains` | list | [] | Wildcard origin templates. Each entry is a URL string or a mapping with url and optional exceptions. |
+| app_hosting.domains | `<entry>.exceptions` | string list | [] | Bare lowercase hostnames excluded from the generated addresses for one mapping entry; each must match its URL template. |
+| app_hosting.domains | `<entry>.url` | string | required for mapping entries | Wildcard origin URL for one mapping entry; the app slug replaces the single * in a hostname label. |
 | artifact | `grant_prune_cron` | string | "0 5 * * *" | Schedule of the expired-grant prune task. |
 | artifact | `grant_prune_days` | integer | 7 | Days an expired ephemeral grant row stays before the prune deletes it; zero keeps every expired row forever. |
 | artifact | `grant_ttl_media_seconds` | integer | 21600 | Signed download-link TTL for audio and video, in seconds. |
@@ -63,7 +66,16 @@ The loaders read the keys below:
 | assistant | `turn_timeout_seconds` | integer | 900 | Seconds a running agent turn may stay un-flipped before the sweep marks it failed. |
 | assistant | `usage_prune_cron` | string | "30 4 * * *" | Schedule of the usage-ledger prune. |
 | assistant | `usage_retention_days` | integer | 0 | Days to keep the assistant usage ledger; 0 keeps it forever. |
+| cache | `definition_hit_capacity` | integer | 1024 | Capacity of the doctype-definition cache for successful lookups. |
+| cache | `definition_miss_capacity` | integer | 256 | Capacity of the doctype-definition cache for failed lookups. |
+| cache | `expiry_sweep_cron` | string | "* * * * *" | Schedule of the process-cache expiry task. |
+| cache | `oidc_discovery_capacity` | integer | 128 | Capacity of each OIDC discovery cache. |
+| cache | `oidc_discovery_ttl_s` | integer | 300 | Time to live of an OIDC discovery cache entry, in seconds. |
+| cache | `role_hit_capacity` | integer | 256 | Capacity of the role cache for successful lookups. |
+| cache | `role_miss_capacity` | integer | 64 | Capacity of the role cache for failed lookups. |
 | cache | `staleness_ttl_s` | integer | 300 | Seconds a process cache may serve data after a lost invalidation fanout; 0 disables the bound. |
+| cache | `template_compile_capacity` | integer | 512 | Capacity of the compiled-template cache. |
+| cache | `template_compile_source_bytes` | integer | 1048576 | Maximum total source bytes retained by the compiled-template cache. |
 | database | `replica_max_wait_ms` | integer | 100 | Milliseconds a read waits for the replica to replay its minimum before it reads on the primary; must be positive. |
 | database | `replica_poll_interval_ms` | integer | 5 | Milliseconds between replica replay-position polls; must be positive. |
 | database | `replica_recover_after` | integer | 3 | Successful polls in a row, each at or under the recovery lag ceiling, that bring reads back to the replica; must be positive. |
@@ -90,6 +102,7 @@ The loaders read the keys below:
 | dev.domain_watch | `poll_ms` | integer | 500 | Poll interval, in milliseconds; minimum 100. |
 | domains | `excluded` | string list | [] | Serve every domain except these when set. Mutually exclusive with included. |
 | domains | `included` | string list | [] | Serve only these domains when set. |
+| event | `generic_streams` | map list | [] | Generic stream retention policies; each entry names a channel and its retention window. |
 | event | `group_reconcile_cron` | string | "0 * * * *" | Schedule of the stale consumer-group reclaim. |
 | event | `group_reconcile_idle_s` | integer | 3600 | Consumer-idle floor before a stale consumer group is destroyed, in seconds. |
 | event | `lag_check_cron` | string | "*/10 * * * *" | Schedule of the consumer-lag check. |
@@ -99,6 +112,8 @@ The loaders read the keys below:
 | event | `retention_seconds` | integer | 600 | Time-based eviction window for stream entries, in seconds. 0 disables the trim. |
 | event | `trim_cron` | string | "* * * * *" | Schedule of the time-based stream trim. |
 | event | `url` | string | required | Redis connection URL for the event bus; the section itself is required. |
+| event.generic_streams | `channel` | string | required | Redis channel name for one generic stream; must be non-blank and unique in the list. |
+| event.generic_streams | `retention_seconds` | integer | required | Time-based eviction window for this generic stream, in seconds; must be greater than 0. |
 | event.stream | `block_time_delta` | number | 0.7 | Factor the block time adapts by. |
 | event.stream | `max_block_time` | number | 2.0 | Longest XREADGROUP block, in seconds. |
 | event.stream | `max_messages_count` | integer | 10 | Messages read per XREADGROUP call. |
@@ -108,6 +123,7 @@ The loaders read the keys below:
 | iam | `change_password_expiration` | integer | 86400 | Lifetime of credential links (reset, invite, first credential), in seconds. |
 | iam | `invite_cooldown_seconds` | integer | 300 | Minimum delay between two invitation emails for one account, in seconds; 0 disables the guard. |
 | iam | `password_reset_cooldown_seconds` | integer | 300 | Minimum delay between two password-reset requests for one account or client IP, in seconds; 0 disables the guard. |
+| iam | `redis_index_reconcile_cron` | string | "0 * * * *" | Schedule of the IAM Redis index reconciliation task. |
 | iam | `secure_cookies` | boolean | true | Set the Secure flag on auth cookies; disable only for plain-HTTP dev. |
 | iam.auth | `mode` | string | "hybrid" | Login modes: hybrid keeps passwords, oidc_only removes them. |
 | iam.jwt | `access_token_ttl` | integer | 900 | Access-token lifetime, in seconds. |
@@ -121,6 +137,9 @@ The loaders read the keys below:
 | iam.mfa.totp | `issuer` | string | "Facet" | Issuer name in the otpauth URI. |
 | iam.mfa.totp | `window` | integer | 1 | Accepted TOTP time steps around the current one. |
 | iam.oidc | `provision_roles` | string[] | [] | Roles every OIDC-provisioned account receives when its provider sets no default_role; entries are iam.Roles references. |
+| import_export | `export_batch_bytes` | integer | 8388608 | Byte budget of one document-export batch. |
+| import_export | `export_batch_rows` | integer | 500 | Maximum number of rows in one document-export batch. |
+| import_export | `export_max_row_bytes` | integer | 8388608 | Maximum byte size of one exported document row. |
 | import_export | `max_import_rows` | integer | 100000 | Row cap of one import file; the job refuses a larger file with the limit named, before any row is written. |
 | import_export | `wait_poll_ms` | integer | 500 | Poll interval of a wait=true import or export request, in milliseconds. |
 | import_export | `wait_timeout_s` | integer | 30 | Seconds a wait=true request waits before falling back to the enqueue response. |
@@ -135,8 +154,9 @@ The loaders read the keys below:
 | jobs | `sweep_interval_s` | number | 30.0 | Seconds between expired-lease sweeps. |
 | localization | `default_language` | string | "en" | Language accounts follow until they pick their own; must be in the platform allowlist. |
 | localization | `default_timezone` | string | "auto" | Timezone accounts follow until they pick their own; auto follows each account's browser, any other value must be a loadable IANA name. |
-| logs | `format` | string | "text" | Log output format: text or json. |
+| logs | `format` | string | "json" | Log output format: text or json. |
 | logs | `level` | string | "info" | Minimum severity bound to every source. |
+| logs | `stream` | string | "stdout" | Log output stream: stdout or stderr. |
 | lua | `instruction_limit` | integer | 1000000 | Lua VM instruction budget per script run. |
 | lua | `memory_limit_mb` | integer | 32 | Lua VM memory cap, in MB. |
 | lua | `time_limit_s` | number | 0.5 | Lua VM wall-clock cap, in seconds. |
@@ -154,6 +174,7 @@ The loaders read the keys below:
 | mcp | `max_response_bytes` | integer | 1048576 | Byte cap applied to serialized tool results. |
 | mcp | `max_result_rows` | integer | 200 | Row cap applied to tool queries. |
 | memory | `max_heap_mb` | integer | 0 | Soft heap ceiling in MiB, exported as GC_MAXIMUM_HEAP_SIZE by the entrypoint before the server starts; 0 leaves the GC unbounded. |
+| metrics | `active_accounts_trim_cron` | string | "*/5 * * * *" | Schedule of the active-account metrics trim task. |
 | mutations | `coalesce_window_minutes` | integer | 3 | Window in which same-actor, same-channel updates fold into one mutation; 0 disables. |
 | mutations | `compaction_cron` | string | "45 3 * * *" | Schedule of the mutation compaction pass. |
 | mutations | `retention_days` | integer | 180 | Days of mutation history before compaction folds them into a snapshot; 0 keeps history forever. |
@@ -165,8 +186,25 @@ The loaders read the keys below:
 | notifications.email | `instant_delay_s` | integer | 60 | Delay before an instant notification email, in seconds. |
 | notifications.email | `max_age_hours` | integer | 24 | Notifications older than this are dropped from the digest, in hours. |
 | packages | `max_bytes` | integer | 262144000 | Upload cap of one package archive, in bytes; the plan, install, and upgrade routes answer 413 past it. |
+| packages | `max_entries` | integer | 10000 | Maximum number of entries in one package ZIP archive. |
+| packages | `metadata_max_bytes` | integer | 1048576 | Maximum byte size of one package metadata file or sidecar. |
+| packages | `registry_index_max_bytes` | integer | 4194304 | Maximum byte size of a registry index response or JSON input. |
+| packages | `registry_readme_max_bytes` | integer | 1048576 | Maximum byte size of one registry README response. |
+| packages | `registry_signature_max_bytes` | integer | 65536 | Maximum byte size of one detached-signature response. |
 | packages | `registry_url` | string | "" | Base URL of the static signed package registry; empty (the default) keeps the marketplace off. |
 | packages | `trusted_keys` | string list | [] | Ed25519 public keys in PEM form the signature check accepts beside the key built into the binary. |
+| portable_archive | `max_document_entry_bytes` | integer | 8388608 | Maximum byte size of one JSONL line or document file in a portable archive. |
+| portable_archive | `max_entries` | integer | 100000 | Maximum number of entries read from one portable archive. |
+| portable_archive | `max_expanded_bytes` | integer | 1073741824 | Maximum total expanded file bytes read from one portable archive. |
+| portable_archive | `max_metadata_bytes` | integer | 16777216 | Maximum byte size of each metadata entry in a portable archive. |
+| portable_bulk | `chunk_bytes` | integer | 16777216 | Byte budget of one portable bulk-import chunk. |
+| portable_bulk | `chunk_rows` | integer | 5000 | Maximum number of document rows in one portable bulk-import chunk. |
+| portable_bulk | `cli_max_chunk_bytes` | integer | 67108864 | Maximum bytes allowed in one CLI-requested portable bulk-import chunk. |
+| portable_bulk | `cli_max_chunk_rows` | integer | 50000 | Maximum rows allowed in one CLI-requested portable bulk-import chunk. |
+| portable_bulk | `max_row_bytes` | integer | 8388608 | Maximum byte size of one row in a portable bulk import. |
+| portable_export | `batch_bytes` | integer | 8388608 | Byte budget of one portable-export batch. |
+| portable_export | `batch_rows` | integer | 1000 | Maximum number of document rows in one portable-export batch. |
+| portable_export | `max_row_bytes` | integer | 8388608 | Maximum byte size of one row in a portable export. |
 | secrets | `bcrypt_cost` | integer | 12 | Cost parameter for hash-mode payloads. |
 | secrets | `master_key` | string | required | Base64 AES-256 key for the secret store; production supplies it via !env SECRETS_MASTER_KEY. |
 | secrets | `prune_after_days` | integer | 30 | Days sealed rows are kept before the prune task deletes them. |

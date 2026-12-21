@@ -35,14 +35,30 @@ private def enqueue_import_job(
   account_id : String,
   file_text : String,
   role_id : String? = nil,
+  legacy_manifest : Bool = false,
 ) : String
   mime = format == "csv" ? "text/csv" : "application/json"
   # Fixture staging writes ownerless job artifacts; the import job reads
   # them by id.
   file_artifact = Facet::ImportExport::Artifacts.put(db, IO::Memory.new(file_text), "#{domain}.#{doctype}.#{format}", mime)
   ids, supplied = staging_manifest(file_text, format)
-  manifest_artifact = Facet::ImportExport::Artifacts.put(
-    db, IO::Memory.new({"ids" => ids, "supplied" => supplied}.to_json), "#{domain}.#{doctype}.manifest.json", "application/json")
+  manifest_artifact = if legacy_manifest
+                        Facet::ImportExport::Artifacts.put(
+                          db, IO::Memory.new({"ids" => ids, "supplied" => supplied}.to_json),
+                          "#{domain}.#{doctype}.manifest.json", "application/json")
+                      else
+                        manifest_file = File.tempfile("facet-import-job-spec")
+                        begin
+                          writer = Facet::ImportExport::Manifest::Writer.new(manifest_file)
+                          ids.each_with_index { |id, i| writer.add(id, supplied[i]) }
+                          writer.finish(ids.size)
+                          Facet::ImportExport::Artifacts.put(
+                            db, manifest_file, "#{domain}.#{doctype}.manifest.seq", "application/octet-stream")
+                        ensure
+                          manifest_file.close rescue nil
+                          File.delete?(manifest_file.path)
+                        end
+                      end
 
   payload = {
     "domain"               => JSON::Any.new(domain),
@@ -210,6 +226,20 @@ describe Facet::Document::ImportJob do
           "SELECT content->'price'->>'currency' FROM projections WHERE domain = $1 AND doc_type = $2",
           domain, dt, as: String)
         prices.should eq(["EUR", "EUR"])
+      end
+    end
+
+    it "reads a legacy JSON manifest from an already queued job" do
+      with_temp_doctype("jimplegacy") do |db, domain, dt|
+        create_jimp_doctype(db, domain, dt, %({"name": {"type": "string"}}))
+        id = Facet::Util::ScriptHelpers.ulid
+        file = %([{"id": "#{id}", "content": {"name": "legacy"}}])
+
+        job_id = enqueue_import_job(db, domain, dt, "json", "system", file, legacy_manifest: true)
+        run_import_job(db, job_id)
+
+        jimp_outcome(db, job_id).status.should eq("succeeded")
+        jimp_doc_exists(db, domain, dt, id).should be_true
       end
     end
 

@@ -602,6 +602,12 @@ describe Facet::IAM::Login do
       result.should be_a(Facet::IAM::Login::MFARequired)
       mfa = result.as(Facet::IAM::Login::MFARequired)
       mfa.challenge_id.should_not be_empty
+      with_redis do |redis|
+        ttl = redis.ttl("challenge:#{mfa.challenge_id}")
+        ttl.should be_a(Int64)
+        ttl.as(Int64).should be > 0
+        ttl.as(Int64).should be <= Facet::IAM::Login::CHALLENGE_TTL
+      end
     end
   end
 

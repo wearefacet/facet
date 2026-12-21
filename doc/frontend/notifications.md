@@ -93,13 +93,13 @@ the bell exists.
 
 - `getNotificationItems()`, `hasMoreNotifications()`,
   `isNotificationsLoading()` — the page rows (newest first, the API's fixed
-  order), the `meta.more` flag, and the in-flight marker.
+  order), the `meta.next_page` flag, and the in-flight marker.
 - `toggleNotificationPanel()` / `closeNotificationPanel()` — open and close.
   Opening refreshes the list and the badge, so rows mutated elsewhere never
   render stale. The list is lazy: page 1 loads on first open.
-- `loadMoreNotifications()` — appends the next page; `meta.more` gates it.
-  Later pages dedup by id, so a row created between two fetches does not
-  appear twice.
+- `loadMoreNotifications()` — appends the next page; `meta.next_page` gates
+  it. A full page with `next_page: false` stops continuation. Later pages
+  dedup by id, so a row created between two fetches does not appear twice.
 
 ## Mark read
 

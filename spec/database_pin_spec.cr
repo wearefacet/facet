@@ -171,14 +171,14 @@ describe "Facet::Database pin model" do
 
   it "indexes savepoint depth by connection, not by fiber" do
     # A raw, unpinned connection (the seeds' pattern) shares the fiber with
-    # pinned connections; each connection's depth is its own.
+    # pinned connections; each connection's depth is tracked independently.
     DB.open(ENV.fetch("DATABASE_URL")) do |raw_db|
       raw_conn = raw_db.checkout
       begin
         Facet::Database.with_db do |pinned|
           Facet::Database.with_transaction(raw_conn) do
             # Depth on the raw connection is 1; the pinned connection is
-            # untouched at 0 — a nested savepoint form would target the
+            # untouched, at 0 — a nested savepoint form would target the
             # wrong backend if the map were fiber-global.
             Facet::Database.with_transaction(pinned) do
               pinned.query_one("SELECT 1", as: Int32).should eq(1)
@@ -188,6 +188,45 @@ describe "Facet::Database pin model" do
       ensure
         raw_conn.release
       end
+    end
+  end
+
+  it "closes a failed independent connection before a later checkout" do
+    failed = nil
+    expect_raises(Exception, "boom") do
+      Facet::Database.with_independent_connection(:read_only) do |db|
+        failed = db
+        db.query_all("SELECT g FROM generate_series(1, 2) AS g", as: Int32).should eq([1, 2])
+        raise "boom"
+      end
+    end
+
+    # Failure itself discards the connection, even when its last query closed
+    # cleanly. A later checkout must never inherit its wire state.
+    failed.not_nil!.closed?.should be_true
+    Facet::Database.with_independent_connection(:read_only) do |db|
+      db.query_all("SELECT g FROM generate_series(1, 3) AS g", as: Int32).should eq([1, 2, 3])
+      db.scalar("SELECT 'clean'").should eq("clean")
+    end
+  end
+
+  it "keeps a later independent checkout clean after an abandoned result set" do
+    failed = nil
+    expect_raises(Exception, "boom") do
+      Facet::Database.with_independent_connection(:read_only) do |db|
+        failed = db
+        rs = db.query("SELECT g FROM generate_series(1, 2) AS g")
+        rs.move_next.should be_true
+        rs.read(Int32).should eq(1)
+        # Leave the remaining frames unread, then fail the block.
+        raise "boom"
+      end
+    end
+
+    failed.not_nil!.closed?.should be_true
+    Facet::Database.with_independent_connection(:read_only) do |db|
+      db.query_all("SELECT g FROM generate_series(1, 3) AS g", as: Int32).should eq([1, 2, 3])
+      db.scalar("SELECT 'clean after dirty frames'").should eq("clean after dirty frames")
     end
   end
 end

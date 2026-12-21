@@ -89,16 +89,22 @@ module Facet
         base = Config.instance.packages.registry_url
         raise Error.new(422, "No registry is configured (packages.registry_url is empty)") if base.strip.empty?
 
-        body = http_get(File.join(base, "index.json"))
-        signature = http_get(File.join(base, "index.json.sig"))
+        packages = Config.instance.packages
+        path = File.tempname("facet-registry-index")
+        begin
+          spool_http_get(File.join(base, "index.json"), path, packages.registry_index_max_bytes)
+          signature = http_get(File.join(base, "index.json.sig"), packages.registry_signature_max_bytes)
 
-        spool(body) do |path|
-          verified = Signature.verify?(path, signature)
-          unless verified
+          unless Signature.verify?(path, signature)
             raise Error.new(502, "The registry index signature did not verify — refusing the index")
           end
+          body = File.open(path, "rb") do |io|
+            read_capped(io, "/index.json", packages.registry_index_max_bytes)
+          end
+          parse_index(body)
+        ensure
+          File.delete?(path)
         end
-        parse_index(body)
       end
 
       # The catalog projection of the index: the entries the admin UI
@@ -110,7 +116,7 @@ module Facet
       # Resolves one `{name, version}` install request against a freshly
       # fetched index and downloads the archive. The bytes are verified
       # against the entry's sha256 and the archive's own detached
-      # signature, then spooled to a temp file the caller deletes. Raises
+      # signature while it spools to a temp file the caller deletes. Raises
       # `Error` when the name/version is not in the index (404) or any
       # verification fails (502).
       def self.fetch_package(name : String, version : String) : String
@@ -122,32 +128,26 @@ module Facet
         version_entry = entry.versions.find { |v| v.version == version }
         raise Error.new(404, "Package '#{name}' version '#{version}' is not in the registry index") unless version_entry
 
-        body = http_get(version_entry.download_url)
-
-        digest = OpenSSL::Digest.new("SHA256")
-        digest.update(body)
-        actual = digest.hexfinal
-        unless actual == version_entry.sha256
-          raise Error.new(502,
-            "The downloaded package does not match the index sha256 (expected #{version_entry.sha256[0, 12]}…, got #{actual[0, 12]}…)")
-        end
-
-        signature = http_get("#{version_entry.download_url}.sig")
-
+        packages = Config.instance.packages
         path = File.tempname("facet-package-registry", ".facet-pkg")
         begin
-          File.write(path, body)
+          actual = spool_http_get(version_entry.download_url, path, packages.max_bytes)
+          unless actual == version_entry.sha256
+            raise Error.new(502,
+              "The downloaded package does not match the index sha256 (expected #{version_entry.sha256[0, 12]}…, got #{actual[0, 12]}…)")
+          end
+
+          signature = http_get("#{version_entry.download_url}.sig", packages.registry_signature_max_bytes)
           unless Signature.verify?(path, signature)
             raise Error.new(502, "The downloaded package signature did not verify — refusing the archive")
           end
+          path
         rescue ex
           # The caller does not hold the path yet. Delete the spooled
           # bytes before the error leaves this method.
           File.delete?(path)
           raise ex
         end
-
-        path
       end
 
       # Fetches one package's README from the registry (the entry's
@@ -159,7 +159,7 @@ module Facet
         raise Error.new(404, "Package '#{name}' is not in the registry index") unless entry
         raise Error.new(404, "Package '#{name}' carries no readme") if entry.readme_url.strip.empty?
 
-        http_get(entry.readme_url)
+        http_get(entry.readme_url, Config.instance.packages.registry_readme_max_bytes)
       end
 
       # ── Parsing ────────────────────────────────────────────────────────
@@ -258,13 +258,10 @@ module Facet
 
       # ── Transport ──────────────────────────────────────────────────────
 
-      # One GET, streamed. The body is read in chunks and refused past
-      # `packages.max_bytes` — the same cap the upload path holds, so a
-      # download can never bypass it. The client always closes (the
-      # `ensure`), and the response body closes with the request block
-      # even when the cap raises mid-read.
-      private def self.http_get(url : String) : String
-        max_bytes = Config.instance.packages.max_bytes
+      # One small GET, streamed into a bounded String. Archive downloads
+      # use `spool_http_get` instead. The client always closes, and the
+      # response body closes with the request block on every path.
+      private def self.http_get(url : String, max_bytes : Int64) : String
         uri = URI.parse(url)
         unless uri.scheme == "https" || uri.scheme == "http"
           raise Error.new(502, "The registry URL must be http(s)")
@@ -288,6 +285,52 @@ module Facet
         raise Error.new(502, "The registry is unreachable: #{ex.class}")
       end
 
+      # Streams one archive response into `path`. SHA-256 and the byte
+      # count update for each fixed-size chunk. The caller owns `path` and
+      # removes it on every failure.
+      private def self.spool_http_get(url : String, path : String, max_bytes : Int64) : String
+        uri = URI.parse(url)
+        unless uri.scheme == "https" || uri.scheme == "http"
+          raise Error.new(502, "The registry URL must be http(s)")
+        end
+        client = ::HTTP::Client.new(uri)
+        digest = OpenSSL::Digest.new("SHA256")
+        begin
+          client.read_timeout = TIMEOUT_S
+          client.connect_timeout = TIMEOUT_S
+          client.get(uri.request_target) do |response|
+            unless response.status_code == 200
+              raise Error.new(502, "The registry answered #{response.status_code} for #{uri.path}")
+            end
+            File.open(path, "wb") do |file|
+              buffer = Bytes.new(DOWNLOAD_CHUNK_BYTES)
+              total = 0_i64
+              loop do
+                read = response.body_io.read(buffer)
+                break if read == 0
+                total += read
+                raise size_cap_error(uri.path, max_bytes) if total > max_bytes
+                chunk = buffer[0, read]
+                digest.update(chunk)
+                file.write(chunk)
+              end
+            end
+          end
+          digest.hexfinal
+        ensure
+          client.close
+        end
+      rescue ex : Error
+        raise ex
+      rescue ex : Socket::Error | IO::TimeoutError | OpenSSL::SSL::Error
+        raise Error.new(502, "The registry is unreachable: #{ex.class}")
+      end
+
+      private def self.size_cap_error(path : String, max_bytes : Int64) : Error
+        Error.new(502,
+          "The registry response for #{path} exceeds the size cap (#{max_bytes} bytes) — refusing the download")
+      end
+
       # Reads `io` into a String in chunks, refusing past `max_bytes` —
       # the bytes are counted as they arrive, so an oversized response is
       # cut off mid-transfer instead of loading whole.
@@ -299,22 +342,9 @@ module Facet
             read = io.read(buffer)
             break if read == 0
             total += read
-            if total > max_bytes
-              raise Error.new(502,
-                "The registry response for #{path} exceeds the size cap (#{max_bytes} bytes) — refusing the download")
-            end
+            raise size_cap_error(path, max_bytes) if total > max_bytes
             builder.write(buffer[0, read])
           end
-        end
-      end
-
-      private def self.spool(body : String, &) : Nil
-        path = File.tempname("facet-registry-index")
-        begin
-          File.write(path, body)
-          yield path
-        ensure
-          File.delete?(path)
         end
       end
     end

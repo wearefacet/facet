@@ -1,7 +1,9 @@
 # MB-49 — Bound app discovery cache memory
 
 **Severity**: Medium
-**Status**: Draft — confirmed by static source review on 2026-12-20; no code changed.
+**Status**: Held for user input; no implementation remains for this item.
+
+**Held decision:** Choose payload pagination or a bounded full snapshot and check SDK compatibility.
 
 ## Evidence
 - `src/app/discovery_cache.cr:58-71` stores a full serialized body for each `(app_id, role_id)` key.

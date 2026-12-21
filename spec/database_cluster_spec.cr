@@ -40,6 +40,38 @@ def distinct_replica_url(url : String) : String
   uri.to_s
 end
 
+# Spec only. A dead replica cannot pass a health poll. This method gives the
+# checkout spec a healthy route without changing the production API.
+class Facet::Database::ReplicaWatermark
+  def force_healthy_for_checkout_spec : Nil
+    @open.set(false)
+    @last_ok_ms.set(now_ms)
+  end
+end
+
+private def build_independent_recovery_cluster(url : String, replica_url : String) : Facet::Database::ClusterConfig
+  Facet::Database::ClusterConfig.new(
+    databases: [
+      Facet::Database::ClusterDatabase.new(
+        name: "recovery_main",
+        url: url,
+        resources: ["*"],
+        replica: Facet::Database::ClusterReplica.new(
+          url: replica_url,
+          initial_pool_size: 0,
+          max_pool_size: 1,
+          checkout_timeout_s: 0.05,
+        ),
+      ),
+      Facet::Database::ClusterDatabase.new(
+        name: "recovery_outer",
+        url: url,
+        resources: ["outer"],
+      ),
+    ],
+  )
+end
+
 describe "Facet::Database cluster" do
   after_each do
     # Restore the suite setup — configured timeout + session tuning — for
@@ -81,6 +113,37 @@ describe "Facet::Database cluster" do
         db.query_one("SELECT pg_backend_pid()", as: Int32)
       end
       pid_secondary.should_not eq(pid_main)
+    end
+
+    it "reuses resource pins only for the same entry and a satisfying mode" do
+      url = ENV.fetch("DATABASE_URL")
+      Facet::Database.init(Facet::Database::ClusterConfig.new(
+        databases: [
+          Facet::Database::ClusterDatabase.new(name: "main", url: url, resources: ["*"]),
+          Facet::Database::ClusterDatabase.new(name: "secondary", url: url, resources: ["hr"]),
+        ],
+      ))
+
+      Facet::Database.with_db(:read_only, "hr") do |ro_db|
+        ro_pid = ro_db.query_one("SELECT pg_backend_pid()", as: Int32)
+        Facet::Database.with_resource_connection(:read_only, "hr") do |same_ro|
+          same_ro.query_one("SELECT pg_backend_pid()", as: Int32).should eq(ro_pid)
+        end
+        Facet::Database.with_resource_connection(:read_only, "core") do |other_ro|
+          other_ro.query_one("SELECT pg_backend_pid()", as: Int32).should_not eq(ro_pid)
+        end
+        Facet::Database.with_resource_connection(:read_write, "hr") do |rw_db|
+          rw_db.query_one("SELECT pg_backend_pid()", as: Int32).should_not eq(ro_pid)
+        end
+        ro_db.query_one("SELECT pg_backend_pid()", as: Int32).should eq(ro_pid)
+      end
+
+      Facet::Database.with_db(:read_write, "hr") do |rw_db|
+        rw_pid = rw_db.query_one("SELECT pg_backend_pid()", as: Int32)
+        Facet::Database.with_resource_connection(:read_only, "hr") do |same_ro|
+          same_ro.query_one("SELECT pg_backend_pid()", as: Int32).should eq(rw_pid)
+        end
+      end
     end
 
     it "keeps ro requests on the enforced ro pool of the same entry" do
@@ -212,6 +275,107 @@ describe "Facet::Database cluster" do
     end
   end
 
+  describe "independent read-only checkout recovery" do
+    it "recovers a replica checkout failure and keeps the outer pin" do
+      url = ENV.fetch("DATABASE_URL")
+      Facet::Database.init(build_independent_recovery_cluster(url, unreachable_replica_url(url)))
+      Facet::Database.each_replica_watermark do |_name, wm|
+        wm.stop
+        wm.force_healthy_for_checkout_spec
+      end
+
+      recovered = nil
+      Facet::Database.with_db(:read_only, "outer") do |outer|
+        outer_pin = Fiber.current.db_ro.not_nil!
+        outer_pid = outer.query_one("SELECT pg_backend_pid()", as: Int32)
+
+        expect_raises(Exception, "boom") do
+          Facet::Database.with_resource_connection(:read_only, "core") do |db|
+            recovered = db
+            # The primary write pool answers after the replica checkout fails.
+            db.query_one("SHOW transaction_read_only", as: String).should eq("off")
+            Facet::Database.with_transaction(db) do
+              db.query_one("SELECT 1", as: Int32).should eq(1)
+              raise "boom"
+            end
+          end
+        end
+
+        # The common independent-connection epilogue closes a failed recovered
+        # connection and removes its transaction state.
+        recovered.not_nil!.closed?.should be_true
+        if depths = Fiber.current.txn_depths
+          depths.has_key?(recovered.not_nil!).should be_false
+        end
+        Fiber.current.db_ro.should eq(outer_pin)
+        Fiber.current.db_rw.should be_nil
+        outer.query_one("SELECT pg_backend_pid()", as: Int32).should eq(outer_pid)
+      end
+
+      Facet::Database.each_replica_watermark do |_name, wm|
+        wm.tripped?.should be_true
+      end
+    end
+
+    it "overflows a full fallback pool and releases the recovered primary connection" do
+      url = ENV.fetch("DATABASE_URL")
+      Facet::Database.init(build_independent_recovery_cluster(url, distinct_replica_url(url)))
+
+      replica_pool = nil
+      Facet::Database.each_pool do |database, role, pool|
+        replica_pool = pool if database == "recovery_main" && role == "ro"
+      end
+      Facet::Database.each_replica_watermark do |_name, wm|
+        wm.poll_once.should be_true
+        wm.stop
+        wm.trip("spec")
+      end
+
+      # Open the lazy fallback pool, then hold both of its connections.
+      Facet::Database.with_db(:read_only, "core") do |db|
+        db.query_one("SHOW transaction_read_only", as: String).should eq("on")
+      end
+      fallback = nil
+      Facet::Database.each_pool do |database, role, pool|
+        if database == "recovery_main" && role == "ro" && !pool.same?(replica_pool.not_nil!)
+          fallback = pool
+        end
+      end
+      held = [] of DB::Connection
+      2.times { held << fallback.not_nil!.checkout }
+
+      begin
+        recovered = nil
+        Facet::Database.with_db(:read_only, "outer") do |outer|
+          outer_pin = Fiber.current.db_ro.not_nil!
+          outer_pid = outer.query_one("SELECT pg_backend_pid()", as: Int32)
+
+          Facet::Database.with_resource_connection(:read_only, "core") do |db|
+            recovered = db
+            # Fallback overflow uses the primary write pool, not another
+            # read-only fallback connection.
+            db.query_one("SHOW transaction_read_only", as: String).should eq("off")
+            Facet::Database.with_transaction(db) do
+              db.query_one("SELECT 1", as: Int32).should eq(1)
+            end
+          end
+
+          # Success returns the recovered connection to its pool. The outer
+          # pin and its backend stay unchanged.
+          recovered.not_nil!.closed?.should be_false
+          if depths = Fiber.current.txn_depths
+            depths.has_key?(recovered.not_nil!).should be_false
+          end
+          Fiber.current.db_ro.should eq(outer_pin)
+          Fiber.current.db_rw.should be_nil
+          outer.query_one("SELECT pg_backend_pid()", as: Int32).should eq(outer_pid)
+        end
+      ensure
+        held.each(&.release)
+      end
+    end
+  end
+
   describe "read pool saturation" do
     it "does not trip the breaker on a DB::PoolTimeout from the read pool" do
       url = ENV.fetch("DATABASE_URL")
@@ -251,6 +415,11 @@ describe "Facet::Database cluster" do
       begin
         expect_raises(DB::PoolTimeout) do
           Facet::Database.with_db(:read_only) { |db| db.query_one("SELECT 1", as: Int32) }
+        end
+        expect_raises(DB::PoolTimeout) do
+          Facet::Database.with_independent_connection(:read_only) do |db|
+            db.query_one("SELECT 1", as: Int32)
+          end
         end
       ensure
         held.release

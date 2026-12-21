@@ -449,5 +449,55 @@ describe Facet::Cron::Scheduler do
 
       scheduler.stop
     end
+
+    it "fires an unleased task while a leased task still skips a lost tick" do
+      Facet::Metrics.reset
+      clock = FakeClock.new(Time.utc(2024, 1, 1, 0, 0, 0))
+      lease_keys = [] of String
+      acquirer = ->(key : String, _ttl : Int32, _owner : String) : Bool do
+        lease_keys << key
+        false
+      end
+      scheduler = Facet::Cron::Scheduler.new(clock.to_proc, acquire_lease: acquirer)
+
+      local_fired = Channel(Nil).new
+      leased_fire_count = Atomic(Int32).new(0)
+      next_run = scheduler.register("cache.expiry_sweep", "30 5 * * *", leased: false) { local_fired.send(nil) }
+      scheduler.register("metrics.active_accounts_trim", "30 5 * * *") { leased_fire_count.add(1) }
+
+      clock.now = next_run + 1.second
+      scheduler.start
+
+      local_fired.receive.should be_nil
+      wait_until do
+        Facet::Metrics.value("facet_cron_task_lease_skips_total", {"task" => "metrics.active_accounts_trim"}) >= 1.0
+      end.should be_true
+      scheduler.stop
+
+      lease_keys.should eq(["cron:lease:metrics.active_accounts_trim:#{next_run.to_unix}"])
+      leased_fire_count.get.should eq(0)
+    end
+
+    it "keeps an unleased task unleased when it reschedules" do
+      clock = FakeClock.new(Time.utc(2024, 1, 1, 0, 0, 0))
+      lease_keys = [] of String
+      acquirer = ->(key : String, _ttl : Int32, _owner : String) : Bool do
+        lease_keys << key
+        true
+      end
+      scheduler = Facet::Cron::Scheduler.new(clock.to_proc, acquire_lease: acquirer)
+
+      fired = Channel(Nil).new
+      next_run = scheduler.register("cache.expiry_sweep", "30 5 * * *", leased: false) { fired.send(nil) }
+      fire_time = next_run + 1.second
+      clock.now = fire_time
+      scheduler.start
+
+      fired.receive.should be_nil
+      scheduler.tasks.first.next_run.should be > fire_time
+      scheduler.tasks.first.leased.should be_false
+      lease_keys.should be_empty
+      scheduler.stop
+    end
   end
 end

@@ -53,13 +53,10 @@ module Facet
       # carry `NULL` and are not matched by an `app_id` filter.
       # `per_page` defaults to 20, clamped to 1..100.
       #
-      # Returns `{items, count, more}` where `count` is the number of
-      # items in this page (`items.size`), not the global matching
-      # total. The HTTP envelope exposes it as `meta.count`. The
-      # frontend uses `meta.more` to decide whether to fetch the next
-      # page; it does not need a global count, so no second `count(*)`
-      # query runs per page — the query fetches one row beyond the page
-      # and the extra row only decides `more`.
+      # Returns the released `{items, count, more}` tuple. `count` keeps
+      # its capped-count meaning from the page offset, and `more` reports
+      # count-cap truncation. Use `list_with_next_page` when the caller
+      # needs the explicit continuation flag.
       def self.list(
         db : DB::Connection,
         account_id : String,
@@ -69,6 +66,28 @@ module Facet
         per_page : Int32 = DEFAULT_PER_PAGE,
         app_id : String? = nil,
       ) : {Array(Item), Int32, Bool}
+        items, count, more, _next_page = list_with_next_page(
+          db, account_id, only_unread: only_unread, kind: kind,
+          page: page, per_page: per_page, app_id: app_id,
+        )
+        {items, count, more}
+      end
+
+      # Returns `{items, count, more, next_page}` for the HTTP envelope.
+      # `count` is the released capped count from the page offset, not the
+      # page size or an exact global total. `more` keeps its released
+      # meaning: the capped count exceeded `COUNT_CAP`. `next_page` comes
+      # from the existing row probe and reports whether this page has a
+      # continuation. The two flags are independent.
+      def self.list_with_next_page(
+        db : DB::Connection,
+        account_id : String,
+        only_unread : Bool = false,
+        kind : String? = nil,
+        page : Int32 = 1,
+        per_page : Int32 = DEFAULT_PER_PAGE,
+        app_id : String? = nil,
+      ) : {Array(Item), Int32, Bool, Bool}
         raise ArgumentError.new("Notification list account_id is required") if account_id.blank?
         raise ArgumentError.new("Notification list page must be positive") if page < 1
 
@@ -107,7 +126,7 @@ module Facet
           as: Int64,
         )
 
-        # One row beyond the page decides the `more` flag.
+        # One row beyond the page decides the `next_page` flag.
         params << per_page + 1
         params << offset
 
@@ -141,8 +160,9 @@ module Facet
           )
         end
 
+        next_page = rows.size > per_page
         items = rows.first(per_page)
-        {items, total.to_i32, total > HTTP::Responders::COUNT_CAP}
+        {items, total.to_i32, total > HTTP::Responders::COUNT_CAP, next_page}
       end
 
       # Unread count for the account — cheap query for the badge,

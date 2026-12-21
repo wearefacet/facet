@@ -25,11 +25,103 @@ module Facet
       # object younger than this may be mid-upload (row not yet committed).
       ORPHAN_AGE = 1.hour
 
-      # Returns the set of shrine keys (`artifacts.path` values) currently
-      # referenced by the database. Objects whose key is not in this set are
-      # reconcile candidates (subject to the age gate).
-      def self.referenced_keys(db : DB::Connection) : Set(String)
-        Set(String).new(db.query_all("SELECT path FROM artifacts", as: String))
+      # Storage lookups and result pages never retain more than this many
+      # keys. The temporary table holds the complete candidate set in
+      # PostgreSQL, not in the process heap.
+      BATCH_SIZE      = 256
+      CANDIDATE_TABLE = "artifact_reconcile_candidates"
+
+      # A connection-local, sorted cursor over reconcile candidates. Opening
+      # the cursor completes storage enumeration before any caller output or
+      # deletion, preserving the CLI's failure boundary.
+      class CandidateCursor
+        def initialize(@db : DB::Connection)
+        end
+
+        def open : Nil
+          @db.exec("DROP TABLE IF EXISTS pg_temp.#{CANDIDATE_TABLE}")
+          @db.exec("CREATE TEMP TABLE #{CANDIDATE_TABLE} (path text COLLATE \"C\" PRIMARY KEY)")
+          collect_candidates
+        end
+
+        def close : Nil
+          @db.exec("DROP TABLE IF EXISTS pg_temp.#{CANDIDATE_TABLE}")
+        end
+
+        def count : Int64
+          @db.query_one("SELECT COUNT(*) FROM pg_temp.#{CANDIDATE_TABLE}", as: Int64)
+        end
+
+        # Yields candidates in key order through closed keyset pages.
+        def each(& : String ->) : Nil
+          after_key : String? = nil
+          loop do
+            keys = page(after_key)
+            break if keys.empty?
+
+            keys.each { |key| yield key }
+            after_key = keys.last
+            break if keys.size < BATCH_SIZE
+          end
+        end
+
+        private def collect_candidates : Nil
+          cutoff = Time.utc - ORPHAN_AGE
+          batch = [] of String
+
+          ::Facet::Artifact::Uploader.each_object do |key, last_modified|
+            next unless last_modified < cutoff
+            batch << key
+            if batch.size >= BATCH_SIZE
+              store_batch(batch)
+              batch.clear
+            end
+          end
+          store_batch(batch) unless batch.empty?
+        end
+
+        # Checks only one storage batch against the database. The returned
+        # reference set is therefore bounded by BATCH_SIZE as well.
+        private def store_batch(keys : Array(String)) : Nil
+          referenced = @db.query_all(
+            "SELECT path FROM artifacts WHERE path = ANY($1)",
+            keys,
+            as: String,
+          ).to_set
+          orphans = keys.reject { |key| referenced.includes?(key) }
+          return if orphans.empty?
+
+          @db.exec(
+            "INSERT INTO pg_temp.#{CANDIDATE_TABLE} (path) " \
+            "SELECT unnest($1::text[]) ON CONFLICT DO NOTHING",
+            orphans,
+          )
+        end
+
+        private def page(after_key : String?) : Array(String)
+          sql = "SELECT path FROM pg_temp.#{CANDIDATE_TABLE} "
+          if after_key
+            sql += "WHERE path > $1 "
+          end
+          sql += "ORDER BY path ASC LIMIT #{BATCH_SIZE}"
+
+          if after_key
+            @db.query_all(sql, after_key, as: String)
+          else
+            @db.query_all(sql, as: String)
+          end
+        end
+      end
+
+      # Opens a candidate cursor and always removes its temporary table.
+      def self.with_candidates(db : DB::Connection, & : CandidateCursor ->) : Nil
+        cursor = CandidateCursor.new(db)
+        begin
+          cursor.open
+          yield cursor
+        ensure
+          cursor.close
+        end
       end
 
       # Returns the storage-native key for a shrine `path` (the value stored
@@ -63,22 +155,6 @@ module Facet
           storage.class.to_s
         end
       end
-
-      # Collects every orphan candidate key (a storage object older than
-      # `ORPHAN_AGE` with no `artifacts` row). Exposed for tests.
-      def self.candidates(db : DB::Connection) : Array(String)
-        referenced = referenced_keys(db)
-        cutoff = Time.utc - ORPHAN_AGE
-        keys = [] of String
-
-        ::Facet::Artifact::Uploader.each_object do |key, last_modified|
-          next if referenced.includes?(key)
-          next unless last_modified < cutoff
-          keys << key
-        end
-
-        keys.sort!
-      end
     end
 
     # CLI subcommand for reconciling the artifact object store.
@@ -104,24 +180,24 @@ module Facet
 
         Database.with_db(:read_write) do |db|
           puts "Reconciling artifact storage: #{::Facet::Artifact::Reconcile.describe_storage}"
-          keys = ::Facet::Artifact::Reconcile.candidates(db)
+          ::Facet::Artifact::Reconcile.with_candidates(db) do |candidates|
+            count = candidates.count
+            if count.zero?
+              puts "No orphan objects found."
+              next
+            end
 
-          if keys.empty?
-            puts "No orphan objects found."
-            return
+            candidates.each { |key| puts "  #{key}" }
+
+            if dry_run
+              puts "\nDry-run — #{count} orphan object(s) would be deleted."
+            else
+              candidates.each do |key|
+                ::Facet::Artifact::Uploader.delete(key)
+              end
+              puts "\nDeleted #{count} orphan object(s)."
+            end
           end
-
-          keys.each { |key| puts "  #{key}" }
-
-          if dry_run
-            puts "\nDry-run — #{keys.size} orphan object(s) would be deleted."
-            return
-          end
-
-          keys.each do |key|
-            ::Facet::Artifact::Uploader.delete(key)
-          end
-          puts "\nDeleted #{keys.size} orphan object(s)."
         end
       end
     end

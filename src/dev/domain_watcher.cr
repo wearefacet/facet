@@ -83,8 +83,8 @@ module Facet
     # ## Fingerprint + debounce
     #
     # Each child has its own fingerprint: the SHA-256 of the ordered
-    # `(relative_path, mtime_unix_ms, size)` list of every file under the
-    # child, recursed. A child cycles when its fingerprint differs from the
+    # `(relative_path, size, content)` tuples of every file under the child,
+    # recursed. A child cycles when its fingerprint differs from the
     # last attempted one **and** the same new fingerprint is observed on
     # two consecutive polls (the debounce — editors write in bursts and
     # save-often tooling emits several events per save). A failed cycle
@@ -114,7 +114,8 @@ module Facet
 
       # The bundle-row failure prefix in `Import`'s error messages (see
       # `import_failure_doctypes`).
-      private ROW_ERROR_PREFIX = "Bundle document '"
+      private ROW_ERROR_PREFIX        = "Bundle document '"
+      private FINGERPRINT_BUFFER_SIZE = 64 * 1024
 
       # One managed child under the watch root. `path` is the directory;
       # `domain` is the bundle's `source_domain` (the target identity).
@@ -278,17 +279,33 @@ module Facet
       end
 
       # Drops tracker state for children that left the root and warns once
-      # per removal. The domain's last synced state is kept.
+      # per removal. The domain's last synced state is kept. Report cleanup
+      # runs separately after the tracker lock: a domain report is removed
+      # only when no current child uses that domain.
       private def forget_removed_children(children : Array(Child)) : Nil
+        # A vanished root is not proof that every bundle was removed. Keep
+        # reports on that poll, without changing the existing tracker cleanup.
+        root_present = Dir.exists?(config.path)
         current_paths = children.map(&.path).to_set
+        previous_domains = Set(String).new
         @mutex.synchronize do
+          previous_domains = @child_domains.values.to_set
           (@child_domains.keys - current_paths.to_a).each do |gone|
-            Log.warn { "[dev-sync] bundle directory '#{gone}' was removed — keeping domain '#{@child_domains[gone]}' as last synced" }
+            domain = @child_domains[gone]
+            Log.warn { "[dev-sync] bundle directory '#{gone}' was removed — keeping domain '#{domain}' as last synced" }
             @child_domains.delete(gone)
             @observed.delete(gone)
             @attempted.delete(gone)
           end
           children.each { |child| @child_domains[child.path] = child.domain }
+        end
+
+        if root_present
+          active_domains = children.map(&.domain).to_set
+          previous_domains.each do |domain|
+            next if active_domains.includes?(domain)
+            Dev::CheckReport.delete(domain)
+          end
         end
       end
 
@@ -349,10 +366,15 @@ module Facet
       # performance is not a requirement.
       private def fingerprint_of(path : String) : String
         digest = Digest::SHA256.new
+        buffer = Bytes.new(FINGERPRINT_BUFFER_SIZE)
         Dir.glob(File.join(path, "**", "*")).sort!.each do |file|
           next unless File.file?(file)
           digest.update("#{file[(path.size + 1)..]}\0#{File.info(file).size}\0")
-          digest.update(File.read(file))
+          File.open(file, "rb") do |io|
+            while (bytes_read = io.read(buffer)) > 0
+              digest.update(buffer[0, bytes_read])
+            end
+          end
           digest.update("\n")
         end
         digest.hexfinal

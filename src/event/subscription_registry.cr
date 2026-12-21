@@ -92,7 +92,7 @@ module Facet
         prefix_match : Bool = false,
         domain : String? = nil,
       ) : Nil
-        @subscriptions.each do |sub|
+        @subscriptions.dup.each do |sub|
           next unless prefix_match ? channel.starts_with?(sub.channel) : channel == sub.channel
           next if domain && sub.domain != domain
 
@@ -127,6 +127,28 @@ module Facet
           return if @subscriptions.any? { |s| s.domain == domain && s.channel == channel }
           @subscriptions << Subscription.new(domain: domain, channel: channel, block: handler)
         end
+      end
+
+      # Removes one runtime stream registration. Other domains and channels
+      # keep their registrations. Unknown pairs are a no-op.
+      def remove_stream_subscription(domain : String, resource_type : String) : Nil
+        remove_channel_subscription(domain, "FACET:RESOURCE:#{resource_type}")
+      end
+
+      # Removes one registration by its full base channel name.
+      def remove_channel_subscription(domain : String, channel : String) : Nil
+        @mutex.synchronize do
+          @subscriptions.reject! { |s| s.domain == domain && s.channel == channel }
+        end
+        nil
+      end
+
+      # Removes every dispatch registration owned by one consuming domain.
+      def remove_domain_subscriptions(domain : String) : Nil
+        @mutex.synchronize do
+          @subscriptions.reject! { |s| s.domain == domain }
+        end
+        nil
       end
 
       # Extracts the doc_type from a resource_type string.

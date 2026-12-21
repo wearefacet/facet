@@ -13,6 +13,7 @@ Jinja2 template rendering for derived document surfaces. One concern serves both
 | Entry point | Purpose |
 |---|---|
 | `Templating::Engine.compile(source)` | Compiles (and caches) a template. Raises `Templating::Error` on invalid syntax. |
+| `Templating::Engine.configure(max_entries, max_source_bytes)` | Replaces the compile-cache bounds and clears cached templates. Both values must be positive. |
 | `Templating::Engine.render(source, bindings)` | Renders a template. Raises `Templating::Error` on a runtime failure. |
 | `Templating::Engine.roots(source)` | Collects the root variable names of a template, including tag argument expressions — used by `Doctype::Validation` for authoring-time checks. Raises `Templating::Error` when a tag cannot be inspected. |
 | `Templating::Engine.paths(source)` | Collects the literal variable paths (`a.b`, `content['salary']`) of a template, including tag argument expressions — used by `Doctype::Validation` and `Doctype::Check` to resolve fields referenced by shared templates. Raises `Templating::Error` when a tag cannot be inspected. |
@@ -47,7 +48,13 @@ Context variables come from the doctype definition and the post-mutation content
 - Reference fields resolve to the referenced document's stored `display_name` via the injected resolver; unresolved references fall back to the target doctype's bare name (never the raw id). Collection references resolve to the first element.
 - Money fields (declared `money`, or money-shaped objects nested in content) render as `"<currency> <value>"` (e.g. `USD 120000`).
 - Missing fields render empty and never fail the render — an absent optional field is a normal data state.
-- Autoescape is off; templates produce plain text. Compiled templates are cached per source string.
+- Autoescape is off; templates produce plain text. Compiled templates are cached per source string within the bounds below.
+
+## Compile-cache bounds
+
+The engine retains successful compilations by source string. The default bounds are 512 entries and 1,048,576 source bytes. `cache.template_compile_capacity` and `cache.template_compile_source_bytes` set these bounds at boot. Both values must be positive. Exceeding either bound evicts the least recently used entry. A cache read updates the LRU order.
+
+A source over the byte bound still compiles and renders, but the engine does not retain it. Failed compiles never enter the cache. The next read after an eviction compiles the source again. Compilation, cache access, environment construction, and rendering keep their existing mutex protection.
 
 ## Quirks
 

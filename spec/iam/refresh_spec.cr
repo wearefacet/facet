@@ -249,7 +249,9 @@ describe Facet::IAM::Refresh do
   it "refuses a legacy session with no kind conservatively" do
     with_db do |db|
       ctx = create_session_and_refresh_token(db)
-      Facet::IAM::RedisSession.redis.hdel("session:#{ctx[:session_id]}", "kind")
+      Facet::Redis.with_client do |redis|
+        redis.hdel("session:#{ctx[:session_id]}", "kind")
+      end
 
       result = Facet::IAM::Refresh.call(db, ctx[:refresh_token])
       result.should be_a(Facet::ServiceError)

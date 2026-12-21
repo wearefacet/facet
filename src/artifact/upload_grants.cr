@@ -9,6 +9,7 @@ require "../config"
 require "../database"
 require "../iam/helpers"
 require "../iam/live_principal"
+require "../iam/redis_script"
 require "../rbac/auth_context"
 require "../util/crypto"
 require "../util/script_helpers"
@@ -114,14 +115,14 @@ module Facet
         expires_at = Time.utc + ttl.seconds
         exp_unix = expires_at.to_unix.to_s
 
-        r = redis
-        r.hset(key_for(uid),
-          "account_id", principal.account_id,
-          "role_id", role_id,
-          "exp", exp_unix,
-          "created_at", Time.utc.to_rfc3339,
-        )
-        r.expire(key_for(uid), ttl + KEY_GRACE_S)
+        Facet::Redis.with_client do |redis|
+          Facet::Redis::Script.write_hash_with_ttl(redis, key_for(uid), ttl + KEY_GRACE_S, [
+            "account_id", principal.account_id,
+            "role_id", role_id,
+            "exp", exp_unix,
+            "created_at", Time.utc.to_rfc3339,
+          ])
+        end
 
         Minted.new(uid: uid, url: signed_url(uid, exp_unix), expires_at: expires_at)
       end
@@ -178,23 +179,25 @@ module Facet
       # makes read-then-delete atomic). Returns `nil` for an unknown key —
       # expired, never minted, or already consumed.
       private def self.consume_record(uid : String) : Hash(String, String)?
-        result = redis.eval(CONSUME_LUA, keys: [key_for(uid)], args: [] of String)
-        return nil if result.nil?
-        return nil unless result.is_a?(Array)
-        return nil if result.empty?
+        Facet::Redis.with_client do |redis|
+          result = redis.eval(CONSUME_LUA, keys: [key_for(uid)], args: [] of String)
+          return nil if result.nil?
+          return nil unless result.is_a?(Array)
+          return nil if result.empty?
 
-        h = {} of String => String
-        vals = result
-        i = 0
-        while i + 1 < vals.size
-          k = vals[i]
-          v = vals[i + 1]
-          if k.is_a?(String) && v.is_a?(String)
-            h[k] = v
+          h = {} of String => String
+          vals = result
+          i = 0
+          while i + 1 < vals.size
+            k = vals[i]
+            v = vals[i + 1]
+            if k.is_a?(String) && v.is_a?(String)
+              h[k] = v
+            end
+            i += 2
           end
-          i += 2
+          h.empty? ? nil : h
         end
-        h.empty? ? nil : h
       end
 
       # Rebuilds the `AuthContext` for a consumed capability through the
@@ -236,10 +239,6 @@ module Facet
         sig = compute_hmac(uid, exp, secret)
         base = ::Facet::Config.instance.artifact_base_url
         "#{base}/A/upload/#{uid}?exp=#{exp}&sig=#{sig}"
-      end
-
-      private def self.redis : ::Redis::Client
-        Facet::Redis.client
       end
     end
   end

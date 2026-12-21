@@ -23,21 +23,33 @@ A consumer group created after boot starts at `group_start_id` (`Event::Manager`
 
 ### Stream retention
 
-Streams are bounded by **time**, not by count — and the trim never removes an entry a consumer group has not read. Entry IDs are millisecond timestamps, so `Cron::EventTrim` (cadence `event.trim_cron`, default every minute) trims every stream key under `FACET:RESOURCE:*` to a floor of
+Streams are bounded by **time**, not by count — and the trim never removes an entry a consumer group has not read. Entry IDs are millisecond timestamps, so `Cron::EventTrim` (cadence `event.trim_cron`, default every minute) trims resource keys under `FACET:RESOURCE:*` and configured generic channels to a floor of
 
 ```
 min(now - retention, lowest eligible last-delivered-id across all groups)
 ```
 
-In steady state a stream holds `rate × retention` entries. The default `event.retention_seconds` is 600 (10 minutes); `0` disables the trim and leaves `maxlen` as the only bound. Both the scheduled `Cron::EventTrim.call` and its public `trim` return before any Redis call when `retention_seconds <= 0`.
+In steady state a stream holds `rate × retention` entries. The default `event.retention_seconds` is 600 (10 minutes). `0` disables trimming for unconfigured resource streams. With an empty generic list, both the scheduled `Cron::EventTrim.call` and its public `trim` return before any Redis call when `retention_seconds <= 0`. A positive generic entry still runs with its own window.
+
+Generic channels require deployment configuration in every process. There is no producer-local registration API:
+
+```yaml
+event:
+  generic_streams:
+    - channel: "facet:example:metrics"
+      retention_seconds: 600
+```
+
+The list defaults to empty because there are no production generic callers. Each `channel` is required and unique. Each `retention_seconds` is required and must be greater than zero; there is no numeric default for this field. Independent config loads, including a restart, produce the same registrations. `Event::Manager#publish` rejects an unlisted channel before `XADD`. Trim and lag checks use the same list and never scan unlisted keys outside the resource prefix.
 
 - `XREADGROUP` runs with `no_ack: true`, so there is no Pending Entries List. The only position that holds data back is each group's `last-delivered-id`: entries above it are still unread. The trim floor is the lowest eligible position across the stream's groups, so `EventTrim` never removes an unread entry.
 - A group whose position is past the window **pins** the stream at its position. While its lag is positive or unknown, the pass logs a structured warn (`stream`, `group`, `held_id`, `held_for`, `retention`, `trimmed_to`, `lag`) so the operator sees the stream outgrow its time bound. A `0-0` group with positive or unknown lag pins at `0-0`; `XTRIM MINID 0-0` removes no entry, and the next `XREADGROUP >` can read the oldest unread entry. For this pin, `held_for` uses the oldest stream entry from `XRANGE COUNT 1`, never the Unix epoch. The warn fires only after that entry passes the retention window. The stream stays pinned inside the window, but no warn fires. The warn carries the group's `lag` and is the signal to check the group's owner (see Consumer-group reconcile below). Millisecond-0 ids have no usable timestamp, so the warn never computes an epoch-sized age: a nonzero held id falls back to the pass time boundary, and a `0-0` oldest entry skips the warn.
 - A **caught-up group** (`lag == 0`) never warns. An empty caught-up `0-0` group does not lower the trim floor. A nonzero caught-up group keeps the existing quiet-stream behavior: its `last-delivered-id` can still lower the floor and retain the last delivered entry, but no warn fires.
 - A stream with no groups trims freely to the time window.
 - The trim is the **exact** form (`XTRIM key MINID <id>`, no `~`): it deletes every entry below the floor. The approximate form trims in whole macro-nodes and leaves a small stream (a single node) untouched, so a quiet stream would never be trimmed and the time bound would not hold.
+- Group reading, floor selection, and `XTRIM` run in one Lua script. Redis runs the script without another client command between these steps, so a group created before the script starts is included in the floor. The script returns the pin data used for held warnings. The pass loads the script once and runs it for each resource or configured generic stream.
 - `maxlen` stays as the **burst cap**: a publication spike inside the retention window still cannot exceed the configured length. Both bounds are active — the time bound sizes steady state, the count bound caps a burst.
-- The boundary is computed once per pass, so every stream is trimmed against the same instant. A non-stream key under the prefix (or one that vanishes mid-pass) is skipped and the pass continues.
+- The pass uses one instant. Each generic stream applies its configured retention to that instant. A non-stream key under the prefix (or one that vanishes mid-pass) is skipped and the pass continues.
 
 ### Consumer-group reconcile
 
@@ -63,9 +75,9 @@ Destruction converges by the delivery contract: the subscriber whose channel set
 
 `Cron::EventLagCheck` (cadence `event.lag_check_cron`, default every 10 minutes) is the trim row's fix — visibility, not a bigger buffer:
 
-- A group approaches either trim bound: the **count** cap (`lag > event.lag_warn_entries`, default 100,000 — 10% of the default `maxlen`) or the **time** window (its `last-delivered-id` older than 80% of `event.retention_seconds`). For a `0-0` group with unread entries (`lag > 0`), the age check uses the oldest stream entry from `XRANGE COUNT 1`, not the Unix epoch. Both bounds ask for pending work: a caught-up group (`lag == 0`, or unknown lag with no unread entry) has nothing at trim risk, so it never warns. This includes empty `0-0` groups and caught-up groups on quiet streams. The count check keeps the burst cap covered. `Cron::EventTrim` logs its own warn when a group pins a stream past the window (see Stream retention above).
+- A group approaches either trim bound: the **count** cap (`lag > event.lag_warn_entries`, default 100,000 — 10% of the default `maxlen`) or the **time** window (its `last-delivered-id` older than 80% of the resource or configured generic retention window). For a `0-0` group with unread entries (`lag > 0`), the age check uses the oldest stream entry from `XRANGE COUNT 1`, not the Unix epoch. Both bounds ask for pending work: a caught-up group (`lag == 0`, or unknown lag with no unread entry) has nothing at trim risk, so it never warns. This includes empty `0-0` groups and caught-up groups on quiet streams. The count check keeps the burst cap covered. `Cron::EventTrim` logs its own warn when a group pins a stream past the window (see Stream retention above).
 - Redis returns a nil `lag` when its `entries-read` counter is unavailable, for example after `XDEL` above the group position. The pass does not skip these groups: it counts the entries above `last-delivered-id` with an exclusive `XRANGE ... COUNT <lag_warn_entries + 1>` read. The observed count is exact when it is at or below the threshold; a full reply is a lower bound at `lag_warn_entries + 1`. Zero unread entries means the group is caught up and stays silent.
-- The pass discovers stream keys with `KEYS FACET:RESOURCE:*` and reads `XINFO GROUPS` per key (Redis 7.0+) for each group's `lag` and `last-delivered-id`. A nil `lag` adds one bounded `XRANGE` read.
+- The pass discovers resource keys with `KEYS FACET:RESOURCE:*` and adds each configured generic channel by name. It reads `XINFO GROUPS` per key (Redis 7.0+) for each group's `lag` and `last-delivered-id`. Unconfigured keys outside the resource prefix are not read. A nil `lag` adds one bounded `XRANGE` read.
 - A group over either threshold logs a structured warn with stream, group, lag, maxlen, age, retention, and the reason (`age` or `count`). For a nil `lag`, the log's `lag` is the observed unread count from the fallback. Warn means "trim loss is approaching", not "loss happened" — a client-side `XADD` cannot observe trims.
 - The pass's max lag is kept as a gauge, exposed on `/Healthcheck` as `event_lag.max_lag` next to `event_loss`. A nil-lag group with unread entries feeds the gauge with its observed count, so pending work never reports as zero.
 - The pass is read-only (`KEYS`, `XINFO GROUPS`, and `XRANGE` with `COUNT 1` or the bounded unread count) and adds no write on the publish path.
@@ -87,6 +99,12 @@ Facet instance
   └─ Fiber: consumer group "finance"   ── locks shards, reads streams
 ```
 
+### Redis client ownership
+
+Per-call feature code uses `Facet::Redis.with_client`. The helper closes its fresh client in `ensure` after return or exception. Do not retain that client outside the block.
+
+`Event::Subscriber::Stream` is a long-lived owner. It keeps one client for its lifetime and closes it explicitly in `stop`. The shared ownership rule is documented in [`iam.md`](iam.md) → `Facet::IAM::RedisSession`.
+
 ### Shard locking
 
 Each stream is split into N shards (default 16). Service instances compete for shard locks via a Lua script. An instance locks a shard by setting a key with a TTL; if the instance dies, its locks expire and other instances pick up the shards. A liveness heartbeat (every 15s) prevents premature lock reclamation.
@@ -99,7 +117,7 @@ Each stream is split into N shards (default 16). Service instances compete for s
 
 **Instance-identity rule.** The `Facet::Service` instance id is the instance identifier everywhere the code must identify an instance — log lines, locks, liveness keys, ownership records, metrics dimensions. Never mint a second per-component identity: derive from the one ULID (a component qualifier as a prefix or suffix is fine). The time-sortable ULID keeps boot order visible in keys and logs, which is what makes cross-instance debugging readable.
 
-On a graceful stop (`Facet::Shutdown` teardown), each stream subscriber releases its shard locks synchronously — the unlock script only deletes locks the subscriber still owns, and after `stop` the run loop cannot re-acquire — so a live peer acquires the shards immediately instead of waiting out the lock TTL. The `FACET:STREAM:SHARDLOCK:SERVICE_LIVENESS:{consumer_id}` key is deliberately not deleted: it is keyed per `consumer_id`, and its 30 s expiry is the correct release signal. See [`shutdown.md`](shutdown.md).
+On a graceful stop (`Facet::Shutdown` teardown), each stream subscriber signals its fibers, waits for both supervised fibers to finish, releases any remaining shard locks, and then closes its Redis client. The unlock script only deletes locks the subscriber still owns, so a live peer acquires the shards immediately instead of waiting out the lock TTL. The `FACET:STREAM:SHARDLOCK:SERVICE_LIVENESS:{consumer_id}` key is deliberately not deleted: it is keyed per `consumer_id`, and its 30 s expiry is the correct release signal. See [`shutdown.md`](shutdown.md).
 
 ```mermaid
 flowchart LR
@@ -149,12 +167,15 @@ Two details keep the loop honest:
 |---|---|
 | `src/event.cr` | Namespace root, requires `redis` shard |
 | `src/event/subscriber/fanout.cr` | `Event::Subscriber::Fanout` — per-process Redis pub/sub listener used by the WebSocket bridge (see [`websocket.md`](websocket.md)) |
-| `src/event/config.cr` | `Event::Config` and `Event::Config::StreamConfig` structs |
+| `src/event/config.cr` | `Event::Config`, `Event::GenericStreamConfig`, and `Event::Config::StreamConfig` structs |
 | `src/event/message.cr` | `Event::Message` — JSON serialization, pack/unpack |
 | `src/event/manager.cr` | `Event::Manager` — subscriptions, publish, multi-domain lifecycle |
+| `src/event/subscription_registry.cr` | Shared dispatch records and domain/channel removal |
 | `src/event/loss.cr` | `Event::Loss` — in-process loss counters, exposed on `/Healthcheck` |
 | `src/event/consumer_health.cr` | `Event::ConsumerHealth` — process-wide stream-consumer health registry, exposed on `/Healthcheck` as `events` |
 | `src/event/subscriber/base.cr` | `Event::Subscriber::Base` — shared subscribe/start/stop interface |
+| `src/event/subscriber/oidc_provider_cache.cr` | `Event::Subscriber::OidcProviderCache` — clears the OIDC provider list and discovery caches; standard document-id events clear every issuer, while complete explicit issuer data allows targeted invalidation |
+| `src/cron/process_cache_expiry_sweep.cr` | `Cron::ProcessCacheExpirySweep` — manual expiry-sweep entry point for definition, role, and OIDC discovery process caches |
 | `src/event/subscriber/stream.cr` | `Event::Subscriber::Stream` — Redis Streams consumer groups + shard locking |
 | `src/service.cr` | `Facet::Service` — per-boot instance identity (ULID); single owner of the `service_id` format and the `APP_ENV` rule |
 | `src/util/fiber_supervisor.cr` | `Util::FiberSupervisor` — restarts a raised fiber body with exponential backoff; one supervised fiber per long-lived loop |
@@ -174,7 +195,8 @@ config = Facet::Event::Config.new(
   url: "redis://localhost:6379/0",   # Redis/Valkey connection URL
   partitions: 16,                     # Number of shards per stream (max 32)
   maxlen: 1_000_000,                  # Approximate max stream length (burst cap)
-  retention_seconds: 600,             # Time-based eviction window (0 disables)
+  retention_seconds: 600,             # Resource-stream eviction window (0 disables)
+  generic_streams: [] of Facet::Event::GenericStreamConfig, # Default: no generic callers
   lag_check_cron: "*/10 * * * *",    # Cadence of Cron::EventLagCheck
   trim_cron: "* * * * *",            # Cadence of Cron::EventTrim
   group_reconcile_cron: "0 * * * *", # Cadence of Cron::EventGroupReconcile
@@ -204,8 +226,11 @@ config = Facet::Event::Config.new(
 | `set_channel_provider(domain, provider)` | `Nil` | Installs the channel-set provider consulted on each polling turn of the domain's stream subscriber (no-op without a subscriber) |
 | `set_channel_add_callback(domain, callback)` | `Nil` | Installs the callback invoked with the channels the subscriber adds at runtime — the callback must register the matching dispatch subscription or the new channel's messages are read and dropped |
 | `ensure_stream_subscriber(domain, channels, provider, on_channels_added)` | `Nil` | Creates and starts the domain's stream subscriber if it does not exist (runtime consumer domains); idempotent |
+| `remove_stream_subscriber(domain)` | `Nil` | Removes one domain's subscriber and dispatch records, stops and joins its fibers, and closes its Redis client; other domains stay live and unknown domains are a no-op |
+| `remove_stream_subscription(domain, resource_type)` | `Nil` | Removes one domain/channel dispatch record |
+| `remove_domain_subscriptions(domain)` | `Nil` | Removes every dispatch record owned by one domain |
 | `publish_resource_event(domain, resource_type, resource_id, event, payload, headers)` | `String` | Publishes a resource event to the appropriate sharded stream |
-| `publish(channel, payload, headers)` | `String` | Publishes to a named channel |
+| `publish(channel, payload, headers)` | `String` | Publishes to a channel listed in `event.generic_streams`; rejects an unlisted channel before `XADD` |
 | `start` | `Nil` | Starts all domain subscribers (spawns fibers) |
 | `stop` | `Nil` | Stops all subscribers |
 | `started?` | `Bool` | Whether the manager is running |
@@ -226,21 +251,25 @@ config = Facet::Event::Config.new(
 | `subscribe(channel, lock)` | `Nil` | Adds a channel to listen to (must be called before `start`) |
 | `channel_provider=(provider)` | `Nil` | Installs the per-turn channel-set provider; with a provider set, `start` runs the loop even on an empty initial channel set |
 | `on_channels_added=(callback)` | `Nil` | Installs the callback invoked with the channels `refresh_channels_if_changed` adds — pairs each addition with a dispatch registration |
+| `on_channels_removed=(callback)` | `Nil` | Installs the callback invoked with removed channels; the manager uses it to remove dispatch records |
 | `start` | `Nil` | Creates consumer groups (best-effort), registers on the consumer-health registry, spawns the supervised run + liveness fibers |
-| `stop` | `Nil` | Signals stop via channel close and unregisters from the registry |
+| `stop` | `Nil` | Signals stop, waits for both fibers, unregisters health and metric state, and closes the Redis client; idempotent |
+| `drained?` | `Bool` | True after both fibers finish and the Redis client closes |
 
-**Runtime channel additions.** A provider-driven subscriber may add channels
-after `start` (`refresh_channels_if_changed` on each polling turn). Reading a
-new channel is only half the job: the dispatcher delivers messages to
+**Runtime channel changes.** A provider-driven subscriber may add or remove
+channels after `start` (`refresh_channels_if_changed` on each polling turn).
+Reading a new channel is only half the job: the dispatcher delivers messages to
 registered subscriptions only, so each addition must also be paired with a
 `register_stream_subscription` call — the provider alone leaves the messages
-read-but-dropped.
+read-but-dropped. The manager pairs every removal with dispatch cleanup for
+that domain and channel. A later addition registers one fresh dispatch record.
 
 ### `Event::ConsumerHealth`
 
 | Method | Returns | Description |
 |---|---|---|
-| `register(key)` / `unregister(key)` | `Nil` | Registers / removes a consumer (key = the consumer group name). Reports for unregistered keys are no-ops |
+| `register(key)` / `unregister(key)` | `Nil` | Registers / removes a consumer (key = the consumer group name). Unregister deletes its health series and deletes a shared message roll-up series after its last owner leaves. Reports for unregistered keys are no-ops |
+| `metric_label(key)` | `String` | Returns the bounded message-counter label: `stream`, `replication`, `hooks`, `webhook`, or `sidecar` |
 | `report_failure(key, error)` | `Nil` | Records one failed loop turn (increments `consecutive_failures`, stores the truncated error) |
 | `report_success(key)` | `Nil` | Records one clean loop turn (clears the failure streak, stamps `last_success_at`) |
 | `report_restart(key)` | `Nil` | Records one supervised fiber restart |
@@ -413,6 +442,18 @@ event:
 ```
 
 For tests, `spec_helper.cr` installs an `Event::InProcessManager` so specs that trigger event enqueues (e.g. CRUD document specs) keep events in memory without a real Redis connection. Event integration specs that test real Redis delivery override this in their own `before_each` with a real `Event::Manager`.
+
+## Process-cache expiry sweep
+
+`Cron::ProcessCacheExpirySweep.call` runs one expiry pass. `Cron::ProcessCacheExpirySweep.sweep` returns the removed counts. The pass covers the installed definition and role process caches and both OIDC discovery maps. LRU capacity eviction does not depend on this pass. `Cron::Tasks.boot_entries` registers the task as `cache.expiry_sweep` with `cache.expiry_sweep_cron` (default `"* * * * *"`).
+
+| Constant | Value |
+| --- | --- |
+| `TASK_ID` | `cache.expiry_sweep` |
+| `SCHEDULE_KEY` | `cache.expiry_sweep_cron` |
+| `DEFAULT_CRON` | `* * * * *` |
+
+The task implementation does not register itself. `src/cron/tasks.cr` owns boot registration and the `cron:list` entry.
 
 ## Usage
 

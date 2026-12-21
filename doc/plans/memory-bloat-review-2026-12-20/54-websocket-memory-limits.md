@@ -1,7 +1,9 @@
 # MB-54 — Limit WebSocket memory use
 
 **Severity**: High
-**Status**: Draft — confirmed by static source review on 2026-12-20; no code changed.
+**Status:** Held for user input; no implementation remains for this item.
+
+**Held decision:** Recheck the deployed Crystal stdlib and inbound WebSocket buffering contract before transport changes.
 
 ## Evidence
 - `src/websocket/manager.cr:61-69,95-124` tracks every connection without a global cap.

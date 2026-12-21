@@ -266,6 +266,7 @@ module Facet
 
           Facet::HTTP::Helpers.write_json(env, 200, plan_body(prepared.envelope, plan))
         ensure
+          prepared.envelope.close
           File.delete?(prepared.path) unless prepared.is_a?(ServiceError)
         end
       end
@@ -322,6 +323,7 @@ module Facet
             status_url: status_url,
           })
         ensure
+          prepared.envelope.close
           File.delete?(prepared.path) unless prepared.is_a?(ServiceError)
         end
       end
@@ -393,6 +395,7 @@ module Facet
             status_url: "/Api/core/Package/install/#{job_id}",
           })
         ensure
+          prepared.envelope.close
           File.delete?(prepared.path)
         end
       end
@@ -812,6 +815,7 @@ module Facet
       # envelope, and build the `Prepared`. Deletes the temp file on every
       # refusal and on an exception.
       private def self.finalize_prepared(path : String, params : RequestParams) : Prepared | ServiceError
+        envelope : (Archive::Envelope | ServiceError)? = nil
         begin
           unless Archive.zip?(path)
             File.delete?(path)
@@ -824,6 +828,7 @@ module Facet
           end
           Prepared.new(path: path, envelope: envelope, params: params)
         rescue ex
+          envelope.close if envelope.is_a?(Archive::Envelope)
           File.delete?(path)
           raise ex
         end
@@ -838,6 +843,7 @@ module Facet
       # detached-signature gate of its own — the fetch already verified
       # the archive's sha256 and signature server-side.
       private def self.prepare_upgrade_archive(env, name : String) : UpgradePrepared | ServiceError
+        envelope : (Archive::Envelope | ServiceError)? = nil
         if env.request.headers["Content-Type"]?.try(&.starts_with?("application/json"))
           fetched = fetch_registry_upgrade(env, name)
           return fetched if fetched.is_a?(ServiceError)
@@ -864,12 +870,14 @@ module Facet
             return envelope
           end
           unless envelope.manifest.name == name
+            envelope.close
             File.delete?(path)
             return ServiceError.new(422,
               "The archive holds package '#{envelope.manifest.name}', not '#{name}'")
           end
           UpgradePrepared.new(path: path, envelope: envelope)
         rescue ex
+          envelope.close if envelope.is_a?(Archive::Envelope)
           File.delete?(path)
           raise ex
         end

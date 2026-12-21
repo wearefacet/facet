@@ -535,12 +535,9 @@ module Facet
       # predicate holds. Used by both ephemeral mint paths to bind the
       # grant to a portable provenance.
       private def self.pick_owner(db : DB::Connection, artifact_id : String, &readable : Store::OwnerRow -> Bool) : Store::OwnerRow?
-        owners = ::Facet::Artifact::Store.find_owner_rows(db, artifact_id)
-        owners.each do |owner|
-          next unless readable.call(owner)
-          return owner
+        ::Facet::Artifact::Store.find_owner_row_matching(db, artifact_id) do |owner|
+          readable.call(owner)
         end
-        nil
       end
 
       # Picks the first readable owner row for an artifact. Used by
@@ -577,7 +574,7 @@ module Facet
       # Picks the first owner row of any kind — the operator mint binds to
       # it for provenance bookkeeping only; no ACL runs at serve time.
       private def self.pick_first_owner(db : DB::Connection, artifact_id : String) : Store::OwnerRow?
-        ::Facet::Artifact::Store.find_owner_rows(db, artifact_id).first?
+        ::Facet::Artifact::Store.first_owner_row(db, artifact_id)
       end
 
       # Inserts an `artifact_grants` row. The grant id is minted by the

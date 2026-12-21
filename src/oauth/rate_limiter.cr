@@ -2,6 +2,7 @@
 # Copyright (c) 2026 Amplitude Solutions Ltd
 
 require "redis"
+require "../iam/redis_script"
 
 module Facet
   module OAuth
@@ -31,9 +32,10 @@ module Facet
     #
     # ## Implementation
     #
-    # A fixed-window counter in Redis using the same `incr` + windowed-TTL
-    # pattern as `IAM::LoginThrottle.increment_ip_attempts`: the first request
-    # in a window sets the TTL; the counter auto-expires when the window ends
+    # A fixed-window counter in Redis using the same atomic increment + TTL
+    # repair pattern as `IAM::LoginThrottle.increment_ip_attempts`: the first
+    # request sets the TTL and every later hit repairs a missing TTL. A valid
+    # TTL is not extended. The counter auto-expires when the window ends
     # and the next request starts a fresh window. A fixed window admits up to
     # `2 × cap` requests across a window boundary — harmless here, because the
     # real protection for a one-shot code exchange is PKCE, single-use codes,
@@ -92,7 +94,7 @@ module Facet
         # convenience layer.
         return nil if ip.nil? || ip.empty?
 
-        incr_window(key_for(client_id, ip), cap, window_s)
+        check_key(key_for(client_id, ip), cap, window_s)
       end
 
       # Per-IP counter for an unauthenticated endpoint that has no client_id
@@ -107,17 +109,17 @@ module Facet
       ) : Throttled?
         return nil if ip.nil? || ip.empty?
 
-        incr_window("#{KEY_PREFIX}#{scope}:#{ip}", cap, window_s)
+        check_key("#{KEY_PREFIX}#{scope}:#{ip}", cap, window_s)
       end
 
-      private def self.incr_window(key : String, cap : Int32, window_s : Int32) : Throttled?
-        r = Facet::Redis.client
-        count = r.incr(key)
-        count_val = count.is_a?(Int64) ? count : 0_i64
-        r.expire(key, window_s) if count_val == 1
-
-        return nil if count_val <= cap
-        Throttled.new(count: count_val.to_i32, cap: cap, window_s: window_s)
+      # Increments one named counter and repairs a missing TTL on every hit.
+      # A valid existing TTL is not extended.
+      def self.check_key(key : String, cap : Int32, window_s : Int32) : Throttled?
+        count = Facet::Redis.with_client do |redis|
+          Facet::Redis::Script.increment_with_ttl_repair(redis, key, window_s)
+        end
+        return nil if count <= cap
+        Throttled.new(count: count, cap: cap, window_s: window_s)
       end
 
       private def self.key_for(client_id : String, ip : String) : String

@@ -89,6 +89,14 @@ def write_orphan_object(db, mtime : Time, content = "orphan")
   path
 end
 
+private def reconcile_candidates(db) : Array(String)
+  keys = [] of String
+  Facet::Artifact::Reconcile.with_candidates(db) do |cursor|
+    cursor.each { |key| keys << key }
+  end
+  keys
+end
+
 describe Facet::Artifact::Reconcile do
   before_each do
     truncate_reconcile_tables
@@ -99,21 +107,21 @@ describe Facet::Artifact::Reconcile do
     it "flags an object with no artifacts row that is older than an hour" do
       with_db do |db|
         path = write_orphan_object(db, Time.utc - 2.hours)
-        Facet::Artifact::Reconcile.candidates(db).should eq([path])
+        reconcile_candidates(db).should eq([path])
       end
     end
 
     it "keeps an object that has an artifacts row" do
       with_db do |db|
         upload_reconcile_object(db)
-        Facet::Artifact::Reconcile.candidates(db).should be_empty
+        reconcile_candidates(db).should be_empty
       end
     end
 
     it "keeps an object younger than an hour even with no artifacts row" do
       with_db do |db|
         write_orphan_object(db, Time.utc - 30.minutes)
-        Facet::Artifact::Reconcile.candidates(db).should be_empty
+        reconcile_candidates(db).should be_empty
       end
     end
 
@@ -121,16 +129,48 @@ describe Facet::Artifact::Reconcile do
       with_db do |db|
         a = write_orphan_object(db, Time.utc - 2.hours, "a")
         b = write_orphan_object(db, Time.utc - 3.hours, "b")
-        Facet::Artifact::Reconcile.candidates(db).should eq([a, b].sort)
+        reconcile_candidates(db).should eq([a, b].sort)
+      end
+    end
+
+    it "walks nested storage directories without parent entries" do
+      with_db do |db|
+        storage = Facet::Artifact::Uploader.storage
+        path = "nested/#{Random::Secure.hex(8)}/orphan"
+        storage.upload(IO::Memory.new("orphan"), path)
+        full = Facet::Artifact::Reconcile.storage_key_for(path)
+        old = Time.utc - 2.hours
+        File.utime(old, old, full)
+
+        reconcile_candidates(db).should eq([path])
+      end
+    end
+
+    it "walks candidates across storage and result batch boundaries" do
+      with_db do |db|
+        keys = Array.new(Facet::Artifact::Reconcile::BATCH_SIZE + 2) do
+          write_orphan_object(db, Time.utc - 2.hours)
+        end
+
+        reconcile_candidates(db).should eq(keys.sort)
       end
     end
   end
 
-  describe ".referenced_keys" do
-    it "returns every artifacts.path in the database" do
+  describe ".with_candidates" do
+    it "counts and walks the same sorted cursor more than once" do
       with_db do |db|
-        path = upload_reconcile_object(db)
-        Facet::Artifact::Reconcile.referenced_keys(db).should contain(path)
+        a = write_orphan_object(db, Time.utc - 2.hours, "a")
+        b = write_orphan_object(db, Time.utc - 3.hours, "b")
+        Facet::Artifact::Reconcile.with_candidates(db) do |cursor|
+          cursor.count.should eq(2)
+          first = [] of String
+          second = [] of String
+          cursor.each { |key| first << key }
+          cursor.each { |key| second << key }
+          first.should eq([a, b].sort)
+          second.should eq(first)
+        end
       end
     end
   end

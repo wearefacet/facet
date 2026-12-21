@@ -1,6 +1,6 @@
 # Cron
 
-Cron concern — parses cron expressions and fires registered tasks at their next cron-computed instant via a single-loop scheduler fiber with once-per-cluster tick leases.
+Cron concern — parses cron expressions and fires registered tasks at their next cron-computed instant via a single-loop scheduler fiber. Cluster tasks use once-per-cluster tick leases; process-local tasks fire independently on every process.
 
 **Source files:** `src/cron.cr`, `src/cron/parser.cr`, `src/cron/scheduler.cr`, `src/cron/tasks.cr`, `src/cron/list_cli.cr`
 
@@ -39,7 +39,7 @@ A failing task fiber logs an error via `Log.for("facet.cron.scheduler")` and the
 | `Scheduler.new(clock : Proc(Time) = ->{ Time.utc }, acquire_lease : Proc(String, Int32, String, Bool)? = nil, service_id : String = "facet-cron")` | Constructs with an empty task registry. `clock` is injectable for deterministic tests. `acquire_lease` wires the once-per-cluster tick lease (nil disables — see below). |
 | `#start`                                        | Spawns the loop fiber. Idempotent.                                 |
 | `#stop`                                         | Closes the signal channel; the loop exits on its next `select` turn. Idempotent. In-flight task fibers are not awaited or cancelled. |
-| `#register(id, expression, &block)`            | Adds or replaces a task by `id`; wakes the loop. Returns the computed `next_run`. |
+| `#register(id, expression, leased : Bool = true, &block)` | Adds or replaces a task by `id`; wakes the loop. `leased: false` fires the task on every process without the cluster lease. Returns the computed `next_run`. |
 | `#unregister(id)`                               | Removes a task by `id`, if present; wakes the loop. Returns `true` if removed. |
 | `#running?`                                     | `true` while the loop fiber is running.                           |
 | `#tasks`                                        | The registry, kept sorted by `next_run`.                          |
@@ -47,7 +47,7 @@ A failing task fiber logs an error via `Log.for("facet.cron.scheduler")` and the
 
 ### Reschedule semantics
 
-When a task is dispatched, its `next_run` is advanced synchronously — before the block runs — via `Parser#next(now)`, where `now` is the fire time captured at dispatch, not the scheduled instant. A delayed firing therefore advances the next run from the actual fire time and does not queue a catch-up storm. Because the advance happens before the block runs, the loop can never observe a stale due task: a slow task is dispatched exactly once per instant, and a task removed with `#unregister` while its block is in flight stays unregistered.
+When a task is dispatched, its `next_run` is advanced synchronously — before the block runs — via `Parser#next(now)`, where `now` is the fire time captured at dispatch, not the scheduled instant. A delayed firing therefore advances the next run from the actual fire time and does not queue a catch-up storm. The task keeps its `leased` choice when it reschedules. Because the advance happens before the block runs, the loop can never observe a stale due task: a slow task is dispatched exactly once per instant, and a task removed with `#unregister` while its block is in flight stays unregistered.
 
 ### `now_provider` / determinism
 
@@ -55,7 +55,9 @@ The scheduler reads the current time through the injected `clock` proc on every 
 
 ### Once-per-cluster tick lease
 
-When the wiring passes a lease acquirer, every dispatch first leases the task's scheduled tick via `SET cron:lease:{task_id}:{tick.to_unix} owner NX EX` (owner = the boot's `Facet::Service` id). The first instance to dispatch a tick wins and fires; every other instance skips the fire (debug log, `facet_cron_task_lease_skips_total` counter) — a tick runs exactly once across the cluster. The tick is baked into the key (the same scheme the domain-hooks lease uses), so a lease can never alias a different fire moment. The TTL (`Cron::Scheduler::LEASE_TTL_S`, 120 s) covers only the dispatch jitter between instances — not the task duration: the key auto-expires, and the next tick leases its own key. A Redis error skips the fire too (fail-close): the next tick re-arms, and a lost maintenance pass is safer than a duplicated one. Without an acquirer the scheduler fires unconditionally — the shape specs drive; production passes `Cron::Lease.redis_acquirer` (`src/cron/lease.cr`).
+When the wiring passes a lease acquirer, each task registered with the default `leased: true` first leases its scheduled tick via `SET cron:lease:{task_id}:{tick.to_unix} owner NX EX` (owner = the boot's `Facet::Service` id). The first instance to dispatch a tick wins and fires; every other instance skips the fire (debug log, `facet_cron_task_lease_skips_total` counter) — a tick runs exactly once across the cluster. The tick is baked into the key (the same scheme the domain-hooks lease uses), so a lease can never alias a different fire moment. The TTL (`Cron::Scheduler::LEASE_TTL_S`, 120 s) covers only the dispatch jitter between instances — not the task duration: the key auto-expires, and the next tick leases its own key. A Redis error skips the fire too (fail-close): the next tick re-arms, and a lost maintenance pass is safer than a duplicated one.
+
+A task registered with `leased: false` bypasses the acquirer and fires independently on every process. This is the contract for process-local work such as `cache.expiry_sweep`; it does not emit a lease-skip event. The choice remains in force after each reschedule. Without an acquirer the scheduler fires every task unconditionally — the shape specs drive; production passes `Cron::Lease.redis_acquirer` (`src/cron/lease.cr`).
 
 ```crystal
 scheduler = Facet::Cron::Scheduler.new
@@ -72,7 +74,7 @@ scheduler.stop
 
 ## Wiring
 
-The scheduler is instantiated and started in `Facet::CLI.run_server` (`src/main.cr`) alongside the other long-lived fibers, wired with `Cron::Lease.redis_acquirer` as the tick-lease acquirer so a tick fires exactly once across backend instances. It is stopped in the `at_exit` block. The domain-hooks subsystem runs its own poll loop (`Hooks::Scheduler`) — with its own lease design — and does not register tasks with `Facet::Cron::Scheduler`. Twelve tasks are boot-registered from the table in `Cron::Tasks.boot_entries` (`src/cron/tasks.cr`), each with its schedule from config:
+The scheduler is instantiated and started in `Facet::CLI.run_server` (`src/main.cr`) alongside the other long-lived fibers, wired with `Cron::Lease.redis_acquirer` as the tick-lease acquirer so a leased tick fires exactly once across backend instances. It is stopped in the `at_exit` block. The domain-hooks subsystem runs its own poll loop (`Hooks::Scheduler`) — with its own lease design — and does not register tasks with `Facet::Cron::Scheduler`. Fifteen tasks are boot-registered from the table in `Cron::Tasks.boot_entries` (`src/cron/tasks.cr`), each with its schedule from config. `cache.expiry_sweep` uses `leased: false` because it cleans process-local caches; every other boot task keeps the cluster lease:
 
 | Task id | Service | Schedule key | Purpose |
 |---|---|---|---|
@@ -88,6 +90,9 @@ The scheduler is instantiated and started in `Facet::CLI.run_server` (`src/main.
 | `event.lag_check` | `Cron::EventLagCheck` | `event.lag_check_cron` | Read consumer-group lag and age, warn before trim loss (see [`event.md`](event.md) → Consumer-lag check) |
 | `event.group_reconcile` | `Cron::EventGroupReconcile` | `event.group_reconcile_cron` | Destroy consumer groups whose owning subscription is gone (see [`event.md`](event.md) → Consumer-group reconcile) |
 | `notifications.email_digest` | `Cron::NotificationEmailDigest` | `notifications.email.digest_cron` | Clean up unclaimable email rows, then fan out one `notification_digest` job per account with a backlog (see [`notifications.md`](notifications.md) → Email channel) |
+| `iam.redis_index_reconcile` | `Cron::IamRedisIndexReconcile` | `iam.redis_index_reconcile_cron` | Remove stale IDs from IAM Redis secondary-index sets |
+| `cache.expiry_sweep` | `Cron::ProcessCacheExpirySweep` | `cache.expiry_sweep_cron` | Remove expired entries from this process's definition, role, and OIDC discovery caches; runs on every process without the cluster lease |
+| `metrics.active_accounts_trim` | `Cron::MetricsActiveAccountsTrim` | `metrics.active_accounts_trim_cron` | Trim old active-account members from the shared Redis sorted set |
 
 ---
 

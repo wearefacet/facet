@@ -38,6 +38,8 @@ require "./notifications"
 require "./jobs"
 require "./domain/portable"
 require "./package"
+require "./templating"
+require "./iam/oidc/discovery"
 require "./cron"
 require "./cron/sidecar_reconcile"
 require "./cron/tombstone_content_prune"
@@ -169,7 +171,9 @@ module Facet
       # require-time `Log.setup_from_env` binds before ours; `Log.setup`
       # clears the builder and replaces that binding. See
       # `doc/backend/logging.md`.
-      Facet::Logging.setup(Facet::Config.instance.logs)
+      config = Facet::Config.instance
+      Facet::Logging.setup(config.logs)
+      configure_concerns(config)
 
       # `server` blocks forever (Kemal.run). If it appears in a chain it must
       # be the last command, otherwise later commands would never execute.
@@ -195,6 +199,42 @@ module Facet
         code = dispatch(step.name, step.flags)
         exit code unless code.zero?
       end
+    end
+
+    # Applies file-backed limits to the concern-level class properties and
+    # cache configuration. This runs before every CLI command, so portable
+    # exports and imports use the same YAML values as the server.
+    private def self.configure_concerns(config : Facet::Config) : Nil
+      archive = Facet::Domain::Portable::Archive
+      archive.max_expanded_bytes = config.portable_archive.max_expanded_bytes
+      archive.max_entries = config.portable_archive.max_entries
+      archive.max_metadata_bytes = config.portable_archive.max_metadata_bytes
+      archive.max_document_entry_bytes = config.portable_archive.max_document_entry_bytes
+
+      batch = Facet::Domain::Portable::BatchBudget
+      batch.export_batch_rows = config.portable_export.batch_rows
+      batch.export_batch_bytes = config.portable_export.batch_bytes
+      batch.export_max_row_bytes = config.portable_export.max_row_bytes
+      batch.bulk_chunk_rows = config.portable_bulk.chunk_rows
+      batch.bulk_chunk_bytes = config.portable_bulk.chunk_bytes
+      batch.bulk_max_row_bytes = config.portable_bulk.max_row_bytes
+      batch.cli_max_chunk_rows = config.portable_bulk.cli_max_chunk_rows
+      batch.cli_max_chunk_bytes = config.portable_bulk.cli_max_chunk_bytes
+
+      document_export = Facet::Document::Export
+      document_export.batch_rows = config.import_export.export_batch_rows
+      document_export.batch_bytes = config.import_export.export_batch_bytes
+      document_export.max_row_bytes = config.import_export.export_max_row_bytes
+
+      Facet::Templating::Engine.configure(
+        max_entries: config.cache.template_compile_capacity,
+        max_source_bytes: config.cache.template_compile_source_bytes,
+      )
+      Facet::IAM::OIDC::Discovery.configure(
+        max_issuers: config.cache.oidc_discovery_capacity,
+        ttl: config.cache.oidc_discovery_ttl_s.seconds,
+      )
+      nil
     end
 
     # Validates the command chain for `run` and returns the steps to
@@ -358,8 +398,12 @@ module Facet
       # Swap the request-local doctype cache for a process-wide one so
       # that Pub/Sub-driven evictions are visible across fibers. See
       # `Doctype::DefinitionStore` and `Event::Subscriber::DoctypeCache`.
+      cache_config = Facet::Config.instance.cache
       Facet::Doctype::DefinitionStore.cache =
-        Facet::Doctype::ProcessDefinitionCache.new
+        Facet::Doctype::ProcessDefinitionCache.new(
+          hit_capacity: cache_config.definition_hit_capacity,
+          miss_capacity: cache_config.definition_miss_capacity,
+        )
 
       # Same for the role-content cache: the RoleCache subscriber evicts the
       # mutated role's entry on every `iam.Roles` mutation; the staleness
@@ -367,7 +411,10 @@ module Facet
       # in before the subscribers start so no eviction lands on the
       # pass-through default. See `IAM::RoleStore`.
       Facet::IAM::RoleStore.cache =
-        Facet::IAM::RoleStore::ProcessCache.new
+        Facet::IAM::RoleStore::ProcessCache.new(
+          hit_capacity: cache_config.role_hit_capacity,
+          miss_capacity: cache_config.role_miss_capacity,
+        )
 
       # Same for the OIDC provider registry: the OidcProviderCache
       # subscriber clears the enabled-provider list on every
@@ -549,17 +596,16 @@ module Facet
 
       # Start the cron scheduler. Owns a single loop fiber that fires
       # registered cron tasks in their own fibers. The boot tasks come from
-      # `Cron::Tasks.boot_entries`; the domain-hooks subsystem runs its own
+      # `Cron::Tasks.boot_entries`. The domain-hooks subsystem runs its own
       # poll loop (`Hooks::Scheduler`) and never registers tasks here.
-      # Every dispatch first leases the task's tick in Redis, so more than
-      # one backend instance still fires a tick exactly once across the
-      # cluster.
+      # Leased tasks fire once across the cluster. Process-local tasks opt
+      # out of the lease and fire independently on every backend instance.
       cron_scheduler = Facet::Cron::Scheduler.new(
         acquire_lease: Facet::Cron::Lease.redis_acquirer(event_config.url),
         service_id: Facet::Service.service_id("facet-cron"),
       )
       Facet::Cron::Tasks.boot_entries.each do |entry|
-        cron_scheduler.register(entry.id, entry.cron) { entry.task.call }
+        cron_scheduler.register(entry.id, entry.cron, leased: entry.leased) { entry.task.call }
       end
       cron_scheduler.start
       cron_scheduler_slot = cron_scheduler

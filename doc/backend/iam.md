@@ -16,6 +16,7 @@ The IAM subsystem handles authentication (password + MFA), federated login throu
 |---|---|
 | `src/iam.cr` | Namespace root — loads all modules, declares `Facet::IAM::Log` |
 | `src/iam/config.cr` | `Facet::IAM::Config` — delegates to `Facet::Config.instance.iam` |
+| `src/iam/redis.cr` | `Facet::Redis` — shared Redis client factory and the `with_client` per-call cleanup helper |
 | `src/iam/auth_state.cr` | `AuthState` — volatile operational state (`auth_state` table): atomic TOTP step guard |
 | `src/iam/backup_codes.cr` | `BackupCodes` — single-use MFA backup codes (`mfa_backup_codes` table): digest-only storage, atomic single-use consume |
 | `src/iam/account_patch.cr` | `AccountPatch` — flips account document fields with the system principal |
@@ -24,7 +25,9 @@ The IAM subsystem handles authentication (password + MFA), federated login throu
 | `src/iam/live_principal.cr` | `LivePrincipal` — shared live-principal validator: checks the live active account, role assignment, role, app grant, and API key, and rebuilds an `AuthContext` for a stored `{account, role, app?, api_key?}` identity. Used by execution-time job context rebuilds, upload-capability consumption, browser-session refresh, and access-token authentication |
 | `src/iam/credential_revocation.cr` | `CredentialRevocation` — revokes every credential derived from an old password: soft-revokes all API keys inside the password transaction, deletes all Redis sessions, pending MFA challenges, and pending enroll tokens after commit, and checks the durable password version on refresh, challenge, enroll, and session emission |
 | `src/iam/jwt.cr` | `JWT` — ES256 JWT sign/verify with algorithm pinning |
-| `src/iam/redis_session.cr` | `RedisSession` — Redis session create/load/rotate/delete, app sessions, per-app listing and revocation, account-wide deletion (`delete_account_sessions`), and removal of processed session-set members without deleting concurrent additions |
+| `src/iam/redis_session.cr` | `RedisSession` — Redis session create/load/rotate/delete, app sessions, per-app listing and revocation, account-wide deletion (`delete_account_sessions`), atomic primary/index writes, and removal of processed session-set members without deleting concurrent additions |
+| `src/iam/redis_script.cr` | `Redis::Script` — shared per-key Lua helpers for hash writes with TTL, counter increments with TTL repair, and atomic SSCAN-batch stale secondary-set member removal |
+| `src/cron/iam_redis_index_reconcile.cr` | `Cron::IamRedisIndexReconcile` — hourly stale-ID removal from account, app, and enroll index sets through atomic SSCAN batches |
 | `src/iam/login_throttle.cr` | `LoginThrottle` — login lockout flag and brute-force attempt counters (password, per-IP, MFA verify, change-password, MFA-challenge issue) and the one-live-challenge tracker |
 | `src/iam/pwd_change_token.cr` | `PwdChangeToken` — one-shot password-change bootstrap tokens (`pwd_change:{token}`) |
 | `src/iam/enroll_token.cr` | `EnrollToken` — one-shot enroll-at-login tokens (`enroll:{token}`) with an account index (`enroll_account:{account_id}`) and the verified `password_version` |
@@ -384,33 +387,46 @@ enroll tokens live in `PwdChangeToken` and `EnrollToken`.
 
 | Method | Returns | Description |
 |---|---|---|
-| `.create(account_id, active_role, ...)` | `{session_id, refresh_id}` | Creates an explicit browser session (`kind: browser`, unpinned role) + account session set entry |
-| `.create_app_session(account_id, active_role, app, client_id, ...)` | `{session_id, refresh_id}` | Creates an app session (`kind: app`, pinned role) bound to the OAuth `client_id`; registers it in `app_sessions:{app_id}` |
+| `.create(account_id, active_role, ...)` | `{session_id, refresh_id}` | Creates an explicit browser session (`kind: browser`, unpinned role) and its account index entry in one Lua script |
+| `.create_app_session(account_id, active_role, app, client_id, ...)` | `{session_id, refresh_id}` | Creates an app session (`kind: app`, pinned role) bound to the OAuth `client_id`; writes the primary hash and account/app indexes with aligned TTLs in one Lua script |
 | `.create_mcp_session(account_id, active_role, client_id, audience, ...)` | `{session_id, refresh_id}` | Creates an MCP session (`kind: mcp`, pinned role) bound to its OAuth `client_id` and resource `audience` |
 | `.load(session_id)` | `Session?` | Loads session by ID |
-| `.rotate(session_id, ...)` | `String?` | Rotates refresh_id, returns new refresh_id |
+| `.rotate(session_id, ...)` | `String?` | Rotates refresh_id, restores related index memberships, and aligns primary/index TTLs; returns the new refresh_id |
 | `.validate_refresh_id(session, presented)` | `:valid \| :grace \| :stale` | Reuse detection |
-| `.delete(session_id)` | `Nil` | Deletes session + removes it from the account and app sets |
+| `.delete(session_id)` | `Nil` | Atomically deletes the session and removes it from the account and app sets |
 | `.delete_app_sessions(app)` | `Int32` | Deletes every session of one app (per-app revocation) |
 | `.delete_account_sessions(account_id)` | `Int32` | Deletes every session of one account (credential revocation) |
 | `.list_account_sessions(account_id)` | `Array(String)` | Device enumeration |
 | `.list_account_app_sessions(account_id, app)` | `Array(String)` | Session ids the account holds for one app |
 
 Whole-set revocation (`delete_app_sessions` and `delete_account_sessions`)
-walks the set and removes each processed member through `delete`. It never
+first removes members whose primary key is absent, then walks the set and
+atomically deletes each processed session and its memberships. Session listing
+uses the same stale-member cleanup before enumeration. The revocation never
 deletes the set key itself, so a session added concurrently keeps its
-membership entry.
+membership entry. `Cron::IamRedisIndexReconcile` also scans all account, app,
+and enroll index sets every hour and removes only stale IDs. `iam.redis_index_reconcile_cron` sets the schedule (default `"0 * * * *"`). `Cron::Tasks.boot_entries` registers the task as `iam.redis_index_reconcile`, so it appears in `facet cron:list`.
 
-The Redis connection is shared: `RedisSession.redis` is the connection
-point for `LoginThrottle`, `PwdChangeToken`, `EnrollToken`, the MFA
-challenge store, and the OIDC state store.
+Index reconciliation uses `SSCAN` cursor batches, not `SMEMBERS`. Each Lua call atomically checks and cleans one batch returned by `SSCAN`. It returns the next cursor and the removal count. The caller repeats until the cursor returns to `0`. Atomicity covers one returned batch, not the whole set. `COUNT 128` is only a batch-size hint. It does not hard-cap memory allocation or script execution time. The pass removes stale members and never deletes the whole set. It does not change the set TTL.
+
+The Redis endpoint is shared through `event.url`. IAM has no separate Redis URL.
+
+`RedisSession.redis` returns a fresh client for a long-lived owner.
+The owner must close it explicitly.
+Per-call IAM code uses `Facet::Redis.with_client` instead.
+The helper yields a fresh client.
+It closes the client in `ensure` on return or exception.
+`Facet::Redis.with_client(url)` applies the same rule to an explicit URL.
+Do not keep the yielded client after the block.
+
+Long-lived subscribers own their clients for their intended lifetime. They close those clients explicitly during shutdown. See [`event.md`](event.md) → Redis client ownership.
 
 **Redis key structure:**
 - `session:{session_id}` — hash: `refresh_id`, `prev_refresh_id`, `account_id`, `active_role`, `created_at`, `password_version?`, `last_used_at`, `refresh_issued_at`, `user_agent`, `ip`, `app`, `kind`, `audience`, `role_pinned`, `client_id?`, `dpop_jkt?`, `token_delivery?` (written only for body mode — see `Refresh`). A legacy row missing `kind` is read as app when `app` is non-empty and unknown otherwise; unknown rows are rejected by every refresh path
 - `account_sessions:{account_id}` — set of session_id strings
 - `app_sessions:{app_id}` — set of session_id strings (app sessions only)
 - `challenge:{challenge_id}` — hash: `account_id`, `active_role`, `type`, `cookie_requested`, `attempts_remaining`, `password_version?`
-- `enroll:{token}` — hash: `account_id`, `active_role`, `cookie_requested`, `attempts_remaining`, `password_version?`; `enroll_account:{account_id}` — set of enroll token keys for the account
+- `enroll:{token}` — hash: `account_id`, `active_role`, `cookie_requested`, `attempts_remaining`, `password_version?`; `enroll_account:{account_id}` — set of raw enroll token IDs for the account
 - `oidc:state:{state}` — one-shot JSON string consumed with `GETDEL` (OIDC flow state — see [`oidc.md`](oidc.md))
 
 Reset and invite link tokens are not in Redis — they are `reset`-slot rows in the `secrets` store (see the Storage Split and [`secrets.md`](secrets.md)).
@@ -446,10 +462,11 @@ lockout flag and the brute-force attempt counters. Spec:
 | `.track_active_challenge(account_id, challenge_id, ttl = 300)` | `String?` | Names the live challenge, deleting the previous one; returns the replaced id or `nil` |
 | `.clear_active_challenge(account_id, challenge_id)` | `Nil` | Deletes a passed or exhausted challenge and clears the tracking key |
 
-Each counter sets its TTL on the first increment and expires after the
-window (default 300 s); a later increment does not extend it. The counters and
-the `login_lockout` flag are distinct keys with independent TTLs — the flag's
-300 s start when it is set, not when the counter that triggered it started.
+Each counter sets its TTL on the first increment and repairs a missing TTL on
+every later increment. A valid existing TTL is not extended, so the counter
+expires after the window (default 300 s). The counters and the `login_lockout`
+flag are distinct keys with independent TTLs — the flag's 300 s start when it
+is set, not when the counter that triggered it started.
 
 **Redis key families:**
 
@@ -491,8 +508,9 @@ PwdChangeToken.mark_pwd_change_token_used(token)         # => Nil
 PwdChangeToken.used_pwd_change_token?(token)             # => Bool
 ```
 
-Each consume decrements `attempts_remaining`. The store deletes the
-token when no attempts remain.
+Each consume decrements `attempts_remaining` in one guarded Lua script. The
+store deletes the token when no attempts remain. A missing or expired key stays
+missing; consumption never recreates a partial hash.
 
 A successful password change marks the token used, then deletes it (a
 crash between the two steps still leaves the marker). The marker key
@@ -512,9 +530,12 @@ enrollment; the enroll-verify route consumes it. Key: `enroll:{token}`
 attempts_remaining, password_version?}` (5 attempts, TTL 300 s — matches the challenge
 window). A set `enroll_account:{account_id}` indexes the account's live
 tokens with the same TTL, so `delete_account_tokens` clears every pending
-token on a password write. The token is always single-use: the store deletes it on
-success, on a replayed code, and on exhausted attempts. `Enroll.verify` and
-`Challenge.call` reject a token minted under an older password version.
+token on a password write. Creation and deletion update the token and its
+account membership in one Lua script. Account revocation removes stale IDs
+before enumeration and never deletes the whole set. The token is always
+single-use: the store deletes it on success, on a replayed code, and on
+exhausted attempts. `Enroll.verify` and `Challenge.call` reject a token minted
+under an older password version.
 
 ```crystal
 EnrollToken.create_enroll_token(account_id, active_role, cookie_requested, password_version: version)  # => String
@@ -653,9 +674,12 @@ Process-local cache for `iam.Roles` projection content (`src/iam/role_store.cr`)
 |---|---|---|
 | `RoleStore.fetch(db, qualified_id)` | `JSON::Any?` | Role content by qualified id (`iam.Roles.admin`), through the configured cache; `nil` when absent or deleted |
 | `RoleStore.invalidate(qualified_id)` | `Nil` | Evicts one role's entry (hit or keyed miss) — the fanout path |
+| `RoleStore.sweep_expired` | `Int32` | Removes expired hits and misses from an installed `ProcessCache`; returns the removed count. The pass-through cache returns `0` |
 | `RoleStore.cache` / `cache=` | `Cache` | The active implementation; `main.cr` installs `ProcessCache` for the server command, the default is `PassThrough` (CLI, specs) |
 
 Invalidation follows the shared invalidate-only contract: `Event::Subscriber::RoleCache` evicts on every `fanout:iam.Roles:*` message, and entries reload past `cache.staleness_ttl_s` (`Util::CacheFreshness`) when a fanout is lost — `0` disables the bound. A mutation's visibility to concurrent readers is bounded by the Pub/Sub round trip. Cached content is shared read-only across fibers.
+
+`ProcessCache` keeps role hits and keyed misses in separate LRU caches. `cache.role_hit_capacity` (default 256) and `cache.role_miss_capacity` (default 64) set their bounds at server boot. Capacity eviction applies even when time expiry is disabled. Expired reads load current database content. `RoleStore.sweep_expired` removes untouched expired entries, and `Cron::ProcessCacheExpirySweep.sweep` calls it for the installed process cache.
 
 ## HTTP Routes
 

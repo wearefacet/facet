@@ -57,17 +57,21 @@ export interface ListResponse<T = Record<string, unknown>> {
 	meta: {
 		/** Capped row count. At most 1000. */
 		count: number;
-		/** True when the filter matches more rows than this page holds. */
+		/** True when the capped count was truncated. */
 		more: boolean;
+		/** True when a one-row probe found another page. Absent on older servers. */
+		has_next_page?: boolean;
 	};
 }
 
 /**
  * One page of a collection list, plus the pager.
  *
- * `next()` advances `page` while `meta.more` is true and returns the next
- * page. It returns `null` when `more` is false — the sentinel for "no next
- * page". An aggregate call has no pages; `next()` returns `null` there too.
+ * `next()` advances `page` while `meta.has_next_page` is true and returns the
+ * next page. It returns `null` at the end of the collection. An aggregate
+ * call has no pages; `next()` returns `null` there too. In `legacy` mode (the
+ * default), a missing signal uses `meta.more` and emits one warning per client.
+ * In `strict` mode, a missing signal rejects with an upgrade error.
  */
 export interface ListPage<T = Record<string, unknown>> extends ListResponse<T> {
 	next(): Promise<ListPage<T> | null>;
@@ -140,6 +144,8 @@ export interface HistoryResponse {
 export interface BackrefsParams {
 	/** Row cap. Server max 1000, default 100. */
 	items?: number;
+	/** Opaque continuation from `meta.next_cursor`. */
+	cursor?: string;
 }
 
 /** One referring document from the backlinks endpoint. */
@@ -161,6 +167,8 @@ export interface BackrefsResponse {
 		total: number;
 		/** True when the result reached the `items` cap. More referrers may exist. */
 		capped: boolean;
+		/** Opaque continuation when another readable referrer exists. */
+		next_cursor: string | null;
 	};
 }
 
@@ -199,6 +207,12 @@ export interface FacetClientOptions {
 	auth?: TokenProvider;
 	/** Replacement fetch; tests inject one. */
 	fetchImpl?: typeof fetch;
+	/**
+	 * Pagination mode for `next()`. `legacy` uses `meta.more` when the server
+	 * omits `meta.has_next_page` and warns once per client. `strict` rejects a
+	 * missing signal. Default: `legacy`.
+	 */
+	pagination?: 'strict' | 'legacy';
 	/**
 	 * `true` turns on the in-memory ETag cache. A caller can pass a store
 	 * instead. Default: off.
@@ -328,15 +342,31 @@ export interface DocumentRef<T = Record<string, unknown>> {
 
 // ── Implementation ───────────────────────────────────────────────────────────
 
+type PaginationMode = NonNullable<FacetClientOptions['pagination']>;
+
+const LEGACY_PAGINATION_WARNING =
+	"Facet SDK: meta.has_next_page is missing; legacy count-truncation pagination is in use. Upgrade the Facet server and set pagination: 'strict'.";
+
 /** Shared credentials, fetch, and ETag store for every handle of one client. */
 class Http {
+	private legacyPaginationWarningShown = false;
+
 	constructor(
 		private readonly baseUrl: string,
 		private readonly auth: TokenProvider | undefined,
 		private readonly fetchImpl: typeof fetch | undefined,
 		private readonly cache: CacheStore | undefined,
-		private readonly lsn: LsnTracker
+		private readonly lsn: LsnTracker,
+		readonly pagination: PaginationMode
 	) {}
+
+	warnLegacyPagination(): void {
+		if (this.legacyPaginationWarningShown) {
+			return;
+		}
+		this.legacyPaginationWarningShown = true;
+		console.warn(LEGACY_PAGINATION_WARNING);
+	}
 
 	private options(options: {
 		method?: HttpMethod;
@@ -410,14 +440,27 @@ async function fetchListPage<T>(
 	return {
 		...res,
 		next: () => {
-			if (!res.meta.more) {
-				return Promise.resolve(null);
-			}
-			// An aggregate answer has no pages. Under `count`, `more` reports a
-			// total past the 1000 cap, not a next page; the field modes always
-			// answer `more: false`.
+			// An aggregate answer has no pages, including when its capped count
+			// sets `more`.
 			if (params?.aggregate !== undefined) {
 				return Promise.resolve(null);
+			}
+			if (typeof res.meta.has_next_page === 'boolean') {
+				if (!res.meta.has_next_page) {
+					return Promise.resolve(null);
+				}
+			} else {
+				if (http.pagination === 'strict') {
+					return Promise.reject(
+						new Error(
+							'Server response is missing meta.has_next_page; upgrade the Facet server before using next()'
+						)
+					);
+				}
+				http.warnLegacyPagination();
+				if (!res.meta.more) {
+					return Promise.resolve(null);
+				}
 			}
 			return fetchListPage<T>(http, basePath, { ...params, page: (params?.page ?? 1) + 1 });
 		}
@@ -503,6 +546,9 @@ class RestDocument<T> implements DocumentRef<T> {
 		const query = new URLSearchParams();
 		if (params?.items !== undefined) {
 			query.set('items', String(params.items));
+		}
+		if (params?.cursor !== undefined) {
+			query.set('cursor', params.cursor);
 		}
 		const qs = query.toString();
 		const path = qs ? `${this.path}/backrefs?${qs}` : `${this.path}/backrefs`;
@@ -620,7 +666,14 @@ export function createFacetClient(options: FacetClientOptions): FacetClient {
 	// across clients, so a server-side SDK serving several users keeps them
 	// separate.
 	const lsn = new LsnTracker();
-	const http = new Http(options.baseUrl, options.auth, options.fetchImpl, cache, lsn);
+	const http = new Http(
+		options.baseUrl,
+		options.auth,
+		options.fetchImpl,
+		cache,
+		lsn,
+		options.pagination ?? 'legacy'
+	);
 	const artifacts = createArtifactHandle(
 		options.baseUrl,
 		options.auth,

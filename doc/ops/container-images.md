@@ -83,15 +83,27 @@ invalidates outstanding access tokens. See [`../backend/iam.md`](../backend/iam.
 A mounted config file must be readable by the image user (uid 10001) — a
 root-owned `600` mount fails the boot with `File::AccessDeniedError`. The
 mounted file may use `!env` references itself; the same expansion runs on it.
+A missing explicit `FACET_CONFIG_FILE` path fails the boot. The entrypoint
+does not render or read the default file in this case.
 
 ## Entrypoint chain
 
-`render config (when absent)` → `migrate` (3 attempts) → `seed:core` →
-`exec facet server`. All steps are idempotent and non-destructive — the
-chain never drops anything (`db_reset` appears in no image path). With any
-first argument other than `server`, the entrypoint renders the config and
-execs the binary directly (`facet migrate` in a one-off container just
-works).
+`resolve/render config` → `export heap cap` → `migrate` (3 attempts) →
+`seed:core` → `exec facet server`. All steps are idempotent and
+non-destructive — the chain never drops anything (`db_reset` appears in no
+image path). With any first argument other than `server`, the entrypoint
+resolves the config, exports the heap cap, and execs the binary directly
+(`facet migrate` in a one-off container just works).
+
+The production example sets `memory.max_heap_mb: 512`. The entrypoint reads
+this key from the same resolved file that the application loads and exports
+`GC_MAXIMUM_HEAP_SIZE` in bytes before `exec`. An explicit
+`GC_MAXIMUM_HEAP_SIZE` environment value has the highest priority. A zero or
+absent YAML value leaves the heap unbounded. The boot log names the resolved
+file and the effective cap source; it does not log the config contents. Keep
+the container memory limit above the heap cap and reserve non-heap headroom.
+The Kubernetes example reserves 256 MiB above its 512 MiB heap cap; see
+[`kubernetes.md`](kubernetes.md) → Memory cap.
 
 ## Release stack — `docker/compose.prod.yml`
 

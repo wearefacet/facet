@@ -134,11 +134,11 @@ Cluster rollback preflight authorizes every affected document with its action en
 
 `include_children` switches the document history into aggregate mode. The parent's timeline then merges the mutation rows of its child documents. It applies only when `domain`, `doc_type`, and `doc_id` are all set; every other call keeps the plain query.
 
-- The child doctype set comes from the parent definition's `children` map. A missing child definition adds no branch.
-- Per child doctype, the query pre-resolves readable child ids with that doctype's own `ReadEnforcer.list_where_clauses`. A denied scope resolves no ids, so the query omits the branch.
+- The child doctype set comes from the parent definition's `children` map. A missing child definition adds no visible rows.
+- Per child doctype, a correlated `EXISTS` subquery reads `projections` and applies that doctype's own `ReadEnforcer.list_where_clauses`. A denied scope matches no child row. The query does not prefetch child ids or build an `IN` list.
 - The resolved wildcard `except` carve-outs apply to both branches: the exclusions (expanded through the composition hierarchy) add NOT clauses to the parent branch and skip any excluded child doctype. Plain and aggregate history apply the same exclusion set.
-- One WHERE joins the parent branch and the per-child branches. A child branch pins the child `doc_type`, `parent_doc_id`, and the readable id list.
-- The merge order is `emitted_at` (DESC by default) with the mutation id as tiebreak. The per-document `idx` does not join the merge sort.
+- One WHERE joins the parent branch and the per-child branches. A child branch pins the child `doc_type` and `parent_doc_id`, then correlates `projections.id` with the mutation `doc_id` inside `EXISTS`.
+- The merge order is `emitted_at` (DESC by default) with the mutation id as tiebreak. The per-document `idx` does not join the merge sort. The page read applies its limit and offset in the same query.
 - The COUNT query mirrors both branches, so the total counts each row once. The count itself is unbounded — the HTTP layer applies the cap.
 
 Access follows a two-rule model. The parent read gates the request: a caller that holds no read permission on the parent doctype at all answers `403`; a grant holder that cannot see the parent answers the non-disclosing `404`. The query then filters each child branch through the child doctype's own list scope. A caller with no grant on a child doctype sees no child rows, never a `403`. Resolved wildcard `except` carve-outs also drop any excluded child doctype even when the leaf doctype name alone would match the wildcard.

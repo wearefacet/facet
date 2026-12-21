@@ -5,6 +5,7 @@ require "json"
 require "pg"
 require "../config"
 require "../util/cache_freshness"
+require "../util/bounded_cache"
 
 module Facet
   module IAM
@@ -62,52 +63,49 @@ module Facet
         end
       end
 
-      # Process-wide cache. One stored entry: the role content plus the
-      # monotonic stamp of the load — the stamp drives the staleness bound.
-      # An absent role caches as a keyed miss (`@nil_keys`) with the same
-      # bound, so a deleted role stops hitting the database on every read
-      # while still reloading when the bound expires or the fanout lands.
+      # Process-wide cache with separate LRU bounds for role content and
+      # keyed misses. Both entry types use `cache.staleness_ttl_s` and can be
+      # removed by `sweep_expired` without a read of their keys.
       class ProcessCache
         include Cache
 
-        private record Entry, content : JSON::Any, built_at : Time::Instant
+        DEFAULT_HIT_CAPACITY  = 256
+        DEFAULT_MISS_CAPACITY =  64
 
-        @store : Hash(String, Entry)
-        @nil_keys : Hash(String, Time::Instant)
+        @hits : Util::BoundedCache(String, JSON::Any)
+        @misses : Util::BoundedCache(String, Bool)
         @mutex : Mutex
 
-        def initialize
-          @store = {} of String => Entry
-          @nil_keys = {} of String => Time::Instant
+        def initialize(
+          hit_capacity : Int32 = DEFAULT_HIT_CAPACITY,
+          miss_capacity : Int32 = DEFAULT_MISS_CAPACITY,
+          clock : Proc(Time::Instant) = -> { Time.instant },
+        )
+          ttl = -> { Util::CacheFreshness.configured_ttl }
+          @hits = Util::BoundedCache(String, JSON::Any).new(
+            max_entries: hit_capacity, ttl: ttl, clock: clock
+          )
+          @misses = Util::BoundedCache(String, Bool).new(
+            max_entries: miss_capacity, ttl: ttl, clock: clock
+          )
           @mutex = Mutex.new
         end
 
         def fetch(qualified_id : String, & : -> JSON::Any?) : JSON::Any?
-          # Check (and load) under lock; only the loader within the lock
-          # populates the store, so concurrent fetches never load twice.
+          # The load stays under the mutex so concurrent misses load only once.
           @mutex.synchronize do
-            if entry = @store[qualified_id]?
-              if Util::CacheFreshness.expired?(entry.built_at)
-                # Past the staleness bound — reload as if evicted.
-                @store.delete(qualified_id)
-              else
-                next entry.content
-              end
+            if entry = @hits.get(qualified_id)
+              next entry
             end
-
-            if stamped = @nil_keys[qualified_id]?
-              if Util::CacheFreshness.expired?(stamped)
-                @nil_keys.delete(qualified_id)
-              else
-                next nil
-              end
-            end
+            next nil if @misses.get(qualified_id)
 
             loaded = yield
             if loaded
-              @store[qualified_id] = Entry.new(loaded, Time.instant)
+              @misses.delete(qualified_id)
+              @hits.put(qualified_id, loaded)
             else
-              @nil_keys[qualified_id] = Time.instant
+              @hits.delete(qualified_id)
+              @misses.put(qualified_id, true)
             end
             loaded
           end
@@ -115,15 +113,21 @@ module Facet
 
         def clear : Nil
           @mutex.synchronize do
-            @store.clear
-            @nil_keys.clear
+            @hits.clear
+            @misses.clear
           end
         end
 
         def clear_key(qualified_id : String) : Nil
           @mutex.synchronize do
-            @store.delete(qualified_id)
-            @nil_keys.delete(qualified_id)
+            @hits.delete(qualified_id)
+            @misses.delete(qualified_id)
+          end
+        end
+
+        def sweep_expired : Int32
+          @mutex.synchronize do
+            @hits.sweep_expired + @misses.sweep_expired
           end
         end
       end
@@ -148,6 +152,13 @@ module Facet
       # `iam.Roles` mutation.
       def self.invalidate(qualified_id : String) : Nil
         cache.clear_key(qualified_id)
+      end
+
+      # Removes expired entries when the server process cache is active.
+      # The pass-through cache has no entries to sweep.
+      def self.sweep_expired : Int32
+        active = cache
+        active.is_a?(ProcessCache) ? active.sweep_expired : 0
       end
 
       # ── Private ──────────────────────────────────────────────────────

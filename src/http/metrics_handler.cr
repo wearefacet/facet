@@ -21,7 +21,8 @@ module Facet
     class MetricsHandler < Kemal::Handler
       # The first path segments this server answers on. Anything else —
       # including `/` and unmatched paths — collapses into `other`.
-      private ROUTE_SEGMENTS = ["/Api", "/OAuth", "/A", "/auth", "/Ws", "/.well-known", "/Healthcheck", "/metrics"]
+      private ROUTE_SEGMENTS  = ["/Api", "/OAuth", "/A", "/auth", "/Ws", "/.well-known", "/Healthcheck", "/metrics"]
+      private ALLOWED_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE", "CONNECT", "QUERY"]
 
       def call(env)
         # `Time.instant` is the monotonic clock — wall-clock jumps must not
@@ -38,7 +39,7 @@ module Facet
         Metrics.inc(
           "facet_http_requests_total",
           {
-            "method"       => env.request.method,
+            "method"       => method_label(env.request.method),
             "route"        => route,
             "status_class" => status_class(env.response.status_code),
           },
@@ -51,6 +52,10 @@ module Facet
           elapsed.total_seconds,
           {"route" => route},
         )
+      end
+
+      private def method_label(method : String) : String
+        ALLOWED_METHODS.includes?(method) ? method : "other"
       end
 
       private def route_label(path : String) : String

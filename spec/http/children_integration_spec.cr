@@ -651,6 +651,7 @@ describe "child list filters" do
     body["data"]["value"].as_i.should eq(2)
     body["meta"]["count"].as_i.should eq(1)
     body["meta"]["more"].as_bool.should be_false
+    body["meta"]["has_next_page"].as_bool.should be_false
   end
 
   it "answers 422 for an unknown filter field" do
@@ -739,6 +740,40 @@ describe "child list filters" do
     p4["data"].as_a.size.should eq(0)
     p4["meta"]["count"].as_i.should eq(0)
     p4["meta"]["more"].as_bool.should be_false
+  end
+
+  it "reports the next-page probe on full and exact-cap child pages" do
+    inv = create_doc_id_http("childtest", "Invoice", j(%({"label": "INV-NEXT"})))
+    create_child_doc_id_http("childtest", "Invoice", inv, "lines", j(%({"label": "one", "qty": 1})))
+    create_child_doc_id_http("childtest", "Invoice", inv, "lines", j(%({"label": "two", "qty": 2})))
+
+    first = child_list("/Api/childtest/Invoice/#{inv}/lines?items=1&page=1")
+    assert_http_status(first, 200)
+    first_body = parse_body(first)
+    first_body["data"].as_a.size.should eq(1)
+    first_body["meta"]["count"].as_i.should eq(2)
+    first_body["meta"]["more"].as_bool.should be_false
+    first_body["meta"]["has_next_page"].as_bool.should be_true
+
+    second = child_list("/Api/childtest/Invoice/#{inv}/lines?items=1&page=2")
+    assert_http_status(second, 200)
+    second_body = parse_body(second)
+    second_body["data"].as_a.size.should eq(1)
+    second_body["meta"]["count"].as_i.should eq(1)
+    second_body["meta"]["more"].as_bool.should be_false
+    second_body["meta"]["has_next_page"].as_bool.should be_false
+
+    exact = child_list("/Api/childtest/Invoice/#{inv}/lines?items=2")
+    assert_http_status(exact, 200)
+    parse_body(exact)["meta"]["has_next_page"].as_bool.should be_false
+
+    count = child_list("/Api/childtest/Invoice/#{inv}/lines?aggregate=count")
+    assert_http_status(count, 200)
+    count_body = parse_body(count)
+    count_body["data"].as_a.should be_empty
+    count_body["meta"]["count"].as_i.should eq(2)
+    count_body["meta"]["more"].as_bool.should be_false
+    count_body["meta"]["has_next_page"].as_bool.should be_false
   end
 
   it "defaults to 100 items like the flat route" do

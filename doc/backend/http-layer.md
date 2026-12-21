@@ -110,13 +110,13 @@ Response shape (`200` when healthy, `503` when any dependency — including one 
 | `POST` | `/Api/:domain/:doctype/:doctype_id/:nested_resource` | **Implemented** | Create nested child document. Handled via `handle_rest` |
 | `GET` | `/Api/:domain/:doctype` | **Implemented** | List documents (paginated, filtered, sorted). `?deleted=true` switches to the trash listing (tombstones instead of live rows). Accepts parameters from a JSON body, the query string, or a merge of both (query wins). Delegates to `Document::List` |
 | `QUERY` | `/Api/:domain/:doctype` | **Implemented** | Same list as GET, with the parameters in a JSON body only (see [QUERY method](#query-method-rfc-10008)). Delegates to `Document::List` |
-| `GET` | `/Api/:domain/search` | **Implemented** | Cross-doctype search inside one domain. One parameter `q`; short/missing term answers 200 with an empty result. Labels only, ranked by trigram similarity. Handled by `Search::Routes` — see [`search.md`](search.md) |
-| `QUERY` | `/Api/:domain/search` | **Implemented** | Same search as GET, with `q` in a JSON body only (`{"q": ...}`). See [`search.md`](search.md) |
+| `GET` | `/Api/:domain/search` | **Implemented** | Cross-doctype search inside one domain. Accepts `q` and an opaque `cursor`; short/missing term answers 200 with an empty result. Labels only, ranked by trigram similarity. Returns `meta.next_cursor`. Handled by `Search::Routes` — see [`search.md`](search.md) |
+| `QUERY` | `/Api/:domain/search` | **Implemented** | Same search as GET, with `q` and `cursor` in a JSON body only. See [`search.md`](search.md) |
 | `GET` | `/Api/:domain/:doctype/:doctype_id` | **Implemented** | Get document with lazy migration. Delegates to `Document::Read` |
 | `GET` | `/Api/:domain/:doctype/:doctype_id/:nested_resource` | **Implemented** | List nested child documents. Handled via `handle_rest` |
 | `GET` | `/Api/:domain/:doctype/:doctype_id/:nested_resource/:nested_resource_id` | **Implemented** | Get nested child document. Handled via `handle_rest` |
 | `GET` | `/Api/:domain/:doctype/:doctype_id/history` | **Implemented** | Document mutation history. `?include=children` merges readable child changes into the parent timeline. Handled by `Audit::Routes` — see [`audit.md`](audit.md). |
-| `GET` | `/Api/:domain/:doctype/:doctype_id/backrefs` | **Implemented** | Backlinks — the live documents whose `links` column contains this document's URN. Handled by `Document::Routes` through `Document::Backrefs` — see [`links.md`](links.md). |
+| `GET` / `QUERY` | `/Api/:domain/:doctype/:doctype_id/backrefs` | **Implemented** | Backlinks — the live documents whose `links` column contains this document's URN. Accepts `items`, `references_only`, and an opaque `cursor`; returns `meta.next_cursor`. Handled by `Document::Routes` through `Document::Backrefs` — see [`document.md`](document.md) → `Document::Backrefs` and [`links.md`](links.md). |
 | `PATCH` | `/Api/:domain/:doctype/:doctype_id` | **Implemented** | Partial update document. Delegates to `Document::Update` |
 | `PATCH` | `/Api/:domain/:doctype/:doctype_id/:nested_resource/:nested_resource_id` | **Implemented** | Partial update nested child document. Handled via `handle_rest` |
 | `DELETE` | `/Api/:domain/:doctype/:doctype_id` | **Implemented** | Soft-delete document. Delegates to `Document::Delete` |
@@ -140,7 +140,7 @@ Document write validation failures answer `422` with `{ "error", "details": [{ f
 
 **List parameter gate (B-169).** The list-request parser (`HTTP::ListRequest`) never drops a present `page` / `items` value silently: a query-string or JSON-body value that is present but not an integer — or is a number outside the server's integer range — answers `422 Parameter 'page' must be an integer` (same for `items`), the same named-parameter discipline the `sort` gate set (B-158). Values that were accepted before stay accepted — an absent key, an empty query-string value, a JSON `null`, numeric strings, and floats keep their previous meaning, and the `1..MAX_ITEMS` clamps still apply.
 
-**Strict list admission (B-169 residual).** The document list surfaces admit only known parameters: the flat list routes (`GET` and `QUERY /Api/<domain>/<doctype>`) and the nested child-list renderer parse with `strict: true`, and an unknown top-level parameter answers `422 Unknown parameter '<key>'`. The parse runs after the doctype resolves (B-366): the flat routes fetch the definition through the cached `DefinitionStore` before the strict scan, and the nested child-list renderer resolves the root doctype, the child relationship, and the child's definition before its scan. An unknown `{domain}/{doctype}` answers the same `404 Unknown doctype: <domain>.<doctype>` the list service answers in-render, so the grammar's 422s never leak for a path that names no doctype. The audit list surfaces hold the same contract (B-279): the global audit GET (`/Api/Audit`), the document-history and child-history GETs, and the webhook-calls GET parse through `Gates.get_list_request` with `strict: true`, and each names the one key it reads beyond the grammar as `extra_query_keys` — `include` on the document history, `status` on the webhook-calls list — so that key keeps working while any other unknown key answers the same `422`. A strict route that reads only a subset of the grammar names it as `admitted_body_keys` / `admitted_query_keys`: the global audit list reads only `page`, `items`, `sort`, and `filters`, so the grammar keys it drops (`field`, `select`, `aggregate`, `scope`, `deleted`) answer `422` instead of vanishing into an unfiltered `200` (F07-03). The QUERY forms stay body-only and parse their body strictly under the same admitted set, with the handler-read extras named as `extra_body_keys` — `include` on the document history, `status` on the webhook-calls list — so a body `include` / `status` keeps working there while any other unknown body key answers `422`. The admitted `select` key validates against the doctype's declared fields (B-358): `select` projects each row's `content` to the named top-level keys, so an unknown key answers `422 Unknown select key '<key>' (accepted: …)` instead of `{}` rows. System identity (`id`, timestamps, `display_name`) lives in `meta`, never in `content`, so no system key is admitted. The sidecar/backref collections stay lenient by design. Strictness is opt-in per surface; the parser default stays lenient.
+**Strict list admission (B-169 residual).** The document list surfaces admit only known parameters: the flat list routes (`GET` and `QUERY /Api/<domain>/<doctype>`) and the nested child-list renderer parse with `strict: true`, and an unknown top-level parameter answers `422 Unknown parameter '<key>'`. The parse runs after the doctype resolves (B-366): the flat routes fetch the definition through the cached `DefinitionStore` before the strict scan, and the nested child-list renderer resolves the root doctype, the child relationship, and the child's definition before its scan. An unknown `{domain}/{doctype}` answers the same `404 Unknown doctype: <domain>.<doctype>` the list service answers in-render, so the grammar's 422s never leak for a path that names no doctype. The audit list surfaces hold the same contract (B-279): the global audit GET (`/Api/Audit`), the document-history and child-history GETs, and the webhook-calls GET parse through `Gates.get_list_request` with `strict: true`, and each names the one key it reads beyond the grammar as `extra_query_keys` — `include` on the document history, `status` on the webhook-calls list — so that key keeps working while any other unknown key answers the same `422`. A strict route that reads only a subset of the grammar names it as `admitted_body_keys` / `admitted_query_keys`: the global audit list reads only `page`, `items`, `sort`, and `filters`, so the grammar keys it drops (`field`, `select`, `aggregate`, `scope`, `deleted`) answer `422` instead of vanishing into an unfiltered `200` (F07-03). The QUERY forms stay body-only and parse their body strictly under the same admitted set, with the handler-read extras named as `extra_body_keys` — `include` on the document history, `status` on the webhook-calls list — so a body `include` / `status` keeps working there while any other unknown body key answers `422`. The admitted `select` key validates against the doctype's declared fields (B-358): `select` projects each row's `content` to the named top-level keys, so an unknown key answers `422 Unknown select key '<key>' (accepted: …)` instead of `{}` rows. System identity (`id`, timestamps, `display_name`) lives in `meta`, never in `content`, so no system key is admitted. For query admission, `filters` names the bracket-filter family. A bare `filters=...` key is not admitted. The sidecar collection parses strictly with `admitted_keys` limited to `page` and `items`. Unsupported list parameters answer 422. The backref collections stay lenient by design. Strictness is opt-in per surface; the parser default stays lenient.
 
 **Read masking on document GET (B-101ext).** A document GET presents content through `Document::Presenter` (`RBAC::FieldVisibility.mask_content`). The mask keeps only the keys the doctype schema declares. It drops unknown keys for Real principals; System and Preview see raw content. A system doctype that stores structured content must declare every stored key as a field. A `core.DocType` key the seed schema does not declare vanishes from a GET, and a GET → PUT round-trip of a definition then deletes the key from the stored definition. The guard spec `spec/doctype/core_doctype_seed_keys_guard_spec.cr` pins every definition key to a declaration.
 
@@ -253,8 +253,8 @@ Backend-app management routes (`src/app/routes.cr` — app-owned API keys) and t
 | `DELETE` | `/Api/core/artifacts/grants/:gid` | full | Revoke a grant — system, `publish_artifact` on the owner document, or the operator `revoke *.*` action |
 | `GET` | `/A/:gid?exp=…&sig=…` | signature only | Stream artifact bytes (artifact origin, bearer URL) |
 | `GET` | `/Api/Artifacts` | `read *.*` (deny-only-`Denied`) | Operator listing — pseudo-doctype path (outside `DomainGate`, like `/Api/Indexes`), spans every domain. Platform `{ data, meta }` shape with the capped count; filters `id__match`, `filename__match`, `mime_type__eq`/`__match`, `deleted__eq`; per-row owner / live-grant / reference counts. See [`artifact.md`](artifact.md) → Admin surface. |
-| `GET` | `/Api/Artifacts/:id/grants` | `read *.*` | All grants for one artifact, newest first, capped at 500 (`meta.more`). `404` for an unknown artifact |
-| `GET` | `/Api/Artifacts/:id/references` | `read *.*` | `artifact_references` rows joined with the referencing projection (`doc_type`, `display_name`), newest reference first, capped at 500 |
+| `GET` | `/Api/Artifacts/:id/grants` | `read *.*` | One grant page, newest first (`created_at DESC, id DESC`). Accepts `cursor`; returns at most 500 rows with `meta.count`, `meta.more`, and `meta.next_cursor`. `404` for an unknown artifact |
+| `GET` | `/Api/Artifacts/:id/references` | `read *.*` | One reference page joined with the referencing projection (`doc_type`, `display_name`). Accepts `cursor`; returns at most 500 rows with `meta.next_cursor`. Uses the unique reference ordering documented in [`artifact.md`](artifact.md) → Admin sub-list continuation |
 
 The standalone upload rejects: system principals (403 — provenance must bind to a real account); non-multipart requests (415); malformed multipart bodies or bodies without a `file` part (422); oversized uploads (413 — enforced while streaming, before the full body is spooled). Artifact JSON routes also enforce body caps: `POST /Api/core/artifacts/:id/publish` and `DELETE /Api/Artifacts/:id` answer `413` past 64 KiB, and `QUERY /Api/Artifacts` past 256 KiB. It does **not** enforce a target doctype's `file` field `accept` allow-list — that gate runs on document mutation in `Document::FileMimeCheck`; the standalone upload only registers bytes against the uploader's account. The serve route (`GET /A/:gid`) enforces the response hardening (`nosniff`, CSP, `Content-Disposition` gating by MIME) and strips query strings from access logs; see [`doc/backend/artifact.md`](artifact.md) → Serving.
 
@@ -391,7 +391,7 @@ See `src/document/create_with_children.cr` for the compound contract and
 
 #### Collection responses
 
-**GET /Api/:domain/:doctype** and **child list endpoints** (200):
+**GET and QUERY `/Api/:domain/:doctype`**, **child list endpoints**, and **sidecar list endpoints** (200):
 ```json
 {
   "data": [
@@ -400,20 +400,33 @@ See `src/document/create_with_children.cr` for the compound contract and
   ],
   "meta": {
     "count": 47,
-    "more": false
+    "more": false,
+    "has_next_page": false
   }
 }
 ```
+
+These flat, child, and sidecar list responses carry `has_next_page`. Sidecar lists keep the same offset-relative `count` and count-cap `more` semantics.
 
 Each item in `data` is the same `{ data, meta }` shape as a single-document response — `data` holds the user-defined content fields, `meta` holds system metadata (`id`, `mid`, `domain`, `doc_type`, `version`, `schema_version`, `display_name`, `created_at`, `updated_at`). List consumers that need only `id` can lift it from `meta.id` without a follow-up read.
 
 **Structural metadata lists (B-86).** A class-level read denial on a flat, non-metadata doctype answers 403 (`ReadEnforcer.list_denied?`) — the same gate state the write side denies with 403. `ReadEnforcer.list_where_clauses` still emits `1=0` on a denial, but it now serves only the composed fan-out surfaces (`Document::Backrefs`, `Document::Resolve`, `Artifact::Refs`, the audit child feed), where one unreadable doctype must narrow to nothing instead of failing the whole response. The two structural doctypes are the exception: on `Denied`, `core.DocType` serves the definitions of the doctypes the caller holds any grant on, and `core.Domain` the domains it holds grants inside (`RBAC::MetadataGate`, flat gate only — see [`rbac.md`](rbac.md) → Definition and domain visibility). The application renders every doctype surface (nav, forms, route loads) from these two lists, so a role with grants on `iam.Account` but no `read` line on `core.DocType` still resolves its granted pages; definitions it holds no grant on stay absent, and the row API is unchanged.
 
-#### Pagination (count/more)
+#### Pagination (count/more/has_next_page)
 
-`meta.count` is the **real number of matching rows from the page offset, counted up to 1000**. `meta.more` is `true` only when counting was truncated — that is, more than 1000 rows match from the offset. So `count` is a floor when `more` is `true`, never an inflated figure, and the pair answers both questions a pager needs: how much is there, and did the server give up counting.
+`meta.count` is the **real number of matching rows from the page offset**.
+The count stops at 1000.
+`meta.more` is `true` only when counting was truncated.
+This means more than 1000 rows match from the offset.
+`count` is a floor when `more` is `true`.
 
-The cap lives in `HTTP::Responders::COUNT_CAP` (re-exported as `HTTP::Helpers::COUNT_CAP`) and every `meta.count`/`meta.more` surface uses it, so the numbers mean the same thing on every route. The server runs the count as:
+`meta.has_next_page` answers a different question. The list service reads `items_per_page + 1` rows. It sets the flag when the extra row exists. The flag does not come from `meta.more` or from `data.length`.
+
+The cap lives in `HTTP::Responders::COUNT_CAP`.
+`HTTP::Helpers::COUNT_CAP` re-exports it.
+Shared document list surfaces use it for `meta.count` and `meta.more`.
+Artifact admin grant and reference sublists use a 500-row count cap.
+The server runs the count as:
 
 ```sql
 SELECT COUNT(*) FROM (
@@ -433,24 +446,43 @@ SELECT COUNT(*) FROM (
 | 1 001 | `1 000` | `true` |
 | 50 000 | `1 000` | `true` |
 
-`count` is offset-relative, so it grows as the caller pages forward, but it never goes above the cap: with `items=50`, page 1 of a 50 000-row set reports `count: 1000` and page 2 reports `count: 1000`, both with `more: true`. The offset adds to the count only while the remaining rows stay below the cap. Next-page presence is derived from `data.length === items`, not from `more` — `more` only says the count was truncated.
+`count` is offset-relative.
+It grows as the caller pages forward.
+It never goes above the cap.
+With `items=50`, page 1 of a 50 000-row set reports `count: 1000`.
+Page 2 reports the same count.
+Both pages have `more: true`.
+The offset adds to the count only while the remaining rows stay below the cap.
+
+Use `has_next_page` to advance.
+For example, 150 matching rows with `items=50` give `has_next_page: true` on pages 1 and 2.
+Page 3 gives `false`.
+`more` can remain `false` on all three pages.
+The count never reaches 1000.
 
 The page offset `(page - 1) × items` is computed in `Int64` by `Util::Pagination.offset`. A non-positive `page` or `items`, or an offset above `Int32::MAX`, answers `422 Invalid pagination: page and items must be positive and the page offset must not exceed 2147483647` (`Util::Pagination.error`) before any SQL runs. The list parser still accepts `page` up to `Int32::MAX`; the service layer rejects only the overflowing offset. Every list service shares this gate: document list, audit list, index list, artifact admin list, notifications, webhook calls, assistant conversations, and doctype maintenance jobs.
 
 Benchmark on 50 000 rows (`items=50`, page 1): the count subquery costs 0.05 ms at `LIMIT 51` and 0.26 ms at `LIMIT 1001` on an indexed sort; on an unindexed JSONB sort the same statement costs 15.1 ms and 21.2 ms — the sort dominates, so the wider window is cheap.
 
-`aggregate=count` uses the same cap from offset 0 (`LIMIT 1001 OFFSET 0`), so the caller learns the inclusive upper bound of the whole filtered set (0..1000). This is what the sidebar nav badge consumes. `aggregate=sum|avg|min|max` is uncapped and always reports `more: false` (see below).
+`aggregate=count` uses the same cap from offset 0 (`LIMIT 1001 OFFSET 0`), so the caller learns the inclusive upper bound of the whole filtered set (0..1000). This is what the sidebar nav badge consumes. `aggregate=sum|avg|min|max` is uncapped. It always reports `more: false` and `has_next_page: false` (see below).
 
-The document-history route uses the same envelope. With `include=children`, one COUNT query covers the parent branch and every child branch, so the total counts each row once. Child lists are fully paginated — the flat route's contract scoped to one parent — so their count is offset-relative like any other list. Sidecar lists stay unpaginated (page 1, 1000 items), so their count starts at offset 0.
+The document-history route uses the same envelope. With `include=children`, one COUNT query covers the parent branch and every child branch, so the total counts each row once. Child lists are fully paginated — the flat route's contract scoped to one parent — so their count is offset-relative like any other list. Sidecar lists use the same offset-relative `count` and `more` contract and the same one-row `has_next_page` probe, with defaults `page: 1` and `items: 100`. Sidecar routes still admit only `page` and `items`; they do not expose aggregates.
 
 #### Aggregate responses
 
-`?aggregate=<sum|avg|min|max>&field=<name>` computes an aggregate of a numeric field over the **full** filtered set. A field aggregate honours the total: there is no cap, `more` is always `false`, and `meta.count` is the number of matching rows that produced the value (computed by the same SQL statement). Runaway statement cost is bounded by the session `statement_timeout` instead of a row cap — see [`workflow.md`](workflow.md) → Database quirks.
+`?aggregate=<sum|avg|min|max>&field=<name>` computes an aggregate of a numeric field over the **full** filtered set.
+A field aggregate honours the total.
+There is no cap.
+`more` and `has_next_page` are always `false`.
+`meta.count` is the number of matching rows that produced the value.
+The same SQL statement computes this count.
+Runaway statement cost is bounded by the session `statement_timeout` instead of a row cap.
+See [`workflow.md`](workflow.md) → Database quirks.
 
 Numeric fields (`integer`, `duration` — stored as integer seconds) return a scalar:
 
 ```json
-{ "data": { "value": 123456 }, "meta": { "count": 87, "more": false } }
+{ "data": { "value": 123456 }, "meta": { "count": 87, "more": false, "has_next_page": false } }
 ```
 
 `value` is a JSON number when the result is integral and fits `Int64`; otherwise it is a decimal string — no exponent notation. For `sum`, `min`, and `max` the string is exact: no precision loss. `avg` is a rounded value. PostgreSQL computes it as numeric division (`SUM/COUNT`) and selects the result scale from the operands — at least 16 significant digits, and never fewer fractional digits than the aggregated values themselves carry (`select_div_scale` in PostgreSQL's `numeric` module). The scale therefore varies with the data: `26/11` returns `"2.3636363636363636"` (16 fractional digits), `5/6` returns `"0.83333333333333333333"` (20). Rows that match the filter but omit the field contribute nothing to the aggregate and still count in `meta.count`. An empty result set reports `value: 0` for `sum` (the total of nothing) and `value: null` for `avg` / `min` / `max` (there is no value to report), with `meta.count: 0` in both cases.
@@ -460,7 +492,7 @@ Numeric fields (`integer`, `duration` — stored as integer seconds) return a sc
 ```json
 {
   "data": { "value": { "USD": "123456.78", "EUR": "9876.54" } },
-  "meta": { "count": 87, "more": false }
+  "meta": { "count": 87, "more": false, "has_next_page": false }
 }
 ```
 
@@ -573,6 +605,8 @@ In addition to the parameters listed below, the parser exposes four `aggregate` 
 | `min`  | Field aggregate over the full filtered set — requires `field`. Same response shape; an empty result set reports `value: null`. |
 | `max`  | Field aggregate over the full filtered set — requires `field`. Same response shape; an empty result set reports `value: null`. |
 
+The flat document and non-sidecar child writers add `has_next_page: false` to these aggregate responses. Other `ListRequest` consumers keep their own response contracts.
+
 The `aggregate` value is **not** validated at the parse layer — unknown values are surfaced verbatim and `Document::List.call` returns `422 Unknown aggregate: <value>`. This keeps validation single-sourced in the service layer. `field` (the target field of `sum` / `avg` / `min` / `max`) follows the same rule: the parse layer carries the value verbatim, and the service layer validates it (missing, dotted, unknown, and non-numeric fields return 422; a field whose `tags` the caller cannot see returns 403). The gate is symmetric: a `field` without a field aggregate — no `aggregate`, or the field-free `count` — returns 422 too (`field=<name> requires an aggregate parameter (sum, avg, min, or max)`), because the parameter would otherwise be silently ignored (B-358).
 
 `aggregate` is included in `ListRequest#to_json` (the canonical form used by `Caching.list_request_fingerprint`), so a `?aggregate=count` request and a non-aggregate list request with otherwise-identical parameters produce distinct ETags — a count-then-data sequence never collapses to a false 304. `field` follows the same rule, so two aggregates over different fields never share an ETag either.
@@ -665,7 +699,7 @@ All document read routes emit `ETag` validators honored on the request side by `
 | `GET /Api/:domain/:doctype/:id/:rel/:child_id` (nested child read, any depth) | same — the child projection's composed tag, emitted by the `Document::Read::Result` branch of `Responders.write_result` | any mutation on the child document, on the child doctype's definition row, or an effective authorization change |
 | `GET`/`QUERY /Api/:domain/:doctype` (collection) | `<role_fingerprint>:<scope_fingerprint>:<request_digest>:<version_tag>` — `version_tag` is `GREATEST(max(row updated_at), definition row updated_at)` plus every ancestor doctype's row maximum and definition-row `updated_at` for a composed child doctype | any mutation on *any* row of this doctype or an ancestor doctype, live or tombstoned, on this doctype's or an ancestor's definition row, a live scope-input change, or an effective authorization change |
 | `GET /Api/:domain/:doctype/:id/:rel` (nested child list, any depth) | `<role_fingerprint>:<scope_fingerprint>:<request_digest>:<version_tag>` — `version_tag` is `max(updated_at)` scoped to *this parent's* children (`meta->>'parent_id' = $parent_id`) plus every ancestor doctype's row maximum and definition-row `updated_at` | any mutation on a child of this parent or an ancestor doctype, live or tombstoned, an ancestor definition edit, a live scope-input change, or an effective authorization change |
-| `GET /Api/:domain/:doctype/:id/:sidecar` (sidecar list) | `<role_fingerprint>:<scope_fingerprint>:sidecar:<version_tag>` — `version_tag` is `max(updated_at)` over the host's live sidecars (matched by the `target` reference column) plus every tombstone of the sidecar doctype | any mutation on a sidecar of this host, any soft-delete in the sidecar doctype, a live scope-input change, or an effective authorization change |
+| `GET /Api/:domain/:doctype/:id/:sidecar` (sidecar list) | `<role_fingerprint>:<scope_fingerprint>:sidecar:<request_digest>:<version_tag>` — `request_digest` covers the effective `page` and `items`; `version_tag` is `max(updated_at)` over the host's live sidecars (matched by the `target` reference column) plus every tombstone of the sidecar doctype | any mutation on a sidecar of this host, any soft-delete in the sidecar doctype, a different page or page size, a live scope-input change, or an effective authorization change |
 
 The `version_tag` is always serialized via `Time#to_rfc3339(fraction_digits: 6)` and rendered as `"empty"` when no matching rows exist.
 

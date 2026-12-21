@@ -117,24 +117,64 @@ module Facet
 
       # Per-`sid` concurrency semaphore. Parallel agent traffic shares one
       # session; the cap bounds pool pressure. Requests over the cap wait
-      # rather than fail.
-      @@semaphores = Hash(String, Channel(Nil)).new
+      # rather than fail. The mutex guards the map and both counters.
+      # `users` counts all registered calls; `waiters` counts the subset
+      # that has not acquired a slot yet.
+      class SessionEntry
+        getter channel : Channel(Nil)
+        property users : Int32 = 0
+        property waiters : Int32 = 0
+
+        def initialize(@channel : Channel(Nil))
+        end
+      end
+
+      @@semaphores = Hash(String, SessionEntry).new
       @@semaphores_mutex = Mutex.new
 
       def self.with_session_slot(sid : String, &)
         cap = Facet::Config.instance.mcp.max_concurrency_per_sid
-        channel = @@semaphores_mutex.synchronize do
-          @@semaphores[sid] ||= begin
+        entry = @@semaphores_mutex.synchronize do
+          session = @@semaphores[sid] ||= begin
             ch = Channel(Nil).new(cap)
             cap.times { ch.send(nil) }
-            ch
+            SessionEntry.new(ch)
           end
+          session.users += 1
+          session.waiters += 1
+          session
         end
-        slot = channel.receive
+
+        acquired = false
         begin
+          entry.channel.receive
+          acquired = true
+          @@semaphores_mutex.synchronize do
+            entry.waiters -= 1
+          end
           yield
         ensure
-          channel.send(slot)
+          entry.channel.send(nil) if acquired
+          @@semaphores_mutex.synchronize do
+            entry.users -= 1
+            entry.waiters -= 1 unless acquired
+            if entry.users == 0 && entry.waiters == 0
+              @@semaphores.delete(sid)
+            end
+          end
+        end
+      end
+
+      # Number of live session entries. Spec helper only.
+      def self.semaphore_count : Int32
+        @@semaphores_mutex.synchronize { @@semaphores.size }
+      end
+
+      # Registered-call and waiter counts for one session. Spec helper only.
+      def self.semaphore_counts(sid : String) : Tuple(Int32, Int32)?
+        @@semaphores_mutex.synchronize do
+          entry = @@semaphores[sid]?
+          entry ? {entry.users, entry.waiters} : nil
         end
       end
     end

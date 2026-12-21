@@ -157,20 +157,21 @@ describe "IAM credential revocation on password write" do
       Facet::IAM::PasswordReset.confirm(db, token, "new-password-1")
         .should be_a(Facet::IAM::PasswordReset::Confirmed)
 
-      r = Facet::IAM::RedisSession.redis
-      r.hgetall("challenge:#{challenge_id}").as?(Array).try(&.empty?).should be_true
-      r.get("challenge_active:#{account_id}").should be_nil
+      Facet::Redis.with_client do |r|
+        r.hgetall("challenge:#{challenge_id}").as?(Array).try(&.empty?).should be_true
+        r.get("challenge_active:#{account_id}").should be_nil
 
-      # Simulate a challenge that survived a Redis deletion failure: its
-      # stored version is stale and the code is refused.
-      r.hset("challenge:#{challenge_id}",
-        "account_id", account_id, "active_role", "iam.Roles.admin", "type", "totp",
-        "cookie_requested", "false", "attempts_remaining", "5",
-        "password_version", old_version.to_s)
-      r.expire("challenge:#{challenge_id}", 300)
-      result = Facet::IAM::Challenge.call(db, challenge_id, code)
-      result.should be_a(Facet::ServiceError)
-      result.as(Facet::ServiceError).status.should eq(401)
+        # Simulate a challenge that survived a Redis deletion failure: its
+        # stored version is stale and the code is refused.
+        r.hset("challenge:#{challenge_id}",
+          "account_id", account_id, "active_role", "iam.Roles.admin", "type", "totp",
+          "cookie_requested", "false", "attempts_remaining", "5",
+          "password_version", old_version.to_s)
+        r.expire("challenge:#{challenge_id}", 300)
+        result = Facet::IAM::Challenge.call(db, challenge_id, code)
+        result.should be_a(Facet::ServiceError)
+        result.as(Facet::ServiceError).status.should eq(401)
+      end
     end
   end
 
@@ -193,16 +194,17 @@ describe "IAM credential revocation on password write" do
         Facet::IAM::EnrollToken.load_enroll_token(enroll.enroll_token).should be_nil
 
         # Simulate a token that survived a Redis deletion failure.
-        r = Facet::IAM::RedisSession.redis
-        r.hset("enroll:#{enroll.enroll_token}",
-          "account_id", account_id, "active_role", "iam.Roles.admin",
-          "cookie_requested", "false", "attempts_remaining", "5",
-          "password_version", old_version.to_s)
-        r.expire("enroll:#{enroll.enroll_token}", 300)
-        result = Facet::IAM::Enroll.verify(db, enroll.enroll_token, code)
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(401)
-        Facet::IAM::RedisSession.redis.exists("enroll:#{enroll.enroll_token}").should eq(0)
+        Facet::Redis.with_client do |r|
+          r.hset("enroll:#{enroll.enroll_token}",
+            "account_id", account_id, "active_role", "iam.Roles.admin",
+            "cookie_requested", "false", "attempts_remaining", "5",
+            "password_version", old_version.to_s)
+          r.expire("enroll:#{enroll.enroll_token}", 300)
+          result = Facet::IAM::Enroll.verify(db, enroll.enroll_token, code)
+          result.should be_a(Facet::ServiceError)
+          result.as(Facet::ServiceError).status.should eq(401)
+          r.exists("enroll:#{enroll.enroll_token}").should eq(0)
+        end
       end
     end
   end

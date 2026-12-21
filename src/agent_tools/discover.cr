@@ -8,6 +8,8 @@ require "../doctype/schema_json"
 require "../iam/helpers"
 require "../agent_tools"
 require "./errors"
+require "./caps"
+require "./metadata_pagination"
 
 module Facet
   module AgentTools
@@ -30,17 +32,28 @@ module Facet
         [
           Registry::Entry.new(
             name: "list_domains",
-            description: "List the live domains (bounded contexts) available in Facet. Draft domains are excluded. Takes no arguments — call it with an empty object.",
-            input_schema: JSON.parse(%({"type": "object", "properties": {}, "required": []})),
+            description: "List the live domains (bounded contexts) available in Facet. Draft domains are excluded. Use limit and cursor to walk bounded pages; next_cursor and has_more describe continuation.",
+            input_schema: JSON.parse(%({
+              "type": "object",
+              "properties": {
+                "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+                "cursor": {"type": "string"}
+              },
+              "required": []
+            })),
             requires: :read,
-            handler: ->(ctx : Registry::Context, _args : JSON::Any) { list_domains(ctx) },
+            handler: ->(ctx : Registry::Context, args : JSON::Any) { list_domains(ctx, args) },
           ),
           Registry::Entry.new(
             name: "list_doctypes",
             description: "List the document types of one domain. Pass the domain name from list_domains. Each row carries the bare `doctype` name — pass that (not a qualified `domain.Doctype` id) to get_schema, list_documents, and aggregate_documents.",
             input_schema: JSON.parse(%({
               "type": "object",
-              "properties": {"domain": {"type": "string"}},
+              "properties": {
+                "domain": {"type": "string"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+                "cursor": {"type": "string"}
+              },
               "required": ["domain"]
             })),
             requires: :read,
@@ -72,27 +85,31 @@ module Facet
 
       # ── Handlers ────────────────────────────────────────────────────────
 
-      private def self.list_domains(ctx : Registry::Context) : JSON::Any
-        rows = ctx.db.query_all(
-          <<-SQL,
-            SELECT id, content->>'description' AS description
-            FROM projections
-            WHERE domain = 'core' AND doc_type = 'Domain' AND deleted_at IS NULL
-              AND (content->>'draft' IS NULL OR content->>'draft' != 'true')
-            ORDER BY id ASC
-          SQL
-          as: {String, String?},
+      private def self.list_domains(ctx : Registry::Context, args : JSON::Any) : JSON::Any
+        limit, cursor = pagination_args(args)
+        query = MetadataPagination.build_query(
+          select_sql: "id, content->>'description' AS description",
+          where_sql: "domain = 'core' AND doc_type = 'Domain' AND deleted_at IS NULL " \
+                     "AND (content->>'draft' IS NULL OR content->>'draft' != 'true')",
+          params: [] of ::DB::Any,
+          limit: limit,
+          cursor: cursor,
         )
+        rows = ctx.db.query_all(query.sql, args: query.params, as: {String, String?})
         items = rows.map do |(id, description)|
           h = {"name" => JSON::Any.new(id)}
           h["description"] = JSON::Any.new(description) if description
           JSON::Any.new(h)
         end
-        JSON::Any.new({"domains" => JSON::Any.new(items)})
+        page = MetadataPagination.page(items, rows.map { |row| row[0] }, query.limit, query.cursor)
+        payload = {"domains" => JSON::Any.new(page.items)}
+        payload.merge!(MetadataPagination.pagination_fields(page))
+        JSON::Any.new(Caps.enforce_response_cap(payload))
       end
 
       private def self.list_doctypes(ctx : Registry::Context, args : JSON::Any) : JSON::Any
         domain = string_arg(args, "domain")
+        limit, cursor = pagination_args(args)
 
         exists = ctx.db.query_one?(
           "SELECT 1 FROM projections WHERE domain = 'core' AND doc_type = 'Domain' AND id = $1 AND deleted_at IS NULL",
@@ -101,24 +118,22 @@ module Facet
         )
         raise NotFound.new("Unknown domain: #{domain}", data: JSON.parse(%({"reason": "not_found"}))) unless exists
 
-        rows = ctx.db.query_all(
-          <<-SQL,
-            SELECT content->>'doctype' AS doctype, content->>'description' AS description,
-                   content->>'member_of' AS member_of
-            FROM projections
-            WHERE domain = 'core' AND doc_type = 'DocType' AND deleted_at IS NULL
-              AND content->>'domain' = $1
-            ORDER BY id ASC
-          SQL
-          domain,
-          as: {String, String?, String?},
+        query = MetadataPagination.build_query(
+          select_sql: "id, content->>'doctype' AS doctype, content->>'description' AS description, " \
+                      "content->>'member_of' AS member_of",
+          where_sql: "domain = 'core' AND doc_type = 'DocType' AND deleted_at IS NULL " \
+                     "AND content->>'domain' = $1",
+          params: [domain] of ::DB::Any,
+          limit: limit,
+          cursor: cursor,
         )
+        rows = ctx.db.query_all(query.sql, args: query.params, as: {String, String, String?, String?})
         # Each row carries the bare `doctype` name — the exact value the
         # sibling tools (`get_schema`, `list_documents`, `aggregate_documents`)
         # take as their `doctype` argument. The qualified `domain.Doctype` id
         # is never returned here: a caller that passed it back as `doctype`
         # would double the domain prefix (`crm.crm.Deal`).
-        items = rows.map do |(doctype, description, member_of)|
+        items = rows.map do |(id, doctype, description, member_of)|
           h = {
             "doctype" => JSON::Any.new(doctype),
             "domain"  => JSON::Any.new(domain),
@@ -128,7 +143,22 @@ module Facet
           h["member_of"] = JSON::Any.new(member_of) if member_of
           JSON::Any.new(h)
         end
-        JSON::Any.new({"domain" => JSON::Any.new(domain), "doctypes" => JSON::Any.new(items)})
+        page = MetadataPagination.page(items, rows.map { |row| row[0] }, query.limit, query.cursor)
+        payload = {
+          "domain"   => JSON::Any.new(domain),
+          "doctypes" => JSON::Any.new(page.items),
+        } of String => JSON::Any
+        payload.merge!(MetadataPagination.pagination_fields(page))
+        JSON::Any.new(Caps.enforce_response_cap(payload))
+      end
+
+      private def self.pagination_args(args : JSON::Any) : Tuple(Int32, String?)
+        {MetadataPagination.limit_arg(args), MetadataPagination.cursor_arg(args)}
+      rescue ex : MetadataPagination::Error
+        raise InvalidParams.new(
+          ex.message || "Invalid metadata pagination",
+          data: AgentTools.invalid_params_data(ex.argument),
+        )
       end
 
       private def self.get_schema(ctx : Registry::Context, args : JSON::Any) : JSON::Any
@@ -161,7 +191,7 @@ module Facet
         unless definition.sidecars.empty?
           payload["sidecars"] = parts.sidecars
         end
-        JSON::Any.new(payload)
+        JSON::Any.new(Caps.enforce_response_cap(payload))
       end
 
       # ── Schema serialization ────────────────────────────────────────────
@@ -219,7 +249,7 @@ module Facet
           end
           payload["scopes"] = JSON::Any.new(scopes_h)
         end
-        JSON::Any.new(payload)
+        JSON::Any.new(Caps.enforce_response_cap(payload))
       end
 
       # ── Shared arg helpers ──────────────────────────────────────────────

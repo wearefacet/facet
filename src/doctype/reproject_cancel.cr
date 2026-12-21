@@ -48,7 +48,9 @@ module Facet
       # Marks *run_id* as the current run for *qualified_doctype*. Called
       # by the enqueue route before the job row lands.
       def self.signal(qualified_doctype : String, run_id : String) : Nil
-        Facet::Redis.client.set(key(qualified_doctype), run_id, ex: TTL_SECONDS)
+        Facet::Redis.with_client do |redis|
+          redis.set(key(qualified_doctype), run_id, ex: TTL_SECONDS)
+        end
       rescue ex : Exception
         Log.warn(exception: ex) do
           "reproject cancel signal failed for #{qualified_doctype} — a live run will not be cancelled; " \
@@ -57,12 +59,23 @@ module Facet
       end
 
       # Opens the connection one producer run reuses for its per-page
-      # checks (one connection per run, not one per page). Returns nil
-      # when Redis is unreachable — the caller then skips every check.
+      # checks (one connection per run, not one per page). The caller owns
+      # a successful client and must close it. A failed ping closes the
+      # client before returning nil — the caller then skips every check.
       def self.open : ::Redis::Client?
         client = Facet::Redis.client
-        client.ping
-        client
+        begin
+          client.ping
+          client
+        rescue ex : Exception
+          begin
+            client.close
+          rescue
+            # Best-effort close after the failed ping.
+          end
+          Log.warn(exception: ex) { "reproject cancel checks disabled — Redis is unreachable" }
+          nil
+        end
       rescue ex : Exception
         Log.warn(exception: ex) { "reproject cancel checks disabled — Redis is unreachable" }
         nil

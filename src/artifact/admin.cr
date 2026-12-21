@@ -7,6 +7,7 @@ require "../rbac"
 require "../error"
 require "../util/filter_clauses"
 require "../util/filter_set"
+require "../util/keyset_cursor"
 require "../util/pagination"
 require "./store"
 
@@ -75,16 +76,18 @@ module Facet
 
       record GrantsResult,
         items : Array(GrantRow),
-        total : Int64
+        total : Int64,
+        next_cursor : String? = nil
 
       record ReferencesResult,
         items : Array(ReferenceRow),
-        total : Int64
+        total : Int64,
+        next_cursor : String? = nil
 
       # Safety valve for the per-artifact sub-listings — a metadata view or
       # a download-gateway click mints an ephemeral grant, so a hot artifact
-      # can carry thousands of rows. The endpoint returns the newest rows up
-      # to the cap and reports `more` on the meta.
+      # can carry thousands of rows. Each page returns the newest rows up to
+      # the cap. A row probe sets `next_cursor` when another page exists.
       SUB_LIST_CAP = 500
 
       # Whitelist of columns that may appear in the ORDER BY clause.
@@ -139,36 +142,49 @@ module Facet
 
       # ── Per-artifact sub-listings ────────────────────────────────────
 
-      # Lists every grant minted against the artifact, newest first, capped
-      # at `SUB_LIST_CAP`. 404 when the artifact row does not exist. The
-      # grants of a tombstoned artifact still list (they verify as dead —
-      # `verify` rejects on `deleted_at` — and the operator page shows the
-      # tombstone badge next to them).
+      # Lists one grant page, newest first, with at most `SUB_LIST_CAP` rows.
+      # 404 when the artifact row does not exist. The grants of a tombstoned
+      # artifact still list (they verify as dead — `verify` rejects on
+      # `deleted_at` — and the operator page shows the tombstone badge next
+      # to them).
       def self.grants(
         db : DB::Connection,
         auth_context : RBAC::AuthContext,
         artifact_id : String,
+        cursor : String? = nil,
       ) : GrantsResult | Facet::ServiceError
         return error(403, "Forbidden") unless auth_context.operator_authorized?("read")
         return error(404, "Artifact not found") unless artifact_exists?(db, artifact_id)
 
+        scope = "artifact-grants:#{artifact_id}"
+        after = parse_cursor(cursor, scope)
         total = db.query_one(
           "SELECT COUNT(*) FROM artifact_grants WHERE artifact_id = $1",
           artifact_id,
           as: Int64,
         )
 
+        params = [artifact_id] of ::DB::Any
+        where_sql = "artifact_id = $1"
+        if after
+          params << after.timestamp
+          params << after.id
+          where_sql += " AND (created_at < $2 OR (created_at = $2 AND id < $3))"
+        end
+        params << SUB_LIST_CAP + 1
+
         rows = [] of GrantRow
         db.query(
           <<-SQL,
             SELECT id, artifact_id, owner_id, kind, expires_at, epoch, created_by, created_at
             FROM artifact_grants
-            WHERE artifact_id = $1
+            WHERE #{where_sql}
             ORDER BY created_at DESC, id DESC
-            LIMIT $2
+            LIMIT $#{params.size}
           SQL
-          artifact_id,
-          SUB_LIST_CAP,
+
+
+          args: params,
         ) do |rs|
           rs.each do
             rows << GrantRow.new(
@@ -184,26 +200,48 @@ module Facet
           end
         end
 
-        GrantsResult.new(items: rows, total: total)
+        has_more = rows.size > SUB_LIST_CAP
+        items = has_more ? rows.first(SUB_LIST_CAP) : rows
+        next_cursor : String? = nil
+        if has_more
+          last = items.last
+          next_cursor = Util::KeysetCursor.encode(scope, last.created_at, last.id)
+        end
+        GrantsResult.new(items: items, total: total, next_cursor: next_cursor)
+      rescue Util::KeysetCursor::InvalidCursor
+        error(422, "Invalid cursor")
       end
 
-      # Lists the `artifact_references` rows for the artifact — the
-      # "where is this file used" listing — joined with the referencing
-      # document's projection for `doc_type` + `display_name`. Newest
-      # reference first, capped at `SUB_LIST_CAP`.
+      # Lists one `artifact_references` page for the artifact — the "where is
+      # this file used" listing — joined with the referencing document's
+      # projection for `doc_type` + `display_name`.
       def self.references(
         db : DB::Connection,
         auth_context : RBAC::AuthContext,
         artifact_id : String,
+        cursor : String? = nil,
       ) : ReferencesResult | Facet::ServiceError
         return error(403, "Forbidden") unless auth_context.operator_authorized?("read")
         return error(404, "Artifact not found") unless artifact_exists?(db, artifact_id)
 
+        scope = "artifact-references:#{artifact_id}"
+        after = parse_reference_cursor(cursor, scope)
         total = db.query_one(
           "SELECT COUNT(*) FROM artifact_references WHERE artifact_id = $1",
           artifact_id,
           as: Int64,
         )
+
+        params = [artifact_id] of ::DB::Any
+        where_sql = "r.artifact_id = $1"
+        if after
+          params << after.timestamp
+          params << after.resource_id
+          params << after.domain
+          params << after.resource_field
+          where_sql += " AND (r.last_reference_at, r.resource_id, r.domain, r.resource_field) < ($2, $3, $4, $5)"
+        end
+        params << SUB_LIST_CAP + 1
 
         rows = [] of ReferenceRow
         db.query(
@@ -218,12 +256,13 @@ module Facet
               ORDER BY updated_at DESC
               LIMIT 1
             ) p ON true
-            WHERE r.artifact_id = $1
-            ORDER BY r.last_reference_at DESC, r.resource_id DESC
-            LIMIT $2
+            WHERE #{where_sql}
+            ORDER BY r.last_reference_at DESC, r.resource_id DESC, r.domain DESC, r.resource_field DESC
+            LIMIT $#{params.size}
           SQL
-          artifact_id,
-          SUB_LIST_CAP,
+
+
+          args: params,
         ) do |rs|
           rs.each do
             rows << ReferenceRow.new(
@@ -237,10 +276,74 @@ module Facet
           end
         end
 
-        ReferencesResult.new(items: rows, total: total)
+        has_more = rows.size > SUB_LIST_CAP
+        items = has_more ? rows.first(SUB_LIST_CAP) : rows
+        next_cursor : String? = nil
+        if has_more
+          last = items.last
+          next_cursor = encode_reference_cursor(scope, last)
+        end
+        ReferencesResult.new(items: items, total: total, next_cursor: next_cursor)
+      rescue Util::KeysetCursor::InvalidCursor
+        error(422, "Invalid cursor")
       end
 
       # ── Internals ────────────────────────────────────────────────────
+
+      private record ReferenceCursor,
+        timestamp : Time,
+        resource_id : String,
+        domain : String,
+        resource_field : String
+
+      private def self.parse_reference_cursor(raw : String?, scope : String) : ReferenceCursor?
+        return nil if raw.nil?
+
+        fields = ["timestamp", "resource_id", "domain", "resource_field"]
+        data = Util::KeysetCursor.decode_payload(raw, scope, fields)
+        raw_timestamp = data["timestamp"].as_s?
+        resource_id = data["resource_id"].as_s?
+        domain = data["domain"].as_s?
+        resource_field = data["resource_field"].as_s?
+        unless raw_timestamp && resource_id && domain && resource_field
+          raise invalid_cursor
+        end
+        if resource_id.empty? || domain.empty? || resource_field.empty?
+          raise invalid_cursor
+        end
+
+        timestamp = Time.parse_rfc3339(raw_timestamp)
+        unless timestamp.to_rfc3339(fraction_digits: 9) == raw_timestamp
+          raise invalid_cursor
+        end
+        ReferenceCursor.new(
+          timestamp: timestamp,
+          resource_id: resource_id,
+          domain: domain,
+          resource_field: resource_field,
+        )
+      rescue ArgumentError | JSON::Error | Time::Format::Error
+        raise invalid_cursor
+      end
+
+      private def self.encode_reference_cursor(scope : String, row : ReferenceRow) : String
+        fields = {
+          "timestamp"      => JSON::Any.new(row.last_reference_at.to_rfc3339(fraction_digits: 9)),
+          "resource_id"    => JSON::Any.new(row.resource_id),
+          "domain"         => JSON::Any.new(row.domain),
+          "resource_field" => JSON::Any.new(row.resource_field),
+        }
+        Util::KeysetCursor.encode_payload(scope, fields)
+      end
+
+      private def self.invalid_cursor : Util::KeysetCursor::InvalidCursor
+        Util::KeysetCursor::InvalidCursor.new("Invalid cursor")
+      end
+
+      private def self.parse_cursor(raw : String?, scope : String) : Util::KeysetCursor::Cursor?
+        return nil if raw.nil?
+        Util::KeysetCursor.decode(raw, scope)
+      end
 
       private def self.error(status : Int32, message : String) : Facet::ServiceError
         Facet::ServiceError.new(status, message)

@@ -21,7 +21,7 @@ module Facet
     # `XRANGE`) and adds no write on the publish path.
     #
     # Two bounds drive the warn. A stream is capped by `maxlen` (a count)
-    # and by `event.retention_seconds` (a time window, enforced by
+    # and by its resource or registered generic retention window (enforced by
     # `Cron::EventTrim`). A group can therefore approach trim loss by
     # falling too far behind in *entries* (`lag > lag_warn_entries`) or in
     # *time* (its `last-delivered-id` older than 80% of the retention
@@ -90,6 +90,7 @@ module Facet
             warn_entries: config.lag_warn_entries,
             maxlen: config.maxlen,
             retention_seconds: config.retention_seconds,
+            generic_streams: config.generic_streams,
           ).each do |warn|
             Log.warn do
               "Consumer-group lag approaching trim loss: stream=#{warn.stream} " \
@@ -109,43 +110,58 @@ module Facet
         raise ex
       end
 
-      # One pass: discovers stream keys, reads each group's lag and age,
-      # records the pass's max lag as the gauge, and returns every group
-      # over a threshold. Public (and client-injectable) so specs drive the
-      # pass against real Redis replies. A `retention_seconds` of 0 disables
-      # the age check — every existing count-only caller keeps its behaviour.
+      # One pass: reads groups on managed resource streams and configured
+      # generic streams, records the pass's max lag as the gauge, and returns
+      # every group over a threshold. Unconfigured keys outside the resource
+      # prefix are never visited. Specs can inject a client and time. A
+      # `retention_seconds` of 0 disables the resource-stream age check; each
+      # generic entry still uses its own positive window.
       def self.scan(
         redis : ::Redis::Client,
         warn_entries : Int64,
         maxlen : Int64,
         retention_seconds : Int64 = 0_i64,
+        generic_streams : Array(Event::GenericStreamConfig) = [] of Event::GenericStreamConfig,
+        now : Time = Time.utc,
       ) : Array(LagWarn)
         warns = [] of LagWarn
         max_lag = 0_i64
-        age_threshold = retention_seconds > 0 ? (retention_seconds * 8) // 10 : 0_i64
-        now_ms = Time.utc.to_unix_ms
+        now_ms = now.to_unix_ms
         unread_limit = {warn_entries + 1, 1_i64}.max
 
-        keys_reply = redis.keys("#{STREAM_KEY_PREFIX}*")
-        return warns unless keys_reply.is_a?(Array)
+        registrations = {} of String => Int64
+        generic_streams.each do |stream|
+          registrations[stream.channel] = stream.retention_seconds
+        end
 
-        keys_reply.each do |key|
-          stream = key.to_s
+        stream_retentions = {} of String => Int64
+        keys_reply = redis.keys("#{STREAM_KEY_PREFIX}*")
+        if keys_reply.is_a?(Array)
+          keys_reply.each do |key|
+            stream = key.to_s
+            stream_retentions[stream] = registrations[stream]? || retention_seconds
+          end
+        end
+        registrations.each do |stream, stream_retention|
+          stream_retentions[stream] = stream_retention
+        end
+
+        stream_retentions.each do |stream, stream_retention|
+          age_threshold = stream_retention > 0 ? (stream_retention * 8) // 10 : 0_i64
           groups_reply = redis.xinfo_groups(stream)
           next unless groups_reply.is_a?(Array)
 
           groups_reply.each do |group|
             lag, warn = inspect_group(
               redis, stream, group, now_ms, age_threshold,
-              warn_entries, maxlen, retention_seconds, unread_limit
+              warn_entries, maxlen, stream_retention, unread_limit
             )
             max_lag = {max_lag, lag}.max
             warns << warn if warn
           end
         rescue e : ::Redis::Error
-          # A key can vanish between KEYS and XINFO GROUPS (a stream is
-          # trimmed to nothing, or the keyspace is flushed) — the pass is
-          # read-only, so the miss is logged and the scan moves on.
+          # A configured key can vanish before XINFO GROUPS, or name a
+          # non-stream key. The read-only pass logs the miss and moves on.
           Log.debug { "Event lag check: no groups for key #{stream}: #{e.message}" }
         end
 

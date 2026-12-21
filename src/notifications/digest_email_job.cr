@@ -14,8 +14,9 @@ module Facet
     #
     # Kind `notification_digest`. Fanned out by `Cron::NotificationEmailDigest`
     # with `{account_id, cutoff}`. Claims every pending, unread row at or
-    # before `cutoff` (and not older than `max_age_hours`) for the account,
-    # then renders one email with up to `digest_max_items` rows.
+    # before `cutoff` (and not older than `max_age_hours`) for the account.
+    # One token marks the claim. Only the newest `digest_max_items` full rows
+    # and the scalar claimed total return to Crystal for the email.
     #
     # ## At-most-once
     #
@@ -46,17 +47,15 @@ module Facet
 
         Database.with_db(:read_write) do |db|
           claimed = claim(db, account_id, cutoff)
-          return no_op if claimed.empty?
+          return no_op if claimed.total == 0
 
           account = EmailChannel.eligible_recipient(db, account_id)
           unless account
-            mark_skipped(db, claimed.map(&.id))
+            mark_skipped(db, claimed.token)
             return no_op
           end
 
-          max_items = Facet::Config.instance.notifications.digest_max_items
-          shown = claimed.first(max_items)
-          items = shown.map do |row|
+          items = claimed.rows.map do |row|
             NotificationEmailItem.new(
               title: row.title,
               excerpt: NotificationEmail.excerpt(row.body),
@@ -71,16 +70,17 @@ module Facet
               account[:email],
               EmailChannel.language(db, account_id),
               items,
-              claimed.size,
+              claimed.total,
               EmailChannel.home_url,
               EmailChannel.settings_url,
             ).deliver
           rescue ex
-            release(db, claimed.map(&.id))
+            release(db, claimed.token)
             Log.warn { "Digest notification email for #{account_id} delivery failed: #{ex.message}" }
             return Jobs::Handler::Result.new(status: Jobs::Handler::Kind::Failed, error: ex.message)
           end
 
+          clear_claim_token(db, claimed.token)
           Jobs::Handler::Result.new(status: Jobs::Handler::Kind::Succeeded)
         end
       end
@@ -95,55 +95,87 @@ module Facet
         body : String,
         created_at : Time
 
-      # Marks every claimable row `sent` and returns them (newest first).
-      # PostgreSQL forbids `ORDER BY` on an `UPDATE … RETURNING`, so the
-      # claim is a CTE: select the ids, update them, then read the rows back
-      # in order.
-      private def claim(db : DB::Connection, account_id : String, cutoff : Time) : Array(Claimed)
-        max_age_hours = Facet::Config.instance.notifications.max_age_hours
-        db.query_all(
+      # The bounded rows and scalar total of one token-based claim.
+      record ClaimResult,
+        rows : Array(Claimed),
+        total : Int32,
+        token : String
+
+      # Marks every claimable row `sent` with one token. The outer query
+      # returns only the newest full rows that the email can render. The
+      # window count keeps the total for every claimed row, including rows
+      # beyond that limit.
+      private def claim(db : DB::Connection, account_id : String, cutoff : Time) : ClaimResult
+        config = Facet::Config.instance.notifications
+        token = Random::Secure.hex(16)
+        total = 0
+        rows = db.query_all(
           <<-SQL,
             WITH claimed AS (
               UPDATE notifications
-                 SET email_state = 'sent', email_at = now()
+                 SET email_state = 'sent', email_at = now(), digest_claim_token = $4
                WHERE account_id = $1
                  AND email_state IS NULL
                  AND read_at IS NULL
                  AND created_at <= $2
                  AND created_at > now() - ($3 * interval '1 hour')
               RETURNING id, domain, doc_type, doc_id, title, body, created_at
+            ), ranked AS (
+              SELECT claimed.*,
+                     ROW_NUMBER() OVER (ORDER BY created_at DESC, id DESC) AS row_num,
+                     COUNT(*) OVER () AS claimed_total
+                FROM claimed
             )
-            SELECT id, domain, doc_type, doc_id, title, body, created_at
-              FROM claimed
-             ORDER BY created_at DESC
+            SELECT id, domain, doc_type, doc_id, title, body, created_at, claimed_total
+              FROM ranked
+             WHERE row_num <= $5
+             ORDER BY created_at DESC, id DESC
           SQL
-          account_id, cutoff, max_age_hours,
+          account_id, cutoff, config.max_age_hours, token, config.digest_max_items,
         ) do |rs|
+          id = rs.read(String)
+          domain = rs.read(String)
+          doc_type = rs.read(String)
+          doc_id = rs.read(String)
+          title = rs.read(String)
+          body = rs.read(String)
+          created_at = rs.read(Time)
+          total = rs.read(Int64).to_i32
           Claimed.new(
-            id: rs.read(String),
-            domain: rs.read(String),
-            doc_type: rs.read(String),
-            doc_id: rs.read(String),
-            title: rs.read(String),
-            body: rs.read(String),
-            created_at: rs.read(Time),
+            id: id,
+            domain: domain,
+            doc_type: doc_type,
+            doc_id: doc_id,
+            title: title,
+            body: body,
+            created_at: created_at,
           )
         end
+        ClaimResult.new(rows: rows, total: total, token: token)
       end
 
-      private def release(db : DB::Connection, ids : Array(String)) : Nil
-        return if ids.empty?
+      private def release(db : DB::Connection, token : String) : Nil
         db.exec(
-          "UPDATE notifications SET email_state = NULL, email_at = NULL WHERE id = ANY($1)",
-          ids,
+          "UPDATE notifications
+              SET email_state = NULL, email_at = NULL, digest_claim_token = NULL
+            WHERE digest_claim_token = $1",
+          token,
         )
       end
 
-      private def mark_skipped(db : DB::Connection, ids : Array(String)) : Nil
-        return if ids.empty?
+      private def mark_skipped(db : DB::Connection, token : String) : Nil
         db.exec(
-          "UPDATE notifications SET email_state = 'skipped', email_at = now() WHERE id = ANY($1)",
-          ids,
+          "UPDATE notifications
+              SET email_state = 'skipped', email_at = now(), digest_claim_token = NULL
+            WHERE digest_claim_token = $1",
+          token,
+        )
+      end
+
+      private def clear_claim_token(db : DB::Connection, token : String) : Nil
+        db.exec(
+          "UPDATE notifications SET digest_claim_token = NULL WHERE digest_claim_token = $1",
+          token,
         )
       end
 

@@ -38,6 +38,19 @@ HTTPTest.init
 
 PNG_BYTES = Base64.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAvCBxjw=")
 
+private def mb29_with_caps(rows : Int32, bytes : Int32, & : -> Nil) : Nil
+  original = Facet::Config.instance
+  begin
+    Facet::Config.instance = Facet::Config.new(
+      artifact_grant_secret: "test-secret",
+      mcp: Facet::Config::MCPConfig.new(max_result_rows: rows, max_response_bytes: bytes),
+    )
+    yield
+  ensure
+    Facet::Config.instance = original
+  end
+end
+
 def build_artifact_file_doctype(db, domain : String) : {String, String}
   ensure_domain(db, domain)
   doctype = "T#{unique_suffix}"
@@ -249,6 +262,35 @@ describe "AgentTools::Artifacts" do
         rows2.size.should eq(1)
         rows2.first.as_h["id"].as_s.should eq(doc_b)
         rows2.first.as_h["field"].as_s.should eq("body")
+      end
+    end
+
+    it "round trips the reference cursor with field and timestamp data" do
+      with_db do |db|
+        domain, doctype = build_refs_doctype(db, "mcrefs")
+        anchor = create_doc_via_service(db, domain, doctype, %({}))
+        art = upload_artifact_fixture(db, domain, doctype, anchor)
+        first_doc = create_doc_via_service(db, domain, doctype, %({"file": "#{art}"}))
+        second_doc = create_doc_via_service(db, domain, doctype, %({"file": "#{art}"}))
+        ctx = build_context(db, "iam.Roles.viewer")
+
+        mb29_with_caps(1, 1_000_000) do
+          first = call_tool(ctx, "list_artifact_refs", %({"artifact_id": "#{art}"}))
+          cursor = first["meta"]["next_cursor"].as_s
+          second = call_tool(ctx, "list_artifact_refs", %({"artifact_id": "#{art}", "cursor": #{cursor.to_json}}))
+
+          rows = first["data"].as_a + second["data"].as_a
+          rows.map(&.["id"].as_s).sort!.should eq([first_doc, second_doc].sort!)
+          rows.each do |row|
+            row["field"].as_s.should eq("file")
+            row["last_reference_at"].as_s.should_not be_empty
+          end
+          second["meta"]["next_cursor"].raw.should be_nil
+
+          expect_raises(Facet::AgentTools::InvalidParams) do
+            call_tool(ctx, "list_artifact_refs", %({"artifact_id": "#{art}", "cursor": "bad"}))
+          end
+        end
       end
     end
 

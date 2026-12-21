@@ -3,6 +3,7 @@
 
 require "json"
 require "pg"
+require "base64"
 require "../error"
 
 module Facet
@@ -34,6 +35,22 @@ module Facet
     #
     # See `doc/backend/agent-conversations.md` for the replay procedure.
     module Turn
+      DEFAULT_PAGE_LIMIT = 100
+      MAX_PAGE_LIMIT     = 100
+
+      class InvalidCursor < Exception
+      end
+
+      class InvalidLimit < Exception
+      end
+
+      # One bounded keyset page of turns. The probe row is not included in
+      # `items`; `next_cursor` points at the last returned row.
+      record Page,
+        items : Array(Record),
+        next_cursor : String?,
+        more : Bool
+
       # A row from `agent_turns` (message columns surfaced as `JSON::Any`).
       # `turn_token` is the streaming cancel token (nil for manual rows).
       record Record,
@@ -261,13 +278,18 @@ module Facet
         false
       end
 
-      # The ids of every conversation with a `running` turn — the batch read
-      # behind the conversation list's per-row `active` flag. The partial
-      # index keeps the scan proportional to the (tiny) running set, not the
-      # table.
-      def self.running_conversation_ids(db : DB::Connection) : Set(String)
+      # The ids of the supplied conversations with a `running` turn. The
+      # conversation list passes only its current page, so this read stays
+      # bounded by that page. An empty page performs no query.
+      def self.running_conversation_ids(db : DB::Connection, conversation_ids : Array(String)) : Set(String)
+        return Set(String).new if conversation_ids.empty?
+
         ids = Set(String).new
-        db.query("SELECT DISTINCT conversation_id FROM agent_turns WHERE status = 'running'") do |rs|
+        db.query(
+          "SELECT DISTINCT conversation_id FROM agent_turns " \
+          "WHERE status = 'running' AND conversation_id = ANY($1)",
+          conversation_ids,
+        ) do |rs|
           rs.each { ids << rs.read(String) }
         end
         ids
@@ -340,18 +362,54 @@ module Facet
         )
       end
 
-      # Returns the ordered turns for a conversation (by `idx`).
+      # Returns the ordered turns for a conversation (by `idx`). This
+      # compatibility form serves replay, which needs the complete history.
+      # HTTP collection reads use the bounded overload below.
       def self.list(db : DB::Connection, conversation_id : String) : Array(Record)
         rows = [] of Record
         db.query(
           "SELECT id, conversation_id, idx, request_messages, response_messages,
                   status, usage, finish_reason, error, turn_token, created_at
-           FROM agent_turns WHERE conversation_id = $1 ORDER BY idx ASC",
+           FROM agent_turns WHERE conversation_id = $1 ORDER BY idx ASC, id ASC",
           conversation_id,
         ) do |rs|
           rs.each { rows << read_record(rs) }
         end
         rows
+      end
+
+      # Returns one bounded keyset page ordered by `idx`, then `id`. The
+      # cursor contains both keys, so a caller cannot skip or repeat a row by
+      # changing only one part of the position.
+      def self.list(db : DB::Connection, conversation_id : String, limit : Int32, cursor : String? = nil) : Page
+        validate_limit!(limit)
+        after = parse_cursor(cursor)
+        params = [conversation_id] of ::DB::Any
+        where_sql = "conversation_id = $1"
+        if after
+          params << after.idx
+          params << after.id
+          where_sql += " AND (idx > $2 OR (idx = $2 AND id > $3))"
+        end
+        params << limit + 1
+
+        rows = [] of Record
+        db.query(
+          "SELECT id, conversation_id, idx, request_messages, response_messages,
+                  status, usage, finish_reason, error, turn_token, created_at
+           FROM agent_turns
+           WHERE #{where_sql}
+           ORDER BY idx ASC, id ASC
+           LIMIT $#{params.size}",
+          args: params,
+        ) do |rs|
+          rs.each { rows << read_record(rs) }
+        end
+
+        more = rows.size > limit
+        items = more ? rows.first(limit) : rows
+        next_cursor = more && !items.empty? ? encode_cursor(items.last) : nil
+        Page.new(items: items, next_cursor: next_cursor, more: more)
       end
 
       # Marks every stale `running` row as an `error` turn with message
@@ -378,7 +436,47 @@ module Facet
 
       # ── Private ────────────────────────────────────────────────────────
 
+      private record Cursor,
+        idx : Int32,
+        id : String
+
       Log = ::Log.for("facet.assistant.turn")
+
+      private def self.validate_limit!(limit : Int32) : Nil
+        return if limit >= 1 && limit <= MAX_PAGE_LIMIT
+        raise InvalidLimit.new("Turn limit must be between 1 and #{MAX_PAGE_LIMIT}")
+      end
+
+      private def self.encode_cursor(record : Record) : String
+        Base64.urlsafe_encode({idx: record.idx, id: record.id}.to_json, padding: false)
+      end
+
+      private def self.parse_cursor(raw : String?) : Cursor?
+        return nil if raw.nil?
+        raise InvalidCursor.new("Invalid turn cursor") if raw.empty?
+
+        decoded = begin
+          Base64.decode_string(raw)
+        rescue ArgumentError
+          raise InvalidCursor.new("Invalid turn cursor")
+        end
+        data = begin
+          JSON.parse(decoded).as_h?
+        rescue JSON::Error
+          nil
+        end
+        raise InvalidCursor.new("Invalid turn cursor") unless data
+
+        idx = data["idx"]?.try(&.as_i64?)
+        id = data["id"]?.try(&.as_s?)
+        if idx.nil? || id.nil?
+          raise InvalidCursor.new("Invalid turn cursor")
+        end
+        if idx <= 0 || idx > Int32::MAX || id.empty? || data.size != 2
+          raise InvalidCursor.new("Invalid turn cursor")
+        end
+        Cursor.new(idx: idx.to_i32, id: id)
+      end
 
       # The shared insert used by `create` and `create_terminal`. Callers
       # handle the `Conversation.touch` bookkeeping. Returns nil when the

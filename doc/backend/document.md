@@ -10,6 +10,7 @@ src/document/
 ├── create_with_children.cr  # Facet::Document::CreateWithChildren — atomic parent+child create
 ├── read.cr                  # Facet::Document::Read — read with lazy migration
 ├── resolve.cr               # Facet::Document::Resolve — batch URN → masked projection resolution
+├── backrefs.cr              # Facet::Document::Backrefs — readable inverse-link pages
 ├── migrate.cr               # Facet::Document::Migrate — lazy migration engine
 ├── action.cr                # Facet::Document::Action — execute named actions
 ├── compute.cr               # Facet::Document::Compute — computed field evaluation
@@ -95,16 +96,65 @@ Document::Resolve.call(
   db : DB::Connection,
   refs : Array(String),
   auth_context : RBAC::AuthContext,
+  max_references : Int32? = nil,
+  max_bytes : Int32? = nil,
+  batch_size : Int32 = Document::Resolve::DEFAULT_BATCH_SIZE,
 ) : Hash(String, Mutation::Client::Projection)
 ```
+
+`DEFAULT_BATCH_SIZE` is 100 and `MAX_BATCH_SIZE` is 1000. The optional limits
+are unset for compatibility with internal callers. Agent read tools set both
+limits from the MCP row and response-byte caps.
 
 ### Behaviour
 
 - Refs are parsed with `DocURI.parse` (canonical URN form; the legacy dotted form parses too) and grouped by `(domain, doctype)`.
-- Per group, one SELECT: `domain = $1 AND doc_type = $2 AND deleted_at IS NULL AND id = ANY(...)` AND-composed with `ReadEnforcer.list_where_clauses` — the same scope composition the fan-out surfaces use, so a denied target never appears (the response omits it; it never fails on a denied target).
+- Each group is read in bounded `batch_size` chunks. Every SELECT applies `domain`, `doc_type`, `deleted_at IS NULL`, the id set, and `ReadEnforcer.list_where_clauses`. A denied target never appears; the response omits it and does not fail on that target.
+- `max_references` stops the call before resolution when the input or distinct canonical reference count exceeds the cap.
+- When `max_bytes` is set, a server-side `octet_length(content::text)` probe checks readable rows before full projection reads. The accumulated encoded content size must stay within the cap. Agent expansion also counts each complete resolved JSON entry, including its URN, label, and metadata.
+- `BudgetExceeded` reports `budget` (`reference_count` or `resolved_bytes`) and `cap`. No partial hash returns after a cap error.
 - Results are masked with `ReadEnforcer.mask_content` against the target doctype's definition.
 - The returned hash is keyed by the canonical URN string. Tombstoned, denied, unknown, and unparseable targets simply do not appear.
 - No lazy migration — a projection whose schema version lags is served as stored; use `Document::Read` when the migrated form matters.
+
+---
+
+## Document::Backrefs (`src/document/backrefs.cr`)
+
+`Document::Backrefs` returns the live documents that reference one target document. It serves REST, the `get_backrefs` agent tool, and the SDK.
+
+### Public API
+
+```crystal
+Facet::Document::Backrefs.call(
+  db : DB::Connection,
+  auth_context : RBAC::AuthContext,
+  domain : String,
+  doc_type : String,
+  doc_id : String,
+  limit : Int32 = 100,
+  references_only : Bool = false,
+  cursor : String? = nil,
+) : Result | Facet::ServiceError
+```
+
+`Result` carries `items`, `target_urn`, `capped`, and `next_cursor`.
+
+### Page contract
+
+- Rows follow `(domain, doc_type, src_id)` ascending order.
+- The service reads referring pairs in bounded keyset batches. It applies the target gate and each referrer's read scope before it returns a row.
+- The service reads `limit + 1` readable rows. `next_cursor` is present only when the extra row proves that another readable row exists.
+- `capped` means that the returned page reached `limit`. It does not prove that another page exists. An exact-cap final page has `capped: true` and `next_cursor: null`.
+- Pass `next_cursor` back as `cursor`.
+  After the target read gate, an invalid cursor returns `422`.
+- `references_only: true` excludes sidecars and owned children.
+
+The REST route accepts `cursor` on GET and QUERY.
+Its metadata carries `target`, `total`, `capped`, and `next_cursor`.
+The agent tool accepts the same cursor and returns `meta.next_cursor`.
+The SDK exposes `BackrefsParams.cursor` and `BackrefsResponse.meta.next_cursor`.
+See [`../packages/sdk.md`](../packages/sdk.md) for the SDK contract.
 
 ---
 
@@ -606,9 +656,17 @@ Facet::Document::List.call(
 
 | Type | Fields | Description |
 |---|---|---|
-| `Result` | `items : Array(Mutation::Client::Projection)`, `total : Int64` | Paginated results |
+| `Result` | `items : Array(Mutation::Client::Projection)`, `total : Int64`, `more : Bool`, `has_next_page : Bool` | One page and its independent count and continuation signals |
 
-Page offsets are computed in `Int64` by `Util::Pagination.offset`. A `page` or `items_per_page` below 1, or an offset above `Int32::MAX`, returns a `422` `ServiceError` (`Util::Pagination.error`) before any SQL runs.
+`total` is the count read from the page offset through the count window.
+`more` marks truncation at the 1000-row count cap.
+`more` does not indicate whether another page exists.
+`has_next_page` comes from a separate row read.
+The read requests `items_per_page + 1` rows.
+The flag is `true` only when the probe finds another row.
+Aggregate results set it to `false`.
+
+Page offsets are computed in `Int64` by `Util::Pagination.offset`. A `page` or `items_per_page` below 1, or an offset above `Int32::MAX`, returns a `422` `ServiceError` (`Util::Pagination.error`) before any SQL runs. A direct page-list call with `items_per_page` above 1000 also returns `422` before any SQL runs. Aggregate modes keep their existing ignore-page/items contract. The HTTP parser keeps its existing clamp to 1000.
 
 ### Filter syntax
 

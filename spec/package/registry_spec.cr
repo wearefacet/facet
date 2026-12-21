@@ -90,22 +90,24 @@ def pkg_reg_index(archive_bytes : Bytes, download_url : String, name : String = 
 end
 
 # Swaps the config singleton for one pointed at the fake registry, and
-# restores the original after. `max_bytes` overrides the download cap
-# (`packages.max_bytes`) — omitted keeps the record default.
-def with_pkg_registry(registry_url : String, max_bytes : Int64? = nil, &)
+# restores the original after. Each response family has its own cap.
+def with_pkg_registry(
+  registry_url : String,
+  max_bytes : Int64? = nil,
+  index_max_bytes : Int64 = 4_194_304_i64,
+  signature_max_bytes : Int64 = 65_536_i64,
+  readme_max_bytes : Int64 = 1_048_576_i64,
+  &
+)
   original = Facet::Config.instance
-  packages_config = if max_bytes
-                      Facet::Config::PackagesConfig.new(
-                        registry_url: registry_url,
-                        trusted_keys: [PKG_SIG_PUBLIC_KEY],
-                        max_bytes: max_bytes,
-                      )
-                    else
-                      Facet::Config::PackagesConfig.new(
-                        registry_url: registry_url,
-                        trusted_keys: [PKG_SIG_PUBLIC_KEY],
-                      )
-                    end
+  packages_config = Facet::Config::PackagesConfig.new(
+    registry_url: registry_url,
+    trusted_keys: [PKG_SIG_PUBLIC_KEY],
+    max_bytes: max_bytes || 262_144_000_i64,
+    registry_index_max_bytes: index_max_bytes,
+    registry_signature_max_bytes: signature_max_bytes,
+    registry_readme_max_bytes: readme_max_bytes,
+  )
   Facet::Config.instance = Facet::Config.new(
     artifact_grant_secret: "test-secret",
     packages: packages_config,
@@ -188,6 +190,25 @@ describe Facet::Package::Registry do
       end
     end
 
+    it "refuses an index over its own cap and removes the spool" do
+      archive = "fake archive bytes".to_slice
+      index_body = pkg_reg_index(archive, "http://127.0.0.1:1/crm-1.2.0.facet-pkg")
+      sig = pkg_reg_sign_bytes(index_body.to_slice)
+      port = start_pkg_registry({
+        "/index.json"     => index_body.to_slice,
+        "/index.json.sig" => sig.to_slice,
+      })
+
+      with_pkg_registry("http://127.0.0.1:#{port}", index_max_bytes: 32_i64) do
+        ex = expect_raises(Facet::Package::Registry::Error) do
+          Facet::Package::Registry.fetch_index
+        end
+        ex.status.should eq(502)
+        ex.message.not_nil!.should contain("size cap")
+      end
+      Dir.glob(File.join(Dir.tempdir, "facet-registry-index*")).should be_empty
+    end
+
     it "refuses an unreachable registry" do
       with_pkg_registry("http://127.0.0.1:1") do
         ex = expect_raises(Facet::Package::Registry::Error) do
@@ -242,6 +263,29 @@ describe Facet::Package::Registry do
       end
     end
 
+    it "downloads a valid archive across several chunks" do
+      archive = Bytes.new(200_000, 0x61_u8)
+      url_path = "/packages/crm-1.2.0.facet-pkg"
+      routes = {} of String => Bytes
+      port = start_pkg_registry(routes)
+
+      index_body = pkg_reg_index(archive, "http://127.0.0.1:#{port}#{url_path}")
+      routes["/index.json"] = index_body.to_slice
+      routes["/index.json.sig"] = pkg_reg_sign_bytes(index_body.to_slice).to_slice
+      routes[url_path] = archive
+      routes["#{url_path}.sig"] = pkg_reg_sign_bytes(archive).to_slice
+
+      with_pkg_registry("http://127.0.0.1:#{port}") do
+        path = Facet::Package::Registry.fetch_package("crm", "1.2.0")
+        begin
+          File.size(path).should eq(archive.size)
+          File.read(path).to_slice.should eq(archive)
+        ensure
+          File.delete?(path)
+        end
+      end
+    end
+
     it "refuses bytes whose sha256 does not match the index" do
       archive = "real package bytes".to_slice
       tampered = "tampered package bytes".to_slice
@@ -285,6 +329,30 @@ describe Facet::Package::Registry do
         ex.status.should eq(502)
         ex.message.not_nil!.should contain("size cap")
       end
+      Dir.glob(File.join(Dir.tempdir, "facet-package-registry*")).should be_empty
+    end
+
+    it "refuses an oversized package signature and removes the archive" do
+      archive = "real package bytes".to_slice
+      url_path = "/packages/crm-1.2.0.facet-pkg"
+      routes = {} of String => Bytes
+      port = start_pkg_registry(routes)
+
+      index_body = pkg_reg_index(archive, "http://127.0.0.1:#{port}#{url_path}")
+      routes["/index.json"] = index_body.to_slice
+      routes["/index.json.sig"] = pkg_reg_sign_bytes(index_body.to_slice).to_slice
+      routes[url_path] = archive
+      routes["#{url_path}.sig"] = ("x" * 256).to_slice
+
+      with_pkg_registry("http://127.0.0.1:#{port}", signature_max_bytes: 128_i64) do
+        ex = expect_raises(Facet::Package::Registry::Error) do
+          Facet::Package::Registry.fetch_package("crm", "1.2.0")
+        end
+        ex.status.should eq(502)
+        ex.message.not_nil!.should contain("size cap")
+      end
+      Dir.glob(File.join(Dir.tempdir, "facet-package-registry*")).should be_empty
+      Dir.glob(File.join(Dir.tempdir, "facet-registry-index*")).should be_empty
     end
 
     it "refuses an archive whose own signature does not verify" do
@@ -457,6 +525,26 @@ describe Facet::Package::Registry do
       with_pkg_registry("http://127.0.0.1:#{port}") do
         # pkg_reg_index points readme_url at "#{download_url}/readme.md".
         Facet::Package::Registry.fetch_readme("crm").should contain("# CRM for B2B")
+      end
+    end
+
+    it "refuses a README over its own cap" do
+      archive = "fake archive bytes".to_slice
+      url_path = "/packages/crm-1.2.0.facet-pkg"
+      routes = {} of String => Bytes
+      port = start_pkg_registry(routes)
+
+      index_body = pkg_reg_index(archive, "http://127.0.0.1:#{port}#{url_path}")
+      routes["/index.json"] = index_body.to_slice
+      routes["/index.json.sig"] = pkg_reg_sign_bytes(index_body.to_slice).to_slice
+      routes["#{url_path}/readme.md"] = ("x" * 256).to_slice
+
+      with_pkg_registry("http://127.0.0.1:#{port}", readme_max_bytes: 16_i64) do
+        ex = expect_raises(Facet::Package::Registry::Error) do
+          Facet::Package::Registry.fetch_readme("crm")
+        end
+        ex.status.should eq(502)
+        ex.message.not_nil!.should contain("size cap")
       end
     end
 

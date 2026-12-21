@@ -105,27 +105,31 @@ module Facet
           abort "Error: #{ex.message}"
         end
 
-        # 3. Cross-references: the sections must agree with the manifest.
-        problems = Archive.validate(envelope)
-        unless problems.empty?
-          abort "Error: package is inconsistent (#{problems.size} problem#{problems.size == 1 ? "" : "s"}):\n  " + problems.join("\n  ")
-        end
-
-        # 4. Stage the clean tree, checksum it, zip it.
-        output = options.output || manifest.file_name
-        output = File.expand_path(output)
-        scratch = File.tempname("facet-package-build")
-        Dir.mkdir_p(scratch)
         begin
-          ignored = Archive.stage(source, scratch)
-          Checksums.write(scratch)
-          written = Archive.write_zip(scratch, output)
-        ensure
-          FileUtils.rm_r(scratch) if Dir.exists?(scratch)
-        end
+          # 3. Cross-references: the sections must agree with the manifest.
+          problems = Archive.validate(envelope)
+          unless problems.empty?
+            abort "Error: package is inconsistent (#{problems.size} problem#{problems.size == 1 ? "" : "s"}):\n  " + problems.join("\n  ")
+          end
 
-        print_build_summary(manifest, envelope, ignored, written)
-        0
+          # 4. Stage the clean tree, checksum it, zip it.
+          output = options.output || manifest.file_name
+          output = File.expand_path(output)
+          scratch = File.tempname("facet-package-build")
+          Dir.mkdir_p(scratch)
+          begin
+            ignored = Archive.stage(source, scratch)
+            Checksums.write(scratch)
+            written = Archive.write_zip(scratch, output)
+          ensure
+            FileUtils.rm_r(scratch) if Dir.exists?(scratch)
+          end
+
+          print_build_summary(manifest, envelope, ignored, written)
+          0
+        ensure
+          envelope.close
+        end
       end
 
       # `facet package:install <path> [--into provided=target,...] [--roles name,...]`.
@@ -147,31 +151,35 @@ module Facet
           abort "Error reading '#{options.path}': #{ex.message}"
         end
 
-        Facet::Event::Publisher.manager = Event::InProcessManager.new
-        Facet::Index::Manager.synchronous = true
-        Facet::Database.init
-        Facet::Database.with_db do |db|
-          plan = Install.plan(db, envelope, into: options.into, roles: options.roles)
-          if plan.is_a?(Facet::ServiceError)
-            abort Domain::Portable::ServiceErrorFormat.format("Error planning '#{options.path}'", plan)
-          end
-          print_install_plan(plan)
+        begin
+          Facet::Event::Publisher.manager = Event::InProcessManager.new
+          Facet::Index::Manager.synchronous = true
+          Facet::Database.init
+          Facet::Database.with_db do |db|
+            plan = Install.plan(db, envelope, into: options.into, roles: options.roles)
+            if plan.is_a?(Facet::ServiceError)
+              abort Domain::Portable::ServiceErrorFormat.format("Error planning '#{options.path}'", plan)
+            end
+            print_install_plan(plan)
 
-          result = begin
-            Install.call(db, envelope, into: options.into, roles: options.roles)
-          rescue ex : PQ::PQError
-            abort install_db_error(options.path, ex)
+            result = begin
+              Install.call(db, envelope, into: options.into, roles: options.roles)
+            rescue ex : PQ::PQError
+              abort install_db_error(options.path, ex)
+            end
+            case result
+            in Install::Result
+              print_install_summary(result)
+            in Facet::ServiceError
+              abort Domain::Portable::ServiceErrorFormat.format("Error installing '#{options.path}'", result)
+            end
+            Facet::Event::Publisher.flush
           end
-          case result
-          in Install::Result
-            print_install_summary(result)
-          in Facet::ServiceError
-            abort Domain::Portable::ServiceErrorFormat.format("Error installing '#{options.path}'", result)
-          end
-          Facet::Event::Publisher.flush
+          drain_index_ddl_and_close
+          0
+        ensure
+          envelope.close
         end
-        drain_index_ddl_and_close
-        0
       end
 
       # Parses `package:install` arguments. `--into` accepts a
@@ -334,27 +342,31 @@ module Facet
           abort "Error reading '#{options.path}': #{ex.message}"
         end
 
-        Facet::Event::Publisher.manager = Event::InProcessManager.new
-        Facet::Index::Manager.synchronous = true
-        Facet::Database.init
-        Facet::Database.with_db do |db|
-          plan = Upgrade.plan(db, envelope)
-          if plan.is_a?(Facet::ServiceError)
-            abort Domain::Portable::ServiceErrorFormat.format("Error planning upgrade '#{options.path}'", plan)
-          end
-          print_upgrade_plan(plan)
+        begin
+          Facet::Event::Publisher.manager = Event::InProcessManager.new
+          Facet::Index::Manager.synchronous = true
+          Facet::Database.init
+          Facet::Database.with_db do |db|
+            plan = Upgrade.plan(db, envelope)
+            if plan.is_a?(Facet::ServiceError)
+              abort Domain::Portable::ServiceErrorFormat.format("Error planning upgrade '#{options.path}'", plan)
+            end
+            print_upgrade_plan(plan)
 
-          result = Upgrade.call(db, envelope, allow_partial: options.allow_partial)
-          case result
-          in Upgrade::Result
-            print_upgrade_summary(result)
-          in Facet::ServiceError
-            abort Domain::Portable::ServiceErrorFormat.format("Error upgrading '#{options.path}'", result)
+            result = Upgrade.call(db, envelope, allow_partial: options.allow_partial)
+            case result
+            in Upgrade::Result
+              print_upgrade_summary(result)
+            in Facet::ServiceError
+              abort Domain::Portable::ServiceErrorFormat.format("Error upgrading '#{options.path}'", result)
+            end
+            Facet::Event::Publisher.flush
           end
-          Facet::Event::Publisher.flush
+          drain_index_ddl_and_close
+          0
+        ensure
+          envelope.close
         end
-        drain_index_ddl_and_close
-        0
       end
 
       # Parses `package:upgrade` arguments.
@@ -607,7 +619,7 @@ module Facet
         puts "  role templates: #{envelope.role_templates.size}"
         puts "  roles:          #{envelope.roles.size}"
         puts "  apps:           #{envelope.apps.map(&.slug).join(", ")}" unless envelope.apps.empty?
-        seed_rows = envelope.seed.values.sum(&.size)
+        seed_rows = envelope.seed.size
         puts "  seed rows:      #{seed_rows}" unless seed_rows.zero?
         puts "  archive:        #{written} (#{File.size(written)} bytes)"
         unless ignored.empty?

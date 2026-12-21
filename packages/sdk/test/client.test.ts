@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 // Copyright (c) 2026 Amplitude Solutions Ltd
 
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { staticKey } from '../src/auth/provider.js';
 import { createFacetClient, type FacetClient } from '../src/client.js';
 import { DeletedError, NotFoundError } from '../src/errors.js';
@@ -39,8 +39,13 @@ function bodyOf(init: RequestInit): unknown {
 	return JSON.parse(String(init.body));
 }
 
-function makeClient(mock: ReturnType<typeof vi.fn>): FacetClient {
-	return createFacetClient({ baseUrl: BASE, auth: staticKey('fct_key'), fetchImpl: asFetch(mock) });
+function makeClient(mock: ReturnType<typeof vi.fn>, pagination?: 'strict' | 'legacy'): FacetClient {
+	return createFacetClient({
+		baseUrl: BASE,
+		auth: staticKey('fct_key'),
+		fetchImpl: asFetch(mock),
+		pagination
+	});
 }
 
 const meta = {
@@ -243,7 +248,7 @@ describe('document ref — routes and verbs', () => {
 		expect(bodyOf(init)).toEqual({});
 	});
 
-	it('backrefs hits GET /:id/backrefs with the items cap', async () => {
+	it('backrefs sends the items cap and continuation cursor', async () => {
 		const fetchImpl = vi.fn().mockResolvedValue(
 			jsonResponse(200, {
 				data: [],
@@ -251,11 +256,12 @@ describe('document ref — routes and verbs', () => {
 			})
 		);
 		const doc = makeClient(fetchImpl).domain('crm').doctype('Company').doc(DOC_ID);
-		await doc.backrefs({ items: 25 });
+		await doc.backrefs({ items: 25, cursor: 'opaque-next' });
 		const { url, init } = lastCall(fetchImpl);
 		expect(url.pathname).toBe(`/Api/crm/Company/${DOC_ID}/backrefs`);
 		expect(init.method).toBe('GET');
 		expect(url.searchParams.get('items')).toBe('25');
+		expect(url.searchParams.get('cursor')).toBe('opaque-next');
 	});
 
 	it('backrefs without params sends no query string', async () => {
@@ -345,19 +351,23 @@ describe('children and sidecars', () => {
 });
 
 describe('pagination — next()', () => {
-	it('advances the page while meta.more is true', async () => {
+	afterEach(() => {
+		vi.restoreAllMocks();
+	});
+
+	it('advances the page while meta.has_next_page is true', async () => {
 		const fetchImpl = vi
 			.fn()
 			.mockResolvedValueOnce(
 				jsonResponse(200, {
 					data: [{ data: { name: 'A' }, meta }],
-					meta: { count: 50, more: true }
+					meta: { count: 50, more: false, has_next_page: true }
 				})
 			)
 			.mockResolvedValueOnce(
 				jsonResponse(200, {
 					data: [{ data: { name: 'B' }, meta }],
-					meta: { count: 75, more: false }
+					meta: { count: 75, more: false, has_next_page: false }
 				})
 			);
 		const companies = makeClient(fetchImpl).domain('crm').doctype('Company');
@@ -375,11 +385,183 @@ describe('pagination — next()', () => {
 		expect(fetchImpl).toHaveBeenCalledTimes(2);
 	});
 
+	it.each(['legacy', 'strict'] as const)(
+		'follows the boolean signal in %s mode when meta.more disagrees',
+		async (pagination) => {
+			const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+			const fetchImpl = vi
+				.fn()
+				.mockResolvedValueOnce(
+					jsonResponse(200, {
+						data: [],
+						meta: { count: 1, more: false, has_next_page: true }
+					})
+				)
+				.mockResolvedValueOnce(
+					jsonResponse(200, {
+						data: [],
+						meta: { count: 1, more: true, has_next_page: false }
+					})
+				);
+			const companies = makeClient(fetchImpl, pagination).domain('crm').doctype('Company');
+
+			const first = await companies.list();
+			const second = await first.next();
+			if (!second) throw new Error('expected page 2');
+
+			expect(await second.next()).toBeNull();
+			expect(fetchImpl).toHaveBeenCalledTimes(2);
+			expect(warn).not.toHaveBeenCalled();
+		}
+	);
+
+	it('walks 150 rows in three 50-row pages with count truncation off', async () => {
+		const fetchImpl = vi
+			.fn()
+			.mockResolvedValueOnce(
+				jsonResponse(200, { data: [], meta: { count: 150, more: false, has_next_page: true } })
+			)
+			.mockResolvedValueOnce(
+				jsonResponse(200, { data: [], meta: { count: 100, more: false, has_next_page: true } })
+			)
+			.mockResolvedValueOnce(
+				jsonResponse(200, { data: [], meta: { count: 50, more: false, has_next_page: false } })
+			);
+		const companies = makeClient(fetchImpl).domain('crm').doctype('Company');
+
+		const first = await companies.list({ items: 50 });
+		const second = await first.next();
+		if (!second) throw new Error('expected page 2');
+		const third = await second.next();
+		if (!third) throw new Error('expected page 3');
+
+		expect(await third.next()).toBeNull();
+		expect(callOf(fetchImpl, 0).url.searchParams.get('page')).toBeNull();
+		expect(callOf(fetchImpl, 1).url.searchParams.get('page')).toBe('2');
+		expect(callOf(fetchImpl, 2).url.searchParams.get('page')).toBe('3');
+		expect(fetchImpl).toHaveBeenCalledTimes(3);
+	});
+
+	it('paginates a nested child collection with the probe signal', async () => {
+		const fetchImpl = vi
+			.fn()
+			.mockResolvedValueOnce(
+				jsonResponse(200, { data: [], meta: { count: 2, more: false, has_next_page: true } })
+			)
+			.mockResolvedValueOnce(
+				jsonResponse(200, { data: [], meta: { count: 1, more: false, has_next_page: false } })
+			);
+		const contacts = makeClient(fetchImpl)
+			.domain('crm')
+			.doctype('Company')
+			.doc(DOC_ID)
+			.children('contacts');
+
+		const first = await contacts.list({ items: 1 });
+		const second = await first.next();
+
+		expect(second).not.toBeNull();
+		expect(await second?.next()).toBeNull();
+		expect(callOf(fetchImpl, 0).url.pathname).toBe(`/Api/crm/Company/${DOC_ID}/contacts`);
+		expect(callOf(fetchImpl, 1).url.pathname).toBe(`/Api/crm/Company/${DOC_ID}/contacts`);
+		expect(callOf(fetchImpl, 1).url.searchParams.get('page')).toBe('2');
+		expect(fetchImpl).toHaveBeenCalledTimes(2);
+	});
+
+	it.each(['legacy', 'strict'] as const)(
+		'fetches page 2 of a nested sidecar collection in %s mode',
+		async (pagination) => {
+			const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+			const fetchImpl = vi
+				.fn()
+				.mockResolvedValueOnce(
+					jsonResponse(200, {
+						data: Array.from({ length: 100 }, () => ({ data: {}, meta })),
+						meta: { count: 101, more: false, has_next_page: true }
+					})
+				)
+				.mockResolvedValueOnce(
+					jsonResponse(200, {
+						data: [{ data: {}, meta }],
+						meta: { count: 1, more: false, has_next_page: false }
+					})
+				);
+			const comments = makeClient(fetchImpl, pagination)
+				.domain('crm')
+				.doctype('Company')
+				.doc(DOC_ID)
+				.sidecars('comments');
+
+			const first = await comments.list({ items: 100 });
+			const second = await first.next();
+			if (!second) throw new Error('expected page 2');
+
+			expect(await second.next()).toBeNull();
+			expect(callOf(fetchImpl, 0).url.pathname).toBe(`/Api/crm/Company/${DOC_ID}/comments`);
+			expect(callOf(fetchImpl, 1).url.pathname).toBe(`/Api/crm/Company/${DOC_ID}/comments`);
+			expect(callOf(fetchImpl, 1).url.searchParams.get('page')).toBe('2');
+			expect(callOf(fetchImpl, 1).url.searchParams.get('items')).toBe('100');
+			expect(fetchImpl).toHaveBeenCalledTimes(2);
+			expect(warn).not.toHaveBeenCalled();
+		}
+	);
+
+	it.each(['legacy', 'strict'] as const)(
+		'stops at an exact-cap sidecar page in %s mode',
+		async (pagination) => {
+			const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+			const fetchImpl = vi.fn().mockResolvedValue(
+				jsonResponse(200, {
+					data: Array.from({ length: 100 }, () => ({ data: {}, meta })),
+					meta: { count: 100, more: false, has_next_page: false }
+				})
+			);
+			const comments = makeClient(fetchImpl, pagination)
+				.domain('crm')
+				.doctype('Company')
+				.doc(DOC_ID)
+				.sidecars('comments');
+
+			const page = await comments.list({ items: 100 });
+			expect(page.data).toHaveLength(100);
+			expect(await page.next()).toBeNull();
+			expect(fetchImpl).toHaveBeenCalledTimes(1);
+			expect(warn).not.toHaveBeenCalled();
+		}
+	);
+
+	it('keeps the legacy fallback for an older sidecar server', async () => {
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		const fetchImpl = vi
+			.fn()
+			.mockResolvedValueOnce(jsonResponse(200, { data: [], meta: { count: 2, more: true } }))
+			.mockResolvedValueOnce(jsonResponse(200, { data: [], meta: { count: 1, more: false } }));
+		const comments = makeClient(fetchImpl)
+			.domain('crm')
+			.doctype('Company')
+			.doc(DOC_ID)
+			.sidecars('comments');
+
+		const first = await comments.list({ items: 1 });
+		const second = await first.next();
+		if (!second) throw new Error('expected page 2');
+
+		expect(await second.next()).toBeNull();
+		expect(callOf(fetchImpl, 0).url.pathname).toBe(`/Api/crm/Company/${DOC_ID}/comments`);
+		expect(callOf(fetchImpl, 1).url.pathname).toBe(`/Api/crm/Company/${DOC_ID}/comments`);
+		expect(callOf(fetchImpl, 1).url.searchParams.get('page')).toBe('2');
+		expect(warn).toHaveBeenCalledTimes(1);
+	});
+
 	it('walks forward from an explicit page', async () => {
 		const fetchImpl = vi
 			.fn()
-			.mockResolvedValueOnce(jsonResponse(200, { data: [], meta: { count: 150, more: true } }))
-			.mockResolvedValueOnce(jsonResponse(200, { data: [], meta: { count: 150, more: false } }));
+			.mockResolvedValueOnce(
+				jsonResponse(200, { data: [], meta: { count: 150, more: false, has_next_page: true } })
+			)
+			.mockResolvedValueOnce(
+				jsonResponse(200, { data: [], meta: { count: 150, more: false, has_next_page: false } })
+			);
 		const companies = makeClient(fetchImpl).domain('crm').doctype('Company');
 
 		const third = await companies.list({ page: 3, items: 50 });
@@ -392,26 +574,98 @@ describe('pagination — next()', () => {
 		expect(fetchImpl).toHaveBeenCalledTimes(2);
 	});
 
-	it('returns null without a call when meta.more is false', async () => {
+	it('returns null without a call when meta.has_next_page is false', async () => {
 		const fetchImpl = vi
 			.fn()
-			.mockResolvedValue(jsonResponse(200, { data: [], meta: { count: 5, more: false } }));
+			.mockResolvedValue(
+				jsonResponse(200, { data: [], meta: { count: 5, more: true, has_next_page: false } })
+			);
 		const companies = makeClient(fetchImpl).domain('crm').doctype('Company');
 		const page = await companies.list();
 		expect(await page.next()).toBeNull();
 		expect(fetchImpl).toHaveBeenCalledTimes(1);
 	});
 
-	it('returns null for an aggregate call, even when more is true', async () => {
+	it('uses meta.more and warns only once per client in legacy mode', async () => {
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 		const fetchImpl = vi
 			.fn()
-			.mockResolvedValue(jsonResponse(200, { data: [], meta: { count: 1000, more: true } }));
-		const companies = makeClient(fetchImpl).domain('crm').doctype('Company');
-		const page = await companies.list({ aggregate: 'count', filters: { status__eq: 'active' } });
-		expect(lastCall(fetchImpl).url.searchParams.get('aggregate')).toBe('count');
-		expect(await page.next()).toBeNull();
-		expect(fetchImpl).toHaveBeenCalledTimes(1);
+			.mockResolvedValueOnce(jsonResponse(200, { data: [], meta: { count: 5, more: true } }))
+			.mockResolvedValueOnce(jsonResponse(200, { data: [], meta: { count: 4, more: false } }))
+			.mockResolvedValueOnce(jsonResponse(200, { data: [], meta: { count: 1, more: false } }));
+		const clientA = makeClient(fetchImpl);
+		const companiesA = clientA.domain('crm').doctype('Company');
+
+		const firstA = await companiesA.list();
+		const secondA = await firstA.next();
+		if (!secondA) throw new Error('expected page 2');
+		expect(await secondA.next()).toBeNull();
+		expect(callOf(fetchImpl, 1).url.searchParams.get('page')).toBe('2');
+		expect(warn).toHaveBeenCalledTimes(1);
+
+		const clientB = makeClient(fetchImpl, 'legacy');
+		const pageB = await clientB.domain('crm').doctype('Company').list();
+		expect(await pageB.next()).toBeNull();
+		expect(warn).toHaveBeenCalledTimes(2);
+		expect(fetchImpl).toHaveBeenCalledTimes(3);
+		expect(warn.mock.calls[0]?.[0]).toContain('legacy count-truncation pagination');
+		expect(warn.mock.calls[0]?.[0]).toContain('Upgrade the Facet server');
+		expect(warn.mock.calls[0]?.[0]).toContain("pagination: 'strict'");
 	});
+
+	it('rejects a missing signal in strict mode without a legacy warning', async () => {
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		const fetchImpl = vi
+			.fn()
+			.mockResolvedValue(jsonResponse(200, { data: [], meta: { count: 5, more: true } }));
+		const companies = makeClient(fetchImpl, 'strict').domain('crm').doctype('Company');
+		const page = await companies.list();
+		await expect(page.next()).rejects.toThrow('missing meta.has_next_page');
+		expect(fetchImpl).toHaveBeenCalledTimes(1);
+		expect(warn).not.toHaveBeenCalled();
+	});
+
+	it('preserves strict mode on a recursive next() call', async () => {
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		const fetchImpl = vi
+			.fn()
+			.mockResolvedValueOnce(
+				jsonResponse(200, {
+					data: [],
+					meta: { count: 5, more: false, has_next_page: true }
+				})
+			)
+			.mockResolvedValueOnce(jsonResponse(200, { data: [], meta: { count: 4, more: true } }));
+		const companies = makeClient(fetchImpl, 'strict').domain('crm').doctype('Company');
+
+		const first = await companies.list();
+		const second = await first.next();
+		if (!second) throw new Error('expected page 2');
+
+		await expect(second.next()).rejects.toThrow('missing meta.has_next_page');
+		expect(callOf(fetchImpl, 1).url.searchParams.get('page')).toBe('2');
+		expect(fetchImpl).toHaveBeenCalledTimes(2);
+		expect(warn).not.toHaveBeenCalled();
+	});
+
+	it.each(['legacy', 'strict'] as const)(
+		'returns null first for an aggregate call in %s mode',
+		async (pagination) => {
+			const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+			const fetchImpl = vi
+				.fn()
+				.mockResolvedValue(jsonResponse(200, { data: [], meta: { count: 1000, more: true } }));
+			const companies = makeClient(fetchImpl, pagination).domain('crm').doctype('Company');
+			const page = await companies.list({
+				aggregate: 'count',
+				filters: { status__eq: 'active' }
+			});
+			expect(lastCall(fetchImpl).url.searchParams.get('aggregate')).toBe('count');
+			expect(await page.next()).toBeNull();
+			expect(fetchImpl).toHaveBeenCalledTimes(1);
+			expect(warn).not.toHaveBeenCalled();
+		}
+	);
 });
 
 describe('error mapping', () => {

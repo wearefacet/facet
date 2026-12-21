@@ -10,6 +10,24 @@ require "../../src/import_export/export"
 
 alias Export = Facet::Document::Export
 
+# Counts row decodes without changing the export service.
+module Facet::Document::Export
+  @@spec_row_decodes = 0_i64
+
+  def self.spec_row_decodes : Int64
+    @@spec_row_decodes
+  end
+
+  def self.reset_spec_row_decodes : Nil
+    @@spec_row_decodes = 0_i64
+  end
+
+  private def self.row_from(rs)
+    @@spec_row_decodes += 1_i64
+    previous_def
+  end
+end
+
 # ── Spec helpers ─────────────────────────────────────────────────────────────
 
 # Persists a doctype definition with the given fields (and optional scopes).
@@ -32,6 +50,15 @@ private def create_export_doc(db : DB::Connection, domain : String, doctype : St
   result.as(Facet::Document::Create::Result).projection.id
 end
 
+private def export_row_bytes(db : DB::Connection, doc_id : String) : Int64
+  db.query_one("SELECT id, content, meta FROM projections WHERE id = $1", args: [doc_id]) do |rs|
+    id = rs.read(String)
+    content = rs.read(JSON::Any)
+    meta = rs.read(JSON::Any)
+    id.bytesize.to_i64 + content.to_json.bytesize.to_i64 + meta.to_json.bytesize.to_i64
+  end
+end
+
 # Runs one export, reads the temp file, deletes it, and returns its text.
 # `batch_size` defaults to the service constant; pass a small value to test
 # batch boundaries. The view-export parameters (columns / sort / timezone)
@@ -44,6 +71,8 @@ private def run_export(
   filters : Hash(String, JSON::Any) = {} of String => JSON::Any,
   auth_context : Facet::RBAC::AuthContext = Facet::RBAC::AuthContext.system,
   batch_size : Int32? = nil,
+  batch_bytes : Int64? = nil,
+  max_row_bytes : Int64? = nil,
   columns : Array(String)? = nil,
   sort : Array(String)? = nil,
   timezone : String? = nil,
@@ -52,6 +81,8 @@ private def run_export(
     filters: filters,
     auth_context: auth_context,
     batch_size: batch_size || Facet::Document::Export::BATCH_SIZE,
+    batch_bytes: batch_bytes,
+    max_row_bytes: max_row_bytes,
     columns: columns,
     sort: sort,
     timezone: timezone,
@@ -383,7 +414,7 @@ describe Facet::Document::Export do
   end
 
   describe "view export — sort" do
-    it "orders the run by the requested sort, across OFFSET batch boundaries" do
+    it "orders the run by the requested sort, across batch boundaries" do
       with_temp_doctype("expsorted") do |db, domain, dt|
         create_export_doctype(db, domain, dt, %({"label": {"type": "string"}, "amount": {"type": "integer"}}))
         create_export_doc(db, domain, dt, %({"label": "a", "amount": 30}))
@@ -396,7 +427,7 @@ describe Facet::Document::Export do
           columns: ["label"], sort: ["amount"], batch_size: 2))
         rows[1..].map(&.first).should eq(["e", "b", "c", "a", "d"])
 
-        # A `-` prefix sorts descending; the OFFSET pages stay disjoint.
+        # A `-` prefix sorts descending; the batches stay disjoint.
         # The null row leads — the list operation runs the identical
         # expression with the identical plain ORDER BY, so the export
         # inherits PostgreSQL's NULLS FIRST on DESC verbatim (that is the
@@ -413,8 +444,8 @@ describe Facet::Document::Export do
           %({"label": {"type": "string"}, "blob": {"type": "object"}}))
         3.times { |i| create_export_doc(db, domain, dt, %({"label": "x#{i}", "blob": {"k": #{i}}})) }
 
-        # An unknown field refuses the run instead of silently keeping the
-        # id-order keyset.
+        # An unknown field refuses the run instead of silently keeping
+        # id order.
         result = Export.call(db, domain, dt, "csv", columns: ["id"], sort: ["nonexistent"])
         err = result.as(Facet::ServiceError)
         err.status.should eq(422)
@@ -473,6 +504,97 @@ describe Facet::Document::Export do
 
         db.query_one("SELECT COUNT(*) FROM mutations", as: Int64).should eq(before)
         mgr.events_for("FACET:RESOURCE:#{domain}:#{dt}").size.should eq(0)
+      end
+    end
+  end
+
+  describe "byte budgets" do
+    it "keeps id order without gaps when small batches reach the byte cap" do
+      with_temp_doctype("expbytes") do |db, domain, dt|
+        create_export_doctype(db, domain, dt, %({"label": {"type": "string"}}))
+        ids = Array.new(5) do |i|
+          create_export_doc(db, domain, dt, %({"label": "#{"x" * (20 + i * 10)}"}))
+        end
+
+        rows = CSV.parse(run_export(db, domain, dt, "csv",
+          batch_size: 5, batch_bytes: 220_i64, max_row_bytes: 220_i64))
+        rows[1..].map(&.first).should eq(ids)
+      end
+    end
+
+    it "keeps sorted order when small batches reach the byte cap" do
+      with_temp_doctype("expbytesort") do |db, domain, dt|
+        create_export_doctype(db, domain, dt,
+          %({"label": {"type": "string"}, "amount": {"type": "integer"}}))
+        create_export_doc(db, domain, dt, %({"label": "a", "amount": 30}))
+        create_export_doc(db, domain, dt, %({"label": "b", "amount": 10}))
+        create_export_doc(db, domain, dt, %({"label": "c", "amount": 20}))
+        create_export_doc(db, domain, dt, %({"label": "d"}))
+        create_export_doc(db, domain, dt, %({"label": "e", "amount": 5}))
+
+        rows = CSV.parse(run_export(db, domain, dt, "csv",
+          columns: ["label"], sort: ["amount"],
+          batch_size: 5, batch_bytes: 180_i64, max_row_bytes: 180_i64))
+        rows[1..].map(&.first).should eq(["e", "b", "c", "a", "d"])
+      end
+    end
+
+    it "decodes each row once when one row fills each id-order batch" do
+      with_temp_doctype("expdecode") do |db, domain, dt|
+        create_export_doctype(db, domain, dt, %({"label": {"type": "string"}}))
+        ids = Array.new(4) { create_export_doc(db, domain, dt, %({"label": "same"})) }
+        row_bytes = export_row_bytes(db, ids.first)
+
+        Export.reset_spec_row_decodes
+        rows = CSV.parse(run_export(db, domain, dt, "csv",
+          batch_size: 4, batch_bytes: row_bytes, max_row_bytes: row_bytes))
+
+        Export.spec_row_decodes.should eq(ids.size)
+        rows[1..].map(&.first).should eq(ids)
+      end
+    end
+
+    it "decodes each row once when one row fills each sorted batch" do
+      with_temp_doctype("expdecodesort") do |db, domain, dt|
+        create_export_doctype(db, domain, dt,
+          %({"label": {"type": "string"}, "amount": {"type": "integer"}}))
+        ids = [40, 10, 30, 20].map do |amount|
+          create_export_doc(db, domain, dt, %({"label": "same", "amount": #{amount}}))
+        end
+        row_bytes = export_row_bytes(db, ids.first)
+
+        Export.reset_spec_row_decodes
+        rows = CSV.parse(run_export(db, domain, dt, "csv",
+          columns: ["id", "label"], sort: ["amount"],
+          batch_size: 4, batch_bytes: row_bytes, max_row_bytes: row_bytes))
+
+        Export.spec_row_decodes.should eq(ids.size)
+        rows[1..].map(&.first).should eq([ids[1], ids[3], ids[2], ids[0]])
+      end
+    end
+
+    it "refuses one row over the hard byte limit with its id named" do
+      with_temp_doctype("exprowbytes") do |db, domain, dt|
+        create_export_doctype(db, domain, dt, %({"label": {"type": "string"}}))
+        doc_id = create_export_doc(db, domain, dt, %({"label": "#{"x" * 500}"}))
+
+        result = Export.call(db, domain, dt, "json",
+          batch_size: 2, batch_bytes: 128_i64, max_row_bytes: 128_i64)
+        result.should be_a(Facet::ServiceError)
+        error = result.as(Facet::ServiceError)
+        error.status.should eq(422)
+        error.message.to_s.should contain("per-row limit")
+        error.message.to_s.should contain(doc_id)
+      end
+    end
+
+    it "refuses a non-positive byte budget before reading rows" do
+      with_temp_doctype("expbadbytes") do |db, domain, dt|
+        create_export_doctype(db, domain, dt, %({"label": {"type": "string"}}))
+        result = Export.call(db, domain, dt, "csv", batch_bytes: 0_i64)
+        result.should be_a(Facet::ServiceError)
+        result.as(Facet::ServiceError).status.should eq(422)
+        result.as(Facet::ServiceError).message.to_s.should contain("batch_bytes")
       end
     end
   end

@@ -10,7 +10,7 @@ import {
 	buildListQuery,
 	parseSseStream
 } from '../../src/index.js';
-import type { AssistantSseEvent } from '../../src/index.js';
+import type { AssistantSseEvent, Turn } from '../../src/index.js';
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 
@@ -54,6 +54,21 @@ function jsonResponse(body: unknown, status = 200): Response {
 		status,
 		headers: { 'Content-Type': 'application/json' }
 	});
+}
+
+function makeTurn(idx: number): Turn {
+	return {
+		id: `turn-${idx}`,
+		conversation_id: 'conversation-1',
+		idx,
+		request_messages: [{ role: 'user', content: `Question ${idx}` }],
+		response_messages: [{ role: 'assistant', content: `Answer ${idx}` }],
+		status: 'done',
+		usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+		finish_reason: 'stop',
+		error: null,
+		created_at: '2026-12-20T00:00:00.000Z'
+	};
 }
 
 /** A `ReadableStream<Uint8Array>` delivering `pieces` as separate chunks. */
@@ -212,6 +227,71 @@ describe('HttpAssistantDriver request shape', () => {
 		expect(call(calls, 0).init.method).toBe('GET');
 		expect(call(calls, 0).init.credentials).toBe('include');
 		expect(result).toEqual({ data: [], meta: { count: 0, more: false } });
+	});
+
+	it('loads 101 turns across pages in order without duplicates', async () => {
+		const turns = Array.from({ length: 101 }, (_, index) => makeTurn(index + 1));
+		const { fetch, calls } = stubFetch((url) => {
+			if (url === 'https://facet.example/Api/assistant/conversations/conversation-1/turns') {
+				return jsonResponse({
+					data: turns.slice(0, 100),
+					meta: { count: 100, more: true, next_cursor: 'page-2' }
+				});
+			}
+			if (
+				url ===
+				'https://facet.example/Api/assistant/conversations/conversation-1/turns?cursor=page-2'
+			) {
+				return jsonResponse({
+					data: [turns[99]!, turns[100]!],
+					meta: { count: 2, more: false, next_cursor: null }
+				});
+			}
+			throw new Error(`Unexpected URL: ${url}`);
+		});
+		const driver = new HttpAssistantDriver('https://facet.example', fetch);
+
+		const result = await driver.listTurns('conversation-1');
+
+		expect(result.map((turn) => turn.id)).toEqual(turns.map((turn) => turn.id));
+		expect(result).toHaveLength(101);
+		expect(new Set(result.map((turn) => turn.id)).size).toBe(101);
+		expect(result.at(-1)?.response_messages[0]?.content).toBe('Answer 101');
+		expect(calls).toHaveLength(2);
+	});
+
+	it('accepts a legacy single-page turn response without cursor metadata', async () => {
+		const { fetch, calls } = stubFetch(() =>
+			jsonResponse({ data: [makeTurn(1)], meta: { count: 1, more: false } })
+		);
+		const driver = new HttpAssistantDriver('https://facet.example', fetch);
+
+		await expect(driver.listTurns('conversation-1')).resolves.toEqual([makeTurn(1)]);
+		expect(calls).toHaveLength(1);
+	});
+
+	it('rejects a turn page that reports more results without a cursor', async () => {
+		const { fetch } = stubFetch(() =>
+			jsonResponse({ data: [makeTurn(1)], meta: { count: 1, more: true } })
+		);
+		const driver = new HttpAssistantDriver('https://facet.example', fetch);
+
+		await expect(driver.listTurns('conversation-1')).rejects.toThrow(
+			'more results without a next cursor'
+		);
+	});
+
+	it('rejects a repeated turn cursor instead of looping forever', async () => {
+		const { fetch, calls } = stubFetch(() =>
+			jsonResponse({
+				data: [],
+				meta: { count: 0, more: true, next_cursor: 'same-cursor' }
+			})
+		);
+		const driver = new HttpAssistantDriver('https://facet.example', fetch);
+
+		await expect(driver.listTurns('conversation-1')).rejects.toThrow('repeated a cursor');
+		expect(calls).toHaveLength(2);
 	});
 
 	it('strips a trailing slash from baseUrl', async () => {

@@ -158,6 +158,51 @@ describe "Unknown list parameters (B-169 remainder)" do
       .should be_a(Facet::HTTP::ListRequest)
   end
 
+  it "from_query strict rejects bracket filters when admitted_keys omits filters" do
+    err = Facet::HTTP::ListRequest
+      .from_query(URI::Params.parse("filters[age__gt]=18"), strict: true, admitted_keys: Set{"page", "items"})
+      .as(Facet::ServiceError)
+    err.status.should eq(422)
+    err.message.should contain("Unknown parameter 'filters[age__gt]'")
+  end
+
+  it "from_query strict admits bracket filters when admitted_keys includes filters" do
+    req = Facet::HTTP::ListRequest
+      .from_query(URI::Params.parse("filters[age__gt]=18"), strict: true, admitted_keys: Set{"page", "items", "filters"})
+      .as(Facet::HTTP::ListRequest)
+    req.filters["age__gt"].as_s.should eq("18")
+  end
+
+  it "from_query strict admits bracket filters through extra_query_keys" do
+    req = Facet::HTTP::ListRequest
+      .from_query(URI::Params.parse("filters[age__gt]=18"), strict: true,
+        admitted_keys: Set{"page", "items"}, extra_query_keys: Set{"filters"})
+      .as(Facet::HTTP::ListRequest)
+    req.filters["age__gt"].as_s.should eq("18")
+  end
+
+  it "from_query strict rejects a bare top-level filters key" do
+    default_err = Facet::HTTP::ListRequest
+      .from_query(URI::Params.parse("filters=age__gt:18"), strict: true)
+      .as(Facet::ServiceError)
+    default_err.status.should eq(422)
+    default_err.message.should contain("Unknown parameter 'filters'")
+
+    admitted_err = Facet::HTTP::ListRequest
+      .from_query(URI::Params.parse("filters=age__gt:18"), strict: true, admitted_keys: Set{"filters"})
+      .as(Facet::ServiceError)
+    admitted_err.status.should eq(422)
+  end
+
+  it "from_query strict rejects malformed bracket keys" do
+    ["filters[age__gt=18", "filtersage__gt]=18"].each do |query|
+      err = Facet::HTTP::ListRequest
+        .from_query(URI::Params.parse(query), strict: true)
+        .as(Facet::ServiceError)
+      err.status.should eq(422)
+    end
+  end
+
   it "from_json strict rejects a grammar key outside admitted_keys" do
     err = Facet::HTTP::ListRequest
       .from_json(%({"field": "doc_id"}), strict: true, admitted_keys: Set{"page", "items", "sort", "filters"})

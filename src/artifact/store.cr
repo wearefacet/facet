@@ -43,6 +43,11 @@ module Facet
       ACCOUNT_OWNER_FIELD_PATH = "upload"
       Log                      = ::Log.for("facet.artifact.store")
 
+      # Metadata walks use closed keyset pages. The access checks run after
+      # each page is closed because they issue their own database queries.
+      CANDIDATE_PAGE_SIZE = 128
+      OWNER_PAGE_SIZE     = 128
+
       # ── Records ────────────────────────────────────────────────────────
 
       # An `artifacts` row — content facts only. Never carries anything that
@@ -110,38 +115,165 @@ module Facet
         )
       end
 
-      # Loads every live `artifacts` row matching `signature_sha256`,
-      # ordered by `created_at` ascending. Used by the upload dedup step:
-      # the first row the caller can read is reused, skipping the shrine put.
-      def self.find_candidates_by_sha256(db : DB::Connection, sha256 : String) : Array(Artifact)
-        rows = db.query_all(
-          <<-SQL,
-            SELECT id, filename, mime_type, size, signature_sha256, path,
-                   deleted_at, created_at
-            FROM artifacts
-            WHERE signature_sha256 = $1 AND deleted_at IS NULL
-            ORDER BY created_at ASC
-          SQL
-          sha256,
-          as: {String, String, String, Int64, String, String, Time?, Time},
-        )
+      # Walks live `artifacts` rows matching `signature_sha256` in
+      # `(created_at, id)` order. The block returns `false` to stop the walk.
+      # Each page is closed before the block runs, so the block can safely
+      # perform the RBAC queries needed by dedup.
+      def self.each_candidate_by_sha256(db : DB::Connection, sha256 : String, & : Artifact -> Bool) : Nil
+        after_created_at : Time? = nil
+        after_id : String? = nil
+
+        loop do
+          page = candidate_page(db, sha256, after_created_at, after_id)
+          break if page.empty?
+
+          page.each do |artifact|
+            return unless yield artifact
+          end
+
+          last = page.last
+          after_created_at = last.created_at
+          after_id = last.id
+          break if page.size < CANDIDATE_PAGE_SIZE
+        end
+      end
+
+      # Returns the first candidate for which the block returns `true`.
+      def self.find_candidate_by_sha256(db : DB::Connection, sha256 : String, & : Artifact -> Bool) : Artifact?
+        match : Artifact? = nil
+        each_candidate_by_sha256(db, sha256) do |artifact|
+          if yield artifact
+            match = artifact
+            false
+          else
+            true
+          end
+        end
+        match
+      end
+
+      # Walks owner rows in `(created_at, id)` order. The block returns
+      # `false` to stop at the first usable provenance row.
+      def self.each_owner_row(db : DB::Connection, artifact_id : String, & : OwnerRow -> Bool) : Nil
+        after_created_at : Time? = nil
+        after_id : String? = nil
+
+        loop do
+          page = owner_page(db, artifact_id, after_created_at, after_id)
+          break if page.empty?
+
+          page.each do |owner|
+            return unless yield owner
+          end
+
+          last = page.last
+          after_created_at = last.created_at
+          after_id = last.id
+          break if page.size < OWNER_PAGE_SIZE
+        end
+      end
+
+      # Returns the first owner row for which the block returns `true`.
+      def self.find_owner_row_matching(db : DB::Connection, artifact_id : String, & : OwnerRow -> Bool) : OwnerRow?
+        match : OwnerRow? = nil
+        each_owner_row(db, artifact_id) do |owner|
+          if yield owner
+            match = owner
+            false
+          else
+            true
+          end
+        end
+        match
+      end
+
+      # Returns the first owner row without evaluating an access predicate.
+      def self.first_owner_row(db : DB::Connection, artifact_id : String) : OwnerRow?
+        find_owner_row_matching(db, artifact_id) { true }
+      end
+
+      # Bulk compatibility reader for callers that explicitly need every
+      # owner row. Access and grant selection use the cursors above instead.
+      def self.find_owner_rows(db : DB::Connection, artifact_id : String) : Array(OwnerRow)
+        owners = [] of OwnerRow
+        each_owner_row(db, artifact_id) do |owner|
+          owners << owner
+          true
+        end
+        owners
+      end
+
+      private def self.candidate_page(
+        db : DB::Connection,
+        sha256 : String,
+        after_created_at : Time?,
+        after_id : String?,
+      ) : Array(Artifact)
+        clause = if after_created_at && after_id
+                   "AND (created_at > $2 OR (created_at = $2 AND id > $3))"
+                 else
+                   ""
+                 end
+        sql = <<-SQL
+          SELECT id, filename, mime_type, size, signature_sha256, path,
+                 deleted_at, created_at
+          FROM artifacts
+          WHERE signature_sha256 = $1 AND deleted_at IS NULL
+          #{clause}
+          ORDER BY created_at ASC, id ASC
+          LIMIT #{CANDIDATE_PAGE_SIZE}
+        SQL
+
+        rows = if after_created_at && after_id
+                 db.query_all(
+                   sql,
+                   sha256, after_created_at, after_id,
+                   as: {String, String, String, Int64, String, String, Time?, Time},
+                 )
+               else
+                 db.query_all(
+                   sql,
+                   sha256,
+                   as: {String, String, String, Int64, String, String, Time?, Time},
+                 )
+               end
         rows.map { |row| artifact_from_row(row) }
       end
 
-      # Loads every live `artifact_owners` row for the given artifact.
-      # Used by `Artifact::Access.can_read?` to walk provenance.
-      def self.find_owner_rows(db : DB::Connection, artifact_id : String) : Array(OwnerRow)
-        rows = db.query_all(
-          <<-SQL,
-            SELECT id, artifact_id, domain, doc_type, doc_id, field_path,
-                   view_tag, created_by, created_at
-            FROM artifact_owners
-            WHERE artifact_id = $1
-            ORDER BY created_at ASC
-          SQL
-          artifact_id,
-          as: {String, String, String, String, String, String, JSON::Any?, String, Time},
-        )
+      private def self.owner_page(
+        db : DB::Connection,
+        artifact_id : String,
+        after_created_at : Time?,
+        after_id : String?,
+      ) : Array(OwnerRow)
+        clause = if after_created_at && after_id
+                   "AND (created_at > $2 OR (created_at = $2 AND id > $3))"
+                 else
+                   ""
+                 end
+        sql = <<-SQL
+          SELECT id, artifact_id, domain, doc_type, doc_id, field_path,
+                 view_tag, created_by, created_at
+          FROM artifact_owners
+          WHERE artifact_id = $1
+          #{clause}
+          ORDER BY created_at ASC, id ASC
+          LIMIT #{OWNER_PAGE_SIZE}
+        SQL
+
+        rows = if after_created_at && after_id
+                 db.query_all(
+                   sql,
+                   artifact_id, after_created_at, after_id,
+                   as: {String, String, String, String, String, String, JSON::Any?, String, Time},
+                 )
+               else
+                 db.query_all(
+                   sql,
+                   artifact_id,
+                   as: {String, String, String, String, String, String, JSON::Any?, String, Time},
+                 )
+               end
         rows.map { |row| owner_row_from_row(row) }
       end
 

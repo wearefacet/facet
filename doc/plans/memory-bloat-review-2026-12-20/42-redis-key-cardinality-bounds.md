@@ -1,7 +1,9 @@
 # MB-42 — Bound Redis key cardinality for each shared cell
 
 **Severity**: Medium
-**Status**: Draft — confirmed by static source review on 2026-12-20; no code changed.
+**Status**: Held for user input; no implementation remains for this item.
+
+**Held decision:** Choose Redis isolation for each cell or explicit tenant quotas. Assign an owner to every key family.
 
 ## Evidence
 - IAM uses per-session, per-account, per-app, and per-IP keys at `src/iam/redis_session.cr:31-33` and `src/iam/login_throttle.cr:11-35`.

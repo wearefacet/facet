@@ -8,6 +8,7 @@ require "../document/list"
 require "../document/read"
 require "../document/resolve"
 require "../rbac/read_enforcer"
+require "../util/keyset_cursor"
 require "../agent_tools"
 require "./errors"
 require "./caps"
@@ -28,10 +29,10 @@ module Facet
     #   (non-disclosing, same as REST 404); a tombstone surfaces as
     #   `NotFound` with a "deleted" note.
     #
-    # Governance caps: `items` is clamped to `mcp.max_result_rows` and the
-    # serialized result is checked against `mcp.max_response_bytes` — an
-    # oversized result sets `meta.truncated` and carries a `next_cursor`
-    # (the next page number) instead of failing.
+    # Governance caps: `items` is clamped to `mcp.max_result_rows` and rows
+    # are accounted against `mcp.max_response_bytes` as the envelope grows.
+    # A byte-truncated page carries an offset `next_cursor` that resumes at
+    # the first omitted row. Normal numeric page cursors stay unchanged.
     #
     # `aggregate_documents` runs one aggregate over the same filter
     # grammar: `count`, or `sum` / `avg` / `min` / `max` over a top-level
@@ -56,11 +57,31 @@ module Facet
       # not multiply the row cap by the doctype count.
       SEARCH_PER_DOCTYPE_CAP = 5
 
+      # The immutable query portion shared by aligned page reads and the
+      # one-row continuation probe.
+      private record ListQuery,
+        domain : String,
+        doctype : String,
+        filters : Hash(String, JSON::Any),
+        sort : Array(String),
+        parent_id : String?,
+        scope : String?
+
+      private record SearchPosition,
+        domain : String,
+        doc_type : String,
+        id : String
+
+      private record SearchPage,
+        rows : Array(JSON::Any),
+        positions : Array(SearchPosition),
+        has_more : Bool
+
       def self.entries : Array(Registry::Entry)
         [
           Registry::Entry.new(
             name: "list_documents",
-            description: "List documents of one doctype. Filters use the REST grammar: keys like 'salary__gte' or plain 'status' (equality). Per-field operator sets: typed scalars and text take eq, ne, match, starts_with, gt, gte, lt, lte, between, in (an array of values, max 100); system id takes eq, ne, match, gt, gte, lt, lte, between, in; created_at/updated_at take eq, ne, gt, gte, lt, lte, between; period/dateperiod take eq, contains, overlaps, within; money takes eq, gt, gte, lt, lte, between, currency; arrays take eq, contains, overlaps; references take eq, ne. An unsupported operator raises an error — it never silently matches nothing. Special keys: 'search' (substring match over the accent-folded search corpus from the doctype's search template or, when absent, the folded display_name; without a search template the filter also probes display_name and id, so with neither template only id matches; bare key only — a suffixed form raises), 'id', 'created_at', 'updated_at'. Sort with fields like '-created_at'. Pass parent_id to list only the children of one parent document (child doctypes only; a missing or invisible parent raises NotFound, no read grant on its doctype raises RbacDenied). Each row is {data, meta} and meta.display_name carries the row's computed human label — null when the doctype declares no display_name template (then fall back to the first non-empty of the name/title/label content fields). Returns {data, meta} where meta carries total (on a truncated page: the rows returned — truncated=true + next_cursor means fetch the next page with page=next_cursor; on the final page: the exact count of matching rows from this page onward, i.e. the full match count when page=1), page, and the truncation info. aggregate_documents with aggregate='count' returns the capped overall match count.",
+            description: "List documents of one doctype. Filters use the REST grammar: keys like 'salary__gte' or plain 'status' (equality). Per-field operator sets: typed scalars and text take eq, ne, match, starts_with, gt, gte, lt, lte, between, in (an array of values, max 100); system id takes eq, ne, match, gt, gte, lt, lte, between, in; created_at/updated_at take eq, ne, gt, gte, lt, lte, between; period/dateperiod take eq, contains, overlaps, within; money takes eq, gt, gte, lt, lte, between, currency; arrays take eq, contains, overlaps; references take eq, ne. An unsupported operator raises an error — it never silently matches nothing. Special keys: 'search' (substring match over the accent-folded search corpus from the doctype's search template or, when absent, the folded display_name; without a search template the filter also probes display_name and id, so with neither template only id matches; bare key only — a suffixed form raises), 'id', 'created_at', 'updated_at'. Sort with fields like '-created_at'. Pass parent_id to list only the children of one parent document (child doctypes only; a missing or invisible parent raises NotFound, no read grant on its doctype raises RbacDenied). Each row is {data, meta} and meta.display_name carries the row's computed human label — null when the doctype declares no display_name template (then fall back to the first non-empty of the name/title/label content fields). Returns {data, meta} where meta carries total (on a truncated page: the rows returned — truncated=true + next_cursor means fetch the next page with page=next_cursor for a numeric page cursor, or with cursor=next_cursor for an offset cursor; on the final page: the exact count of matching rows from this page onward, i.e. the full match count when page=1), page, and the truncation info. aggregate_documents with aggregate='count' returns the capped overall match count.",
             input_schema: JSON.parse(%({
               "type": "object",
               "properties": {
@@ -70,6 +91,7 @@ module Facet
                 "parent_id": {"type": "string", "description": "Parent document id — list only its children (child doctypes with member_of only)"},
                 "sort":      {"type": "array", "items": {"type": "string"}, "description": "Field names, '-' prefix for descending"},
                 "page":      {"type": "integer", "minimum": 1},
+                "cursor":    {"type": "string", "description": "Offset cursor returned by a byte-truncated page; resumes at the first omitted row"},
                 "items":     {"type": "integer", "minimum": 1},
                 "expand":    {"type": "array", "items": {"type": "string"}, "description": "Reference field names to resolve — adds a 'resolved' map (urn -> {id, domain, doc_type, display_name, data}) next to data. Depth 1."},
                 "fields":    {"type": "array", "items": {"type": "string"}, "description": "Field names to project each document's content to (unknown names raise)"},
@@ -132,13 +154,14 @@ module Facet
           ),
           Registry::Entry.new(
             name: "search_documents",
-            description: "Search every readable doctype at once — use it when you do not know where a document lives. Pass 'query' (substring over the search corpus; without a search template, the list fallback probes the folded corpus, stored display_name, and id, so with neither template only id matches); optional 'domain' narrows to one domain, optional 'items' caps the per-doctype matches (max 5). Returns {data, meta}: one stub row per match ({domain, doc_type, id, display_name}, grouped per doctype), capped by max_result_rows. Follow up with list_documents/get_document on the doctype you found.",
+            description: "Search every readable doctype at once — use it when you do not know where a document lives. Pass 'query' (substring over the search corpus; without a search template, the list fallback probes the folded corpus, stored display_name, and id, so with neither template only id matches); optional 'domain' narrows to one domain, optional 'items' caps the per-doctype matches on each page (max 5). Returns {data, meta}: one stub row per match ({domain, doc_type, id, display_name}, grouped per doctype), capped by max_result_rows. Pass cursor with the previous meta.next_cursor to continue within the doctype and then across later doctypes. Follow up with list_documents/get_document on the doctype you found.",
             input_schema: JSON.parse(%({
               "type": "object",
               "properties": {
                 "query":  {"type": "string", "description": "Search term (substring, accent-insensitive)"},
                 "domain": {"type": "string", "description": "Optional domain — all live domains when omitted"},
-                "items":  {"type": "integer", "minimum": 1, "description": "Per-doctype match cap (max 5)"}
+                "items":  {"type": "integer", "minimum": 1, "description": "Per-doctype match cap on each page (max 5)"},
+                "cursor": {"type": "string", "description": "Opaque next_cursor from a previous search_documents page"}
               },
               "required": ["query"]
             })),
@@ -155,12 +178,17 @@ module Facet
         doctype = Discover.string_arg(args, "doctype")
         filters = filters_arg(args)
         sort = sort_arg(args)
-        page = page_arg(args)
-        items = items_arg(args)
         parent_id = optional_string_arg(args, "parent_id")
         expand = expand_arg(args)
         fields = fields_arg(args)
         scope = optional_string_arg(args, "scope")
+        page, cursor = list_pagination_args(args)
+        items = list_items_arg(args, cursor)
+        page = cursor ? page_for_offset!(cursor.offset, items) : page
+        offset = cursor ? cursor.offset : Util::Pagination.offset(page, items)
+        unless offset
+          raise InvalidParams.new(Util::Pagination::ERROR_MESSAGE, data: AgentTools.invalid_params_data("page"))
+        end
 
         guard_parent_scope(ctx, domain, doctype, parent_id)
         validate_filter_keys(ctx, domain, doctype, filters)
@@ -168,28 +196,164 @@ module Facet
         defn = definition || fetch_definition!(ctx, domain, doctype)
         validate_field_projection!(defn, fields)
         validate_scope_name!(defn, scope)
+        query = ListQuery.new(domain, doctype, filters, sort, parent_id, scope)
 
-        result = Document::List.call(
-          ctx.db, domain, doctype,
-          filters: filters, sort: sort, page: page, items_per_page: items,
-          auth_context: ctx.auth_context, parent_id: parent_id, named_scope: scope,
-        )
+        result = if cursor
+                   list_at_offset(ctx, query, offset, items)
+                 else
+                   list_page(ctx, query, page, items)
+                 end
         case result
         in Document::List::Result
-          # The service caps its count at `items + 1` past the page offset;
-          # reaching the cap means at least one more page exists.
-          list_result_payload(result, page, result.total > items,
-            resolved: resolved_map(ctx, result.items, expand, definition),
-            row_urns: row_urns(result.items, expand, definition),
+          has_more = result.has_next_page
+          resolved = resolved_map(ctx, result.items, expand, definition)
+          urns_by_row = row_urns(result.items, expand, definition)
+          list_result_payload(result, page, has_more,
+            resolved: resolved,
+            row_urns: urns_by_row,
             fields: fields,
+            offset: offset,
+            items: items,
+            cursor_origin: !cursor.nil?,
           )
         in Facet::ServiceError
           raise AgentTools.service_error(result, context: "#{domain}.#{doctype}")
+        end
+      end
+
+      # Runs one ordinary document page and removes the aggregate union
+      # member that this non-aggregate call can never return.
+      private def self.list_page(
+        ctx : Registry::Context,
+        query : ListQuery,
+        page : Int32,
+        items : Int32,
+      ) : Document::List::Result | Facet::ServiceError
+        result = Document::List.call(
+          ctx.db, query.domain, query.doctype,
+          filters: query.filters, sort: query.sort, page: page, items_per_page: items,
+          auth_context: ctx.auth_context, parent_id: query.parent_id, named_scope: query.scope,
+        )
+        case result
+        in Document::List::Result
+          result
+        in Facet::ServiceError
+          result
         in Document::List::AggregateResult
-          # Unreachable: list_documents never requests an aggregate. The
-          # union member exists because `Document::List.call` can return one.
           raise "list_documents never receives an aggregate result"
         end
+      end
+
+      # Reads an arbitrary offset through at most two aligned pages. The
+      # service has no offset parameter; dropping only the prefix before the
+      # requested offset keeps the read bounded and preserves sort order.
+      private def self.list_at_offset(
+        ctx : Registry::Context,
+        query : ListQuery,
+        offset : Int32,
+        items : Int32,
+      ) : Document::List::Result | Facet::ServiceError
+        rows = offset_rows(ctx, query, offset, items)
+        return rows if rows.is_a?(Facet::ServiceError)
+        rows = rows.as(Array(Mutation::Client::Projection))
+
+        more = offset_has_more(ctx, query, offset, rows.size)
+        return more if more.is_a?(Facet::ServiceError)
+        Document::List::Result.new(
+          items: rows, total: rows.size.to_i64, more: false, has_next_page: more.as(Bool)
+        )
+      end
+
+      private def self.offset_rows(
+        ctx : Registry::Context,
+        query : ListQuery,
+        offset : Int32,
+        items : Int32,
+      ) : Array(Mutation::Client::Projection) | Facet::ServiceError
+        base_offset = offset - (offset % items)
+        base_page = page_for_offset(base_offset, items)
+        return Util::Pagination.error unless base_page
+
+        first = list_page(ctx, query, base_page, items)
+        return first if first.is_a?(Facet::ServiceError)
+        first = first.as(Document::List::Result)
+        skip = offset - base_offset
+        rows = first.items[skip..]
+        return rows if rows.size >= items || first.items.size < items
+
+        second_page = base_page < Int32::MAX ? base_page + 1 : nil
+        return Util::Pagination.error unless second_page
+        second = list_page(ctx, query, second_page, items)
+        return second if second.is_a?(Facet::ServiceError)
+        rows.concat(second.as(Document::List::Result).items.first(items - rows.size))
+        rows
+      end
+
+      # Probes the first row after the returned prefix. This is deliberately
+      # independent of the capped count window.
+      private def self.offset_has_more(
+        ctx : Registry::Context,
+        query : ListQuery,
+        offset : Int32,
+        kept : Int32,
+      ) : Bool | Facet::ServiceError
+        next_offset = offset.to_i64 + kept.to_i64
+        return Util::Pagination.error if next_offset < 0 || next_offset >= Int32::MAX
+
+        probe = list_page(ctx, query, (next_offset + 1).to_i32, 1)
+        return probe if probe.is_a?(Facet::ServiceError)
+        !probe.as(Document::List::Result).items.empty?
+      end
+
+      private def self.page_for_offset(offset : Int32, items : Int32) : Int32?
+        page = offset.to_i64 // items.to_i64 + 1
+        page >= 1 && page <= Int32::MAX ? page.to_i32 : nil
+      end
+
+      private def self.page_for_offset!(offset : Int32, items : Int32) : Int32
+        page_for_offset(offset, items) || raise InvalidParams.new(
+          Util::Pagination::ERROR_MESSAGE,
+          data: AgentTools.invalid_params_data("cursor"),
+        )
+      end
+
+      # Accepts the new `cursor` argument and the older page-carried form.
+      # Numeric pages retain their original behaviour.
+      private def self.list_pagination_args(args : JSON::Any) : Tuple(Int32, Caps::OffsetCursor?)
+        obj = args.as_h?
+        cursor_raw = obj.try(&.["cursor"]?)
+        page_raw = obj.try(&.["page"]?)
+        if cursor_raw && !cursor_raw.raw.nil?
+          if page_raw && !page_raw.raw.nil?
+            raise InvalidParams.new("Use either 'page' or 'cursor', not both", data: AgentTools.invalid_params_data("cursor"))
+          end
+          raw = cursor_raw.as_s?
+          raise InvalidParams.new("Argument 'cursor' must be a string", data: AgentTools.invalid_params_data("cursor")) unless raw
+          return {1, Caps.decode_offset_cursor(raw)}
+        end
+        if page_raw && (raw = page_raw.as_s?)
+          return {1, Caps.decode_offset_cursor(raw)}
+        end
+        {page_arg(args), nil}
+      end
+
+      private def self.list_items_arg(args : JSON::Any, cursor : Caps::OffsetCursor?) : Int32
+        return items_arg(args) unless cursor
+
+        raw = args.as_h?.try(&.["items"]?)
+        if raw.nil? || raw.raw.nil?
+          cap = Facet::Config.instance.mcp.max_result_rows
+          if cursor.items > cap
+            raise InvalidParams.new("Cursor page size exceeds mcp.max_result_rows", data: AgentTools.invalid_params_data("cursor"))
+          end
+          return cursor.items
+        end
+
+        items = items_arg(args)
+        unless items == cursor.items
+          raise InvalidParams.new("Argument 'items' must match the cursor page size", data: AgentTools.invalid_params_data("items"))
+        end
+        items
       end
 
       private def self.aggregate_documents(ctx : Registry::Context, args : JSON::Any) : JSON::Any
@@ -242,7 +406,7 @@ module Facet
           if resolved = resolved_map(ctx, [result.projection], expand, definition)
             payload["resolved"] = JSON::Any.new(resolved)
           end
-          JSON::Any.new(payload)
+          JSON::Any.new(Caps.enforce_response_cap(payload))
         in Facet::ServiceError
           # 403 — no read grant on the doctype at all. A grant holder that
           # cannot see the document (404) and a tombstone (410) surface as
@@ -282,7 +446,7 @@ module Facet
         # touches — a name must be declared on all of them (the projection
         # applies per row; a cross-doctype batch with mismatched schemas
         # is a caller error).
-        resolved = Document::Resolve.call(ctx.db, refs, ctx.auth_context)
+        resolved = resolve_bounded(ctx, refs, cap, Facet::Config.instance.mcp.max_response_bytes)
         unless fields.empty?
           resolved.each_value do |proj|
             definition = Doctype::DefinitionStore.fetch(ctx.db, "#{proj.domain}.#{proj.doc_type}")
@@ -290,23 +454,26 @@ module Facet
           end
         end
 
-        items = resolved.values.sort_by!(&.id).map do |proj|
-          JSON::Any.new({
-            "data" => projected_content(proj.content, fields),
-            "meta" => projection_meta(proj),
-          } of String => JSON::Any)
-        end
+        projects = resolved.values.sort_by!(&.id)
         payload = {
-          "data" => JSON::Any.new(items),
+          "data" => JSON::Any.new([] of JSON::Any),
           "meta" => JSON::Any.new({
-            "total"       => JSON::Any.new(items.size.to_i64),
+            "total"       => JSON::Any.new(projects.size.to_i64),
             "page"        => JSON::Any.new(1.to_i64),
-            "items"       => JSON::Any.new(items.size.to_i64),
+            "items"       => JSON::Any.new(projects.size.to_i64),
             "truncated"   => JSON::Any.new(false),
             "next_cursor" => JSON::Any.new(nil),
           } of String => JSON::Any),
         } of String => JSON::Any
-        JSON::Any.new(AgentTools::Caps.apply_response_caps(payload, 1))
+        accumulator = Caps::RowAccumulator.new(payload, nil, nil, nil)
+        projects.each do |proj|
+          row = JSON::Any.new({
+            "data" => projected_content(proj.content, fields),
+            "meta" => projection_meta(proj),
+          } of String => JSON::Any)
+          break unless accumulator.add(row)
+        end
+        JSON::Any.new(accumulator.finish(projects.size))
       end
 
       # Searches every readable doctype at once with the bare `search`
@@ -323,46 +490,154 @@ module Facet
       private def self.search_documents(ctx : Registry::Context, args : JSON::Any) : JSON::Any
         query = Discover.string_arg(args, "query")
         domain_filter = optional_string_arg(args, "domain")
+        cursor = optional_string_arg(args, "cursor")
         items = items_arg(args)
 
         per_doctype = Math.min(items, SEARCH_PER_DOCTYPE_CAP)
         cap = Facet::Config.instance.mcp.max_result_rows
+        scope = search_cursor_scope(query, domain_filter, per_doctype, cap)
+        position = parse_search_cursor(cursor, scope)
+        page = collect_search_page(ctx, query, domain_filter, per_doctype, cap, position)
+        rows = page.rows
+        positions = page.positions
+        has_more = page.has_more
 
-        items_json = [] of JSON::Any
-        Read.readable_doctypes(ctx.db, ctx.auth_context).each do |(dt_domain, dt_doctype)|
-          next if domain_filter && dt_domain != domain_filter
-          break if items_json.size >= cap
-
-          result = Document::List.call(
-            ctx.db, dt_domain, dt_doctype,
-            filters: {"search" => JSON::Any.new(query)} of String => JSON::Any,
-            page: 1, items_per_page: per_doctype,
-            auth_context: ctx.auth_context,
-          )
-          next unless result.is_a?(Document::List::Result)
-
-          result.items.each do |proj|
-            break if items_json.size >= cap
-            h = {
-              "domain"   => JSON::Any.new(proj.domain),
-              "doc_type" => JSON::Any.new(proj.doc_type),
-              "id"       => JSON::Any.new(proj.id),
-              # Always present — null when the doctype declares no template.
-              "display_name" => proj.display_name ? JSON::Any.new(proj.display_name) : JSON::Any.new(nil),
-            } of String => JSON::Any
-            items_json << JSON::Any.new(h)
-          end
+        if has_more && positions.empty?
+          raise Capped.new("Search row cap leaves no resumable position", cap)
         end
-
+        next_cursor = has_more ? encode_search_position(positions.last?, scope) : nil
         payload = {
-          "data" => JSON::Any.new(items_json),
+          "data" => JSON::Any.new([] of JSON::Any),
           "meta" => JSON::Any.new({
-            "query"  => JSON::Any.new(query),
-            "total"  => JSON::Any.new(items_json.size.to_i64),
-            "domain" => domain_filter ? JSON::Any.new(domain_filter) : JSON::Any.new(nil),
+            "query"       => JSON::Any.new(query),
+            "total"       => JSON::Any.new(rows.size.to_i64),
+            "domain"      => domain_filter ? JSON::Any.new(domain_filter) : JSON::Any.new(nil),
+            "next_cursor" => next_cursor ? JSON::Any.new(next_cursor) : JSON::Any.new(nil),
           } of String => JSON::Any),
         } of String => JSON::Any
-        JSON::Any.new(AgentTools::Caps.apply_response_caps(payload, 1))
+        accumulator = Caps::RowAccumulator.new(payload, nil, nil, nil)
+        rows.each do |row|
+          unless accumulator.add(row)
+            byte_cap = Facet::Config.instance.mcp.max_response_bytes
+            raise Capped.new("Search response exceeds mcp.max_response_bytes (#{byte_cap} bytes) and has no resumable cursor", byte_cap)
+          end
+        end
+        JSON::Any.new(accumulator.finish(rows.size))
+      rescue Util::KeysetCursor::InvalidCursor
+        raise InvalidParams.new("Invalid cursor", data: AgentTools.invalid_params_data("cursor"))
+      end
+
+      private def self.collect_search_page(
+        ctx : Registry::Context,
+        query : String,
+        domain_filter : String?,
+        per_doctype : Int32,
+        cap : Int32,
+        position : SearchPosition?,
+      ) : SearchPage
+        rows = [] of JSON::Any
+        positions = [] of SearchPosition
+        has_more = false
+
+        Read.each_readable_doctype(ctx.db, ctx.auth_context, domain: domain_filter) do |batch|
+          batch.each do |(dt_domain, dt_doctype)|
+            next if has_more
+            next if domain_filter && dt_domain != domain_filter
+
+            after_id = nil
+            if current = position
+              comparison = compare_search_pair(dt_domain, dt_doctype, current)
+              next if comparison < 0
+              after_id = current.id if comparison == 0
+            end
+
+            keep_limit = Math.min(per_doctype, cap - rows.size)
+            pair = read_search_pair(ctx, query, dt_domain, dt_doctype, after_id, keep_limit)
+            next if pair.nil?
+            rows.concat(pair.rows)
+            positions.concat(pair.positions)
+            has_more = pair.has_more
+          end
+        end
+        SearchPage.new(rows: rows, positions: positions, has_more: has_more)
+      end
+
+      private def self.read_search_pair(
+        ctx : Registry::Context,
+        query : String,
+        domain : String,
+        doc_type : String,
+        after_id : String?,
+        keep_limit : Int32,
+      ) : SearchPage?
+        filters = {"search" => JSON::Any.new(query)} of String => JSON::Any
+        filters["id__gt"] = JSON::Any.new(after_id) if after_id
+        result = Document::List.call(
+          ctx.db, domain, doc_type,
+          filters: filters, sort: ["id"],
+          page: 1, items_per_page: keep_limit + 1,
+          auth_context: ctx.auth_context,
+        )
+        return nil unless result.is_a?(Document::List::Result)
+
+        rows = [] of JSON::Any
+        positions = [] of SearchPosition
+        found = result.items
+        keep = Math.min(found.size, keep_limit)
+        found.first(keep).each do |proj|
+          rows << search_stub_json(proj)
+          positions << SearchPosition.new(domain: proj.domain, doc_type: proj.doc_type, id: proj.id)
+        end
+        SearchPage.new(rows: rows, positions: positions, has_more: found.size > keep_limit)
+      end
+
+      private def self.search_cursor_scope(
+        query : String,
+        domain : String?,
+        per_doctype : Int32,
+        cap : Int32,
+      ) : String
+        "agent-search:#{domain || "app"}:#{query}:#{per_doctype}:#{cap}"
+      end
+
+      private def self.parse_search_cursor(raw : String?, scope : String) : SearchPosition?
+        return nil if raw.nil?
+        data = Util::KeysetCursor.decode_payload(raw, scope, ["domain", "doc_type", "id"])
+        domain = data["domain"].as_s?
+        doc_type = data["doc_type"].as_s?
+        id = data["id"].as_s?
+        unless domain && doc_type && id
+          raise Util::KeysetCursor::InvalidCursor.new("Invalid keyset cursor")
+        end
+        if domain.empty? || doc_type.empty? || id.empty?
+          raise Util::KeysetCursor::InvalidCursor.new("Invalid keyset cursor")
+        end
+        SearchPosition.new(domain: domain, doc_type: doc_type, id: id)
+      end
+
+      private def self.encode_search_position(position : SearchPosition?, scope : String) : String?
+        return nil unless position
+        Util::KeysetCursor.encode_payload(scope, {
+          "domain"   => JSON::Any.new(position.domain),
+          "doc_type" => JSON::Any.new(position.doc_type),
+          "id"       => JSON::Any.new(position.id),
+        })
+      end
+
+      private def self.compare_search_pair(domain : String, doc_type : String, position : SearchPosition) : Int32
+        qualified = "#{domain}.#{doc_type}"
+        cursor_qualified = "#{position.domain}.#{position.doc_type}"
+        return 0 if qualified == cursor_qualified
+        qualified < cursor_qualified ? -1 : 1
+      end
+
+      private def self.search_stub_json(proj : Mutation::Client::Projection) : JSON::Any
+        JSON::Any.new({
+          "domain"       => JSON::Any.new(proj.domain),
+          "doc_type"     => JSON::Any.new(proj.doc_type),
+          "id"           => JSON::Any.new(proj.id),
+          "display_name" => proj.display_name ? JSON::Any.new(proj.display_name) : JSON::Any.new(nil),
+        } of String => JSON::Any)
       end
 
       # ── Parent scope ────────────────────────────────────────────────
@@ -426,6 +701,17 @@ module Facet
       # implementation lives with the rest of the read-side gates.
       def self.readable_doctypes(db : DB::Connection, auth_context : RBAC::AuthContext) : Array({String, String})
         RBAC::ReadEnforcer.readable_doctypes(db, auth_context)
+      end
+
+      # Bounded callback form for cross-doctype consumers. The optional
+      # domain filter is applied by the shared SQL iterator.
+      def self.each_readable_doctype(
+        db : DB::Connection,
+        auth_context : RBAC::AuthContext,
+        domain : String? = nil,
+        &block : Array({String, String}) -> Nil
+      ) : Nil
+        RBAC::ReadEnforcer.each_readable_doctype(db, auth_context, domain: domain, &block)
       end
 
       # ── Argument parsing ──────────────────────────────────────
@@ -507,28 +793,68 @@ module Facet
       # Appends the canonical URN(s) for a reference field value — a single
       # string, or an array when the field is `collection: true`.
       private def self.append_reference_urns(urns : Array(String), value : JSON::Any?) : Nil
+        each_reference_urn(value) { |urn| urns << urn }
+      end
+
+      # Yields each valid reference without building another collection. The
+      # expansion budget can therefore stop during a large collection value.
+      private def self.each_reference_urn(value : JSON::Any?, & : String -> Nil) : Nil
         return if value.nil?
         case raw = value.raw
         when String
-          append_urn(urns, raw)
+          urn = canonical_urn(raw)
+          yield urn if urn
         when Array
           raw.each do |el|
-            append_urn(urns, el.to_s) if el.raw.is_a?(String)
+            next unless el.raw.is_a?(String)
+            urn = canonical_urn(el.as_s)
+            yield urn if urn
           end
         end
       end
 
-      private def self.append_urn(urns : Array(String), value : String) : Nil
-        return if value.empty?
+      private def self.canonical_urn(value : String) : String?
+        return nil if value.empty?
         uri = Document::DocURI.parse(value)
-        urns << uri.to_s if uri && uri.valid?
+        uri && uri.valid? ? uri.to_s : nil
+      end
+
+      # Collects distinct expansion URNs while enforcing the reference-count
+      # budget. The cap is checked before the first resolve query, so an
+      # oversized page never reaches an unbounded resolution call.
+      private def self.collect_expansion_urns(
+        items : Array(Mutation::Client::Projection),
+        expand : Array(String),
+        definition : Doctype::DoctypeDefinition,
+        cap : Int32,
+      ) : Array(String)
+        urns = [] of String
+        seen = Set(String).new
+        items.each do |proj|
+          content = proj.content.as_h?
+          next unless content
+          expand.each do |name|
+            field = definition.fields[name]?
+            next unless field && field.reference?
+            each_reference_urn(content[name]?) do |urn|
+              next if seen.includes?(urn)
+              if seen.size >= cap
+                raise Capped.new("Reference expansion reference_count cap of #{cap} exceeded", cap)
+              end
+              seen << urn
+              urns << urn
+            end
+          end
+        end
+        urns
       end
 
       # Resolves the collected URNs through `Document::Resolve` and builds
       # the `resolved` side map (D1): rows keep their bare ids; each URN
       # maps to `{id, domain, doc_type, display_name, data}`. Returns nil
       # when there is nothing to resolve — the key stays off the payload.
-      # Denied and tombstoned targets are absent (non-disclosing).
+      # Denied and tombstoned targets are absent (non-disclosing). Any budget
+      # stop is an explicit `Capped` error, never a partial map.
       private def self.resolved_map(
         ctx : Registry::Context,
         items : Array(Mutation::Client::Projection),
@@ -537,21 +863,49 @@ module Facet
       ) : Hash(String, JSON::Any)?
         return nil if expand.empty? || definition.nil?
 
-        urns = row_urns(items, expand, definition).flatten.uniq!
+        reference_cap = Facet::Config.instance.mcp.max_result_rows
+        urns = collect_expansion_urns(items, expand, definition, reference_cap)
         return nil if urns.empty?
 
+        byte_cap = Facet::Config.instance.mcp.max_response_bytes
         resolved = {} of String => JSON::Any
-        Document::Resolve.call(ctx.db, urns, ctx.auth_context).each do |urn, proj|
-          entry = {
+        used_bytes = 2 # The opening and closing braces of the JSON object.
+        resolve_bounded(ctx, urns, reference_cap, byte_cap).each do |urn, proj|
+          entry = JSON::Any.new({
             "id"           => JSON::Any.new(proj.id),
             "domain"       => JSON::Any.new(proj.domain),
             "doc_type"     => JSON::Any.new(proj.doc_type),
             "display_name" => proj.display_name ? JSON::Any.new(proj.display_name) : JSON::Any.new(nil),
             "data"         => proj.content,
-          } of String => JSON::Any
-          resolved[urn] = JSON::Any.new(entry)
+          } of String => JSON::Any)
+          used_bytes += 1 unless resolved.empty? # Comma between members.
+          used_bytes += urn.to_json.bytesize + 1 + entry.to_json.bytesize
+          if used_bytes > byte_cap
+            raise Capped.new("Reference expansion resolved_bytes cap of #{byte_cap} exceeded", byte_cap)
+          end
+          resolved[urn] = entry
         end
         resolved
+      end
+
+      # Applies the same bounded resolution contract to direct and expanded
+      # reads, and translates the service signal into the tool error taxonomy.
+      private def self.resolve_bounded(
+        ctx : Registry::Context,
+        refs : Array(String),
+        max_references : Int32,
+        max_bytes : Int32,
+      ) : Hash(String, Mutation::Client::Projection)
+        Document::Resolve.call(
+          ctx.db,
+          refs,
+          ctx.auth_context,
+          max_references: max_references,
+          max_bytes: max_bytes,
+          batch_size: Document::Resolve::DEFAULT_BATCH_SIZE,
+        )
+      rescue ex : Document::Resolve::BudgetExceeded
+        raise Capped.new(ex.message || "Reference expansion cap exceeded", ex.cap)
       end
 
       # ── scope: query-time named scope ─────────────────────────
@@ -742,10 +1096,10 @@ module Facet
       # `list_documents`, `list_sidecars`, and the `count` branch of
       # `aggregate_documents`. `mcp.max_response_bytes` applies here.
       #
-      # The service's count is capped at `items + 1` rows past the page
-      # offset; reaching the cap is the has-more signal (`has_more`), and
-      # the extra row is only a probe — it is not a returned row and never
-      # reaches `data`. `total` therefore excludes it: on a truncated page
+      # The service caps its count window at `COUNT_CAP + 1` rows past the
+      # page offset. The caller combines that signal with the page size; an
+      # offset cursor uses a real one-row probe instead. `total` excludes
+      # the probe row: on a truncated page
       # it is the rows the page returned; once the cap is not reached it is
       # the exact count of matching rows from this page onward (the full
       # match count when page = 1). The count branch passes
@@ -757,20 +1111,37 @@ module Facet
         resolved : Hash(String, JSON::Any)? = nil,
         row_urns : Array(Array(String))? = nil,
         fields : Array(String) = [] of String,
+        offset : Int32? = nil,
+        items : Int32? = nil,
+        cursor_origin : Bool = false,
       ) : JSON::Any
         total = has_more ? result.items.size.to_i64 : result.total
+        next_cursor = if has_more && cursor_origin && offset && items
+                        JSON::Any.new(Caps.cursor_at(offset, items, result.items.size))
+                      elsif has_more
+                        JSON::Any.new((page + 1).to_i64)
+                      else
+                        JSON::Any.new(nil)
+                      end
         payload = {
-          "data" => JSON::Any.new(result.items.map { |proj| projection_json(proj, fields) }),
+          "data" => JSON::Any.new([] of JSON::Any),
           "meta" => JSON::Any.new({
             "total"       => JSON::Any.new(total),
             "page"        => JSON::Any.new(page.to_i64),
             "items"       => JSON::Any.new(result.items.size.to_i64),
             "truncated"   => JSON::Any.new(has_more),
-            "next_cursor" => has_more ? JSON::Any.new((page + 1).to_i64) : JSON::Any.new(nil),
+            "next_cursor" => next_cursor,
           } of String => JSON::Any),
         } of String => JSON::Any
         payload["resolved"] = JSON::Any.new(resolved) if resolved && !resolved.empty?
-        JSON::Any.new(AgentTools::Caps.apply_response_caps(payload, page, row_urns))
+
+        # Projection JSON is built and accounted one row at a time. The
+        # accumulator returns the original envelope when every row fits.
+        accumulator = Caps::RowAccumulator.new(payload, row_urns, offset, items)
+        result.items.each do |proj|
+          break unless accumulator.add(projection_json(proj, fields))
+        end
+        JSON::Any.new(accumulator.finish(result.items.size))
       end
 
       # A field-aggregate envelope: `data` echoes the run (`aggregate`,

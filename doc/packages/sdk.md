@@ -52,6 +52,33 @@ auth/oauth.ts ──> auth/storage.ts (tokens + sign-in flow state)
 - `artifacts.ts` uploads one multipart `file` part to the standalone route and projects the answer to `{id, filename}`. `grant` mints an ephemeral signed URL; the server derives the TTL from the media type — no client-side TTL. `publish` mints a permanent grant against the provenance row the caller names (`owner_id` is a server requirement). `download` follows the gateway `302` and returns the bytes. `downloadUrl` builds the `?app=` gateway URL with no network call.
 - `facet.discovery(slug, { role? })` fetches the app's data cross-section (see [`../backend/app-system.md`](../backend/app-system.md) → Discovery). It keeps its own ETag store per client — independent of the opt-in `cache` option — because the endpoint answers `Cache-Control: private, no-cache`: every call revalidates with `If-None-Match`, and a `304` serves the stored body, so a client that calls discovery on every boot pays one conditional GET. A refused call raises `NotFoundError`.
 
+## Pagination migration
+
+`createFacetClient` accepts `pagination?: 'strict' | 'legacy'`. The default is `'legacy'` so existing callers keep working with older servers.
+
+| Mode | Boolean `meta.has_next_page` | Missing `meta.has_next_page` |
+| ---- | ---- | ---- |
+| `'legacy'` (default) | The boolean controls `next()`. | `next()` uses `meta.more` and emits one console warning per client. |
+| `'strict'` | The boolean controls `next()`. | `next()` rejects with the server-upgrade error. |
+
+The legacy warning is:
+
+> Facet SDK: meta.has_next_page is missing; legacy count-truncation pagination is in use. Upgrade the Facet server and set pagination: 'strict'.
+
+The warning identifies the fallback. The SDK does not silently use `meta.more`. A boolean `has_next_page` always takes precedence over `more` in both modes. Aggregate calls always return `null` from `next()` before they check either signal. Recursive calls keep the client mode.
+
+To migrate, upgrade the Facet server so list responses include `meta.has_next_page`. Then set the option on each client:
+
+```ts
+const facet = createFacetClient({
+	baseUrl: 'https://facet.example.com',
+	auth: staticKey('fct_key'),
+	pagination: 'strict'
+});
+```
+
+Strict mode gives an explicit error if any server still omits the signal. Until that upgrade is complete, omit the option or set `pagination: 'legacy'`; the first legacy fallback emits the warning above.
+
 ## Backend contract
 
 | Call | Backend surface |

@@ -79,6 +79,27 @@ def create_host_document!(host_domain : String, host_doctype : String, name : St
   create_doc_id_http(host_domain, host_doctype, %({"name": #{name.to_json}}))
 end
 
+private def sidecar_list(path : String, headers : HTTP::Headers = HTTP::Headers.new) : HTTP::Client::Response
+  call_api(HTTP::Request.new("GET", path, headers))
+end
+
+# Builds target-bound comment fixtures without the HTTP and Lua write path.
+# The list specs still read through the real host target filter.
+private def create_hr_comment_sidecars_direct(host_id : String, count : Int32, prefix : String) : Array(String)
+  with_db do |db|
+    Array(String).new(count) do |i|
+      comment_id = Facet::Util::ScriptHelpers.ulid
+      Facet::Mutation::Client.create(
+        db, "core", "Comment",
+        doc_id: comment_id,
+        content: {"target" => "hr.Employee.#{host_id}", "body" => "#{prefix}-#{i}"}.to_json,
+        actioner_id: "system",
+      )
+      comment_id
+    end
+  end
+end
+
 # Asserts the response body carries a structured validation/detail error whose
 # combined text contains the given substring (case-insensitive).
 private def assert_error_contains(resp, text)
@@ -237,6 +258,162 @@ describe "Sidecar nested routes" do
       ids.should contain(c1)
       ids.should contain(c2)
       ids.size.should eq(2)
+    end
+  end
+
+  describe "GET nested list pagination" do
+    it "uses offset-relative count and more metadata" do
+      create_host_doctype_with_comments_sidecar!("hr", "Employee")
+      host_id = create_host_document!("hr", "Employee", "Alice")
+      create_child_doc_id_http("hr", "Employee", host_id, "comments", %({"body": "one"}))
+      create_child_doc_id_http("hr", "Employee", host_id, "comments", %({"body": "two"}))
+      create_child_doc_id_http("hr", "Employee", host_id, "comments", %({"body": "three"}))
+
+      page1 = sidecar_list("/Api/hr/Employee/#{host_id}/comments?items=1&page=1")
+      assert_http_status(page1, 200)
+      p1 = parse_body(page1)
+      p1["data"].as_a.size.should eq(1)
+      p1["meta"]["count"].as_i.should eq(3)
+      p1["meta"]["more"].as_bool.should be_false
+      p1["meta"]["has_next_page"].as_bool.should be_true
+
+      page2 = sidecar_list("/Api/hr/Employee/#{host_id}/comments?items=1&page=2")
+      assert_http_status(page2, 200)
+      p2 = parse_body(page2)
+      p2["data"].as_a.size.should eq(1)
+      p2["data"].as_a.first["meta"]["id"].as_s.should_not eq(p1["data"].as_a.first["meta"]["id"].as_s)
+      p2["meta"]["count"].as_i.should eq(2)
+      p2["meta"]["more"].as_bool.should be_false
+      p2["meta"]["has_next_page"].as_bool.should be_true
+
+      page3 = sidecar_list("/Api/hr/Employee/#{host_id}/comments?items=1&page=3")
+      assert_http_status(page3, 200)
+      p3 = parse_body(page3)
+      p3["data"].as_a.size.should eq(1)
+      p3["meta"]["count"].as_i.should eq(1)
+      p3["meta"]["more"].as_bool.should be_false
+      p3["meta"]["has_next_page"].as_bool.should be_false
+
+      page4 = sidecar_list("/Api/hr/Employee/#{host_id}/comments?items=1&page=4")
+      assert_http_status(page4, 200)
+      p4 = parse_body(page4)
+      p4["data"].as_a.size.should eq(0)
+      p4["meta"]["count"].as_i.should eq(0)
+      p4["meta"]["more"].as_bool.should be_false
+      p4["meta"]["has_next_page"].as_bool.should be_false
+    end
+
+    it "defaults to 100 items and returns no duplicates across pages" do
+      create_host_doctype_with_comments_sidecar!("hr", "Employee")
+      host_id = create_host_document!("hr", "Employee", "Alice")
+      created_ids = create_hr_comment_sidecars_direct(host_id, 101, "default")
+
+      page1 = sidecar_list("/Api/hr/Employee/#{host_id}/comments")
+      assert_http_status(page1, 200)
+      p1 = parse_body(page1)
+      p1["data"].as_a.size.should eq(100)
+      p1["meta"]["count"].as_i.should eq(101)
+      p1["meta"]["more"].as_bool.should be_false
+      p1["meta"]["has_next_page"].as_bool.should be_true
+
+      page2 = sidecar_list("/Api/hr/Employee/#{host_id}/comments?page=2")
+      assert_http_status(page2, 200)
+      p2 = parse_body(page2)
+      p2["data"].as_a.size.should eq(1)
+      p2["meta"]["count"].as_i.should eq(1)
+      p2["meta"]["more"].as_bool.should be_false
+      p2["meta"]["has_next_page"].as_bool.should be_false
+
+      page1_ids = p1["data"].as_a.map(&.["meta"]["id"].as_s)
+      page2_ids = p2["data"].as_a.map(&.["meta"]["id"].as_s)
+      all_ids = page1_ids + page2_ids
+      all_ids.size.should eq(101)
+      all_ids.uniq.size.should eq(101)
+      all_ids.sort!.should eq(created_ids.sort!)
+    end
+
+    it "revalidates the ETag for the effective paging request" do
+      create_host_doctype_with_comments_sidecar!("hr", "Employee")
+      host_id = create_host_document!("hr", "Employee", "Alice")
+      create_hr_comment_sidecars_direct(host_id, 3, "etag")
+      path = "/Api/hr/Employee/#{host_id}/comments"
+
+      first = sidecar_list(path)
+      assert_http_status(first, 200)
+      etag = first.headers["ETag"]
+      headers = HTTP::Headers{"If-None-Match" => etag}
+
+      # Explicit defaults have the same effective request as an omitted query.
+      same = sidecar_list("#{path}?page=1&items=100", headers)
+      assert_http_status(same, 304)
+
+      other_page = sidecar_list("#{path}?page=2", headers)
+      assert_http_status(other_page, 200)
+      other_page.headers["ETag"].should_not eq(etag)
+
+      other_size = sidecar_list("#{path}?items=1", headers)
+      assert_http_status(other_size, 200)
+      other_size.headers["ETag"].should_not eq(etag)
+    end
+
+    it "pages past the 1000-row boundary without duplicates" do
+      create_host_doctype_with_comments_sidecar!("hr", "Employee")
+      host_id = create_host_document!("hr", "Employee", "Alice")
+      other_host_id = create_host_document!("hr", "Employee", "Bob")
+      created_ids = create_hr_comment_sidecars_direct(host_id, 1001, "boundary")
+      create_hr_comment_sidecars_direct(other_host_id, 1, "other-host")
+
+      page1 = sidecar_list("/Api/hr/Employee/#{host_id}/comments?items=1000&page=1")
+      assert_http_status(page1, 200)
+      p1 = parse_body(page1)
+      p1["data"].as_a.size.should eq(1000)
+      p1["meta"]["count"].as_i.should eq(1000)
+      p1["meta"]["more"].as_bool.should be_true
+      p1["meta"]["has_next_page"].as_bool.should be_true
+
+      page2 = sidecar_list("/Api/hr/Employee/#{host_id}/comments?items=1000&page=2")
+      assert_http_status(page2, 200)
+      p2 = parse_body(page2)
+      p2["data"].as_a.size.should eq(1)
+      p2["meta"]["count"].as_i.should eq(1)
+      p2["meta"]["more"].as_bool.should be_false
+      p2["meta"]["has_next_page"].as_bool.should be_false
+
+      page1_ids = p1["data"].as_a.map(&.["meta"]["id"].as_s)
+      page2_ids = p2["data"].as_a.map(&.["meta"]["id"].as_s)
+      all_ids = page1_ids + page2_ids
+      all_ids.size.should eq(1001)
+      all_ids.uniq.size.should eq(1001)
+      all_ids.sort!.should eq(created_ids.sort!)
+    end
+
+    it "answers 422 for invalid page and items values" do
+      create_host_doctype_with_comments_sidecar!("hr", "Employee")
+      host_id = create_host_document!("hr", "Employee", "Alice")
+
+      ["page=0", "page=-1", "page=abc", "items=0", "items=-1", "items=abc"].each do |query|
+        resp = sidecar_list("/Api/hr/Employee/#{host_id}/comments?#{query}")
+        assert_http_status(resp, 422)
+      end
+    end
+
+    it "answers 422 for unsupported list parameters" do
+      create_host_doctype_with_comments_sidecar!("hr", "Employee")
+      host_id = create_host_document!("hr", "Employee", "Alice")
+
+      [
+        "filters[body__eq]=hello",
+        "select=body",
+        "aggregate=count",
+        "field=body",
+        "scope=mine",
+        "deleted=true",
+        "sort=id",
+        "unsupported=1",
+      ].each do |query|
+        resp = sidecar_list("/Api/hr/Employee/#{host_id}/comments?#{query}")
+        assert_http_status(resp, 422)
+      end
     end
   end
 

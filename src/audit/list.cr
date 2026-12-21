@@ -510,16 +510,13 @@ module Facet
       # Builds the per-child-doctype OR branches of the aggregate WHERE.
       #
       # One branch per child doctype named in the parent definition's
-      # `children` map (D3 — `member_of` is not required). Readable child
-      # ids are pre-resolved with the child doctype's own scope clauses, so
-      # a branch exists only when the caller can read at least one child of
-      # that doctype; a denied or empty resolution contributes no branch
-      # (rows absent, never a 403).
-      #
-      # Branch shape (the shared filter placeholders are re-referenced, not
-      # re-bound):
-      #   (m.domain = $1 AND m.doc_type = $a AND m.parent_doc_id = $b
-      #    AND m.doc_id IN ($c, ...) AND <filter clauses>)
+      # `children` map (D3 — `member_of` is not required). Each branch uses
+      # a correlated EXISTS against projections. The child doctype's own
+      # list scope clauses run inside that subquery, so denied children
+      # stay absent without prefetching an ID array or building an IN list.
+      # No tombstone predicate is added: retained tombstones keep their
+      # current scope behavior, and pruned rows fail closed through the
+      # same scope clauses as before.
       #
       # Returns `{branches, params}` — params is the caller's array with
       # the branch parameters appended in placeholder order.
@@ -539,8 +536,6 @@ module Facet
 
         aggregate_child_doctypes(db, domain, parent_doc_type).each do |child_doc_type|
           next if excluded_doctype?(exclusions, domain, child_doc_type)
-          child_ids = readable_child_ids(db, domain, child_doc_type, parent_doc_id, auth_context)
-          next if child_ids.empty?
 
           # The aggregate branch pins all three doc ids, so the domain
           # placeholder is $1 (first clause build order).
@@ -551,16 +546,24 @@ module Facet
           parent_ph = "$#{idx}"
           params << parent_doc_id
 
-          id_placeholders = child_ids.map do |child_id|
-            idx += 1
-            params << child_id
-            "$#{idx}"
-          end
+          scope_clauses, scope_params = RBAC::ReadEnforcer.list_where_clauses(
+            db, domain, child_doc_type, auth_context, start_idx: idx + 1
+          )
+          params.concat(scope_params)
+          idx += scope_params.size
 
           branch = String.build do |sql|
             sql << "(m.domain = $1 AND m.doc_type = #{doc_type_ph}"
             sql << " AND m.parent_doc_id = #{parent_ph}"
-            sql << " AND m.doc_id IN (#{id_placeholders.join(", ")})"
+            sql << " AND EXISTS (SELECT 1 FROM projections"
+            sql << " WHERE projections.domain = $1"
+            sql << " AND projections.doc_type = #{doc_type_ph}"
+            sql << " AND projections.id = m.doc_id"
+            sql << " AND projections.meta->>'parent_id' = #{parent_ph}"
+            scope_clauses.each do |clause|
+              sql << " AND (#{clause})"
+            end
+            sql << ")"
             unless filter_clauses.empty?
               sql << " AND #{filter_clauses.join(" AND ")}"
             end
@@ -603,44 +606,6 @@ module Facet
           doctypes << child.doctype unless doctypes.includes?(child.doctype)
         end
         doctypes
-      end
-
-      # Pre-resolves the readable child ids of one child doctype under one
-      # parent. The scope clauses come from the child doctype's own
-      # `list_where_clauses` — the same clauses the nested child list
-      # applies — composed behind the pinned domain / doc_type / parent_id
-      # params (start_idx 4). They compile against `projections` unqualified
-      # (this query has no join), and a denied check arrives as `1=0`, which
-      # resolves no ids.
-      #
-      # No tombstone filter on purpose: a delete tombstone keeps its
-      # payload until the retention prune clears it, so the feed keeps
-      # showing the child's mutation rows; after the prune the scope can no
-      # longer match (fail-closed), while an unrestricted grant still
-      # resolves the id from `meta` alone.
-      private def self.readable_child_ids(
-        db : DB::Connection,
-        domain : String,
-        child_doc_type : String,
-        parent_doc_id : String,
-        auth_context : RBAC::AuthContext,
-      ) : Array(String)
-        scope_clauses, scope_params = RBAC::ReadEnforcer.list_where_clauses(
-          db, domain, child_doc_type, auth_context, start_idx: 4)
-
-        where = "domain = $1 AND doc_type = $2 AND meta->>'parent_id' = $3"
-        scope_clauses.each do |clause|
-          where += " AND (#{clause})"
-        end
-
-        params = [domain, child_doc_type, parent_doc_id] of ::DB::Any
-        params.concat(scope_params)
-
-        db.query_all(
-          "SELECT id FROM projections WHERE #{where}",
-          args: params,
-          as: String,
-        )
       end
 
       # The aggregate merge order (D9): the caller's `emitted_at` direction

@@ -13,6 +13,7 @@ require "../util/yaml_json"
 require "../domain/portable/archive"
 require "./manifest"
 require "./checksums"
+require "./metadata"
 
 module Facet
   module Package
@@ -70,21 +71,183 @@ module Facet
       # referenced templates when the admin ticks it.
       record Role, name : String, content : JSON::Any
 
+      # One app dist file. Archive reads use a path, so file bytes stay on
+      # disk. A byte source supports callers that build an envelope directly.
+      class DistContent
+        getter path : String?
+        @bytes : Bytes?
+
+        def initialize(@path : String)
+          @bytes = nil
+        end
+
+        def initialize(@bytes : Bytes)
+          @path = nil
+        end
+
+        def open(& : IO -> T) : T forall T
+          if path = @path
+            ::File.open(path, "rb") { |io| yield io }
+          elsif bytes = @bytes
+            io = IO::Memory.new(bytes)
+            begin
+              yield io
+            ensure
+              io.close
+            end
+          else
+            raise Error.new("App dist content has no source")
+          end
+        end
+
+        def read : Bytes
+          output = IO::Memory.new
+          open { |io| IO.copy(io, output) }
+          output.to_slice
+        end
+      end
+
       # One hosted app (`apps/{slug}/`). `content` is the `app.yml`
       # mapping (app.App content minus the instance fields the installer
-      # writes); `dist` maps every file under `dist/`, keyed by its path
-      # relative to `dist/`, to its bytes.
-      record App, slug : String, content : JSON::Any, dist : Hash(String, Bytes)
+      # writes); `dist` maps each relative file name to its content source.
+      class App
+        getter slug : String
+        getter content : JSON::Any
+        getter dist : Hash(String, DistContent)
 
-      # The in-memory model of one package.
+        def initialize(@slug : String, @content : JSON::Any, @dist : Hash(String, DistContent))
+        end
+
+        def initialize(@slug : String, @content : JSON::Any, dist : Hash(String, String))
+          @dist = {} of String => DistContent
+          dist.each { |name, path| @dist[name] = DistContent.new(path) }
+        end
+
+        def initialize(@slug : String, @content : JSON::Any, dist : Hash(String, Bytes))
+          @dist = {} of String => DistContent
+          dist.each { |name, bytes| @dist[name] = DistContent.new(bytes) }
+        end
+      end
+
+      # Lazy access to the package's seed rows. Directory sources parse one
+      # YAML file at a time. Memory sources keep the in-memory construction
+      # used by service specs and callers.
+      abstract class SeedSource
+        abstract def each_doctype(& : String ->) : Nil
+        abstract def each_document(qualified : String, & : Domain::Portable::Archive::DocumentEntry ->) : Nil
+
+        def each_row(& : String, Domain::Portable::Archive::DocumentEntry ->) : Nil
+          each_doctype do |qualified|
+            each_document(qualified) do |doc|
+              yield qualified, doc
+            end
+          end
+        end
+
+        def doctypes : Array(String)
+          result = [] of String
+          each_doctype { |qualified| result << qualified }
+          result
+        end
+
+        def keys : Array(String)
+          doctypes
+        end
+
+        def size : Int32
+          count = 0
+          each_row { |_qualified, _doc| count += 1 }
+          count
+        end
+
+        def empty? : Bool
+          doctypes.empty?
+        end
+
+        def [](qualified : String) : Array(Domain::Portable::Archive::DocumentEntry)
+          rows = [] of Domain::Portable::Archive::DocumentEntry
+          each_document(qualified) { |doc| rows << doc }
+          rows
+        end
+
+        def to_hash : Hash(String, Array(Domain::Portable::Archive::DocumentEntry))
+          result = {} of String => Array(Domain::Portable::Archive::DocumentEntry)
+          each_doctype do |qualified|
+            result[qualified] = self[qualified]
+          end
+          result
+        end
+
+        class Memory < SeedSource
+          def initialize(@rows : Hash(String, Array(Domain::Portable::Archive::DocumentEntry)))
+          end
+
+          def each_doctype(& : String ->) : Nil
+            @rows.each_key { |qualified| yield qualified }
+          end
+
+          def each_document(qualified : String, & : Domain::Portable::Archive::DocumentEntry ->) : Nil
+            (@rows[qualified]? || [] of Domain::Portable::Archive::DocumentEntry).each do |doc|
+              yield doc
+            end
+          end
+
+          def size : Int32
+            @rows.values.sum(&.size)
+          end
+
+          def [](qualified : String) : Array(Domain::Portable::Archive::DocumentEntry)
+            @rows[qualified]
+          end
+
+          def to_hash : Hash(String, Array(Domain::Portable::Archive::DocumentEntry))
+            @rows
+          end
+        end
+
+        class Directory < SeedSource
+          def initialize(@root : String)
+          end
+
+          def each_doctype(& : String ->) : Nil
+            return unless Dir.exists?(@root)
+            Dir.glob(File.join(@root, "*")).sort!.each do |qualified_dir|
+              next unless Dir.exists?(qualified_dir)
+              yield File.basename(qualified_dir)
+            end
+          end
+
+          def each_document(qualified : String, & : Domain::Portable::Archive::DocumentEntry ->) : Nil
+            qualified_dir = File.join(@root, qualified)
+            return unless Dir.exists?(qualified_dir)
+            Dir.glob(File.join(qualified_dir, "*.yml")).sort!.each do |file|
+              doc_id = File.basename(file, ".yml")
+              yield Domain::Portable::Archive::DocumentEntry.new(doc_id, Archive.read_entry(file))
+            end
+          end
+
+          def size : Int32
+            count = 0
+            each_doctype do |qualified|
+              count += Dir.glob(File.join(@root, qualified, "*.yml")).size
+            end
+            count
+          end
+        end
+      end
+
+      # The model of one package. A zip read owns its extraction directory
+      # until `close`; directory reads have no scratch directory to remove.
       class Envelope
         getter manifest : Manifest
         getter domains : Array(DomainEntry)
         getter role_templates : Array(Domain::Portable::Archive::RoleTemplateEntry)
         getter roles : Array(Role)
         getter apps : Array(App)
-        getter seed : Hash(String, Array(Domain::Portable::Archive::DocumentEntry))
+        getter seed : SeedSource
         getter readme : String?
+
+        @closed : Bool = false
 
         def initialize(
           @manifest : Manifest,
@@ -92,9 +255,22 @@ module Facet
           @role_templates : Array(Domain::Portable::Archive::RoleTemplateEntry),
           @roles : Array(Role),
           @apps : Array(App),
-          @seed : Hash(String, Array(Domain::Portable::Archive::DocumentEntry)),
+          seed : SeedSource | Hash(String, Array(Domain::Portable::Archive::DocumentEntry)),
           @readme : String?,
+          @scratch_root : String? = nil,
         )
+          @seed = seed.is_a?(SeedSource) ? seed : SeedSource::Memory.new(seed)
+        end
+
+        # Releases extraction files and any resources held by domain bundles.
+        def close : Nil
+          return if @closed
+          @closed = true
+          @domains.each(&.bundle.close)
+          if scratch = @scratch_root
+            FileUtils.rm_r(scratch) if Dir.exists?(scratch)
+          end
+          nil
         end
       end
 
@@ -121,11 +297,15 @@ module Facet
 
       # Reads a package from a directory tree.
       def self.read_directory(path : String, verify_checksums : Bool = true) : Envelope
+        read_tree(path, verify_checksums, nil)
+      end
+
+      private def self.read_tree(path : String, verify_checksums : Bool, scratch_root : String?) : Envelope
         Checksums.verify(path) if verify_checksums
 
         manifest = Manifest.parse_file(File.join(path, "package.yml"))
         readme_path = File.join(path, "README.md")
-        readme = File.file?(readme_path) ? File.read(readme_path) : nil
+        readme = File.file?(readme_path) ? Metadata.read_file(readme_path) : nil
 
         domains = read_domains(path)
         role_templates = read_role_templates(path)
@@ -133,44 +313,68 @@ module Facet
         apps = read_apps(path)
         seed = read_seed(path)
 
-        Envelope.new(manifest, domains, role_templates, roles, apps, seed, readme)
+        Envelope.new(manifest, domains, role_templates, roles, apps, seed, readme, scratch_root)
       end
 
       # Reads a `.facet-pkg` zip by extracting it into a temp directory
-      # and delegating to `read_directory`. Entry names are validated
-      # before any byte lands on disk (no `..`, no absolute paths) and
-      # duplicates after normalisation are refused — an archive arriving
-      # over HTTP is untrusted input.
+      # and reading the extracted tree. The end-record entry count is
+      # checked before the stdlib loads the central directory. Central sizes
+      # support STORED data descriptors, and directory payloads are never
+      # opened. Entry names are validated before any byte lands on disk
+      # (no `..`, no absolute paths) and duplicates after normalisation are
+      # refused — an archive arriving over HTTP is untrusted input.
       private def self.read_zip(path : String) : Envelope
+        max_entries = Config.instance.packages.max_entries
+        begin
+          Domain::Portable::Archive::ZipPreflight.check_entry_count(path, max_entries)
+        rescue ex : Domain::Portable::Archive::Error
+          raise Error.new(ex.message || "Unreadable zip archive")
+        end
+
         scratch = File.tempname("facet-package-extract")
         Dir.mkdir_p(scratch)
         unpack_cap = UnpackCap.new(Config.instance.packages.max_bytes * UNPACK_CAP_FACTOR)
+        keep_scratch = false
         begin
           seen = Set(String).new
-          Compress::Zip::File.open(path) do |zip|
-            zip.entries.each do |entry|
-              name = safe_entry_name(entry.filename)
-              unless seen.add?(name)
-                raise Error.new("Duplicate zip entry after normalisation: #{name.inspect}")
+          begin
+            Compress::Zip::File.open(path) do |zip|
+              entries = zip.entries
+              if entries.size > max_entries
+                raise Error.new("The archive's entry count exceeds the cap of #{max_entries} — refusing the archive")
               end
-              target = File.join(scratch, name)
-              if entry.dir?
-                Dir.mkdir_p(target)
-              else
-                Dir.mkdir_p(File.dirname(target))
-                File.open(target, "wb") do |f|
-                  entry.open { |io| IO.copy(io, UnpackWriter.new(f, unpack_cap)) }
+              entries.each do |entry|
+                name = safe_entry_name(entry.filename)
+                unless seen.add?(name)
+                  raise Error.new("Duplicate zip entry after normalisation: #{name.inspect}")
+                end
+                target = File.join(scratch, name)
+                if entry.dir?
+                  Dir.mkdir_p(target)
+                else
+                  method = entry.compression_method
+                  unless method.stored? || method.deflated?
+                    raise Error.new("Unreadable zip archive: Unsupported compression method: #{method}")
+                  end
+                  Dir.mkdir_p(File.dirname(target))
+                  File.open(target, "wb") do |f|
+                    entry.open { |io| IO.copy(io, UnpackWriter.new(f, unpack_cap)) }
+                  end
                 end
               end
             end
+          rescue ex : Compress::Zip::Error | Compress::Deflate::Error | IO::EOFError | ArgumentError | OverflowError
+            raise Error.new("Unreadable zip archive: #{ex.message}")
           end
 
           root = find_package_root(scratch)
-          read_directory(root, verify_checksums: true)
-        rescue ex : Compress::Zip::Error
+          envelope = read_tree(root, verify_checksums: true, scratch_root: scratch)
+          keep_scratch = true
+          envelope
+        rescue ex : Compress::Zip::Error | IO::EOFError
           raise Error.new("Unreadable zip archive: #{ex.message}")
         ensure
-          FileUtils.rm_r(scratch) if Dir.exists?(scratch)
+          FileUtils.rm_r(scratch) if !keep_scratch && Dir.exists?(scratch)
         end
       end
 
@@ -318,12 +522,12 @@ module Facet
             raise Error.new("apps/#{slug}: app.yml is missing")
           end
 
-          dist = {} of String => Bytes
+          dist = {} of String => DistContent
           dist_root = File.join(app_path, "dist")
           if Dir.exists?(dist_root)
             Dir.glob(File.join(dist_root, "**", "*"), match: Checksums::GLOB_MATCH).select { |f| File.file?(f) }.sort!.each do |file|
               relative = file[dist_root.size..].lstrip('/')
-              dist[relative] = read_bytes(file)
+              dist[relative] = DistContent.new(file)
             end
           end
 
@@ -331,24 +535,13 @@ module Facet
         end
       end
 
-      # Reads the `seed/` reference data — the same tree shape a bundle's
-      # `documents/` section uses: `seed/{QualifiedDoctype}/{id}.yml`,
-      # one `{content, meta}` entry per file.
-      private def self.read_seed(path : String) : Hash(String, Array(Domain::Portable::Archive::DocumentEntry))
-        seed_root = File.join(path, "seed")
-        result = {} of String => Array(Domain::Portable::Archive::DocumentEntry)
-        return result unless Dir.exists?(seed_root)
-
-        Dir.glob(File.join(seed_root, "*")).sort!.each do |qualified_dir|
-          next unless Dir.exists?(qualified_dir)
-          qualified = File.basename(qualified_dir)
-          rows = result[qualified] ||= [] of Domain::Portable::Archive::DocumentEntry
-          Dir.glob(File.join(qualified_dir, "*.yml")).sort!.each do |file|
-            doc_id = File.basename(file, ".yml")
-            rows << Domain::Portable::Archive::DocumentEntry.new(doc_id, read_entry(file))
-          end
-        end
-        result
+      # Builds the lazy `seed/` source. The first pass parses every row and
+      # discards it, so malformed YAML keeps its read-time error. Install
+      # and upgrade passes parse one row again only when they need it.
+      private def self.read_seed(path : String) : SeedSource
+        source = SeedSource::Directory.new(File.join(path, "seed"))
+        source.each_row { |_qualified, _doc| }
+        source
       end
 
       # ── Validation ─────────────────────────────────────────────────────
@@ -524,7 +717,7 @@ module Facet
       # for an undeclared doctype would land raw, under a doctype no
       # definition describes.
       private def self.validate_seeds(envelope : Envelope, problems : Array(String)) : Nil
-        envelope.seed.each_key do |qualified|
+        envelope.seed.each_doctype do |qualified|
           problems.concat(seed_problems(envelope, envelope.manifest, qualified))
         end
       end
@@ -657,7 +850,7 @@ module Facet
       # Reads a `{content, meta}` YAML entry — the same call shape the
       # portable reader uses, including `!read_file` sidecar expansion
       # jailed to the entry's own directory.
-      private def self.read_entry(path : String) : Domain::Portable::Archive::Entry
+      def self.read_entry(path : String) : Domain::Portable::Archive::Entry
         parsed = parse_yml(path)
         hash = parsed.as_h?
         content_any = hash && hash["content"]?
@@ -678,19 +871,15 @@ module Facet
 
       private def self.parse_yml(path : String) : YAML::Any
         begin
-          Util::YamlInclude.parse_file(path, [Util::YamlTag::ReadFileTag.new])
+          Util::YamlInclude.parse_string(
+            Metadata.read_file(path),
+            [Metadata::ReadFileTag.new],
+            source_file: path
+          )
         rescue ex : YAML::ParseException
           raise Error.new("#{path}: line #{ex.line_number}: #{ex.message}")
         rescue ex : Util::YamlInclude::IncludeError
           raise Error.new(ex.message || "#{path}: unreadable YAML file")
-        end
-      end
-
-      private def self.read_bytes(path : String) : Bytes
-        File.open(path, "rb") do |f|
-          buffer = Bytes.new(f.size)
-          f.read_fully(buffer)
-          buffer
         end
       end
     end

@@ -10,6 +10,7 @@ require "../http/auth_handler"
 require "../http/body_limit"
 require "./protected_resource"
 require "../agent_tools"
+require "../agent_tools/caps"
 require "./dispatch"
 require "./skills"
 
@@ -227,6 +228,10 @@ module Facet
                           else
                             AgentTools.call(verified.auth_context, name, arguments)
                           end
+                # One central guard covers registry tools and the mounted
+                # skill tool before the payload is duplicated into text and
+                # structuredContent.
+                payload = AgentTools::Caps.enforce_response_cap(payload)
                 JSON::Any.new({
                   "content" => JSON::Any.new([
                     JSON::Any.new({"type" => JSON::Any.new("text"), "text" => JSON::Any.new(payload.to_json)}),
@@ -288,9 +293,37 @@ module Facet
       end
 
       private def self.respond_json_rpc(env, body : JSON::Any) : Nil
-        env.response.status_code = 200
+        cap = Facet::Config.instance.mcp.max_response_bytes
+        encoded = AgentTools::Caps.bounded_json(body, cap)
+        id = body.as_h?.try(&.["id"]?)
+        encoded ||= AgentTools::Caps.bounded_json(wire_limit_error_body(cap, id), cap)
+        encoded ||= AgentTools::Caps.bounded_json(wire_limit_error_body(cap, nil), cap)
+
         env.response.content_type = "application/json"
-        env.response.print(body.to_json)
+        if encoded
+          env.response.status_code = 200
+          env.response.print(encoded)
+        else
+          # Even the error envelope cannot fit a pathologically small direct
+          # Config value. Never write an over-cap body in that case.
+          env.response.status_code = 413
+          env.response.print("")
+        end
+      end
+
+      private def self.wire_limit_error_body(cap : Int32, id : JSON::Any?) : JSON::Any
+        JSON::Any.new({
+          "jsonrpc" => JSON::Any.new("2.0"),
+          "id"      => id || JSON::Any.new(nil),
+          "error"   => JSON::Any.new({
+            "code"    => JSON::Any.new(-32603),
+            "message" => JSON::Any.new("MCP response exceeds the configured byte cap"),
+            "data"    => JSON::Any.new({
+              "reason" => JSON::Any.new("capped"),
+              "cap"    => JSON::Any.new(cap.to_i64),
+            }),
+          }),
+        })
       end
 
       # The 401 handshake: `WWW-Authenticate` points at the PRM document so

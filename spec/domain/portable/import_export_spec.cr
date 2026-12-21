@@ -567,6 +567,7 @@ describe "Domain::Portable end-to-end" do
 
     it "captures documents with with_documents: true and excludes core.*" do
       with_db do |db|
+        bundle : Facet::Domain::Portable::Archive::Bundle?
         portable_reseed_core(db)
         portable_seed_doc_shaped_domain(db, "capdocs")
 
@@ -586,11 +587,14 @@ describe "Domain::Portable end-to-end" do
         bundle.documents["core.DocType"]?.should be_nil
         bundle.documents["core.DocumentView"]?.should be_nil
         bundle.documents["core.Domain"]?.should be_nil
+      ensure
+        bundle.try(&.close)
       end
     end
 
     it "round-trips documents on a fresh import" do
       with_db do |db|
+        bundle : Facet::Domain::Portable::Archive::Bundle?
         portable_reseed_core(db)
         portable_seed_doc_shaped_domain(db, "rtsource")
 
@@ -613,11 +617,14 @@ describe "Domain::Portable end-to-end" do
         n = Facet::Mutation::Client.fetch_projection(db, "rttarget", "WidgetNote", "rttarget.Widget.note_a1")
         n.content["body"].as_s.should eq("hello")
         n.content["widget"].as_s.should eq("rttarget.Widget.1")
+      ensure
+        bundle.try(&.close)
       end
     end
 
     it "rewrites document ids and reference tokens under --into" do
       with_db do |db|
+        bundle : Facet::Domain::Portable::Archive::Bundle?
         portable_reseed_core(db)
         portable_seed_doc_shaped_domain(db, "rewritesrc")
 
@@ -635,6 +642,8 @@ describe "Domain::Portable end-to-end" do
           .content["name"].as_s.should eq("Acme Widget")
         note = Facet::Mutation::Client.fetch_projection(db, "rewritetgt", "WidgetNote", "rewritetgt.Widget.note_a1")
         note.content["widget"].as_s.should eq("rewritetgt.Widget.1")
+      ensure
+        bundle.try(&.close)
       end
     end
 
@@ -662,6 +671,7 @@ describe "Domain::Portable end-to-end" do
       Dir.mkdir_p(path)
       begin
         with_db do |db|
+          bundle : Facet::Domain::Portable::Archive::Bundle?
           portable_reseed_core(db)
           portable_seed_doc_shaped_domain(db, "disksrc")
 
@@ -680,6 +690,8 @@ describe "Domain::Portable end-to-end" do
           result = Facet::Domain::Portable::Import.call(db, loaded, into: "disktgt")
           result.should be_a(Facet::Domain::Portable::Import::Result)
           result.as(Facet::Domain::Portable::Import::Result).documents_created.should eq(2)
+        ensure
+          bundle.try(&.close)
         end
       ensure
         FileUtils.rm_r(path) if Dir.exists?(path)
@@ -688,6 +700,7 @@ describe "Domain::Portable end-to-end" do
 
     it "is idempotent for documents on re-import with --merge" do
       with_db do |db|
+        bundle : Facet::Domain::Portable::Archive::Bundle?
         portable_reseed_core(db)
         portable_seed_doc_shaped_domain(db, "idemsrc")
 
@@ -702,11 +715,14 @@ describe "Domain::Portable end-to-end" do
         second = Facet::Domain::Portable::Import.call(db, bundle, into: "idemtgt", merge: true)
           .as(Facet::Domain::Portable::Import::Result)
         second.documents_created.should eq(0)
+      ensure
+        bundle.try(&.close)
       end
     end
 
     it "refuses a merge bundle whose document violates a unique constraint (B-32)" do
       with_db do |db|
+        bundle : Facet::Domain::Portable::Archive::Bundle?
         portable_reseed_core(db)
 
         # Source domain with a unique field and one row.
@@ -751,6 +767,8 @@ describe "Domain::Portable end-to-end" do
           "SELECT count(*) FROM projections WHERE domain = 'utgt' AND doc_type = 'Widget' AND deleted_at IS NULL",
           as: Int64)
         count.should eq(1)
+      ensure
+        bundle.try(&.close)
       end
     end
 
@@ -823,6 +841,7 @@ describe "Domain::Portable end-to-end" do
 
     it "still merges a non-colliding document bundle" do
       with_db do |db|
+        bundle : Facet::Domain::Portable::Archive::Bundle?
         portable_reseed_core(db)
 
         Facet::Mutation::Client.create(
@@ -862,6 +881,8 @@ describe "Domain::Portable end-to-end" do
           "SELECT count(*) FROM projections WHERE domain = 'umtgt' AND doc_type = 'Widget' AND deleted_at IS NULL",
           as: Int64)
         count.should eq(2)
+      ensure
+        bundle.try(&.close)
       end
     end
   end
@@ -987,13 +1008,17 @@ describe "Domain::Portable end-to-end" do
 
       it "never double-ships iam.RoleTemplate rows into documents/ when exporting iam" do
         with_db do |db|
+          bundle : Facet::Domain::Portable::Archive::Bundle?
           portable_reseed_core(db)
           portable_seed_role_template(db, "iam_governing", "[{\"action\": \"read\", \"on\": \"iam.Account\"}]")
           portable_seed_role_template(db, "foreign_governing", "[{\"action\": \"read\", \"on\": \"somewhere.Thing\"}]")
 
           res = Facet::Domain::Portable::Export.call(db, "iam", with_documents: true).as(Facet::Domain::Portable::Export::Result)
+          bundle = res.bundle
           res.bundle.documents.keys.should_not contain("iam.RoleTemplate")
           res.bundle.role_templates.map(&.name).should eq(["iam_governing"])
+        ensure
+          bundle.try(&.close)
         end
       end
     end

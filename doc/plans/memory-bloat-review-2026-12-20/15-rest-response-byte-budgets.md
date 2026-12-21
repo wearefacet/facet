@@ -1,7 +1,9 @@
 # MB-15 — Add byte budgets to REST list materialization
 
 **Severity:** Medium
-**Status:** Draft — confirmed by static source review on 2026-12-20; no code changed.
+**Status:** Held for user input; no implementation remains for this item.
+
+**Held decision:** Define the REST cursor wire and request format, byte-budget keys and defaults, oversized-row behavior, and compatibility.
 
 ## Evidence
 - `src/http/list_request.cr:29-30` caps HTTP list requests at 1000 rows. This is a row cap, not a byte cap.

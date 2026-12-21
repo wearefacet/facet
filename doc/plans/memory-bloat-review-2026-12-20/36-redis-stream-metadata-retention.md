@@ -1,7 +1,9 @@
 # MB-36 — Retire empty event streams without losing consumer positions
 
 **Severity:** High
-**Status**: Draft — confirmed by static source review on 2026-12-20; no code changed.
+**Status**: Held for user input; no implementation remains for this item.
+
+**Held decision:** Define safe empty-stream and group reaping before production use.
 
 ## Evidence
 - `src/event/subscriber/stream.cr:308-319` creates groups with `mkstream: true`. This can create a stream key before any entry exists.

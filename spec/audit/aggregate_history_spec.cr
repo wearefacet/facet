@@ -348,4 +348,47 @@ describe "aggregate history (include=children)" do
       proj.content["name"].as_s.should eq("kid-1")
     end
   end
+
+  it "keeps a large child set paginated without ID-list materialization" do
+    with_db do |db|
+      parent_dt, child_a, _child_b = AggHistory.register_pair(db)
+      parent = AggHistory.create_parent(db, parent_dt)
+      parent_id = parent.projection.id
+
+      db.exec(<<-SQL, parent_id)
+        INSERT INTO mutations (domain, doc_type, doc_id, action, actioner_id, arguments, channel, cause_kind, cause_trace)
+        SELECT '#{HIST_DOMAIN}', '#{child_a}', 'bulk-' || lpad(g::text, 6, '0'),
+               'create', 'system:test',
+               jsonb_build_object(
+                 'content', jsonb_build_object('name', 'kid-' || g),
+                 'meta', jsonb_build_object('parent_id', $1::text)
+               ),
+               'internal', 'request', ulid()
+        FROM generate_series(1, 1001) AS g
+      SQL
+
+      seen = [] of String
+      page = 1
+      loop do
+        list = Facet::Audit::List.call(
+          db, domain: HIST_DOMAIN, doc_type: parent_dt, doc_id: parent_id,
+          page: page, items_per_page: 100,
+          auth_context: Facet::RBAC::AuthContext.system, include_children: true,
+        ).as(Facet::Audit::List::Result)
+
+        if page == 1
+          # The raw count is capped at COUNT_CAP + 1; the walk below
+          # still verifies every one of the 1002 rows.
+          list.total.should eq(1001)
+          list.more.should be_true
+        end
+        break if list.items.empty?
+        seen.concat(list.items.map(&.id))
+        page += 1
+      end
+
+      seen.size.should eq(1002)
+      seen.uniq.size.should eq(1002)
+    end
+  end
 end

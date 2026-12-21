@@ -56,12 +56,10 @@ module Facet
         # documents are still gated by the live-document check below
         # (system bypass covers only the read permission, not the doc's
         # existence).
-        owners = ::Facet::Artifact::Store.find_owner_rows(db, artifact_id)
-        return false if owners.empty?
-
-        owners.any? do |owner|
+        readable = ::Facet::Artifact::Store.find_owner_row_matching(db, artifact_id) do |owner|
           can_read_owner?(db, auth_context, owner)
         end
+        !readable.nil?
       end
 
       # Anonymous app-origin variant of `can_read?`. Returns true when the
@@ -82,12 +80,10 @@ module Facet
         app_scope : ::Facet::RBAC::AppScope,
         artifact_id : String,
       ) : Bool
-        owners = ::Facet::Artifact::Store.find_owner_rows(db, artifact_id)
-        return false if owners.empty?
-
-        owners.any? do |owner|
+        readable = ::Facet::Artifact::Store.find_owner_row_matching(db, artifact_id) do |owner|
           owner_readable_for_app?(db, app_scope, owner)
         end
+        !readable.nil?
       end
 
       # Returns true when `app_scope` may read the artifact through one

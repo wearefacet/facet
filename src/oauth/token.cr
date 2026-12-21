@@ -256,11 +256,17 @@ module Facet
       private def self.device_poll_pending(record : DeviceStore::Record, device_code : String) : NoReturn
         if (last_poll_at = record.last_poll_at) &&
            (Time.utc - Time.parse_rfc3339(last_poll_at)) < record.interval.seconds
-          DeviceStore.slow_down(device_code)
+          unless DeviceStore.slow_down(device_code)
+            raise Error.new("expired_token",
+              "Device code is invalid or expired", 400)
+          end
           raise Error.new("slow_down",
             "Polling too fast — respect the interval and slow down", 400)
         end
-        DeviceStore.record_poll(device_code)
+        unless DeviceStore.record_poll(device_code)
+          raise Error.new("expired_token",
+            "Device code is invalid or expired", 400)
+        end
         raise Error.new("authorization_pending",
           "The user has not yet approved the request", 400)
       end

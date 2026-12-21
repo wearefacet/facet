@@ -9,6 +9,8 @@
 # - `document_source` — the streaming, lazy access to the `documents/`
 #   section: per-file and JSONL shard layouts, directory and zip
 #   implementations, the shard decoder and shard writer.
+# - `limits`, `limited_io`, `expansion_budget`, and the container
+#   preflights — the reader byte budgets, entry limits, and bounded archive IO.
 # - `writer` — the directory, tarball, and zip writers, with the YAML emitter
 #   and the zip-format caps.
 # - `stream_writer` — the streaming bundle writer the export streams rows
@@ -21,8 +23,13 @@
 # See `doc/backend/portable-domains.md`.
 
 require "./archive/bundle"
+require "./archive/limits"
+require "./archive/limited_io"
+require "./archive/expansion_budget"
 require "./archive/document_source"
 require "./archive/writer"
 require "./archive/stream_writer"
+require "./archive/tar_preflight"
+require "./archive/zip_preflight"
 require "./archive/reader"
 require "./archive/yaml_encode"

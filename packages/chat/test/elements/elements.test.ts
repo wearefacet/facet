@@ -5,9 +5,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { HttpAssistantError } from '../../src/driver/errors.js';
 import {
 	createMockAssistant,
+	HttpAssistantDriver,
 	MOCK_APP_ID,
 	MockAssistantDriver,
-	type AssistantScript
+	type AssistantScript,
+	type Conversation,
+	type Turn
 } from '../../src/index.js';
 import {
 	cleanupDom,
@@ -218,6 +221,91 @@ describe('inline element — <facet-assistant>', () => {
 		});
 		expect(el.shadowRoot?.textContent).toContain('Past question');
 	});
+
+	it('reloads all 101 turns through the HTTP cursor pages without duplicates', async () => {
+		await importElements();
+		const conversation: Conversation = {
+			id: 'conversation-1',
+			session_id: 'session-1',
+			cache_key: 'cache-1',
+			system_prompt: null,
+			context: { kind: 'app', app_id: MOCK_APP_ID },
+			enabled_tools: [],
+			created_at: '2026-12-20T00:00:00.000Z',
+			updated_at: '2026-12-20T00:00:00.000Z',
+			archived_at: null
+		};
+		const turns: Turn[] = Array.from({ length: 101 }, (_, index) => {
+			const idx = index + 1;
+			return {
+				id: `turn-${idx}`,
+				conversation_id: conversation.id,
+				idx,
+				request_messages: [{ role: 'user', content: `Question ${idx}` }],
+				response_messages: [{ role: 'assistant', content: `Answer ${idx}` }],
+				status: 'done',
+				usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+				finish_reason: 'stop',
+				error: null,
+				created_at: '2026-12-20T00:00:00.000Z'
+			};
+		});
+		const turnCursors: Array<string | null> = [];
+		const json = (body: unknown) =>
+			new Response(JSON.stringify(body), {
+				status: 200,
+				headers: { 'Content-Type': 'application/json' }
+			});
+		const fetchImpl = (async (input: RequestInfo | URL) => {
+			const url = new URL(String(input), 'https://facet.example');
+			if (url.pathname === '/Api/assistant/conversations') {
+				return json({ data: [conversation], meta: { count: 1, more: false } });
+			}
+			if (url.pathname === '/Api/assistant/usage') {
+				return json({
+					total: 0,
+					budget: null,
+					window_start: '2026-12-20T00:00:00.000Z',
+					window_days: 30
+				});
+			}
+			if (url.pathname === '/Api/assistant/conversations/conversation-1/turns') {
+				const cursor = url.searchParams.get('cursor');
+				turnCursors.push(cursor);
+				const data = cursor ? turns.slice(100) : turns.slice(0, 100);
+				return json({
+					data,
+					meta: {
+						count: data.length,
+						more: cursor === null,
+						next_cursor: cursor === null ? 'page-2' : null
+					}
+				});
+			}
+			return json({ error: `Unexpected URL: ${url}` });
+		}) as typeof fetch;
+		const driver = new HttpAssistantDriver('https://facet.example', fetchImpl);
+		const el = createInlineElement({ appId: MOCK_APP_ID, driver });
+		document.body.appendChild(el);
+
+		await vi.waitFor(() => {
+			expect(el.shadowRoot?.querySelector('.cl-row')).toBeTruthy();
+		});
+		el.shadowRoot!.querySelector<HTMLButtonElement>('.cl-row')!.click();
+
+		await vi.waitFor(
+			() => {
+				expect(el.shadowRoot?.querySelectorAll('.thread .row.user')).toHaveLength(101);
+			},
+			{ timeout: 5_000 }
+		);
+		const userRows = Array.from(el.shadowRoot!.querySelectorAll('.thread .row.user'));
+		expect(el.shadowRoot?.querySelectorAll('.thread .turn')).toHaveLength(101);
+		expect(new Set(userRows.map((row) => row.textContent)).size).toBe(101);
+		expect(userRows.at(-1)?.textContent).toContain('Question 101');
+		expect(el.shadowRoot?.textContent?.match(/Answer 101/g)).toHaveLength(1);
+		expect(turnCursors).toEqual([null, 'page-2']);
+	}, 15_000);
 
 	it('archives and unarchives through the rail toggle', async () => {
 		await importElements();

@@ -10,12 +10,12 @@ OAuth 2.0 Authorization Code + PKCE flow for Facet-registered applications, with
 | `src/oauth/authorize.cr` | `OAuth::Authorize` — parses/validates params, builds the consent payload, issues authorization codes |
 | `src/oauth/client_info.cr` | `OAuth::ClientInfo` — `GET /OAuth/client-info` lookup: app slug → public client metadata (active apps only) |
 | `src/oauth/client_store.cr` | `OAuth::ClientStore` — PostgreSQL registry of dynamically registered MCP public clients: `client_id` → registered `redirect_uris` |
-| `src/oauth/code_store.cr` | `OAuth::CodeStore` — Redis-backed, single-use (Lua `HGETALL`+`DEL`), 60s TTL |
-| `src/oauth/device_store.cr` | `OAuth::DeviceStore` — Redis-backed store for the RFC 8628 device authorization grant: hashed `device_code` record + `user_code` index, Lua-atomic approve/deny/redeem, 600s TTL (see [Device authorization grant (RFC 8628)](#device-authorization-grant-rfc-8628)) |
+| `src/oauth/code_store.cr` | `OAuth::CodeStore` — Redis-backed, single-use (Lua `HGETALL`+`DEL`), 60s TTL; issue writes the hash and TTL in one Lua script |
+| `src/oauth/device_store.cr` | `OAuth::DeviceStore` — Redis-backed store for the RFC 8628 device authorization grant: hashed `device_code` record + `user_code` index, Lua-atomic approve/deny/redeem and guarded poll writes, 600s TTL (see [Device authorization grant (RFC 8628)](#device-authorization-grant-rfc-8628)) |
 | `src/oauth/redirect_uri.cr` | `OAuth::RedirectUri` — the request-time match: app matching (`match?`: exact, the `*` loopback-port rule, and no-path entries) and exact MCP matching (`match_exact?`); `valid_shape?` / `https_or_loopback?` delegate to the shared rule in `Util::RedirectUri` |
 | `src/oauth/token.cr` | `OAuth::Token` — verifies PKCE, consumes the code, creates an app `RedisSession`, issues the ES256 app JWT |
 | `src/oauth/refresh.cr` | `OAuth::Refresh` — rotates an app or MCP session's refresh token; rejects session-kind mismatches; binds the grant to the issuing client; enforces the refresh floor (`REFRESH_FLOOR_S`); re-validates live state on every refresh |
-| `src/oauth/rate_limiter.cr` | `OAuth::RateLimiter` — fixed-window `(client_id, IP)` rate limit on the token endpoint; counts the `authorization_code` grant only, refresh is exempt. `check_ip` is the per-IP variant for unauthenticated endpoints (registration) |
+| `src/oauth/rate_limiter.cr` | `OAuth::RateLimiter` — fixed-window `(client_id, IP)` rate limit on the token endpoint; counts the `authorization_code` grant only, refresh is exempt. Every hit repairs a missing TTL without extending a valid TTL. `check_ip` is the per-IP variant for unauthenticated endpoints (registration) |
 | `src/oauth/register.cr` | `OAuth::Register` — RFC 7591 dynamic client registration for MCP clients: validates the client metadata, mints a public-client `client_id`, and persists it with its redirect URIs |
 | `src/oauth/discovery.cr` | `OAuth::Discovery` — `GET /.well-known/oauth-authorization-server` metadata |
 | `src/oauth/cors.cr` | `OAuth::Cors` — Kemal handler that mirrors registered `allowed_origins` on `/OAuth/*` and `/Api/*`; the WebSocket route consults the same cache for its `/Ws` origin allowlist |
@@ -29,6 +29,15 @@ OAuth 2.0 Authorization Code + PKCE flow for Facet-registered applications, with
 | `src/iam/redis_session.cr` | `IAM::RedisSession` — gains `app` field, `create_app_session`, `delete_app_sessions`, `list_account_app_sessions` (Phase 5). App sessions also store the issuing `client_id` — see [Client binding on app refresh tokens](#client-binding-on-app-refresh-tokens) |
 | `src/iam/routes.cr` | `IAM::Routes` — gains the three `/Api/iam/sessions*` revocation endpoints (Phase 5) |
 | `src/event/subscriber/app_cache.cr` | `Event::Subscriber::AppCache` — `PSUBSCRIBE fanout:app.App:*` listener that calls `OAuth::OriginCache.mark_stale` |
+
+## Redis client ownership
+
+OAuth per-call stores use `Facet::Redis.with_client`.
+This includes authorization codes, device grants, rate limits, and DPoP replay checks.
+The helper closes each fresh client on normal return and on exception.
+Do not retain the yielded client after the block.
+
+A long-lived owner keeps its own client and closes it explicitly. See [`iam.md`](iam.md) → `Facet::IAM::RedisSession` for the shared ownership rule.
 
 ## Endpoints
 
@@ -92,7 +101,7 @@ CORS on the endpoint mirrors the token endpoint: the request `Origin` must be re
 
 The token endpoint serves two grants with different pacing, so each gets its own guard:
 
-- **`authorization_code` — rate-limited.** `OAuth::RateLimiter` counts exchanges per `(client_id, IP)` in a fixed 5-minute window (cap 30): the first hit sets the TTL, and the counter resets when the window ends. A fixed window admits up to twice the cap across a boundary — harmless here, because PKCE, single-use codes, and refresh rotation carry the real protection. An exchange is a one-shot, interactive event an abuser can hammer. The registration endpoint uses the same window and cap through the per-IP `check_ip` variant. The `IP` in both keys is the resolved client IP (`Util::ClientIp`, see [`util-client-ip.md`](util-client-ip.md)) — the socket host, or the `X-Forwarded-For` hop the routes trust when the peer is a configured trusted proxy. Behind a proxy that is not on `trusted_proxies`, every caller shares the proxy address and funnels into one bucket.
+- **`authorization_code` — rate-limited.** `OAuth::RateLimiter` counts exchanges per `(client_id, IP)` in a fixed 5-minute window (cap 30): the first hit sets the TTL, every later hit repairs a missing TTL, and a valid TTL is not extended. The counter resets when the window ends. A fixed window admits up to twice the cap across a boundary — harmless here, because PKCE, single-use codes, and refresh rotation carry the real protection. An exchange is a one-shot, interactive event an abuser can hammer. The registration endpoint uses the same window and cap through the per-IP `check_ip` variant. The `IP` in both keys is the resolved client IP (`Util::ClientIp`, see [`util-client-ip.md`](util-client-ip.md)) — the socket host, or the `X-Forwarded-For` hop the routes trust when the peer is a configured trusted proxy. Behind a proxy that is not on `trusted_proxies`, every caller shares the proxy address and funnels into one bucket.
 - **`refresh_token` — floor-guarded, exempt from the counter.** Refresh runs on a clock: CLIs and agents renew on a schedule. Counting refreshes would starve long-lived sessions and burst a legitimate client the moment its access token expires.
 
 The floor: `OAuth::Refresh` rejects a refresh presented sooner than `REFRESH_FLOOR_S = 10` seconds after the session's current refresh token was issued, with `429 {"error": "slow_down"}`. The client backs off and retries. The stamp lives on the session — `IAM::RedisSession.refresh_issued_at`, written at session creation and re-written at every rotation. A missing or unparseable stamp fails open.
@@ -127,7 +136,7 @@ The device grant serves `facet-cli` on hosts that hold no browser — a containe
 - **Single-use approval** — `redeem` requires `status = approved` and deletes both keys in the same atomic step. The loser of two concurrent redeems answers `nil`, and the token endpoint reports `expired_token`.
 - **Denial is final for the window** — a denied record stays until the TTL ends, so every later poll answers `access_denied`, not a misleading `expired_token`.
 
-The record carries `client_id`, `app_id`, `status`, the normalized `user_code`, `created_at`, `interval`, `last_poll_at`, and the requester fields (`requester_ip`, `requester_ua`) captured at authorization time — the approval page shows them.
+The record carries `client_id`, `app_id`, `status`, the normalized `user_code`, `created_at`, `interval`, `last_poll_at`, and the requester fields (`requester_ip`, `requester_ua`) captured at authorization time — the approval page shows them. `record_poll` and `slow_down` check that the record still exists inside their Lua scripts. A record that expires after the token endpoint reads it answers `expired_token`; the write does not recreate a partial hash. A live poll preserves the current TTL.
 
 **Token branch** — `dispatch_token_grant` hands `grant_type=urn:ietf:params:oauth:grant-type:device_code` to `Token.device_grant`. The request must carry the `device_code` (`invalid_request` when missing) and the `client_id` that started the flow (`invalid_grant` on a mismatch). The record state decides the answer:
 
@@ -139,7 +148,7 @@ The record carries `client_id`, `app_id`, `status`, the normalized `user_code`, 
 | `approved` | `redeem`, then issue the session |
 | missing or expired | `expired_token` |
 
-The issue path is the **same code** the authorization-code flow runs after code consumption — `Token.issue_for_app`: live account check (the account must exist and be `active`), held-role check (the elected role must still be assigned), grant revalidation against the app's current grants, `role_usable?`, effective scope not empty, `RedisSession.create_app_session`, DPoP binding through `verify_issuance_binding` when a proof is sent, `issue`. A disabled or missing account or a removed role answers `invalid_grant`. Errors use the shared RFC 6749 error body (`{error, error_description}`, 400). The `authorization_code` rate limiter does not count the device grant — the `interval` + `slow_down` rule is its pacing guard.
+The issue path is the **same code** the authorization-code flow runs after code consumption — `Token.issue_for_app`: live account check (the account must exist and be `active`), held-role check (the elected role must still be assigned), grant revalidation against the app's current grants, `role_usable?`, effective scope not empty, `RedisSession.create_app_session`, DPoP binding through `verify_issuance_binding` when a proof is sent, `issue`. App-session creation writes the primary hash and account/app indexes with aligned TTLs in one Lua script. A disabled or missing account or a removed role answers `invalid_grant`. Errors use the shared RFC 6749 error body (`{error, error_description}`, 400). The `authorization_code` rate limiter does not count the device grant — the `interval` + `slow_down` rule is its pacing guard.
 
 **Discovery** — `OAuth::Discovery` advertises `device_authorization_endpoint` and lists the device grant URN in `grant_types_supported`.
 

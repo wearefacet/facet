@@ -163,6 +163,87 @@ describe Facet::Artifact::Refs do
     end
   end
 
+  it "pages reference pairs and stops at the item limit" do
+    with_db do |db|
+      art = refs_insert_artifact(db)
+      owner_doc = Facet::Util::ScriptHelpers.ulid
+      refs_insert_projection(db, owner_doc)
+      refs_insert_owner(db, art, owner_doc)
+      expected = Array.new(Facet::Artifact::Refs::PAIR_PAGE_SIZE + 2) do |i|
+        doc_type = "Asset#{i.to_s.rjust(4, '0')}"
+        ref_doc = Facet::Util::ScriptHelpers.ulid
+        refs_insert_projection(db, ref_doc, doc_type: doc_type)
+        refs_insert_reference(db, art, ref_doc, "file")
+        {doc_type, ref_doc}
+      end
+
+      limit = Facet::Artifact::Refs::PAIR_PAGE_SIZE + 1
+      result = Facet::Artifact::Refs.call(db, Facet::RBAC::AuthContext.system, art, limit: limit)
+      res = result.as(Facet::Artifact::Refs::Result)
+      res.items.size.should eq(limit)
+      res.capped.should be_true
+      res.items.map(&.doc_type).should eq(expected.first(limit).map { |pair| pair[0] })
+      res.items.map(&.id).should eq(expected.first(limit).map { |pair| pair[1] })
+
+      second = Facet::Artifact::Refs.call(
+        db, Facet::RBAC::AuthContext.system, art, limit: limit, cursor: res.next_cursor
+      ).as(Facet::Artifact::Refs::Result)
+      second.items.map(&.doc_type).should eq(expected.last(1).map { |pair| pair[0] })
+      second.items.map(&.id).should eq(expected.last(1).map { |pair| pair[1] })
+      second.next_cursor.should be_nil
+    end
+  end
+
+  it "walks row and pair cursors with stable placement ties and no exact-cap cursor" do
+    with_db do |db|
+      art = refs_insert_artifact(db)
+      owner_doc = Facet::Util::ScriptHelpers.ulid
+      refs_insert_projection(db, owner_doc)
+      refs_insert_owner(db, art, owner_doc)
+      timestamp = Time.utc(2026, 1, 2, 3, 4, 5)
+
+      refs_insert_projection(db, "ref-a", doc_type: "AssetA")
+      refs_insert_reference(db, art, "ref-a", "file", last_reference_at: timestamp)
+      refs_insert_reference(db, art, "ref-a", "body", last_reference_at: timestamp)
+      refs_insert_projection(db, "ref-b", doc_type: "AssetA")
+      refs_insert_reference(db, art, "ref-b", "file", last_reference_at: timestamp - 1.hour)
+      refs_insert_projection(db, "ref-c", doc_type: "AssetB")
+      refs_insert_reference(db, art, "ref-c", "file", last_reference_at: timestamp + 1.hour)
+
+      all = Facet::Artifact::Refs.call(db, Facet::RBAC::AuthContext.system, art).as(Facet::Artifact::Refs::Result)
+      expected = all.items.map { |item| {item.doc_type, item.id, item.field} }
+      expected.should eq([
+        {"AssetA", "ref-a", "body"},
+        {"AssetA", "ref-a", "file"},
+        {"AssetA", "ref-b", "file"},
+        {"AssetB", "ref-c", "file"},
+      ])
+
+      actual = [] of Tuple(String, String, String)
+      cursor : String? = nil
+      loop do
+        page = Facet::Artifact::Refs.call(
+          db, Facet::RBAC::AuthContext.system, art, limit: 1, cursor: cursor
+        ).as(Facet::Artifact::Refs::Result)
+        actual.concat(page.items.map { |item| {item.doc_type, item.id, item.field} })
+        cursor = page.next_cursor
+        break if cursor.nil?
+      end
+      actual.should eq(expected)
+      actual.uniq!.size.should eq(expected.size)
+
+      exact = Facet::Artifact::Refs.call(
+        db, Facet::RBAC::AuthContext.system, art, limit: all.items.size
+      ).as(Facet::Artifact::Refs::Result)
+      exact.next_cursor.should be_nil
+
+      invalid = Facet::Artifact::Refs.call(
+        db, Facet::RBAC::AuthContext.system, art, cursor: "bad"
+      )
+      invalid.as(Facet::ServiceError).status.should eq(422)
+    end
+  end
+
   it "answers 404 for an unknown artifact" do
     with_db do |db|
       result = Facet::Artifact::Refs.call(db, Facet::RBAC::AuthContext.system, Facet::Util::ScriptHelpers.ulid)

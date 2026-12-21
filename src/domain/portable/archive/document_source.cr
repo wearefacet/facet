@@ -194,7 +194,12 @@ module Facet
             @scratch_root : String?
             @closed : Bool = false
 
-            def initialize(@root : String, @format_version : Int32, @scratch_root : String? = nil)
+            def initialize(
+              @root : String,
+              @format_version : Int32,
+              @scratch_root : String? = nil,
+              @document_entry_bytes : Int64 = Archive.max_document_entry_bytes,
+            )
               check_layout if Dir.exists?(@root)
             end
 
@@ -217,7 +222,7 @@ module Facet
                   next unless file.ends_with?(SHARD_EXTENSION)
                   path = File.join(dir, file)
                   File.open(path, "r") do |io|
-                    DocumentSource.read_shard(io, path) { |doc| yield doc }
+                    DocumentSource.read_shard(io, path, @document_entry_bytes) { |doc| yield doc }
                   end
                 end
               else
@@ -226,9 +231,9 @@ module Facet
                   next unless file.ends_with?(ext)
                   path = File.join(dir, file)
                   entry = if @format_version >= Archive::FORMAT_VERSION
-                            Archive.read_entry_yaml(path)
+                            Archive.read_entry_yaml(path, @document_entry_bytes)
                           else
-                            Archive.read_entry_json(path)
+                            Archive.read_entry_json(path, @document_entry_bytes)
                           end
                   yield Archive::DocumentEntry.new(File.basename(file, ext), entry, file)
                 end
@@ -281,8 +286,14 @@ module Facet
             @zip : Compress::Zip::File?
             @groups : Hash(String, Array(Compress::Zip::File::Entry))?
             @closed : Bool = false
+            @expanded_sizes : Hash(String, Int64)?
 
-            def initialize(@zip_path : String, @format_version : Int32)
+            def initialize(
+              @zip_path : String,
+              @format_version : Int32,
+              @document_entry_bytes : Int64 = Archive.max_document_entry_bytes,
+              @expanded_sizes : Hash(String, Int64)? = nil,
+            )
             end
 
             def each_doctype(& : String ->) : Nil
@@ -299,15 +310,17 @@ module Facet
               entries.each do |zip_entry|
                 name = zip_entry.filename.gsub('\\', '/')
                 display = "#{@zip_path}!#{name}"
-                zip_entry.open do |io|
+                zip_entry.open do |raw_io|
+                  expected = @expanded_sizes.try(&.[name]?)
+                  io = expected ? Archive::LimitedIO.new(raw_io, expected, display, "archive entry") : raw_io
                   if name.ends_with?(SHARD_EXTENSION)
-                    DocumentSource.read_shard(io, display) { |doc| yield doc }
+                    DocumentSource.read_shard(io, display, @document_entry_bytes) { |doc| yield doc }
                   else
                     ext = DocumentSource.entry_extension(@format_version)
                     entry = if @format_version >= Archive::FORMAT_VERSION
-                              Archive.read_entry_yaml(io, display)
+                              Archive.read_entry_yaml(io, display, @document_entry_bytes)
                             else
-                              Archive.read_entry_json(io, display)
+                              Archive.read_entry_json(io, display, @document_entry_bytes)
                             end
                     yield Archive::DocumentEntry.new(File.basename(name, ext), entry, File.basename(name))
                   end
@@ -378,14 +391,32 @@ module Facet
           # ── JSONL shard decoding ──────────────────────────────────────
 
           # Reads one JSONL shard from `io`, yielding one `DocumentEntry`
-          # per non-blank line. A malformed line raises `Archive::Error`
-          # naming the shard and the 1-based line number — the same
-          # file-and-line contract the YAML entry reader holds.
-          def self.read_shard(io : IO, display_path : String, & : Archive::DocumentEntry ->) : Nil
+          # per non-blank line. Each line stops at `limit` bytes before JSON
+          # parsing. A malformed or over-limit line raises `Archive::Error`
+          # naming the shard and the 1-based line number.
+          def self.read_shard(
+            io : IO,
+            display_path : String,
+            limit : Int64 = Archive.max_document_entry_bytes,
+            & : Archive::DocumentEntry ->
+          ) : Nil
+            if limit < 0 || limit > Int32::MAX - 2
+              raise ArgumentError.new("Document entry byte limit is outside the supported range")
+            end
+            read_limit = limit.to_i + 2
             file = File.basename(display_path)
             line_number = 0
-            io.each_line(chomp: true) do |line|
+            loop do
+              raw_line = io.gets('\n', limit: read_limit, chomp: false)
+              break unless raw_line
               line_number += 1
+              line = raw_line.chomp
+              if line.bytesize.to_i64 > limit
+                raise Archive::Error.new(
+                  "#{display_path}: line #{line_number}: document entry exceeds the #{limit}-byte limit"
+                )
+              end
+
               stripped = line.strip
               next if stripped.empty?
               parsed = begin

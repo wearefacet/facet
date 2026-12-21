@@ -30,10 +30,11 @@ require "./parser"
 #
 # ## Once-per-cluster tick lease
 #
-# With an `acquire_lease` proc wired, every dispatch first leases the
-# task's scheduled tick in Redis and skips the fire on a loss: the first
-# instance to dispatch a tick runs it, every other instance of the cluster
-# skips. The key carries the task id and the tick, so a lease can never
+# With an `acquire_lease` proc wired, each leased task first leases its
+# scheduled tick in Redis and skips the fire on a loss: the first instance
+# to dispatch a tick runs it, every other instance of the cluster skips.
+# Tasks registered with `leased: false` fire on every process without a
+# lease. The key carries the task id and the tick, so a lease can never
 # alias a different fire moment; the TTL covers only the dispatch jitter
 # between instances, not the task duration. Without a proc (the default)
 # the scheduler fires unconditionally — the single-instance shape, and the
@@ -47,12 +48,14 @@ class Facet::Cron::Scheduler
   # `next_run` is the next instant at which the task must fire. At dispatch
   # time the scheduler advances it synchronously via `Parser#next` (computed
   # from the fire time, not the scheduled instant, so a delayed firing does
-  # not cause a catch-up storm) — before the block runs.
+  # not cause a catch-up storm) — before the block runs. `leased` controls
+  # whether dispatch uses the cluster tick lease.
   record Task,
     id : String,
     parser : Facet::Cron::Parser,
     next_run : Time,
-    block : Proc(Nil)
+    block : Proc(Nil),
+    leased : Bool = true
 
   getter tasks : Array(Task)
 
@@ -125,13 +128,14 @@ class Facet::Cron::Scheduler
 
   # Registers a task identified by `id`. If a task with the same id already
   # exists, it is replaced. Wakes the loop so the new `next_run` is taken
-  # into account immediately.
+  # into account immediately. `leased: false` keeps the task on every
+  # process and outside the cluster tick lease.
   #
   # Returns the `next_run` instant that was computed for the task.
-  def register(id : String, expression : String, &block : ->) : Time
+  def register(id : String, expression : String, leased : Bool = true, &block : ->) : Time
     parser = Facet::Cron::Parser.new(expression)
     next_run = parser.next(@clock.call)
-    task = Task.new(id: id, parser: parser, next_run: next_run, block: block)
+    task = Task.new(id: id, parser: parser, next_run: next_run, block: block, leased: leased)
 
     @mutex.synchronize do
       @tasks.reject!(&.id.==(id))
@@ -209,7 +213,7 @@ class Facet::Cron::Scheduler
       fired = @tasks.select(&.next_run.<=(now))
       fired.each do |task|
         @tasks.reject!(&.id.==(task.id))
-        insert_sorted(Task.new(id: task.id, parser: task.parser, next_run: task.parser.next(now), block: task.block))
+        insert_sorted(Task.new(id: task.id, parser: task.parser, next_run: task.parser.next(now), block: task.block, leased: task.leased))
       end
       fired
     end
@@ -220,16 +224,19 @@ class Facet::Cron::Scheduler
     end
   end
 
-  # Fires one due task in its own fiber. With a lease acquirer wired, the
-  # task's tick is leased first: a loss means another instance already
-  # fires this tick — skip. `task` is the pre-advance record, so
-  # `task.next_run` is the scheduled tick this dispatch belongs to.
+  # Fires one due task in its own fiber. With a lease acquirer wired, a
+  # leased task's tick is leased first: a loss means another instance already
+  # fires this tick — skip. An unleased task fires on this process. `task` is
+  # the pre-advance record, so `task.next_run` is the scheduled tick this
+  # dispatch belongs to.
   private def spawn_fire(task : Task) : Nil
-    if acquirer = @acquire_lease
-      unless acquirer.call(lease_key_for(task), LEASE_TTL_S, @service_id)
-        Log.debug { "Cron task '#{task.id}': tick #{task.next_run.to_unix} already leased — skipping" }
-        Metrics.inc("facet_cron_task_lease_skips_total", {"task" => task.id})
-        return
+    if task.leased
+      if acquirer = @acquire_lease
+        unless acquirer.call(lease_key_for(task), LEASE_TTL_S, @service_id)
+          Log.debug { "Cron task '#{task.id}': tick #{task.next_run.to_unix} already leased — skipping" }
+          Metrics.inc("facet_cron_task_lease_skips_total", {"task" => task.id})
+          return
+        end
       end
     end
 

@@ -43,15 +43,19 @@ memory:
   max_heap_mb: 512
 ```
 
-The entrypoint exports `GC_MAXIMUM_HEAP_SIZE` in bytes
-(`max_heap_mb * 1024 * 1024`). An explicit `GC_MAXIMUM_HEAP_SIZE` in the
-environment wins over the config key — set it directly if the manifest
-controls the cap.
+The production example sets `max_heap_mb: 512`. The entrypoint exports
+`GC_MAXIMUM_HEAP_SIZE` in bytes (`max_heap_mb * 1024 * 1024`) from the same
+config file that the application loads. When `FACET_CONFIG_FILE` is set, the
+entrypoint reads that explicit file and skips the default render. An explicit
+`GC_MAXIMUM_HEAP_SIZE` in the environment wins over the config key — set it
+directly if the manifest controls the cap. The boot log names the resolved
+file and the effective cap source.
 
-Keep the pod memory limit **above** the heap cap. The GC stops collecting at
-the cap but the process still holds non-heap memory: the binary, the Lua
-interpreter, sockets, and thread stacks. A limit 25–40% above the heap cap
-leaves room without the kernel killing the pod for an out-of-memory
+Keep the pod memory limit **above** the heap cap. The process still holds
+non-heap memory: the binary, the Lua interpreter, sockets, and thread stacks.
+The example below pairs a 512 MiB heap cap with a 768 MiB pod limit. This
+reserves 256 MiB for non-heap memory. Adjust the limit from the observed
+non-heap use so the kernel does not kill the pod for an out-of-memory
 condition.
 
 Uploads and downloads do not buffer whole files. The upload spools the body
@@ -92,7 +96,7 @@ spec:
               valueFrom: {secretKeyRef: {name: facet-acme, key: artifact-grant-secret}}
           resources:
             requests: {memory: "512Mi", cpu: "500m"}
-            limits:   {memory: "768Mi"}       # above the 512 MiB heap cap
+            limits:   {memory: "768Mi"}       # 256 MiB non-heap headroom above the 512 MiB heap cap
           readinessProbe:
             httpGet: {path: /Healthcheck, port: 3000}
             initialDelaySeconds: 20

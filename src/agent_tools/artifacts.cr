@@ -75,11 +75,12 @@ module Facet
           ),
           Registry::Entry.new(
             name: "list_artifact_refs",
-            description: "List the live documents that currently reference one artifact — both 'file' field placements and inline urn:facet:artifact:<id> links in longtext. You must be able to read the artifact (provenance-based): an unknown, deleted, or denied id raises NotFound, with no distinction between the three. Referrers are filtered per record — only documents you can read are returned, unreadable doctypes are skipped silently (the same non-disclosure as get_backrefs), so an empty list means 'no references you can see'. Use it to verify a link landed after an upload (an unlinked upload is swept by prune) and to survey usage before replacing or deleting an artifact. Returns {data: [{id, domain, doc_type, display_name, field, last_reference_at}], meta: {artifact, total, capped}}; total counts the returned rows only.",
+            description: "List the live documents that currently reference one artifact — both 'file' field placements and inline urn:facet:artifact:<id> links in longtext. You must be able to read the artifact (provenance-based): an unknown, deleted, or denied id raises NotFound, with no distinction between the three. Referrers are filtered per record — only documents you can read are returned, unreadable doctypes are skipped silently. Pass cursor with the previous meta.next_cursor to fetch the next page. Returns {data: [{id, domain, doc_type, display_name, field, last_reference_at}], meta: {artifact, total, capped, next_cursor}}; total counts the returned rows only.",
             input_schema: JSON.parse(%({
               "type": "object",
               "properties": {
-                "artifact_id": {"type": "string", "description": "The artifact id (the value of a file field, or the id inside a urn:facet:artifact: link)"}
+                "artifact_id": {"type": "string", "description": "The artifact id (the value of a file field, or the id inside a urn:facet:artifact: link)"},
+                "cursor": {"type": "string", "description": "Opaque next_cursor from a previous list_artifact_refs page"}
               },
               "required": ["artifact_id"]
             })),
@@ -171,19 +172,23 @@ module Facet
       # count over all references would leak unreadable cardinality.
       private def self.list_artifact_refs(ctx : Registry::Context, args : JSON::Any) : JSON::Any
         artifact_id = Discover.string_arg(args, "artifact_id")
+        cursor = optional_string_arg(args, "cursor")
 
         result = ::Facet::Artifact::Refs.call(
           ctx.db, ctx.auth_context, artifact_id,
           limit: Facet::Config.instance.mcp.max_result_rows,
+          cursor: cursor,
         )
         case result
         in ::Facet::Artifact::Refs::Result
+          next_cursor = result.next_cursor
           JSON::Any.new({
             "data" => JSON::Any.new(result.items.map { |item| ref_json(item) }),
             "meta" => JSON::Any.new({
-              "artifact" => JSON::Any.new(artifact_id),
-              "total"    => JSON::Any.new(result.items.size.to_i64),
-              "capped"   => JSON::Any.new(result.capped),
+              "artifact"    => JSON::Any.new(artifact_id),
+              "total"       => JSON::Any.new(result.items.size.to_i64),
+              "capped"      => JSON::Any.new(result.capped),
+              "next_cursor" => next_cursor ? JSON::Any.new(next_cursor) : JSON::Any.new(nil),
             } of String => JSON::Any),
           })
         in Facet::ServiceError
@@ -203,6 +208,15 @@ module Facet
           "field"             => JSON::Any.new(item.field),
           "last_reference_at" => JSON::Any.new(item.last_reference_at.to_rfc3339),
         } of String => JSON::Any)
+      end
+
+      private def self.optional_string_arg(args : JSON::Any, key : String) : String?
+        value = args.as_h?.try(&.[key]?)
+        return nil if value.nil? || value.raw.nil?
+        value.as_s? || raise InvalidParams.new(
+          "Invalid argument '#{key}' (expected a string)",
+          data: AgentTools.invalid_params_data(key),
+        )
       end
 
       # Extracts an optional integer argument. Absent → nil; present but

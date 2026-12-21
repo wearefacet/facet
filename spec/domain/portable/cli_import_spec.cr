@@ -57,7 +57,11 @@ describe Facet::Domain::Portable::CLI do
           portable_seed_doc_shaped_domain(db, "clisrc")
           bundle = Facet::Domain::Portable::Export.call(db, "clisrc", with_documents: true)
             .as(Facet::Domain::Portable::Export::Result).bundle
-          Facet::Domain::Portable::Archive.write(bundle, bundle_path)
+          begin
+            Facet::Domain::Portable::Archive.write(bundle, bundle_path)
+          ensure
+            bundle.close
+          end
         end
 
         # One shard line loses its closing brace. `Archive.read` stays

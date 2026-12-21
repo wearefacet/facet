@@ -4,6 +4,7 @@
 require "json"
 require "base64"
 require "redis"
+require "../iam/redis_script"
 
 module Facet
   module OAuth
@@ -84,8 +85,7 @@ module Facet
         key = key_for(code)
         now = Time.utc.to_rfc3339
 
-        r = redis
-        r.hset(key,
+        fields = [
           "account_id", account_id,
           "role_id", role_id,
           "app_id", app_id,
@@ -93,10 +93,12 @@ module Facet
           "redirect_uri", redirect_uri,
           "code_challenge", code_challenge,
           "created_at", now,
-        )
-        r.hset(key, "resource", resource) if resource
-        r.hset(key, "mcp_role", mcp_role) if mcp_role
-        r.expire(key, CODE_TTL_S)
+        ]
+        fields << "resource" << resource if resource
+        fields << "mcp_role" << mcp_role if mcp_role
+        Facet::Redis.with_client do |redis|
+          Facet::Redis::Script.write_hash_with_ttl(redis, key, CODE_TTL_S, fields)
+        end
         code
       end
 
@@ -105,35 +107,32 @@ module Facet
       # expired codes.
       def self.consume(code : String) : Code?
         key = key_for(code)
-        r = redis
-        result = r.eval(CONSUME_LUA, keys: [key], args: [] of String)
-        return nil if result.nil?
-        return nil unless result.is_a?(Array)
-        return nil if result.empty?
+        Facet::Redis.with_client do |redis|
+          result = redis.eval(CONSUME_LUA, keys: [key], args: [] of String)
+          return nil if result.nil?
+          return nil unless result.is_a?(Array)
+          return nil if result.empty?
 
-        h = {} of String => String
-        vals = result
-        i = 0
-        while i + 1 < vals.size
-          k = vals[i]
-          v = vals[i + 1]
-          if k.is_a?(String) && v.is_a?(String)
-            h[k] = v
+          h = {} of String => String
+          vals = result
+          i = 0
+          while i + 1 < vals.size
+            k = vals[i]
+            v = vals[i + 1]
+            if k.is_a?(String) && v.is_a?(String)
+              h[k] = v
+            end
+            i += 2
           end
-          i += 2
+          return nil if h.empty?
+          build_record(code, h)
         end
-        return nil if h.empty?
-        build_record(code, h)
       end
 
       # ── Internals ──────────────────────────────────────────────────────
 
       private def self.key_for(code : String) : String
         "#{KEY_PREFIX}#{code}"
-      end
-
-      private def self.redis : ::Redis::Client
-        Facet::Redis.client
       end
 
       private def self.build_record(code : String, h : Hash(String, String)) : Code?

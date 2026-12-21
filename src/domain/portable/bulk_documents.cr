@@ -19,6 +19,8 @@ require "../../document/display_name"
 require "../../document/search"
 require "../../document/links"
 require "./archive"
+require "./batch_budget"
+require "./bulk_duplicate_tracker"
 require "./import"
 
 module Facet
@@ -47,8 +49,8 @@ module Facet
       #
       # ## Phase B — write in chunks
       #
-      # Every `chunk_size` rows commit through their own transaction. A
-      # row writes through the same pipeline the plain path uses (gates
+      # Every row- and byte-bounded chunk commits through its own transaction.
+      # A row writes through the same pipeline the plain path uses (gates
       # re-run — they are deterministic — plus `SyncPull` and the local
       # computes), with two deviations that only a fresh domain allows:
       # the per-row existence probe is skipped (nothing can exist yet) and
@@ -166,8 +168,11 @@ module Facet
           *,
           resume : Bool = false,
           existing : Bool = false,
-          chunk_size : Int32 = 5_000,
+          chunk_size : Int32? = nil,
+          chunk_bytes : Int64? = nil,
+          max_row_bytes : Int64? = nil,
         ) : Import::Result | Facet::ServiceError
+          limits = BatchBudget.bulk_limits(chunk_size, chunk_bytes, max_row_bytes)
           if refusal = composition_refusal(bundle, existing)
             return refusal
           end
@@ -175,12 +180,12 @@ module Facet
           stats = Import::Stats.new
 
           # ── Phase A — definitions + validation, one transaction ──
-          if error = phase_a_error(db, bundle, target_domain, stats, resume, existing)
+          if error = phase_a_error(db, bundle, target_domain, stats, resume, existing, limits)
             return error.to_service_error
           end
 
           # ── Phase B — chunked writes ──
-          outcome = write_all_documents(db, bundle, target_domain, resume, chunk_size)
+          outcome = write_all_documents(db, bundle, target_domain, resume, limits)
           if failure = outcome.failure
             return stopped(failure, target_domain, outcome.written, outcome.last)
           end
@@ -245,20 +250,36 @@ module Facet
           stats : Import::Stats,
           resume : Bool,
           existing : Bool,
+          limits : BatchBudget::Limits,
         ) : Import::ImportError?
           Database.with_transaction(db, ignore_if_set: true) do |txn|
-            Import.apply_fresh_definitions(txn, bundle, target_domain, stats, nil, false) unless existing
-            validate_stream(txn, bundle, target_domain, resume)
+            tracker = BulkDuplicateTracker.new(txn)
+            tracker.open
+            begin
+              Import.apply_fresh_definitions(txn, bundle, target_domain, stats, nil, false) unless existing
+              validate_stream(txn, bundle, target_domain, resume, tracker, limits)
+              tracker.close
+            rescue ex : Import::ImportError
+              tracker.close
+              raise ex
+            end
           end
           nil
         rescue ex : Import::ImportError
           ex
+        rescue ex : BatchBudget::RowTooLarge
+          Import::ImportError.new(
+            422,
+            ex.message.to_s,
+            details: [Facet::ValidationError.new(ex.message.to_s, code: "row_too_large")] of Facet::ValidationError,
+          )
         end
 
         private record PhaseBOutcome, written : Int32, last : Failure::LastCommitted?, failure : Failure?
 
-        # Streams every doctype's documents through the chunk writer. Each
-        # chunk commits on its own; the first failure stops the pass and
+        # Streams every doctype's documents through the chunk writer. Row and
+        # byte budgets close each source chunk. Each chunk commits on its own;
+        # the first failure stops the pass and
         # the rows committed so far stay. Returns the outcome — the rows
         # written, the last committed row, and the failure (nil on a clean
         # pass).
@@ -267,7 +288,7 @@ module Facet
           bundle : Archive::Bundle,
           target_domain : String,
           resume : Bool,
-          chunk_size : Int32,
+          limits : BatchBudget::Limits,
         ) : PhaseBOutcome
           written = 0
           last_committed : Failure::LastCommitted? = nil
@@ -276,26 +297,42 @@ module Facet
           bundle.documents.each_doctype do |source_qualified|
             target_qualified = Rewrite.leading_segment(source_qualified, rewrite_map)
             chunk = [] of PendingRow
+            accumulator = limits.accumulator("bulk document import")
 
             bundle.documents.each_document(source_qualified) do |doc|
-              chunk << pending_row(bundle, target_domain, source_qualified, target_qualified, doc)
-              next unless chunk.size >= chunk_size
-              outcome = write_chunk(db, chunk, resume)
+              row = pending_row(bundle, target_domain, source_qualified, target_qualified, doc)
+              amount = BatchBudget.document_bytes(row.target_id, row.content, row.meta)
+              unless accumulator.add?(amount, row.source_label)
+                outcome = write_chunk(db, chunk, resume, limits)
+                written += outcome.written
+                last_committed = outcome.last if outcome.last
+                if failure = outcome.failure
+                  return PhaseBOutcome.new(written, last_committed, failure)
+                end
+                chunk.clear
+                accumulator.reset
+                accumulator.add!(amount, row.source_label)
+              end
+              chunk << row
+              next unless accumulator.full?
+
+              outcome = write_chunk(db, chunk, resume, limits)
+              written += outcome.written
+              last_committed = outcome.last if outcome.last
               if failure = outcome.failure
                 return PhaseBOutcome.new(written, last_committed, failure)
               end
-              written += outcome.written
-              last_committed = outcome.last if outcome.last
               chunk.clear
+              accumulator.reset
             end
 
             unless chunk.empty?
-              outcome = write_chunk(db, chunk, resume)
+              outcome = write_chunk(db, chunk, resume, limits)
+              written += outcome.written
+              last_committed = outcome.last if outcome.last
               if failure = outcome.failure
                 return PhaseBOutcome.new(written, last_committed, failure)
               end
-              written += outcome.written
-              last_committed = outcome.last if outcome.last
             end
           end
 
@@ -312,13 +349,11 @@ module Facet
           bundle : Archive::Bundle,
           target_domain : String,
           resume : Bool,
+          tracker : BulkDuplicateTracker,
+          limits : BatchBudget::Limits,
         ) : Nil
           rewrite_map = {bundle.source_domain => target_domain}
-          # Per (qualified doctype, unique field path): the value hashes
-          # seen so far. A repeat inside the bundle refuses before any
-          # write — the per-row probe the plain path leans on cannot see
-          # a collision that has not landed yet.
-          seen = {} of String => Set(UInt64)
+          row_budget = limits.accumulator("bulk document import")
 
           Currency::Registry.ensure_fresh(txn)
 
@@ -332,13 +367,16 @@ module Facet
                 content = Rewrite.any_strings(doc.entry.content, rewrite_map)
                 meta = Rewrite.any_strings(doc.entry.meta, rewrite_map)
                 target_id = Rewrite.leading_segment(doc.id, rewrite_map)
+                row_budget.check_row!(
+                  BatchBudget.document_bytes(target_id, content, meta), label
+                )
 
                 Import.validate_document_authoring!(txn, target_qualified, target_id, content, meta, label)
 
                 if defn
                   normalized = Import.validate_document_schema!(txn, defn, target_qualified, target_id, content, label)
                   Import.validate_secret_shapes!(defn, target_qualified, target_id, normalized, label)
-                  check_bundle_duplicates!(seen, defn, target_qualified, target_id, normalized, label)
+                  check_bundle_duplicates!(tracker, defn, target_qualified, target_id, normalized, label)
                 end
               rescue ex : Templating::Error
                 raise Import::ImportError.new(
@@ -357,7 +395,7 @@ module Facet
         # in-bundle collision refuses in Phase A with the field and the
         # row named, instead of a mid-write 23505.
         private def self.check_bundle_duplicates!(
-          seen : Hash(String, Set(UInt64)),
+          tracker : BulkDuplicateTracker,
           defn : Doctype::DoctypeDefinition,
           target_qualified : String,
           target_id : String,
@@ -370,10 +408,7 @@ module Facet
             scalar = scalar_string(value.raw)
             next if scalar.nil?
 
-            key = "#{target_qualified}\0#{path}"
-            hashes = seen[key] ||= Set(UInt64).new
-            hash = scalar.hash
-            unless hashes.add?(hash)
+            unless tracker.insert(target_qualified, path, scalar)
               raise Import::ImportError.new(
                 422,
                 "Bundle document '#{target_qualified}##{target_id}' from #{label} violates a unique constraint: " \
@@ -401,6 +436,7 @@ module Facet
           db : DB::Connection,
           chunk : Array(PendingRow),
           resume : Bool,
+          limits : BatchBudget::Limits,
         ) : ChunkOutcome
           rows = chunk
           if resume
@@ -409,7 +445,33 @@ module Facet
           end
           return ChunkOutcome.new(0, nil, nil) if rows.empty?
 
-          commit_rows(db, rows, chunk)
+          commit_with_budget_splits(db, rows, chunk, limits)
+        end
+
+        # Derived display/search/link values can make the prepared SQL
+        # arguments larger than the source rows. Split and retry in order.
+        # Every successful half commits in its own transaction and stays
+        # inside both budgets. A single over-limit row keeps its named error.
+        private def self.commit_with_budget_splits(
+          db : DB::Connection,
+          rows : Array(PendingRow),
+          chunk : Array(PendingRow),
+          limits : BatchBudget::Limits,
+        ) : ChunkOutcome
+          commit_rows(db, rows, chunk, limits)
+        rescue ex : BatchBudget::ChunkTooLarge
+          raise ex if rows.size <= 1
+          midpoint = rows.size // 2
+          left_rows = rows[0...midpoint]
+          right_rows = rows[midpoint..]
+          left = commit_with_budget_splits(db, left_rows, chunk, limits)
+          return left if left.failure
+          right = commit_with_budget_splits(db, right_rows, chunk, limits)
+          ChunkOutcome.new(
+            left.written + right.written,
+            right.last || left.last,
+            right.failure,
+          )
         end
 
         # Commits one prepared chunk — the transaction and its error
@@ -419,6 +481,7 @@ module Facet
           db : DB::Connection,
           rows : Array(PendingRow),
           chunk : Array(PendingRow),
+          limits : BatchBudget::Limits,
         ) : ChunkOutcome
           started = Time.instant
           Database.with_transaction(db, ignore_if_set: true) do |txn|
@@ -434,7 +497,7 @@ module Facet
             # target doctype — never one per row.
             resolver = MapResolver.new(prefetch_display_names(txn, tokens))
 
-            insert_prepared_chunk(txn, prepared, resolver)
+            insert_prepared_chunk(txn, prepared, resolver, limits)
             prepared.each { |_| count_mutation }
           end
           elapsed = Time.instant - started
@@ -443,8 +506,13 @@ module Facet
           # bench harness reports its peak).
           Log.debug { "bulk chunk committed rows=#{rows.size} seconds=#{elapsed.total_seconds}" }
           ChunkOutcome.new(rows.size, Failure::LastCommitted.new(rows.last.target_qualified, rows.last.target_id, rows.last.source_label), nil)
+        rescue ex : BatchBudget::RowTooLarge
+          ChunkOutcome.new(0, nil, Failure.new(
+            domain_of(chunk), nil, 422,
+            "#{failure_prefix(rows.size)}: #{ex.message}",
+          ))
         rescue ex : PQ::PQError
-          ChunkOutcome.new(0, nil, attribute_db_error(db, rows, ex))
+          ChunkOutcome.new(0, nil, attribute_db_error(db, rows, ex, limits))
         rescue ex : Templating::Error
           ChunkOutcome.new(0, nil, Failure.new(
             domain_of(chunk), nil, 422,
@@ -470,6 +538,7 @@ module Facet
           db : DB::Connection,
           rows : Array(PendingRow),
           original : PQ::PQError,
+          limits : BatchBudget::Limits,
         ) : Failure
           Database.with_transaction(db, ignore_if_set: true) do |txn|
             failure : Failure? = nil
@@ -481,7 +550,7 @@ module Facet
                   tokens = Set({String, String}).new
                   prepared = prepare_row(sp, row, tokens)
                   resolver = MapResolver.new(prefetch_display_names(sp, tokens))
-                  insert_prepared_chunk(sp, [prepared], resolver)
+                  insert_prepared_chunk(sp, [prepared], resolver, limits)
                 end
               rescue ex : PQ::PQError
                 failure = map_db_error(db, [row], ex)
@@ -497,6 +566,9 @@ module Facet
                   domain_of([row]), nil, ex.status,
                   "#{failure_prefix(1)}: #{ex.error_message}", ex.details,
                 )
+                break
+              rescue ex : BatchBudget::RowTooLarge
+                failure = Failure.new(domain_of([row]), nil, 422, ex.message.to_s)
                 break
               end
             end
@@ -620,6 +692,7 @@ module Facet
           txn : DB::Connection,
           prepared : Array(PreparedRow),
           resolver : Templating::ReferenceResolver,
+          limits : BatchBudget::Limits,
         ) : Nil
           ids = Array(String).new(prepared.size)
           doc_ids = Array(String).new(prepared.size)
@@ -627,23 +700,36 @@ module Facet
           display_names = Array(String).new(prepared.size)
           searches = Array(String).new(prepared.size)
           links_values = Array(String).new(prepared.size)
+          accumulator = limits.accumulator("prepared bulk chunk")
 
           prepared.each do |p|
             row = p.row
             defn = p.defn
+            argument = %({"content": #{row.content.to_json}, "meta": #{row.meta.to_json}})
+            display_name = ""
+            search = ""
+            links = "[]"
+            if defn
+              display_name = Document::DisplayName.compute(defn, p.content, resolver) || ""
+              search = Document::Search.compute(defn, p.content, resolver, display_name) || ""
+              links = Document::Links.to_guc_value(Document::Links.extract_from_content(p.content, defn))
+            end
+
+            amount = p.mutation_id.bytesize.to_i64 + row.target_id.bytesize.to_i64 +
+                     argument.bytesize.to_i64 + display_name.bytesize.to_i64 +
+                     search.bytesize.to_i64 + links.bytesize.to_i64
+            unless accumulator.add?(amount, row.source_label)
+              raise BatchBudget::ChunkTooLarge.new(
+                "prepared bulk chunk exceeds the #{limits.bytes}-byte budget"
+              )
+            end
+
             ids << p.mutation_id
             doc_ids << row.target_id
-            arguments << %({"content": #{row.content.to_json}, "meta": #{row.meta.to_json}})
-            if defn
-              display_name = Document::DisplayName.compute(defn, p.content, resolver)
-              searches << (Document::Search.compute(defn, p.content, resolver, display_name) || "")
-              links_values << Document::Links.to_guc_value(Document::Links.extract_from_content(p.content, defn))
-              display_names << (display_name || "")
-            else
-              display_names << ""
-              searches << ""
-              links_values << "[]"
-            end
+            arguments << argument
+            display_names << display_name
+            searches << search
+            links_values << links
           end
 
           domain, _, doc_type = prepared.first.row.target_qualified.partition('.')

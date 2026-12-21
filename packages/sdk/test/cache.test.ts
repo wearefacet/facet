@@ -241,11 +241,19 @@ describe('createFacetClient — cache option', () => {
 		const fetchImpl = vi
 			.fn()
 			.mockResolvedValueOnce(
-				jsonResponse(200, { data: [rowA], meta: { count: 2, more: true } }, '"p1"')
+				jsonResponse(
+					200,
+					{ data: [rowA], meta: { count: 2, more: false, has_next_page: true } },
+					'"p1"'
+				)
 			)
 			.mockResolvedValueOnce(notModified())
 			.mockResolvedValueOnce(
-				jsonResponse(200, { data: [rowB], meta: { count: 2, more: false } }, '"p2"')
+				jsonResponse(
+					200,
+					{ data: [rowB], meta: { count: 2, more: false, has_next_page: false } },
+					'"p2"'
+				)
 			);
 		const facet = createFacetClient({
 			baseUrl: BASE,

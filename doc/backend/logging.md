@@ -107,6 +107,10 @@ Specs never call `CLI.run`, so the spec suite keeps the require-time (shrine) se
 - `spec/dev/domain_watcher_spec.cr` binds a capture backend on the process-wide `Log.builder` in `before_suite`.
 - `spec/shutdown_spec.cr` binds a capture `Log::IOBackend` on the process-wide `Log.builder` for the two shutdown sources (`facet.shutdown`, `facet.websocket.manager`) and removes the binding in its teardown. It uses the **sync dispatcher**: the default async dispatcher queues entries on a background fiber, and the example asserts on the buffer right after the SIGTERM — the entries must be on the buffer before the assertions run.
 
+## Telemetry queue-drop logs
+
+`OpenTelemetry::BatchExporter` writes a WARN entry for the first dropped trace and every 1024 drops. The message includes `dropped trace count: N`. The exporter's `dropped_count` getter keeps the exact total, and `pending_count` reports the current queue size. The rate limit prevents a full queue from creating one log entry per dropped trace.
+
 ## Hygiene rule
 
 Log lines must never print credentials. The Redis URL may carry auth (`redis://:password@host`); the event-manager startup line logs `host:port/db` (built from the parsed URI), not the raw URL.

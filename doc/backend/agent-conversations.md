@@ -71,10 +71,11 @@ added turn surfaces first.
 | `.create_terminal(tx, conversation_id, request_messages_json, usage_json, error)` | `Result::Created \| Error` | Inserts a standalone `error` turn inside an open transaction — the `Session#fail_terminal` fallback when `Turn.open` never produced a row |
 | `.running_turn(db, conversation_id)` | `Record?` | The conversation's running row, or `nil`. The one-running invariant makes a single-row read sufficient |
 | `.running?(db, conversation_id)` | `Bool` | True while the conversation has a `running` turn — the conversation `active` flag. One-row index probe on the partial unique index |
-| `.running_conversation_ids(db)` | `Set(String)` | Every conversation id with a `running` turn — the batch read behind the conversation list's per-row `active` flag |
+| `.running_conversation_ids(db, conversation_ids)` | `Set(String)` | Running ids only from the supplied conversation ids. The conversation list passes its current page ids. An empty id array returns an empty set without a query |
 | `.latest(db, conversation_id)` | `Summary?` | The latest row (by `idx`) as a `Summary` (includes `turn_token` plus the row's `request_messages` + `response_messages`) — the catch-up poll's endpoint payload. The messages let a reloaded surface render the turn's progress while it runs |
 | `.checkpoint(db, turn_id, response_messages_json)` | `Bool` | Writes the committed exchange into the `running` row mid-turn. The update targets `status = 'running'` rows only, so a late checkpoint can never clobber a terminal row. Called by `Stream::Session` on a ~2 s cadence |
-| `.list(db, conversation_id)` | `Array(Record)` | Turns ordered by `idx` ascending |
+| `.list(db, conversation_id)` | `Array(Record)` | The complete ordered history for replay. HTTP collection reads use the bounded overload |
+| `.list(db, conversation_id, limit, cursor = nil)` | `Page` | One keyset page ordered by `idx`, then `id`. `Page.items` excludes the `limit + 1` probe row. `Page.more` and `Page.next_cursor` describe continuation |
 | `.sweep_stale_running(db, timeout_seconds)` | `Int32` | Marks every `running` row older than the timeout `error` with message `interrupted`. Idempotent; called by `Cron::AssistantTurnSweep` |
 
 #### Turn status lifecycle
@@ -127,7 +128,7 @@ principals must match the owner of a reserved-kind conversation.
 | `GET` / `QUERY` | `/Api/assistant/conversations` | List conversations, filtered + sorted + paginated via `ListRequest`. Default sort is `-updated_at`. Each row carries a derived `active` flag — true while the conversation has a `running` turn (`Turn.running_conversation_ids`, one batch read). Supports `filters[context.<key>__eq]=...` for jsonb context filtering, plus standard column filters on `id`/`session_id`/`cache_key`/`model`/`created_at`/`updated_at`. Only the system bypass lists unrestricted; every other principal is scoped to rows it owns: a reserved-kind filter is forced to the caller's owner id, and a list that names no kind is scoped the same way; non-reserved kinds stay shared |
 | `GET` | `/Api/assistant/conversations/:id` | Fetch a single conversation (404 if not found). The payload carries the derived `active` flag (`Turn.running?`) |
 | `PATCH` | `/Api/assistant/conversations/:id` | Archive or unarchive. Body: `{archived: true \| false}` (missing or non-boolean → 422). CSRF-checked, owner-gated like every single-conversation surface; returns `{data: <conversation>}` |
-| `GET` | `/Api/assistant/conversations/:id/turns` | List turns of a conversation (`idx` ASC). Each row carries its `turn_token` when the stream route opened it. Like get / stream, owner-gated: a conversation whose context names a reserved kind admits only its owner (404 when the id is unknown) |
+| `GET` | `/Api/assistant/conversations/:id/turns` | List one bounded keyset page of turns (`idx` ASC, then `id` ASC). Query parameters: `limit` (1–100, default 100; `items` is an alias) and `cursor`. The response `meta` carries `count`, `more`, and `next_cursor`. An invalid cursor or limit answers 422. Each row carries its `turn_token` when the stream route opened it. Like get / stream, owner-gated: a conversation whose context names a reserved kind admits only its owner (404 when the id is unknown) |
 | `GET` | `/Api/assistant/conversations/:id/turns/latest` | Latest turn summary (`Summary`; includes `turn_token` plus the row's `request_messages` + `response_messages`), or `{data: null}` for a conversation with no turns. Owner-gated like the list. The catch-up poll reads it — a reloaded surface also reads the running row's `turn_token` here to re-arm its cancel button, and renders the row's messages while the turn runs |
 | `POST` | `/Api/assistant/conversations/:id/turns` | Record a turn. Body: `{request_messages, response_messages, usage, finish_reason?, error?}`. Run inside a transaction (per `Turn.create`'s contract). Owner-gated like the turns list — a turn injects replay context, so a non-owner must not write it |
 | `POST` | `/Api/assistant/conversations/:id/stream` | SSE streaming endpoint. Body: `{content, attachments?}`. Before the SSE headers it re-runs the conversation owner gate, the domain-builder draft and permission gate (`authorized_for_draft?`, re-checked per turn), the workspace access gate, the app gate, and the usage-limit seam; a denial is clean JSON. Generates the turn cancel token, opens the `running` turn row (token persisted) before the SSE headers (so 404/500 stay clean JSON and a conflicting request is a clean 409), then sets `text/event-stream` + `X-Accel-Buffering: no` and emits `meta`/`chunk`/`done`/`error`/`cancelled` events. The `meta` event carries the same token the row persisted. Validates conversation existence before setting SSE headers so 404 is a clean JSON response |
@@ -145,6 +146,11 @@ All responses use the same `{data, meta}` shape as the document routes:
 `count` reports `offset + min(actual_total, items)` when there are more rows
 beyond the current page; otherwise it reports `offset + actual_total`. The
 `more` flag is `true` when `actual_total > offset + items`.
+
+The turn collection uses keyset pages instead of offsets. Its `count` is the
+number of rows in the current page. `more` is true only when the `limit + 1`
+probe finds another row. `next_cursor` is null on the final page. The latest-turn
+route keeps its single-row behavior.
 
 #### Validation rules
 

@@ -3,6 +3,7 @@
 
 require "kemal"
 require "../config"
+require "../telemetry/handoff"
 require "../http/auth_handler"
 require "../rbac/auth_context"
 require "../oauth/origin_cache"
@@ -109,7 +110,12 @@ module Facet
           #    channel (`cleanup` untracks).
           conn = Connection.new(socket, auth_context)
           Manager.instance.track(conn)
-          conn.run
+          handoff = Facet::Telemetry.handoff!(env)
+          begin
+            conn.run
+          ensure
+            handoff.try(&.reset)
+          end
         end
 
         Log.info { "WebSocket route /Ws registered" }

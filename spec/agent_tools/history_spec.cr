@@ -9,6 +9,19 @@ require "../../src/agent_tools"
 require "../support/doctype_helper"
 require "../support/agent_tools_helper"
 
+private def mb27_with_caps(rows : Int32, bytes : Int32, & : -> Nil) : Nil
+  original = Facet::Config.instance
+  begin
+    Facet::Config.instance = Facet::Config.new(
+      artifact_grant_secret: "test-secret",
+      mcp: Facet::Config::MCPConfig.new(max_result_rows: rows, max_response_bytes: bytes),
+    )
+    yield
+  ensure
+    Facet::Config.instance = original
+  end
+end
+
 # History tool group (MCP tools plan, step 6).
 #
 # Acceptance:
@@ -237,6 +250,31 @@ describe "AgentTools::History" do
         # The label rides every stub row — null here, because the fixture
         # doctypes declare no display_name template.
         items.each(&.as_h["display_name"].raw.should(be_nil))
+      end
+    end
+
+    it "round trips the backrefs cursor through the tool" do
+      with_db do |db|
+        domain, team_dt, project_dt, task_dt = build_backref_fixture(db)
+        team = Facet::Document::Create.call(db, domain, team_dt, %({"name": "Core"}), Facet::RBAC::AuthContext.system).as(Facet::Document::Create::Result).projection
+        Facet::Document::Create.call(db, domain, project_dt, %({"name": "P1", "team": "#{team.id}"}), Facet::RBAC::AuthContext.system)
+        Facet::Document::Create.call(db, domain, task_dt, %({"name": "T1", "team": "#{team.id}"}), Facet::RBAC::AuthContext.system)
+        ctx = build_context(db, "iam.Roles.viewer")
+
+        mb27_with_caps(1, 1_000_000) do
+          first = call_tool(ctx, "get_backrefs", %({"domain": "#{domain}", "doctype": "#{team_dt}", "doc_id": "#{team.id}"}))
+          cursor = first["meta"]["next_cursor"].as_s
+          second = call_tool(ctx, "get_backrefs", %({"domain": "#{domain}", "doctype": "#{team_dt}", "doc_id": "#{team.id}", "cursor": #{cursor.to_json}}))
+
+          first_id = first["data"].as_a.first["id"].as_s
+          second_id = second["data"].as_a.first["id"].as_s
+          second_id.should_not eq(first_id)
+          second["meta"]["next_cursor"].raw.should be_nil
+
+          expect_raises(Facet::AgentTools::InvalidParams) do
+            call_tool(ctx, "get_backrefs", %({"domain": "#{domain}", "doctype": "#{team_dt}", "doc_id": "#{team.id}", "cursor": "bad"}))
+          end
+        end
       end
     end
 

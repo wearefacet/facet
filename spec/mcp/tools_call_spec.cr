@@ -65,6 +65,19 @@ def mcp_call_params(name : String, arguments_json : String) : JSON::Any
   } of String => JSON::Any)
 end
 
+private def mb22_mcp_with_bytes(bytes : Int32, & : -> Nil) : Nil
+  original = Facet::Config.instance
+  begin
+    Facet::Config.instance = Facet::Config.new(
+      artifact_grant_secret: "test-secret",
+      mcp: Facet::Config::MCPConfig.new(max_response_bytes: bytes),
+    )
+    yield
+  ensure
+    Facet::Config.instance = original
+  end
+end
+
 describe "MCP tools/call JSON-RPC envelope" do
   before_each do
     with_db do |db|
@@ -194,6 +207,35 @@ describe "MCP tools/call JSON-RPC envelope" do
       body = JSON.parse(resp.body)
       body["error"]["code"].as_i.should eq(-32602)
       body["error"]["message"].as_s.should contain("Unknown tool")
+    end
+  end
+
+  it "checks the final encoded JSON-RPC wire size" do
+    with_db do |db|
+      account_id = create_test_account(db, roles: ["iam.Roles.viewer"], default_role: "iam.Roles.viewer")
+      mb22_mcp_with_bytes(256) do
+        token = sign_mcp_token_for_call(account_id, "iam.Roles.viewer")
+        resp = mcp_request("iam.Roles.viewer", token, "tools/list")
+        resp.body.bytesize.should be <= 256
+        body = JSON.parse(resp.body)
+        body["error"]["code"].as_i.should eq(-32603)
+        body["error"]["data"]["reason"].as_s.should eq("capped")
+        nil
+      end
+    end
+  end
+
+  it "keeps a wire-fitting JSON-RPC response byte-for-byte compatible" do
+    with_db do |db|
+      account_id = create_test_account(db, roles: ["iam.Roles.viewer"], default_role: "iam.Roles.viewer")
+      token = sign_mcp_token_for_call(account_id, "iam.Roles.viewer")
+      original = mcp_request("iam.Roles.viewer", token, "tools/call", params: mcp_call_params("ping", %({})))
+      mb22_mcp_with_bytes(original.body.bytesize) do
+        token = sign_mcp_token_for_call(account_id, "iam.Roles.viewer")
+        exact = mcp_request("iam.Roles.viewer", token, "tools/call", params: mcp_call_params("ping", %({})))
+        exact.body.should eq(original.body)
+        nil
+      end
     end
   end
 end

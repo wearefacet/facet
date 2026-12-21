@@ -14,9 +14,10 @@ Source files:
 - [`src/import_export/export_job.cr`](../../src/import_export/export_job.cr) — `Facet::Document::ExportJob`
 - [`src/import_export/import.cr`](../../src/import_export/import.cr) — `Facet::Document::Import`
 - [`src/import_export/import_job.cr`](../../src/import_export/import_job.cr) — `Facet::Document::ImportJob`
+- [`src/import_export/manifest.cr`](../../src/import_export/manifest.cr) — `Facet::ImportExport::Manifest` — sequential manifest writer and incremental reader, plus the legacy JSON reader
 - [`src/import_export/artifacts.cr`](../../src/import_export/artifacts.cr) — `Facet::ImportExport::Artifacts`
 - [`src/import_export/caller_context.cr`](../../src/import_export/caller_context.cr) — `Facet::ImportExport::CallerContext`
-- [`src/import_export/staging.cr`](../../src/import_export/staging.cr) — `Facet::ImportExport::Staging` — capped body read (`read_capped_body`), import staging (`stage_import`), and the synchronous structural parse
+- [`src/import_export/staging.cr`](../../src/import_export/staging.cr) — `Facet::ImportExport::Staging` — capped request spooling (`read_capped_body`), format detection, import staging (`stage_import`), and the synchronous pull parse
 - [`src/import_export/job_queue.cr`](../../src/import_export/job_queue.cr) — `Facet::ImportExport::JobQueue.enqueue_job` — enqueue through the jobs manager, with a direct-row fallback
 - [`src/import_export/routes.cr`](../../src/import_export/routes.cr) — `Facet::ImportExport::Routes`
 - specs under [`spec/import_export/`](../../spec/import_export/)
@@ -27,7 +28,7 @@ Source files:
 | --- | --- | --- |
 | `POST` | `/Api/:domain/:doctype/export` | Query: `format=csv\|json` (required), optional `wait=true`, plus the filter grammar of the list action. Enqueues a `document_export` job. |
 | `POST` | `/Api/:domain/:doctype/export_view` | Body: JSON `{columns, sort, filters, timezone}`. Exports the current table view (selected columns, user sort). Enqueues the same `document_export` job with the extended payload. |
-| `POST` | `/Api/:domain/:doctype/import` | Body: the CSV or JSON file. Parses and validates the file synchronously (row numbers on a `422`), stages the file + row→id manifest as artifacts, enqueues a `document_import` job. |
+| `POST` | `/Api/:domain/:doctype/import` | Body: the CSV or JSON file. Spools the body to a temporary file, parses and validates it synchronously (row numbers on a `422`), stages the file + sequential row→id manifest as artifacts, enqueues a `document_import` job. |
 | `GET` | `/Api/:domain/:doctype/import_export/:job_id` | Job status: `{"id", "status", "error", "result"}`. A failed import's `result` is `{row, field, message, details?}` — `details` lists every structured `ValidationError` of the refusal. |
 | `GET` | `/Api/:domain/:doctype/import_export/:job_id/download` | Streams the result file (succeeded exports only — an import has no result file). |
 
@@ -40,7 +41,7 @@ The import format is an explicit `format=csv|json` query param when present, els
 - Unknown format → `422` with the value named.
 - Missing doctype → `404`. A `member_of` child or a sidecar doctype → `422` (the flat-refusal guard).
 - Filters compile once against the definition — a malformed money filter answers `422` with the param named. The raw filter hash rides the payload and compiles again at execution time.
-- `sort`, `page`, `per_page`, and `items` → `422`. The keyset contract fixes the output to id order; silent acceptance would make a wrong export look correct.
+- `sort`, `page`, `per_page`, and `items` → `422`. The export contract fixes the output to id order; silent acceptance would make a wrong export look correct.
 - A non-empty request body → `422`. The flat route reads filters from the query string only; a JSON body would be dropped and the export would run unfiltered. The error names `…/export_view` as the route that takes a JSON payload. An empty body (`Content-Length: 0`) still enqueues.
 
 Filters arrive as `filters[field__op]=value` (the list action's bracket form) or bare `field__op=value` query params. Array values ride JSON-encoded and decode through the same `HTTP::ListRequest.decode_filter_value` decoder the list action uses — `filters[sku__in]=["A","B"]` arrives as a real array (B-108); other values keep the raw string form. An unrecognised filter key answers `422` naming the key with the filterable list (`Unknown filter field 'bogus' (filterable: …)`) — the same loud contract the list filters enforce; a wrong export must not look correct.
@@ -63,17 +64,25 @@ Body contract (the QUERY-method precedent): the `Content-Type` must name a JSON 
 Validation fails loud at enqueue, never in the job:
 
 - `columns` — required, a non-empty array of strings. Each key must be a doctype field or a system column (`id`, `created_at`, `updated_at`; `deleted_at` is out of the set — the view export is live-only). An unknown key and a duplicate key answer `422` with the key named. This is the loud contract, and its contrast with the list `select` silent drop is deliberate: a wrong export must not look correct.
-- `sort` — optional array of strings, the list operation's sort grammar. A non-array body, a non-string entry, or an entry that fails `HTTP::ListRequest::SORT_FIELD_RE` answers `422` at enqueue; an unknown field, or a field whose type cannot sort, answers `422` when the job compiles the order clause (B-158 — the run must not lose a sort entry silently). Absent — or an empty array — stays `nil`, so the id-order keyset holds.
+- `sort` — optional array of strings, the list operation's sort grammar. A non-array body, a non-string entry, or an entry that fails `HTTP::ListRequest::SORT_FIELD_RE` answers `422` at enqueue; an unknown field, or a field whose type cannot sort, answers `422` when the job compiles the order clause (B-158 — the run must not lose a sort entry silently). Absent — or an empty array — stays `nil`, so the export keeps id order.
 - `filters` — optional map, the list filter grammar. It compiles once against the definition (a malformed money filter → `422` with the param named).
 - `timezone` — optional IANA zone name, validated with `Time::Location.load` (the settings registry's rule). Invalid → `422`. Absent → UTC RFC-3339 cells.
 
 Doctype resolution matches the flat route: `404` missing, `422` for a `member_of` child or a sidecar doctype.
 
-#### View-export pagination and ordering
+#### View-export ordering
 
-The run orders through `Document::List.build_order_clause(sort, definition)` — the same type-aware SQL the list action uses (`jsonb_as_numeric` for integer/duration, `facet_money_value_as_numeric` for money). With a real sort, the run paginates with OFFSET inside the snapshot transaction (`ORDER BY <sort>, id ASC LIMIT n OFFSET k`); the trailing `id ASC` is the deterministic tiebreaker, and the one `REPEATABLE READ` transaction makes the snapshot stable, so pages never overlap or skip. OFFSET rescans from the start per batch, which stretches large sorted exports — accepted, because a view export walks what a table shows. The full-doctype export keeps the id-order keyset. A sort that reduces to plain `id ASC` (absent, empty, or the bare `id` entry) keeps the keyset too. A sort entry the definition cannot serve (unknown field, non-scalar type) fails the run with `422` — the job records `failed` with the error, never a silently reordered file.
+The run orders through `Document::List.build_order_clause(sort, definition)` — the same type-aware SQL the list action uses (`jsonb_as_numeric` for integer/duration, `facet_money_value_as_numeric` for money). One incremental SQL cursor reads the matching rows inside the `REPEATABLE READ, READ ONLY` snapshot. Without a real sort, the cursor uses `ORDER BY id ASC`. With a real sort, it uses `ORDER BY <sort>, id ASC`; the trailing `id ASC` is the deterministic tiebreaker. A sort that reduces to plain `id ASC` (absent, empty, or the bare `id` entry) keeps id order. The cursor preserves this order across batch boundaries. A sort entry the definition cannot serve (unknown field, non-scalar type) fails the run with `422` — the job records `failed` with the error, never a silently reordered file.
 
 A caller that requests `columns` with a non-`csv` format is a caller error: the service answers `422` (the route only ever sends `csv`). The JSON export's full-content shape stays explicit.
+
+#### Export batch budgets
+
+`Document::Export.call` accepts `batch_size`, `batch_bytes`, and `max_row_bytes`. The concern defaults are 500 rows, 8,388,608 bytes per batch, and 8,388,608 bytes per row. The class properties `batch_rows`, `batch_bytes`, and `max_row_bytes` hold those defaults; explicit call arguments override them for one run.
+
+The reader counts id, content, and metadata bytes as each row arrives. When the current row would cross the row or byte cap, the reader closes the current batch and starts the next batch with that row. The cursor then continues with the following row. Each source row is decoded once, so batch boundaries do not cause repeated SQL reads or row decodes. The same `REPEATABLE READ, READ ONLY` snapshot covers the full export.
+
+One row that cannot fit in an empty batch answers `422` with the row id and the effective per-row byte limit. The run deletes its partial temp file. Non-positive batch arguments also answer `422` before row reads start.
 
 #### View CSV conventions
 
@@ -88,10 +97,11 @@ A view CSV differs from the full-doctype CSV in three ways:
 The synchronous parse fails loud before any job row exists:
 
 - Missing doctype → `404`. A `member_of` child or a sidecar doctype → `422` (the flat-import guard — the parent must exist first).
-- A body over `artifact.max_upload_bytes` → `413`, the same artifact-error shape the upload routes answer.
+- A body over `artifact.max_upload_bytes` → `413`, the same artifact-error shape the upload routes answer. The request spools to disk in bounded chunks; the server does not build a full request `String`.
+- A file over `import_export.max_import_rows` → `422` as soon as the pull parse passes the cap, before either artifact is created. The error names the configured limit.
 - malformed CSV (bad quoting, no header, unknown header column, a cell count that does not match the header) or malformed JSON (not an array, a row that is not an object) → `422` with the row number, e.g. `row 2: has 3 cells but the header declares 2 columns`.
 
-The structural parse is shape-only: cell-level decode (money grammar, boolean text) belongs to the job's service run, so a bad value in row 900 reports through the job result, not the enqueue response.
+The structural parse is shape-only: cell-level decode (money grammar, boolean text) belongs to the job's service run, so a bad value in row 900 reports through the job result, not the enqueue response. CSV and JSON use pull readers. New manifests have a versioned binary header and one JSON entry per line; each entry carries the row id and its supplied flag. Staging and new-job execution hold only the current row or manifest entry, not full-file arrays. Every success and failure path closes and removes the temporary files.
 
 ### Enqueue-mode and wait-mode responses
 
@@ -118,9 +128,9 @@ Each run: the `Document::Export` service streams the CSV or JSON file inside one
 
 Each run:
 
-1. The handler loads the stored file bytes and the manifest (`{"ids": [...], "supplied": [...]}` — one document id per data row, positionally paired, with a parallel flag per row saying whether the file row carried the id itself or the id was generated as a ULID at enqueue time).
-2. `Document::Import` refuses a file above the configured row cap — `import_export.max_import_rows` (default `100000`) — as a `failed` job whose message names the limit (`row: 0`, no single row owns it), before any decode or write. The whole file applies as one transaction, so the cap bounds the write volume one import can pin.
-3. `Document::Import` decodes the rows (CSV through the codec's decode rules; JSON rows carry `content`) and upserts them inside **one `Database.with_transaction`**:
+1. The handler opens the stored file and manifest as IO streams. New jobs read the sequential manifest one entry at a time. Each entry pairs one document id with the flag that says whether the file row carried the id itself or staging generated a ULID. Already queued jobs keep their legacy `{"ids": [...], "supplied": [...]}` JSON reader.
+2. Staging refuses a new file above `import_export.max_import_rows` (default `100000`) before artifact creation. The handler keeps the same guard for legacy jobs and for a config change after enqueue: a `failed` job whose message names the limit (`row: 0`, no single row owns it), before any decode or write. The whole file applies as one transaction, so the cap bounds the write volume one import can pin.
+3. `Document::Import` pulls and decodes the rows from the file IO (CSV through the codec's decode rules; JSON rows carry `content`) and upserts them inside **one `Database.with_transaction`**:
    - live non-deleted id → `Document::Update.call` (the full update path — validation, Lua `update` hook, computed fields, `updated` event);
    - tombstoned id → `skipped` — import never resurrects a deleted document;
    - absent id → `Document::Create.create_from_parsed` (the full create path, with the manifest id).
@@ -192,6 +202,7 @@ The JSON format rows are `{"id", "content", "meta"}` — `meta` is export-only c
 - `file` fields export the artifact id only — bytes do not move.
 - Children (`member_of`) and sidecar doctypes are refused at the flat route (both directions).
 - Export reads storage as-is: rows not touched since the last `schema_version` bump export in their stored, pre-migration form. JSON rows carry `meta.schema_version` so staleness is visible.
+- Export batches stop at both their row and byte caps. `import_export.export_batch_rows` (default 500), `export_batch_bytes` (default 8388608), and `export_max_row_bytes` (default 8388608) set the `Document::Export` class properties at boot. A single row over the hard byte limit refuses the run instead of entering a batch.
 - Export artifacts prune with the unreferenced-artifact window — the download link in the notification is the retention surface. The import's staged file and manifest prune the same way.
 - Matching by a business key does not exist: the `id` column (through the manifest) is the only upsert key.
 - The formula-injection guard trades one character: a text cell starting with `=`, `+`, `-`, `@`, or a tab exports with a leading `'`, and a text cell that starts with `'` loses it on decode — whether the guard added it or the stored text carries it.
@@ -207,8 +218,10 @@ result = Facet::ImportExport::CsvSerializer.decode_row(parsed_header, parsed_row
 result[:id]      # "01HXYZ..." or nil
 result[:content] # {"price" => {"value" => "1.0", "currency" => "USD"}, ...}
 
+manifest = Facet::ImportExport::Manifest.open(manifest_io)
 report = Facet::Document::Import.call(db, "crm", "Company", definition,
-  "csv", csv_text, manifest_ids, supplied_flags, auth_context)
+  "csv", file_io, manifest, auth_context)
 # => Result(row_count: N, created: N, updated: N, skipped: N)
 # or RowFailure(row: N, field: ..., message: ...) — zero rows persisted
+# The string + ids + supplied flags overload remains for compatibility.
 ```

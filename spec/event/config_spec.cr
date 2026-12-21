@@ -11,6 +11,7 @@ describe Facet::Event::Config do
       config.partitions.should eq(16)
       config.maxlen.should eq(1_000_000)
       config.retention_seconds.should eq(600)
+      config.generic_streams.empty?.should be_true
       config.lag_check_cron.should eq("*/10 * * * *")
       config.trim_cron.should eq("* * * * *")
       config.lag_warn_entries.should eq(100_000)
@@ -18,6 +19,24 @@ describe Facet::Event::Config do
       config.stream.min_block_time.should eq(0.1)
       config.stream.block_time_delta.should eq(0.7)
       config.stream.max_messages_count.should eq(10)
+    end
+
+    it "loads identical generic registrations in independent configs" do
+      raw = YAML.parse(<<-YAML
+        generic_streams:
+          - channel: "facet:spec:orders"
+            retention_seconds: 120
+          - channel: "facet:spec:payments"
+            retention_seconds: 600
+        YAML
+      )
+
+      first_load = Facet::Event::Config.from_yaml(raw)
+      restarted_load = Facet::Event::Config.from_yaml(raw)
+      expected = [{"facet:spec:orders", 120_i64}, {"facet:spec:payments", 600_i64}]
+
+      first_load.generic_streams.map { |stream| {stream.channel, stream.retention_seconds} }.should eq(expected)
+      restarted_load.generic_streams.map { |stream| {stream.channel, stream.retention_seconds} }.should eq(expected)
     end
 
     it "accepts custom values" do
@@ -52,11 +71,60 @@ describe Facet::Event::Config do
       config = Facet::Event::Config.from_yaml(raw)
       config.retention_seconds.should eq(600)
       config.trim_cron.should eq("* * * * *")
+      config.generic_streams.should be_empty
 
       raw = YAML.parse(%(url: "redis://localhost:6379/0"\nretention_seconds: 0\ntrim_cron: "*/5 * * * *"))
       config = Facet::Event::Config.from_yaml(raw)
       config.retention_seconds.should eq(0)
       config.trim_cron.should eq("*/5 * * * *")
+    end
+
+    it "does not allow runtime changes to loaded generic registrations" do
+      raw = YAML.parse(%(generic_streams:\n  - channel: "facet:spec:orders"\n    retention_seconds: 600))
+      config = Facet::Event::Config.from_yaml(raw)
+
+      config.generic_streams.clear
+
+      config.generic_stream_retention("facet:spec:orders").should eq(600_i64)
+      config.generic_streams.size.should eq(1)
+    end
+
+    it "requires a channel and an explicit retention period" do
+      expect_raises(ArgumentError, "event.generic_streams channel is required") do
+        Facet::Event::Config.from_yaml(YAML.parse(%(generic_streams:\n  - retention_seconds: 600)))
+      end
+
+      expect_raises(ArgumentError, "event.generic_streams retention_seconds is required") do
+        Facet::Event::Config.from_yaml(YAML.parse(%(generic_streams:\n  - channel: "facet:spec:orders")))
+      end
+    end
+
+    it "rejects blank channels and non-positive retention periods" do
+      expect_raises(ArgumentError, "event.generic_streams channel must not be blank") do
+        Facet::Event::Config.from_yaml(YAML.parse(%(generic_streams:\n  - channel: " "\n    retention_seconds: 600)))
+      end
+
+      [0, -1].each do |retention_seconds|
+        raw = YAML.parse(%(generic_streams:\n  - channel: "facet:spec:orders"\n    retention_seconds: #{retention_seconds}))
+        expect_raises(ArgumentError, "event.generic_streams retention_seconds must be greater than zero") do
+          Facet::Event::Config.from_yaml(raw)
+        end
+      end
+    end
+
+    it "rejects duplicate generic channels" do
+      raw = YAML.parse(<<-YAML
+        generic_streams:
+          - channel: "facet:spec:orders"
+            retention_seconds: 120
+          - channel: "facet:spec:orders"
+            retention_seconds: 600
+        YAML
+      )
+
+      expect_raises(ArgumentError, "duplicate event.generic_streams channel 'facet:spec:orders'") do
+        Facet::Event::Config.from_yaml(raw)
+      end
     end
   end
 

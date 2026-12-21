@@ -22,6 +22,7 @@ describe Facet::Domain::Portable::Import do
   describe "bulk documents (two-phase)" do
     it "lands chunked rows with derived projection columns and system:import mutations" do
       with_db do |db|
+        bundle : Facet::Domain::Portable::Archive::Bundle?
         portable_reseed_core(db)
         portable_seed_doc_shaped_domain(db, "bulksrc")
 
@@ -54,6 +55,8 @@ describe Facet::Domain::Portable::Import do
           "SELECT count(*) FROM mutations WHERE domain = $1 AND doc_type = 'WidgetNote' " \
           "AND action = 'create' AND actioner_id = 'system:import'",
           "bulktgt", as: Int64).should eq(1)
+      ensure
+        bundle.try(&.close)
       end
     end
 
@@ -62,6 +65,7 @@ describe Facet::Domain::Portable::Import do
       Dir.mkdir_p(path)
       begin
         with_db do |db|
+          bundle : Facet::Domain::Portable::Archive::Bundle?
           portable_reseed_core(db)
           portable_seed_doc_shaped_domain(db, "gatesrc")
 
@@ -88,6 +92,8 @@ describe Facet::Domain::Portable::Import do
           # Nothing landed: not the definitions, not the rows.
           Facet::Util::Projections.exists?(db, "core", "Domain", "gatetgt").should be_false
           db.query_one("SELECT count(*) FROM projections WHERE domain = $1", "gatetgt", as: Int64).should eq(0)
+        ensure
+          bundle.try(&.close)
         end
       ensure
         FileUtils.rm_r(path) if Dir.exists?(path)
@@ -96,6 +102,7 @@ describe Facet::Domain::Portable::Import do
 
     it "refuses an in-bundle duplicate under a unique field in Phase A" do
       with_db do |db|
+        bundle : Facet::Domain::Portable::Archive::Bundle?
         portable_reseed_core(db)
         seed_unique_widget_domain(db, "dupsrc")
 
@@ -118,11 +125,14 @@ describe Facet::Domain::Portable::Import do
 
         Facet::Util::Projections.exists?(db, "core", "Domain", "duptgt").should be_false
         db.query_one("SELECT count(*) FROM projections WHERE domain = $1", "duptgt", as: Int64).should eq(0)
+      ensure
+        bundle.try(&.close)
       end
     end
 
     it "resumes a failed Phase B and converges to the clean-run end state" do
       with_db do |db|
+        bundle : Facet::Domain::Portable::Archive::Bundle?
         portable_reseed_core(db)
         seed_unique_widget_domain(db, "resumesrc")
 
@@ -173,11 +183,14 @@ describe Facet::Domain::Portable::Import do
         clean.documents_created.should eq(3)
 
         live_rows(db, "resumetgt").should eq(live_rows(db, "cleantgt"))
+      ensure
+        bundle.try(&.close)
       end
     end
 
     it "refuses a merge import above the document cap" do
       with_db do |db|
+        bundle : Facet::Domain::Portable::Archive::Bundle?
         portable_reseed_core(db)
         portable_seed_doc_shaped_domain(db, "capsrc")
 
@@ -193,11 +206,14 @@ describe Facet::Domain::Portable::Import do
         error.status.should eq(422)
         error.message.should contain("capped at 1")
         error.message.should contain("use a fresh import")
+      ensure
+        bundle.try(&.close)
       end
     end
 
     it "writes byte-identical projections to the per-row path" do
       with_db do |db|
+        bundle : Facet::Domain::Portable::Archive::Bundle?
         portable_reseed_core(db)
         portable_seed_doc_shaped_domain(db, "idmsrc")
 
@@ -215,6 +231,8 @@ describe Facet::Domain::Portable::Import do
           .as(Facet::Domain::Portable::Import::Result)
 
         projection_columns(db, "rowtgt").should eq(projection_columns(db, "settgt"))
+      ensure
+        bundle.try(&.close)
       end
     end
   end

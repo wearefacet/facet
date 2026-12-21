@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BUSL-1.1
 # Copyright (c) 2026 Amplitude Solutions Ltd
 
-# The table wires the twelve boot task classes, so it requires them — a
+# The table wires the fifteen boot task classes, so it requires them — a
 # `require` of this file alone is enough for the CLI listing and the specs.
 require "../config"
 require "./artifact_grant_prune"
@@ -10,8 +10,11 @@ require "./assistant_usage_prune"
 require "./event_group_reconcile"
 require "./event_lag_check"
 require "./event_trim"
+require "./iam_redis_index_reconcile"
+require "./metrics_active_accounts_trim"
 require "./mutation_compaction"
 require "./notification_email_digest"
+require "./process_cache_expiry_sweep"
 require "./secrets_prune"
 require "./sidecar_reconcile"
 require "./tombstone_content_prune"
@@ -29,12 +32,14 @@ module Facet
     module Tasks
       # One boot task: the scheduler id, the config key that holds the
       # schedule, the expression read from that key, and the zero-argument
-      # callback the scheduler fires.
+      # callback the scheduler fires. `leased` is false for process-local
+      # work; other tasks use the cluster tick lease.
       record Entry,
         id : String,
         schedule_key : String,
         cron : String,
-        task : Proc(Nil)
+        task : Proc(Nil),
+        leased : Bool = true
 
       # The boot tasks, in registration order. The expressions come from
       # `Facet::Config.instance` — the keys above name where each one lives.
@@ -53,6 +58,9 @@ module Facet
           Entry.new(id: "event.lag_check", schedule_key: "event.lag_check_cron", cron: config.event.lag_check_cron, task: -> { Facet::Cron::EventLagCheck.call }),
           Entry.new(id: "event.group_reconcile", schedule_key: "event.group_reconcile_cron", cron: config.event.group_reconcile_cron, task: -> { Facet::Cron::EventGroupReconcile.call }),
           Entry.new(id: "notifications.email_digest", schedule_key: "notifications.email.digest_cron", cron: config.notifications.digest_cron, task: -> { Facet::Cron::NotificationEmailDigest.call }),
+          Entry.new(id: "iam.redis_index_reconcile", schedule_key: "iam.redis_index_reconcile_cron", cron: config.iam_redis_index_reconcile_cron, task: -> { Facet::Cron::IamRedisIndexReconcile.call }),
+          Entry.new(id: "cache.expiry_sweep", schedule_key: "cache.expiry_sweep_cron", cron: config.cache.expiry_sweep_cron, task: -> { Facet::Cron::ProcessCacheExpirySweep.call }, leased: false),
+          Entry.new(id: "metrics.active_accounts_trim", schedule_key: "metrics.active_accounts_trim_cron", cron: config.metrics.active_accounts_trim_cron, task: -> { Facet::Cron::MetricsActiveAccountsTrim.call }),
         ]
       end
     end

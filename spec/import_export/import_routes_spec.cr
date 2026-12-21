@@ -120,7 +120,7 @@ describe Facet::ImportExport::Routes do
         row.max_attempts.should eq(1)
 
         manifest = Facet::Artifact::Store.find_artifact(db, payload["manifest_artifact_id"].as_s).not_nil!
-        manifest.filename.should eq("#{domain}.#{dt}.manifest.json")
+        manifest.filename.should eq("#{domain}.#{dt}.manifest.seq")
       end
     end
 
@@ -160,6 +160,33 @@ describe Facet::ImportExport::Routes do
 
         broken = post_import(domain, dt, %([{"id": 1,))
         broken.status_code.should eq(422)
+      end
+    end
+
+    it "fast-fails an over-row-cap file before a job or artifact exists" do
+      original = Facet::Config.instance
+      Facet::Config.instance = Facet::Config.new(
+        artifact_grant_secret: original.artifact_grant_secret,
+        secrets: original.secrets,
+        import_export: Facet::Config::ImportExportConfig.new(max_import_rows: 2),
+        cache: Facet::Config::CacheConfig.new(staleness_ttl_s: 0),
+      )
+      begin
+        install_enqueue_only_manager
+        with_temp_doctype("rimprowcap", "Contact") do |db, domain, dt|
+          create_rimp_doctype(db, domain, dt, %({"name": {"type": "string"}}))
+          body = %([{"content": {"name": "a"}}, {"content": {"name": "b"}}, {"content": {"name": "c"}}])
+
+          response = post_import(domain, dt, body)
+          response.status_code.should eq(422)
+          body_json(response)["error"].as_s.should contain("import_export.max_import_rows")
+          db.query_one("SELECT COUNT(*) FROM background_jobs", as: Int64).should eq(0)
+          db.query_one(
+            "SELECT COUNT(*) FROM artifacts WHERE filename LIKE $1",
+            "#{domain}.#{dt}%", as: Int64).should eq(0)
+        end
+      ensure
+        Facet::Config.instance = original
       end
     end
 

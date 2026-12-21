@@ -252,6 +252,9 @@ describe "Replication registry auto-refresh on doctype mutations" do
         wait_for_registry(manager) do
           manager.registry.source_doctypes.includes?("identity.Person")
         end
+        assert_eventually(timeout: 7.0, interval: 0.05) do
+          manager.event_manager.stream_subscribers.has_key?("hr")
+        end
 
         # Update the consumer doctype to drop its replicate field.
         Facet::Database.with_transaction do |db|
@@ -267,6 +270,10 @@ describe "Replication registry auto-refresh on doctype mutations" do
 
         manager.registry.source_doctypes.should_not contain("identity.Person")
         manager.registry.consumer_domains.should_not contain("hr")
+
+        Facet::Database.with_db { |db| manager.refresh(db) }
+        manager.event_manager.stream_subscribers.has_key?("hr").should be_false
+        manager.event_manager.subscriptions.none?(&.domain.==("hr")).should be_true
       end
     end
   end

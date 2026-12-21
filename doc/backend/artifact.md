@@ -2,7 +2,7 @@
 
 File storage for `file`-typed doctype fields and inline `urn:facet:artifact:…` links in longtext. Bytes live in object storage (filesystem or S3); metadata and access control live in PostgreSQL. The S3 byte paths read and write through the awscr client directly — the `shrine.cr` S3 storage methods are bypassed (see *S3 byte paths* below).
 
-**Files covered:** `db/migrations/0003_artifacts.sql`, `db/migrations/0019_job_artifacts.sql`, `src/artifact/config.cr`, `src/config.cr`, `src/doctype/field_types/file_type.cr`, `src/document/artifact_refs.cr`, `src/artifact/uploader.cr`, `src/artifact/store.cr`, `src/artifact/access.cr` (incl. `can_read_for_app?`), `src/artifact/grants.cr` (incl. `mint_ephemeral_for_app`), `src/artifact/upload_grants.cr` (signed upload capability), `src/artifact/routes.cr` (incl. the `/download` gateway; route bodies are private `handle_*` helpers, the download route `serve_*` helpers, and the shared `perform_account_upload` tail), `src/artifact/serve.cr` (`Artifact::Serve` — `stream_artifact`, `parse_range`), `src/artifact/multipart.cr`, `src/artifact/upload_limits.cr`, `src/artifact/owners.cr`, `src/artifact/prune.cr`.
+**Files covered:** `db/migrations/0003_artifacts.sql`, `db/migrations/0019_job_artifacts.sql`, `src/artifact/config.cr`, `src/config.cr`, `src/doctype/field_types/file_type.cr`, `src/document/artifact_refs.cr`, `src/artifact/uploader.cr`, `src/artifact/store.cr`, `src/artifact/access.cr` (incl. `can_read_for_app?`), `src/artifact/grants.cr` (incl. `mint_ephemeral_for_app`), `src/artifact/upload_grants.cr` (signed upload capability), `src/artifact/routes.cr` (incl. the `/download` gateway; route bodies are private `handle_*` helpers, the download route `serve_*` helpers, and the shared `perform_account_upload` tail), `src/artifact/serve.cr` (`Artifact::Serve` — `stream_artifact`, `parse_range`), `src/artifact/multipart.cr`, `src/artifact/upload_limits.cr`, `src/artifact/owners.cr`, `src/artifact/prune.cr`, `src/artifact/reconcile.cr`, `src/artifact/refs.cr`.
 
 > Scope of this document is the artifact subsystem: the data model, the two invariants, the transversal-by-design rationale, the dedup timing oracle, upload, multipart intake, access control, signed grants, and the owner-append lifecycle flows. Reference tracking (`Document::ArtifactRefs`) is implemented and documented in [`document.md`](document.md#documentartifactrefs). Prune and reconcile are documented in [`doc/backend/cli.md`](cli.md).
 
@@ -63,6 +63,12 @@ At upload time, the system looks up candidate rows by `signature_sha256` and reu
 The consequence: **upload timing reveals whether identical bytes already exist anywhere in the system, across all domains.** A caller who uploads the same payload twice and observes a fast (reused) response knows the bytes existed under a readable provenance; a slow response (spooled to disk + put) means no readable candidate existed. This is documented and accepted — the alternative (always re-put, never dedup) would forfeit the storage savings that motivate the design. See the Upload section of the implementation plan.
 
 The `signature_sha256` index on `artifacts` is **not `UNIQUE`** — that is by design, not an oversight. Two unrelated uploaders may legitimately store the same bytes when neither can read the other's row.
+
+## Bounded metadata and maintenance reads
+
+Dedup, provenance access, and grant owner selection walk closed keyset pages in `(created_at, id)` order and stop at the first usable row. Reference pairs use the same bounded-page approach and stop when the requested item limit is reached; their RBAC checks, group ordering, and `capped` result keep the existing contract.
+
+`artifacts:prune` walks eligible ids in stable id order through bounded keyset batches. Its join-derived owner, reference, and creation-time predicates are unchanged. `artifacts:reconcile` checks storage keys in bounded batches and stores candidates in a connection-local temporary table. Sorted keyset reads from that table preserve deterministic CLI output without retaining a complete id or path set in process memory. Filesystem storage enumeration visits directory entries one at a time.
 
 ---
 
@@ -216,7 +222,7 @@ Agent surfaces (MCP) cannot call the REST upload route: an MCP bearer carries th
 `Artifact::UploadGrants` mirrors the `OAuth::CodeStore` contract:
 
 - **Single-use** — the consume is a read-then-delete Lua script; the first POST wins, every later POST of the same URL answers `already_used`.
-- **TTL-bounded** — `artifact.upload_grant_ttl_seconds` (default 300). The Redis key (`artifact_upload:<uid>`) outlives the signed expiry by five seconds so the `exp` check, not the key's disappearance, stays the authority on the failure reason.
+- **TTL-bounded** — `artifact.upload_grant_ttl_seconds` (default 300). Mint writes every hash field and the TTL in one Lua script. The Redis key (`artifact_upload:<uid>`) outlives the signed expiry by five seconds so the `exp` check, not the key's disappearance, stays the authority on the failure reason.
 - **Bound to its issuance context** — the record carries the minting principal's `account_id` and the qualified `role_id`. Consume revalidates live state through the shared `IAM::LivePrincipal.role_context` validator (account active, role still held, role projection exists) before the upload runs; a mint does not freeze a stale principal.
 - **Signed** — HMAC over `(uid, exp)` under `artifact_grant_secret`, base64url, constant-time compared (same secret and shape family as the download grants).
 
@@ -315,9 +321,26 @@ Read-mostly operator listing of the artifact store, backed by `Artifact::Admin` 
 | Route | Auth | Purpose |
 |---|---|---|
 | `GET` / `QUERY` `/Api/Artifacts` | `read *.*` | Artifact listing with per-row counts: owners, live grants (permanent rows, or ephemeral rows not yet expired), references. Each row also names the original uploader — `uploaded_by`, the `created_by` of the earliest `artifact_owners` row; `null` when the artifact carries no owner row (a system upload). Same list grammar as `/Api/Indexes` (`page` / `items` / `filters` / `sort`) and the platform `{ data, meta }` shape with the capped count. Filters: `id__match`, `filename__match`, `mime_type__eq` / `mime_type__match`, `deleted__eq` (`"true"` / `"false"` — absent lists live rows only). Sortable: `filename`, `mime_type`, `size`, `created_at`, `deleted_at`. The QUERY form takes the parameters from a JSON body only, capped at 256 KiB (`413`) |
-| `GET /Api/Artifacts/:id/grants` | `read *.*` | Every `artifact_grants` row for the artifact, newest first. Capped at `Artifact::Admin::SUB_LIST_CAP` (500) with `meta.more` — a metadata view or a download-gateway click mints an ephemeral grant, so a hot artifact carries thousands of rows. Answers `404` for an unknown artifact. |
-| `GET /Api/Artifacts/:id/references` | `read *.*` | The `artifact_references` rows — the "where is this file used" listing — joined with the referencing document's projection for `doc_type` + `display_name`. Same cap as the grants listing. |
+| `GET /Api/Artifacts/:id/grants` | `read *.*` | One keyset page of `artifact_grants` rows for the artifact. Accepts `cursor`; returns at most 500 rows with `meta.count`, `meta.more`, and `meta.next_cursor`. Answers `404` for an unknown artifact. |
+| `GET /Api/Artifacts/:id/references` | `read *.*` | One keyset page of `artifact_references` rows — the "where is this file used" listing — joined with the referencing document's projection for `doc_type` + `display_name`. Accepts `cursor` and returns the same continuation metadata. |
 | `DELETE /Api/Artifacts/:id` | `purge *.*` | Force delete — see *Force delete* below. CSRF-checked (`X-Requested-With`, API-key-bearer bypass); the optional JSON body carries `{reason}`, capped at 64 KiB (`413`). Answers `204`, `404` (unknown id), `403` (denied action or missing CSRF header), `422` (malformed JSON body). |
+
+### Admin sub-list continuation
+
+Pass the previous `meta.next_cursor` as the `cursor` query parameter.
+The final page returns `null`.
+After authorization and the artifact check, an invalid cursor answers `422`.
+
+Each route probes with a 501-row limit.
+It returns at most 500 rows.
+`meta.count` and `meta.more` describe the scalar total capped at 500.
+Use `next_cursor` for continuation.
+
+Grants use `created_at DESC, id DESC` order.
+References use `last_reference_at DESC, resource_id DESC, domain DESC, resource_field DESC` order.
+The full reference identity is `(artifact_id, domain, resource_id, resource_field)`.
+Within one artifact, every reference has a unique position.
+This includes rows with equal timestamps.
 
 Authorization mirrors the managed-index status surface (not the global audit log, which requires an unrestricted `All` wildcard read): the caller must hold a non-denied permission for `read` on `*.*` (deny-only-`Denied` — scoped results pass, because scopes resolve against doctype definitions and artifacts are not RBAC doctype targets; the artifact ACL is provenance-based).
 
@@ -339,6 +362,21 @@ inline `urn:facet:artifact:<id>` longtext links.
 | Cardinality | No total over all references is reported — it would leak how many documents point at the artifact, including unreadable ones. `meta.total` counts returned rows only; `capped` reports the `mcp.max_result_rows` stop honestly. |
 
 Rows carry `{id, domain, doc_type, display_name, field, last_reference_at}`; tombstoned referrers are excluded (reference rows are dropped on delete, so a survivor is a transient race that yields nothing). The operator surface above stays the unfiltered view — two audiences for one table, the same split as the document side between the per-doctype `/backrefs` endpoint and the admin listings.
+
+### Agent reference continuation
+
+`list_artifact_refs` accepts an optional `cursor`.
+It uses `mcp.max_result_rows` as its page limit and returns `meta.next_cursor`.
+Pass that value back on the next call.
+The final page returns `null`.
+After the artifact gate, an invalid cursor raises `InvalidParams`.
+
+Referring pairs follow `(domain, doc_type)` ascending order.
+Rows within a pair follow `last_reference_at DESC, id ASC, field ASC` order.
+The cursor carries the pair, timestamp, id, and field.
+The service probes one extra readable row after RBAC filtering.
+`capped` means the page reached its limit.
+It does not replace `next_cursor`.
 
 `0003_artifacts.sql` carries `artifact_grants_artifact_idx` on `(artifact_id)` alongside `artifact_grants_owner_idx`; the other two child tables already led their indexes with `artifact_id` (`artifact_owners_lookup_idx`, the `artifact_references` primary key), so the per-artifact counts and sub-listings are all index-backed.
 

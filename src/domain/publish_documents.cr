@@ -3,10 +3,13 @@
 
 require "json"
 require "pg"
+require "file_utils"
 require "../database"
 require "../doctype/doctype_definition"
 require "../doctype/definition_store"
 require "./portable/archive"
+require "./portable/batch_budget"
+require "./portable/spool_document_source"
 require "./portable/import"
 
 module Facet
@@ -69,14 +72,23 @@ module Facet
         definitions : Array(Doctype::DoctypeDefinition),
         selection : Selection,
         actioner_id : String,
+        *,
+        batch_size : Int32? = nil,
+        batch_bytes : Int64? = nil,
+        max_row_bytes : Int64? = nil,
       ) : Int32
         selected = resolve_selection(definitions, selection)
         return 0 if selected.empty?
 
-        bundle = build_bundle(db, draft_domain_id, selected)
-        return 0 if bundle.documents.empty?
-
-        Portable::Import.import_documents(db, bundle, target_domain, actioner_id)
+        limits = Portable::BatchBudget.export_limits(batch_size, batch_bytes, max_row_bytes)
+        bundle = build_bundle(db, draft_domain_id, selected, limits)
+        begin
+          Portable::Import.import_documents(db, bundle, target_domain, actioner_id)
+        ensure
+          bundle.close
+        end
+      rescue ex : Portable::BatchBudget::RowTooLarge
+        raise Portable::Import::ImportError.new(422, ex.message.to_s)
       end
 
       # Rejects a selection naming a doctype the draft does not define, and a
@@ -158,59 +170,100 @@ module Facet
         name.lchop("#{draft_domain_id}.")
       end
 
-      # Builds a portable bundle carrying only the selected doctypes'
-      # documents. The bundle's domain entry and definition entries are left
-      # empty — the caller already copied the structure, so only the
-      # `documents` map matters here.
+      # Builds a lazy portable bundle carrying only the selected doctypes'
+      # documents. Bounded cursor batches write a temporary shard tree; the
+      # caller closes the bundle after the import and removes that tree.
       private def self.build_bundle(
         db : DB::Connection,
         draft_domain_id : String,
         selected : Array(Doctype::DoctypeDefinition),
+        limits : Portable::BatchBudget::Limits,
       ) : Portable::Archive::Bundle
-        documents = {} of String => Array(Portable::Archive::DocumentEntry)
+        spool = File.tempname("facet-portable-publish")
+        writer = Portable::Archive::StreamWriter.new(spool)
+        begin
+          selected.each do |definition|
+            qualified = "#{draft_domain_id}.#{definition.doctype}"
+            writer.each_doctype_sink(qualified) do |sink|
+              stream_documents(db, draft_domain_id, definition, limits) do |documents|
+                documents.each do |document|
+                  sink.write(document)
+                end
+              end
+            end
+          end
+          writer.close
 
-        selected.each do |definition|
-          qualified = "#{draft_domain_id}.#{definition.doctype}"
-          rows = fetch_documents(db, draft_domain_id, definition)
-          documents[qualified] = rows unless rows.empty?
+          source = Portable::SpoolDocumentSource.new(File.join(spool, "documents"), spool)
+          Portable::Archive::Bundle.new(
+            source_domain: draft_domain_id,
+            exported_at: Time.utc.to_rfc3339,
+            facet_version: "publish",
+            domain: Portable::Archive::Entry.new(JSON::Any.new({} of String => JSON::Any), JSON::Any.new({} of String => JSON::Any)),
+            doctypes: [] of {doctype: String, entry: Portable::Archive::Entry},
+            document_views: {} of String => Array({kind: String, entry: Portable::Archive::Entry}),
+            collection_views: {} of String => Array(Portable::Archive::CollectionView),
+            documents: source,
+          )
+        rescue ex
+          Portable::SpoolDocumentSource.discard_spool(writer, spool)
+          raise ex
         end
-
-        Portable::Archive::Bundle.new(
-          source_domain: draft_domain_id,
-          exported_at: Time.utc.to_rfc3339,
-          facet_version: "publish",
-          domain: Portable::Archive::Entry.new(JSON::Any.new({} of String => JSON::Any), JSON::Any.new({} of String => JSON::Any)),
-          doctypes: [] of {doctype: String, entry: Portable::Archive::Entry},
-          document_views: {} of String => Array({kind: String, entry: Portable::Archive::Entry}),
-          collection_views: {} of String => Array(Portable::Archive::CollectionView),
-          documents: documents,
-        )
       end
 
-      # Reads every non-deleted draft row of `definition`, ordered by the
-      # doctype's list-order field when it has one.
-      private def self.fetch_documents(
+      # Reads one doctype through one ordered SQL cursor. A row that crosses
+      # the row or byte budget starts the next batch. The cursor stays open
+      # across yields, so every source row is decoded once. Ordered doctypes
+      # use the integer order value with NULLS LAST, then id.
+      private def self.stream_documents(
         db : DB::Connection,
         draft_domain_id : String,
         definition : Doctype::DoctypeDefinition,
-      ) : Array(Portable::Archive::DocumentEntry)
+        limits : Portable::BatchBudget::Limits,
+        & : Array(Portable::Archive::DocumentEntry) ->
+      ) : Nil
         order_field = ORDER_FIELDS.find { |name| orderable?(definition, name) }
         order_sql = order_field ? "(content->>'#{order_field}')::bigint ASC NULLS LAST, id ASC" : "id ASC"
+        qualified = "#{draft_domain_id}.#{definition.doctype}"
+        params = [draft_domain_id, definition.doctype] of ::DB::Any
+        rows = [] of Portable::Archive::DocumentEntry
+        accumulator = limits.accumulator("portable publish")
 
-        rows = db.query_all(
-          "SELECT id, content, meta FROM projections WHERE domain = $1 AND doc_type = $2 AND deleted_at IS NULL ORDER BY #{order_sql}",
-          draft_domain_id, definition.doctype,
-        ) do |rs|
-          {rs.read(String), rs.read(JSON::Any), rs.read(JSON::Any)}
+        db.query(<<-SQL, args: params) do |rs|
+          SELECT id, content, meta
+          FROM projections
+          WHERE domain = $1 AND doc_type = $2 AND deleted_at IS NULL
+          ORDER BY #{order_sql}
+        SQL
+          rs.each do
+            id, content, meta = read_row(rs)
+            document = Portable::Archive::DocumentEntry.new(
+              id, Portable::Archive::Entry.new(content, meta)
+            )
+            label = "documents/#{qualified}/#{id}.yml"
+            amount = Portable::BatchBudget.document_bytes(document)
+            unless accumulator.add?(amount, label)
+              yield rows
+              rows = [] of Portable::Archive::DocumentEntry
+              accumulator = limits.accumulator("portable publish")
+              accumulator.add!(amount, label)
+            end
+            rows << document
+          end
         end
+        yield rows unless rows.empty?
+      end
 
-        rows.map do |(id, content, meta)|
-          Portable::Archive::DocumentEntry.new(id, Portable::Archive::Entry.new(content, meta))
-        end
+      # Reads one positioned row from the cursor SELECT.
+      private def self.read_row(rs)
+        id = rs.read(String)
+        content = rs.read(JSON::Any)
+        meta = rs.read(JSON::Any)
+        {id, content, meta}
       end
 
       # True when the doctype declares `name` as an integer field — the only
-      # type the order cast in `fetch_documents` accepts.
+      # type the order cast in `stream_documents` accepts.
       private def self.orderable?(definition : Doctype::DoctypeDefinition, name : String) : Bool
         field = definition.fields[name]?
         !field.nil? && field.type.try(&.type_name) == "integer"

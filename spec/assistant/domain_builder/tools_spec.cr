@@ -470,6 +470,49 @@ module Facet::Assistant::DomainBuilder
         end
       end
 
+      it "paginates domain and doctype metadata with continuation fields" do
+        with_db do |db|
+          context = make_domain_builder_context(db)
+          agent = build_domain_builder_agent(context)
+          3.times { |i| seed_doctype_in_draft(db, context.draft_domain, "Widget#{i}") }
+
+          first = call_domain_builder_tool(agent, "list_doctypes", {"limit" => JSON::Any.new(2)})
+          first["data"].as_a.size.should eq(2)
+          first["has_more"].as_bool.should be_true
+          cursor = first["next_cursor"].as_s
+          second = call_domain_builder_tool(agent, "list_doctypes", {
+            "limit"  => JSON::Any.new(2),
+            "cursor" => JSON::Any.new(cursor),
+          })
+          second["has_more"].as_bool.should be_false
+          second["next_cursor"].raw.should be_nil
+          rows = first["data"].as_a + second["data"].as_a
+          rows.map(&.["doctype"].as_s).uniq!.size.should eq(3)
+
+          Facet::Mutation::Client.create(
+            db, "core", "Domain", doc_id: "mb20-live-a", content: %({}),
+            actioner_id: "system:test",
+          )
+          Facet::Mutation::Client.create(
+            db, "core", "Domain", doc_id: "mb20-live-b", content: %({}),
+            actioner_id: "system:test",
+          )
+          domains_first = call_domain_builder_tool(agent, "list_domains", {"limit" => JSON::Any.new(1)})
+          domains_first["data"].as_a.size.should eq(1)
+          domains_first["has_more"].as_bool.should be_true
+          domains_cursor = domains_first["next_cursor"].as_s
+          domains_second = call_domain_builder_tool(agent, "list_domains", {
+            "limit"  => JSON::Any.new(1),
+            "cursor" => JSON::Any.new(domains_cursor),
+          })
+          domains_second["data"].as_a.first["id"].as_s.should_not eq(domains_first["data"].as_a.first["id"].as_s)
+
+          invalid = call_domain_builder_tool(agent, "list_doctypes", {"cursor" => JSON::Any.new("bad")})
+          invalid["ok"].as_bool.should be_false
+          invalid["error"].as_s.should contain("cursor")
+        end
+      end
+
       it "get_doctype returns a definition and works cross-domain" do
         with_db do |db|
           context = make_domain_builder_context(db)
@@ -589,6 +632,49 @@ module Facet::Assistant::DomainBuilder
           items = result["data"]["items"].as_a
           items.size.should eq(1)
           items[0]["name"].as_s.should eq("All")
+        end
+      end
+
+      it "paginates document and collection view metadata with parent filters" do
+        with_db do |db|
+          context = make_domain_builder_context(db)
+          agent = build_domain_builder_agent(context)
+          doctype_id = seed_doctype_in_draft(db, context.draft_domain, "Widget")
+          2.times do |i|
+            call_domain_builder_tool(agent, "create_document_view", {
+              "parent_doctype" => JSON::Any.new(doctype_id),
+              "kind"           => JSON::Any.new(i == 0 ? "form" : "view"),
+            })
+            call_domain_builder_tool(agent, "create_collection_view", {
+              "doctype" => JSON::Any.new(doctype_id),
+              "name"    => JSON::Any.new("All#{i}"),
+              "surface" => JSON::Any.new("table"),
+            })
+          end
+
+          ["list_document_views", "list_collection_views"].each do |tool|
+            seen = [] of String
+            cursor : String? = nil
+            loop do
+              args = {
+                "doctype" => JSON::Any.new(doctype_id),
+                "limit"   => JSON::Any.new(1),
+              } of String => JSON::Any
+              args["cursor"] = JSON::Any.new(cursor) if cursor
+              result = call_domain_builder_tool(agent, tool, args)
+              result["ok"].as_bool.should be_true
+              items = result["data"]["items"].as_a
+              items.size.should be <= 1
+              if tool == "list_document_views"
+                items.each { |item| item["parent_doctype"].as_s.should eq(doctype_id) }
+              end
+              seen.concat(items.map(&.["doc_id"].as_s))
+              break unless result["has_more"].as_bool
+              cursor = result["next_cursor"].as_s
+            end
+            seen.size.should be >= 2
+            seen.uniq.size.should eq(seen.size)
+          end
         end
       end
 

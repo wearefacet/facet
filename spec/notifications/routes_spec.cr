@@ -138,6 +138,7 @@ describe "Notifications HTTP routes" do
         json["data"].as_a.map(&.["kind"].as_s).should eq(["c", "b", "a"])
         json["meta"]["count"].as_i.should eq(3)
         json["meta"]["more"].as_bool.should be_false
+        json["meta"]["next_page"].as_bool.should be_false
 
         first = json["data"][0]
         first["id"].as_s.should_not be_empty
@@ -182,7 +183,7 @@ describe "Notifications HTTP routes" do
       end
     end
 
-    it "paginates with page/per_page and the more flag" do
+    it "paginates with page/per_page and independent meta flags" do
       with_db do |db|
         account_id = create_test_account(db)
         routes_send(db, account_id, "a")
@@ -197,6 +198,7 @@ describe "Notifications HTTP routes" do
         # under the cap, so `more` stays false.
         json["meta"]["count"].as_i.should eq(3)
         json["meta"]["more"].as_bool.should be_false
+        json["meta"]["next_page"].as_bool.should be_true
         json["data"].as_a.map(&.["kind"].as_s).should eq(["c", "b"])
 
         response = call_api(HTTP::Request.new(
@@ -205,6 +207,7 @@ describe "Notifications HTTP routes" do
         json = JSON.parse(response.body)
         json["meta"]["count"].as_i.should eq(1)
         json["meta"]["more"].as_bool.should be_false
+        json["meta"]["next_page"].as_bool.should be_false
         json["data"][0]["kind"].as_s.should eq("a")
       end
     end

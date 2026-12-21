@@ -251,9 +251,11 @@ module Facet
 
         total_capped = Database.with_db(:read_only) { |db| Conversation.count(db, list_req.filters, offset) }
 
-        # One batch read backs every row's `active` flag — the running-turn
-        # set is tiny (at most one row per generating conversation).
-        active_ids = Database.with_db(:read_only) { |db| Turn.running_conversation_ids(db) }
+        # One batch read backs every row's `active` flag. Only ids on this
+        # page enter the query; an empty page performs no running-turn read.
+        active_ids = Database.with_db(:read_only) do |db|
+          Turn.running_conversation_ids(db, rows.map(&.id))
+        end
 
         # `count` is the real number from this page's offset, truncated at
         # the shared cap; `more` is true only when counting was truncated.
@@ -742,14 +744,31 @@ module Facet
         # gate as the get / stream / list surfaces applies.
         return unless ownership_check(env, record)
 
-        rows = Database.with_db(:read_only) do |db|
-          Turn.list(db, conversation_id)
+        begin
+          limit, cursor = turn_page_args(env)
+          page = Database.with_db(:read_only) do |db|
+            Turn.list(db, conversation_id, limit, cursor)
+          end
+        rescue ex : Turn::InvalidCursor | Turn::InvalidLimit
+          Facet::HTTP::Helpers.error_response(env, 422, ex.message || "Invalid turn pagination")
+          return
         end
 
         Facet::HTTP::Helpers.write_json(env, 200, {
-          data: rows.map { |row| turn_hash(row) },
-          meta: {count: rows.size, more: false},
+          data: page.items.map { |row| turn_hash(row) },
+          meta: {count: page.items.size, more: page.more, next_cursor: page.next_cursor},
         })
+      end
+
+      # Reads the optional keyset page arguments. `items` remains as an alias
+      # for clients that use the shared list-parameter name.
+      private def self.turn_page_args(env) : Tuple(Int32, String?)
+        raw_limit = env.params.query["limit"]? || env.params.query["items"]?
+        limit = raw_limit ? raw_limit.to_i32? : Turn::DEFAULT_PAGE_LIMIT
+        unless limit && limit >= 1 && limit <= Turn::MAX_PAGE_LIMIT
+          raise Turn::InvalidLimit.new("Turn limit must be between 1 and #{Turn::MAX_PAGE_LIMIT}")
+        end
+        {limit, env.params.query["cursor"]?}
       end
 
       # Latest turn summary — the catch-up poll's endpoint. Returns the

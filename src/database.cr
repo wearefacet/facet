@@ -631,25 +631,60 @@ module Facet
       with_connection(mode, resource) { |db| yield db }
     end
 
+    # Yields a connection for one resolved database entry. An existing fiber
+    # pin is reused only when its entry name matches and its mode can satisfy
+    # the request: rw satisfies ro, while ro satisfies only ro. The outer frame
+    # keeps ownership of a reused pin. Every other case uses an independent
+    # connection, so a different entry never contends for the outer pin's pool.
+    def self.with_resource_connection(mode : Mode = Mode::ReadWrite, resource : String = "*", & : DB::Connection -> T) : T forall T
+      entry = resolve(resource)
+      fiber = Fiber.current
+      if pin = fiber.db_rw
+        return yield pin.connection if pin.database == entry.name
+      end
+      if mode.read_only?
+        if pin = fiber.db_ro
+          return yield pin.connection if pin.database == entry.name
+        end
+      end
+      with_independent_connection(mode, resource) { |conn| yield conn }
+    end
+
     # Yields a connection that is independent of the fiber's pins — a fresh
-    # checkout from the resolved pool, released when the block ends. Use it
-    # for work that must commit outside the caller's transaction (an audit
+    # checkout from the resolved pool, released on success and closed on
+    # exception. Use it for work that must commit outside the caller's transaction (an audit
     # event written while a request transaction is open). The fiber's pins
     # are untouched, so the caller's transaction keeps its own connection.
     #
-    # The write limiter is not consulted: this is for rare, fail-silent
-    # side writes, not request-path throughput. A saturated pool raises
-    # `DB::PoolTimeout` at checkout; the caller decides whether that is
-    # fatal (the audit writers rescue it).
+    # The write limiter is not consulted in either mode. Read-only checkouts
+    # use normal replica recovery. Read-write checkouts remain direct primary
+    # side writes, and their checkout errors go to the caller.
     def self.with_independent_connection(mode : Mode = Mode::ReadWrite, resource : String = "*", & : DB::Connection -> T) : T forall T
       entry = resolve(resource)
-      slot = select_slot(Fiber.current, mode, entry)
-      conn = slot.pool.checkout
+      fiber = Fiber.current
+      slot = select_slot(fiber, mode, entry)
+      begin
+        conn = slot.pool.checkout
+      rescue ex
+        raise ex unless mode.read_only?
+        conn, _slot, _semaphore = recover_checkout(fiber, mode, entry, slot, ex, nil)
+      end
       conn.auto_release = false
+      # An exception may leave unread result frames on the wire. Discard the
+      # connection instead of returning it to the pool, matching with_pinned.
+      failed = false
       begin
         yield conn
+      rescue ex
+        failed = true
+        raise ex
       ensure
-        conn.release
+        Fiber.current.txn_depths.try(&.delete(conn))
+        if failed
+          conn.close
+        else
+          conn.release
+        end
       end
     end
 

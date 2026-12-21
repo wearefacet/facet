@@ -67,8 +67,10 @@ module Facet
 
           documents : DocumentSource = documents_override || begin
             documents_root = File.join(path, "documents")
-            if Dir.exists?(documents_root)
-              DocumentSource::Directory.new(documents_root, format_version, scratch_root)
+            if scratch_root || Dir.exists?(documents_root)
+              DocumentSource::Directory.new(
+                documents_root, format_version, scratch_root, max_document_entry_bytes
+              )
             else
               DocumentSource::Empty.new
             end
@@ -86,13 +88,16 @@ module Facet
           Bundle.new(source_domain, exported_at, facet_version, domain, doctypes, document_views, collection_views, documents, role_templates)
         end
 
-        # Reads a bundle from a `.tar.gz` by extracting it into a temp
-        # directory and delegating to `read_directory`. On success the
+        # Reads a bundle from a `.tar.gz`. A header preflight enforces the
+        # shared budgets before extraction into a temp directory. On success the
         # scratch tree belongs to the bundle's directory `DocumentSource` —
         # `Bundle#close` removes it. On failure this method removes it
         # itself, so a refused bundle leaves nothing behind.
 
         private def self.read_tarball(path : String) : Bundle
+          budget = ExpansionBudget.new(path, max_entries, max_expanded_bytes)
+          TarPreflight.check(path, budget, max_metadata_bytes)
+
           scratch = File.tempname("facet-domain-bundle-extract")
           Dir.mkdir_p(scratch)
           begin
@@ -106,30 +111,43 @@ module Facet
           end
         end
 
-        # Reads a zip archive. Only the definitions land on disk: the
-        # `documents/*` entries are skipped (the `!read_file` jail needs
-        # real files, and documents never carry sidecars), and the document
-        # rows are read straight out of the archive through the
-        # `DocumentSource::Zip` random-access handle — no scratch tree of
-        # document files at any row count. Definition entries are validated
+        # Reads a zip archive. Only the definitions land on disk. Every
+        # `documents/*` entry streams through the shared byte budget, but
+        # no document file enters the scratch tree. The document rows are
+        # read straight out of the archive through the `DocumentSource::Zip`
+        # random-access handle." Definition entries are validated
         # before any byte lands on disk: a name that would escape the
         # extraction root (absolute, or carrying a `..` segment) aborts the
         # whole read — an archive arriving over HTTP is untrusted input.
         private def self.read_zip(path : String) : Bundle
+          ZipPreflight.check_entry_count(path, max_entries)
+          documents : DocumentSource::Zip? = nil
           scratch = File.tempname("facet-domain-bundle-extract")
           Dir.mkdir_p(scratch)
           begin
+            budget = ExpansionBudget.new(path, max_entries, max_expanded_bytes)
+            expanded_sizes = {} of String => Int64
             Compress::Zip::File.open(path) do |zip|
               zip.entries.each do |entry|
                 name = safe_entry_name(entry.filename)
-                next if name.starts_with?("documents/")
+                budget.entry(name)
                 target = File.join(scratch, name)
                 if entry.dir?
-                  Dir.mkdir_p(target)
-                else
-                  Dir.mkdir_p(File.dirname(target))
-                  File.open(target, "wb") do |f|
-                    entry.open { |io| IO.copy(io, f) }
+                  Dir.mkdir_p(target) unless name.starts_with?("documents/")
+                  next
+                end
+
+                display = "#{path}!#{name}"
+                entry.open do |io|
+                  if name.starts_with?("documents/")
+                    size = budget.copy(io, display)
+                    previous = expanded_sizes[name]?
+                    expanded_sizes[name] = previous ? Math.max(previous, size) : size
+                  else
+                    Dir.mkdir_p(File.dirname(target))
+                    File.open(target, "wb") do |file|
+                      budget.copy(io, display, file)
+                    end
                   end
                 end
               end
@@ -140,11 +158,16 @@ module Facet
             # per-file entry decoder the bundle's format version calls for
             # (YAML for v2+, JSON for the legacy v1).
             _, format_version = parse_bundle_yml(File.join(root, "bundle.yml"))
-            documents = DocumentSource::Zip.new(path, format_version)
-            read_directory(root, documents_override: documents)
+            documents = DocumentSource::Zip.new(
+              path, format_version, max_document_entry_bytes, expanded_sizes
+            )
+            bundle = read_directory(root, documents_override: documents)
+            documents = nil
+            bundle
           rescue ex : Compress::Zip::Error
             raise Error.new("Unreadable zip archive: #{ex.message}")
           ensure
+            documents.try(&.close)
             FileUtils.rm_r(scratch) if Dir.exists?(scratch)
           end
         end
@@ -154,10 +177,11 @@ module Facet
         # empty, an absolute path, or any `..` path segment. Backslashes
         # normalise to forward slashes first — some Windows tools write
         # separators that way.
-        private def self.safe_entry_name(name : String) : String
+        def self.safe_entry_name(name : String, container : String = "zip") : String
           normalised = name.gsub('\\', '/')
-          if normalised.empty? || normalised.starts_with?('/') || normalised.split('/').includes?("..")
-            raise Error.new("Unsafe zip entry name: #{name.inspect}")
+          if normalised.empty? || normalised.starts_with?('/') || normalised.includes?('\0') ||
+             normalised.split('/').includes?("..")
+            raise Error.new("Unsafe #{container} entry name: #{name.inspect}")
           end
           normalised
         end
@@ -223,7 +247,8 @@ module Facet
             raise Error.new("Missing bundle.yml — not a portable-domain bundle")
           end
           parsed = begin
-            YAML.parse(File.read(path))
+            raw = read_bounded_file(path, max_metadata_bytes, "bundle metadata")
+            YAML.parse(raw)
           rescue ex : YAML::ParseException
             # Name the file — a bare YAML backtrace is useless to the
             # operator hand-editing a bundle (B-26).
@@ -284,7 +309,7 @@ module Facet
         # JSON preserves value types (Int64 → Int64, etc.) for the
         # `content_identical?` canonical comparison.
         #
-        # Parsing goes through `Util::YamlInclude.parse_file`, which resolves
+        # Parsing goes through `Util::YamlInclude.parse_string`, which resolves
         # the `!read_file <relative-path>` directive against the entry file's
         # own directory. The expansion is jail-restricted to that directory
         # and its descendants (no `..` traversal, no absolute paths, no
@@ -296,36 +321,32 @@ module Facet
         # `display_path` (`{zip}!documents/{qualified}/{file}`) instead.
         # IO-based parsing has no jail: a zip entry cannot name a sidecar
         # file, so the reader rejects the `!read_file` tag outright.
-        def self.read_entry_yaml(path : String) : Entry
-          parsed = begin
-            Facet::Util::YamlInclude.parse_file(path, [Facet::Util::YamlTag::ReadFileTag.new])
-          rescue ex : YAML::ParseException
-            # `YAML::ParseException` knows line/column but not the file —
-            # the reader is the only place that can name it (B-26).
-            raise Error.new("#{path}: line #{ex.line_number}: #{ex.message}")
-          rescue ex : Facet::Util::YamlInclude::IncludeError
-            # A missing entry file (or a missing `!read_file` sidecar)
-            # arrives as an `ExpandError` naming the path — re-wrap it as
-            # the reader's own error type so the CLI and the import job
-            # render a clean line instead of a backtrace (B-26 residual).
-            raise Error.new(ex.message || "#{path}: unreadable entry")
-          end
+        def self.read_entry_yaml(path : String, limit : Int64 = max_metadata_bytes) : Entry
+          raw = read_bounded_file(path, limit)
+          parsed = parse_yaml_entry(raw, path)
           entry_from_yaml(parsed, path)
         end
 
-        def self.read_entry_yaml(io : IO, display_path : String) : Entry
-          parsed = begin
-            raw = io.gets_to_end
-            Facet::Util::YamlInclude.parse_string(raw, [Facet::Util::YamlTag::ReadFileTag.new], source_file: display_path)
-          rescue ex : YAML::ParseException
-            raise Error.new("#{display_path}: line #{ex.line_number}: #{ex.message}")
-          rescue ex : Facet::Util::YamlInclude::IncludeError
-            # An entry read straight out of an archive has no file context:
-            # a `!read_file` reference inside it is refused (the handler's
-            # own error), same contract as on disk.
-            raise Error.new(ex.message || "#{display_path}: unreadable entry")
-          end
+        def self.read_entry_yaml(
+          io : IO,
+          display_path : String,
+          limit : Int64 = max_metadata_bytes,
+        ) : Entry
+          raw = LimitedIO.new(io, limit, display_path, "entry").gets_to_end
+          parsed = parse_yaml_entry(raw, display_path)
           entry_from_yaml(parsed, display_path)
+        end
+
+        private def self.parse_yaml_entry(raw : String, display_path : String) : YAML::Any
+          Facet::Util::YamlInclude.parse_string(
+            raw,
+            [Facet::Util::YamlTag::ReadFileTag.new],
+            source_file: display_path
+          )
+        rescue ex : YAML::ParseException
+          raise Error.new("#{display_path}: line #{ex.line_number}: #{ex.message}")
+        rescue ex : Facet::Util::YamlInclude::IncludeError
+          raise Error.new(ex.message || "#{display_path}: unreadable entry")
         end
 
         # Shared shape pass behind both `read_entry_yaml` forms: a YAML
@@ -340,24 +361,40 @@ module Facet
         end
 
         # Reads a v1 legacy `{"content", "meta"}` JSON entry file.
-        def self.read_entry_json(path : String) : Entry
+        def self.read_entry_json(path : String, limit : Int64 = max_metadata_bytes) : Entry
+          input = read_bounded_file(path, limit)
           raw = begin
-            JSON.parse(File.read(path)).as_h
+            JSON.parse(input).as_h
           rescue ex : JSON::ParseException
             raise Error.new("#{path}: line #{ex.line_number}: #{ex.message}")
-          rescue File::NotFoundError
-            raise Error.new("#{path}: file does not exist")
           end
           entry_from_json_hash(raw)
         end
 
-        def self.read_entry_json(io : IO, display_path : String) : Entry
-          begin
-            raw = JSON.parse(io).as_h
+        def self.read_entry_json(
+          io : IO,
+          display_path : String,
+          limit : Int64 = max_metadata_bytes,
+        ) : Entry
+          input = LimitedIO.new(io, limit, display_path, "entry").gets_to_end
+          raw = begin
+            JSON.parse(input).as_h
           rescue ex : JSON::ParseException
             raise Error.new("#{display_path}: line #{ex.line_number}: #{ex.message}")
           end
           entry_from_json_hash(raw)
+        end
+
+        private def self.read_bounded_file(
+          path : String,
+          limit : Int64,
+          kind : String = "entry",
+        ) : String
+          File.open(path, "r") do |io|
+            LimitedIO.new(io, limit, path, kind).gets_to_end
+          end
+        rescue File::NotFoundError
+          raise Error.new("#{path}: file does not exist")
         end
 
         private def self.entry_from_json_hash(raw : Hash(String, JSON::Any)) : Entry

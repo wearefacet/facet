@@ -131,7 +131,7 @@ module Facet
           role_templates: envelope.role_templates.map(&.name).sort!,
           roles: roles.sort,
           apps: app_rights(envelope),
-          seed_documents: envelope.seed.values.sum(&.size),
+          seed_documents: envelope.seed.size,
         )
       end
 
@@ -605,10 +605,12 @@ module Facet
         dep_id = Util::ScriptHelpers.ulid
         files = [] of JSON::Any
         app.dist.keys.sort!.each_with_index do |path, i|
-          result = Artifact::Uploader.upload(
-            txn, IO::Memory.new(app.dist[path]), path,
-            actor, "app", "Deployment", dep_id,
-            "files[#{i}].file", nil, mime_from_extension: true)
+          result = app.dist[path].open do |io|
+            Artifact::Uploader.upload(
+              txn, io, path,
+              actor, "app", "Deployment", dep_id,
+              "files[#{i}].file", nil, mime_from_extension: true)
+          end
           case result
           in Artifact::Uploader::Result
             files << JSON.parse({path: path, file: result.artifact_id}.to_json)
@@ -668,8 +670,13 @@ module Facet
         map : Hash(String, String),
         counters : Counters,
       ) : Facet::ServiceError?
-        counters.seeds_created = Domain::Portable::Import.import_documents(txn, envelope.seed, map,
-          Domain::Portable::Import::ACTIONER_ID, source_section: "seed")
+        created = 0
+        envelope.seed.each_row do |source_qualified, doc|
+          documents = {source_qualified => [doc] of Domain::Portable::Archive::DocumentEntry}
+          created += Domain::Portable::Import.import_documents(txn, documents, map,
+            Domain::Portable::Import::ACTIONER_ID, source_section: "seed")
+        end
+        counters.seeds_created = created
         nil
       end
 

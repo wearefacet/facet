@@ -53,7 +53,7 @@ def seed_backrefs_fixture
 end
 
 # Pins the HTTP contract of `GET|QUERY /Api/:domain/:doctype/:id/backrefs`:
-# the `{ data, meta: { target, total, capped } }` envelope with stub rows,
+# the `{ data, meta: { target, total, capped, next_cursor } }` envelope with stub rows,
 # the non-disclosing 404 on a missing target, the class-level 403 on a
 # denied target, list-visibility filtering of referrer rows, the `items`
 # cap, and the QUERY transport.
@@ -77,6 +77,7 @@ describe "Backrefs HTTP endpoint" do
     meta["target"].as_s.should eq("urn:facet:bref.Team.#{team_id}")
     meta["total"].raw.should be_a(Int64 | Int32)
     meta["capped"].as_bool.should be_false
+    meta["next_cursor"].raw.should be_nil
   end
 
   it "excludes a tombstoned referrer" do
@@ -196,6 +197,16 @@ describe "Backrefs HTTP endpoint" do
     body = JSON.parse(resp.body)
     body["data"].as_a.size.should eq(1)
     body["meta"]["capped"].as_bool.should be_true
+    cursor = body["meta"]["next_cursor"].as_s
+
+    second = call_api(HTTP::Request.new("GET", "/Api/bref/Team/#{team_id}/backrefs?items=1&cursor=#{cursor}"))
+    assert_http_status(second, 200)
+    second_body = JSON.parse(second.body)
+    second_body["data"].as_a.size.should eq(1)
+    second_body["meta"]["next_cursor"].raw.should be_nil
+    first_id = body["data"].as_a.first["id"].as_s
+    second_id = second_body["data"].as_a.first["id"].as_s
+    second_id.should_not eq(first_id)
   end
 
   it "QUERY carries the parameters in the body only" do
@@ -210,10 +221,29 @@ describe "Backrefs HTTP endpoint" do
     body = JSON.parse(resp.body)
     body["data"].as_a.size.should eq(1)
     body["meta"]["capped"].as_bool.should be_true
+    cursor = body["meta"]["next_cursor"].as_s
+    continued = call_api(HTTP::Request.new("QUERY", "/Api/bref/Team/#{team_id}/backrefs",
+      headers: HTTP::Headers{"Content-Type" => "application/json"},
+      body: %({"items": 1, "cursor": #{cursor.to_json}})))
+    assert_http_status(continued, 200)
+    JSON.parse(continued.body)["data"].as_a.size.should eq(1)
+    JSON.parse(continued.body)["meta"]["next_cursor"].raw.should be_nil
 
     # QUERY rejects query-string parameters — the transport split stays loud.
     bad = call_api(HTTP::Request.new("QUERY", "/Api/bref/Team/#{team_id}/backrefs?items=1"))
     assert_http_status(bad, 422)
+  end
+
+  it "rejects an invalid cursor on both transports" do
+    team_id, _keep_id = seed_backrefs_fixture
+
+    get = call_api(HTTP::Request.new("GET", "/Api/bref/Team/#{team_id}/backrefs?cursor=bad"))
+    assert_http_status(get, 422)
+
+    query = call_api(HTTP::Request.new("QUERY", "/Api/bref/Team/#{team_id}/backrefs",
+      headers: HTTP::Headers{"Content-Type" => "application/json"},
+      body: %({"cursor": 12})))
+    assert_http_status(query, 422)
   end
 
   it "is declared in the OpenAPI v1 scope" do

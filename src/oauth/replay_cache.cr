@@ -3,6 +3,7 @@
 
 require "redis"
 require "../config"
+require "../iam/redis"
 
 module Facet
   module OAuth
@@ -32,14 +33,11 @@ module Facet
       def self.check_and_mark(jkt : String, jti : String) : Bool
         ttl = Facet::Config.instance.iam.jwt.dpop_replay_ttl
         key = "#{KEY_PREFIX}:#{jkt}:#{jti}"
-        client = Facet::Redis.client
-        begin
+        Facet::Redis.with_client do |client|
           # `SET key 1 NX EX ttl` returns "OK" when the key was newly created
           # (proof is fresh) and `nil` when it already existed (replay).
           result = client.set(key, "1", ex: ttl, nx: true)
           result == "OK"
-        ensure
-          client.close
         end
       end
     end

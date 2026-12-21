@@ -4,8 +4,9 @@ In-process metrics registry exposed on `GET /metrics` in the Prometheus text exp
 
 ## Source files
 
-- `src/metrics.cr` — `Facet::Metrics`: the registry (`inc` / `set` / `value` / `render` / `reset`) and the metric catalog
+- `src/metrics.cr` — `Facet::Metrics`: the registry (`inc` / `set` / `value` / `delete` / `render` / `reset`) and the metric catalog
 - `src/metrics_collectors.cr` — `Facet::MetricsCollectors`: the tenant-wide scrape-time collectors and their TTL cache
+- `src/cron/metrics_active_accounts_trim.cr` — `Cron::MetricsActiveAccountsTrim`: scrape-independent Redis maintenance for active accounts
 - `src/http/metrics_route.cr` — `HTTP::MetricsRoute`: the scrape endpoint plus the scrape-time gauges
 - `src/http/metrics_handler.cr` — `HTTP::MetricsHandler`: the request counter and latency histogram middleware
 
@@ -20,11 +21,12 @@ Facet::Metrics.inc("facet_jobs_enqueued_total", {"kind" => kind})     # counter,
 Facet::Metrics.inc("facet_events_published_total", by: 3)            # counter, +3
 Facet::Metrics.set("facet_event_lag_max", lag)                       # gauge, absolute value
 Facet::Metrics.value("facet_jobs_failed_total", {"kind" => "x"})     # current value (specs / diagnostics)
+Facet::Metrics.delete("facet_jobs_failed_total", {"kind" => "x"})    # remove one label set
 Facet::Metrics.render                                                # exposition body
 Facet::Metrics.reset                                                 # spec support only
 ```
 
-`render` emits one `# HELP` / `# TYPE` pair per metric name (names sorted), then one sample per series sorted by label set. Label values are escaped (`\`, `"`, newline). Catalog-less names render as counters with a generic help line. Integer-valued series render without a decimal point.
+`render` emits one `# HELP` / `# TYPE` pair per metric name (names sorted), then one sample per series sorted by label set. Label values are escaped (`\`, `"`, newline). Catalog-less names render as counters with a generic help line. Integer-valued series render without a decimal point. `delete` removes one name and label set from both the series and histogram stores, and removes an empty metric family. A later observation can create the label set again.
 
 ## Scrape topology
 
@@ -39,9 +41,9 @@ Every series belongs to one of two kinds:
 
 ## Scrape-time collectors
 
-`Facet::MetricsCollectors` holds the tenant-wide collectors. Each collector caches its value in-process with a TTL and refreshes lazily at scrape time. A refresh runs in a bounded fiber with a 100 ms timeout. On a failure or timeout, the scrape keeps the last value, increments `facet_metrics_collect_errors_total{collector}` once per attempt, and logs one WARN. A refresh never fails `/metrics` and never blocks it past the timeout. SQL runs on the read-only pool (`Database.with_db(:read_only)`). No cron task runs these collectors: a cron task holds a lease and runs on one instance only.
+`Facet::MetricsCollectors` holds the tenant-wide collectors. Each collector caches its value in-process with a TTL and refreshes lazily at scrape time. A refresh runs in a bounded fiber with a 100 ms timeout. On a failure or timeout, the scrape keeps the last value, increments `facet_metrics_collect_errors_total{collector}` once per attempt, and logs one WARN. A refresh never fails `/metrics` and never blocks it past the timeout. SQL runs on the read-only pool (`Database.with_db(:read_only)`). No cron task refreshes these count caches: a cron task holds a lease and runs on one instance only. Separate maintenance trims the active-account Redis set without a scrape.
 
-- `ActiveAccounts` (TTL 30 s) — sorted set `metrics:active_accounts` in Redis (`account_id -> last-seen unix timestamp`). `AuthHandler` touches an account when it resolves an authenticated account context (browser session, API key, or app-scoped). The touch is throttled per process and account to one `ZADD` per 60 s; the in-memory throttle map is bounded by the account count. Anonymous and system contexts never touch. A failed touch logs at DEBUG and never fails the request. The read runs `ZREMRANGEBYSCORE` for entries older than 7 d, then one `ZCOUNT` per window (`5m`, `1d`, `7d`).
+- `ActiveAccounts` (TTL 30 s) — sorted set `metrics:active_accounts` in Redis (`account_id -> last-seen unix timestamp`). `AuthHandler` touches an account when it resolves an authenticated account context (browser session, API key, or app-scoped). The touch is throttled per process and account to one `ZADD` per 60 s. One Lua script runs `ZADD` and `EXPIRE` together. The key TTL is 605100 s (7 d plus 5 min). Anonymous and system contexts never touch. A failed touch logs at DEBUG and never fails the request. The first real touch in each process starts a local fiber that evicts throttle entries older than 60 s every 60 s. `Cron::MetricsActiveAccountsTrim` also runs `ZREMRANGEBYSCORE` without a scrape; the scrape keeps the same trim as a backstop, then runs one `ZCOUNT` per window (`5m`, `1d`, `7d`). The task id is `metrics.active_accounts_trim`, its config key is `metrics.active_accounts_trim_cron`, and its default schedule is `*/5 * * * *`. `Cron::Tasks.boot_entries` reads the `metrics.active_accounts_trim_cron` key and registers the task for the scheduler and `cron:list`.
 - `Artifacts` (TTL 300 s) — `SELECT coalesce(sum(size), 0), count(*) FROM artifacts WHERE deleted_at IS NULL` on the read-only pool.
 
 ## Metric catalog
@@ -51,7 +53,7 @@ Counters (hooks in existing code):
 | Metric | Labels | Hook |
 | --- | --- | --- |
 | `facet_events_published_total` | — | `Event::Manager#publish_resource_event` + `#publish`, after the successful `xadd` |
-| `facet_messages_processed_total` | `consumer` | `Subscriber::Stream#process_messages_for_channel`, per message after `process_message` — all managers' consumers (general, replication, hooks, webhook, sidecar sweep) report under their consumer-group name |
+| `facet_messages_processed_total` | `consumer` | `Subscriber::Stream#process_messages_for_channel`, per message after `process_message` — consumers report under one of five bounded roll-up labels; the last active owner removes a roll-up series on unregister |
 | `facet_jobs_enqueued_total` | `kind` | `Jobs::Worker#enqueue` + the `Jobs::Manager` enqueue-only branch — one increment per inserted row, whichever path staged it |
 | `facet_jobs_claimed_total` | `kind` | `Jobs::Worker#tick`, per claimed row |
 | `facet_jobs_succeeded_total` / `facet_jobs_failed_total` | `kind` | `Jobs::Worker#write_result`, by `result.status` |
@@ -87,9 +89,9 @@ Label value sets:
 
 | Label | Values |
 | --- | --- |
-| `consumer` | Consumer-group names (`hr`, `cg:repl:hr`, `cg:hooks:hr`, …) — one per running stream consumer |
+| `consumer` | Fixed roll-up values: `stream`, `replication`, `hooks`, `webhook`, `sidecar`. Consumer-group names do not enter this label |
 | `kind` | Registered job kinds (`webhook_delivery`, `document_export`, `document_import`) |
-| `method` | HTTP verb |
+| `method` | `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`, `TRACE`, `CONNECT`, `QUERY`; every other token collapses into `other` |
 | `route` | First path segment, one of a fixed set: `/Api`, `/OAuth`, `/A`, `/auth`, `/Ws`, `/.well-known`, `/Healthcheck`, `/metrics` — anything else collapses into `other` (request scanners cannot mint label values). The domain segment collapses into `/Api` (tenant cardinality stays out) |
 | `target` | Read-routing target: `ro` (the replica pool) or `rw` (the primary pool) |
 | `reason` | Read-routing reason, one of a fixed set: `no_replica`, `in_tx`, `primary_required`, `unhealthy`, `no_min_lsn`, `caught_up`, `timeout`, `ro_error` — the routing table in [`read-replica.md`](read-replica.md) |
@@ -130,7 +132,7 @@ Gauges and scrape-sourced counters (no hooks — rendered from existing state at
 
 ## Cardinality policy
 
-Labels must come from bounded sets — the sets above, declared in the catalog and enforced by review, not at runtime. A label with unbounded cardinality (document id, tenant, path) must never reach `inc` / `set`.
+Labels must come from bounded sets — the sets above and declared in the catalog. HTTP methods and message-consumer labels are normalized at runtime. Health metrics keep the raw `name` label for the active per-consumer health view; unregister deletes that consumer's health series. A label with unbounded cardinality (document id, tenant, path) must never reach `inc` / `set`.
 
 ## Deliberately not here
 

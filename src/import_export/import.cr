@@ -16,6 +16,7 @@ require "../document/money_currency_check"
 require "../index/naming"
 require "../util/pg_error"
 require "./csv_serializer"
+require "./manifest"
 
 module Facet
   module Document
@@ -60,7 +61,7 @@ module Facet
     # before the commit.
     #
     # The service layer knows nothing about jobs, artifacts, or routes: it
-    # takes the file text, the manifest ids, and a connection.
+    # takes an input IO, a positional manifest reader, and a connection.
     #
     # NOTE: this path applies every row in one transaction on purpose (the
     # caller's job semantics). A file so large the single-transaction
@@ -105,9 +106,8 @@ module Facet
         doc_type : String,
         definition : Doctype::DoctypeDefinition,
         format : String,
-        file_text : String,
-        ids : Array(String),
-        supplied : Array(Bool),
+        file : IO,
+        manifest : ImportExport::Manifest::Reader,
         auth_context : RBAC::AuthContext,
       ) : Result | RowFailure
         created = 0
@@ -131,16 +131,17 @@ module Facet
         begin
           Facet::Telemetry.suppress do
             Database.with_transaction(db) do
-              each_row(format, file_text, definition) do |content, i|
+              each_row(format, file, definition) do |content, i|
                 row_count += 1
                 # A file with more rows than the manifest is a structural
                 # mismatch — refuse it inside the transaction so nothing
                 # commits (a mid-loop raise rolls the whole file back).
-                if i >= ids.size
-                  raise MalformedInput.new("File carries more rows than the manifest lists #{ids.size} ids")
+                entry = manifest.next_entry
+                if entry.nil?
+                  raise MalformedInput.new("File carries more rows than the manifest lists #{manifest.row_count} ids")
                 end
                 row = ParsedRow.new(content: content)
-                outcome = apply_row_guarded(db, domain, doc_type, definition, row, ids[i], supplied[i]?, auth_context, i + 1)
+                outcome = apply_row_guarded(db, domain, doc_type, definition, row, entry.id, entry.supplied, auth_context, i + 1)
                 if outcome.is_a?(RowFailure)
                   # The first failing row aborts the transaction — zero rows
                   # persist. Stamp the 1-based data-row number the decode
@@ -157,8 +158,8 @@ module Facet
               # A file with fewer rows than the manifest is the same mismatch.
               # Checked inside the transaction so the partial file rolls back
               # instead of committing the rows it did carry.
-              if row_count != ids.size
-                raise MalformedInput.new("File carries #{row_count} rows but the manifest lists #{ids.size} ids")
+              if row_count != manifest.row_count || !manifest.next_entry.nil?
+                raise MalformedInput.new("File carries #{row_count} rows but the manifest lists #{manifest.row_count} ids")
               end
             end
           end
@@ -241,21 +242,18 @@ module Facet
 
       # Imports the rows of one file.
       #
-      # `file_text` is the raw CSV or JSON upload; `ids` is the manifest —
-      # one document id per data row, positionally paired; `supplied` is the
-      # parallel provenance array (true when the file row carried the id
-      # itself). `definition` is the live doctype definition. `auth_context`
-      # is the requesting caller's execution-time context; every row writes
-      # under its own RBAC (`WriteEnforcer`) inside the services.
+      # `file` is the raw CSV or JSON upload. `manifest` pulls one document
+      # id and provenance flag per data row. `definition` is the live doctype
+      # definition. `auth_context` is the requesting caller's execution-time
+      # context; every row writes under its own RBAC (`WriteEnforcer`).
       def self.call(
         db : DB::Connection,
         domain : String,
         doc_type : String,
         definition : Doctype::DoctypeDefinition,
         format : String,
-        file_text : String,
-        ids : Array(String),
-        supplied : Array(Bool),
+        file : IO,
+        manifest : ImportExport::Manifest::Reader,
         auth_context : RBAC::AuthContext,
       ) : Result | RowFailure
         unless FORMATS.includes?(format)
@@ -265,17 +263,17 @@ module Facet
         # Row-count guard (B-272) — before any decode and before the
         # transaction opens. The whole file applies as one transaction, so
         # an unbounded file could pin a WAL-sized write and exhaust the
-        # database volume from one API call. The manifest ids pair
-        # positionally with the data rows, so `ids.size` is the row count
-        # the file carries (the service itself fails loud on a mismatch
+        # database volume from one API call. The manifest entries pair
+        # positionally with the data rows, so `manifest.row_count` is the row
+        # count the file carries (the service itself fails loud on a mismatch
         # below). A refusal is a caller-fixable failure — the `RowFailure`
         # shape, row 0 because no single row owns it, zero rows written.
         limit = Config.instance.import_export.max_import_rows
-        if ids.size > limit
+        if manifest.row_count > limit
           return RowFailure.new(
             row: 0,
             field: nil,
-            message: "the file carries #{ids.size} rows; the configured import limit is #{limit} rows (import_export.max_import_rows)",
+            message: "the file carries #{manifest.row_count} rows; the configured import limit is #{limit} rows (import_export.max_import_rows)",
           )
         end
 
@@ -283,11 +281,11 @@ module Facet
           span["domain"] = domain
           span["doc_type"] = doc_type
 
-          unless supplied.size == ids.size
-            raise MalformedInput.new("Manifest pairs #{ids.size} ids with #{supplied.size} supplied flags")
+          if error = manifest.pairing_error
+            raise MalformedInput.new(error)
           end
 
-          outcome = apply_file(db, domain, doc_type, definition, format, file_text, ids, supplied, auth_context)
+          outcome = apply_file(db, domain, doc_type, definition, format, file, manifest, auth_context)
           case outcome
           when RowFailure
             span["failed_row"] = outcome.row.to_s
@@ -301,11 +299,28 @@ module Facet
         end
       end
 
+      # Compatibility form for callers that already hold the upload and the
+      # legacy manifest arrays. New jobs use the IO/reader form above.
+      def self.call(
+        db : DB::Connection,
+        domain : String,
+        doc_type : String,
+        definition : Doctype::DoctypeDefinition,
+        format : String,
+        file_text : String,
+        ids : Array(String),
+        supplied : Array(Bool),
+        auth_context : RBAC::AuthContext,
+      ) : Result | RowFailure
+        call(db, domain, doc_type, definition, format, IO::Memory.new(file_text),
+          ImportExport::Manifest::ArrayReader.new(ids, supplied), auth_context)
+      end
+
       # ── Row decoding ─────────────────────────────────────────────────
 
       # One decoded row: the content the write path will receive, already
-      # free of server-managed fields. The id rides separately (`ids`, the
-      # manifest's positional pairing).
+      # free of server-managed fields. The id rides separately in the
+      # manifest's positional entry.
       private record ParsedRow, content : JSON::Any
 
       # Yields one decoded row at a time (its content, then its 0-based data
@@ -318,14 +333,14 @@ module Facet
       # caller's rollback removes the rows already applied.
       private def self.each_row(
         format : String,
-        file_text : String,
+        file : IO,
         definition : Doctype::DoctypeDefinition,
         & : JSON::Any, Int32 ->
       ) : Nil
         if format == "csv"
-          each_csv_row(file_text, definition) { |content, i| yield content, i }
+          each_csv_row(file, definition) { |content, i| yield content, i }
         else
-          each_json_row(file_text, definition) { |content, i| yield content, i }
+          each_json_row(file, definition) { |content, i| yield content, i }
         end
       end
 
@@ -333,11 +348,11 @@ module Facet
       # then one decoded row per `next_row`. Only the current row's cell
       # array and decoded content are live at a time.
       private def self.each_csv_row(
-        file_text : String,
+        file : IO,
         definition : Doctype::DoctypeDefinition,
         & : JSON::Any, Int32 ->
       ) : Nil
-        parser = CSV::Parser.new(IO::Memory.new(file_text))
+        parser = CSV::Parser.new(file)
         headers = parser.next_row
         raise MalformedInput.new("CSV file carries no header row") if headers.nil?
 
@@ -357,11 +372,11 @@ module Facet
       # time, each decoded and yielded before the next is read. Only the
       # current element's parsed tree is live at a time.
       private def self.each_json_row(
-        file_text : String,
+        file : IO,
         definition : Doctype::DoctypeDefinition,
         & : JSON::Any, Int32 ->
       ) : Nil
-        pull = JSON::PullParser.new(file_text)
+        pull = JSON::PullParser.new(file)
         pull.read_begin_array
         i = 0
         until pull.kind.end_array?

@@ -5,17 +5,11 @@ require "json"
 require "yaml"
 
 require "./constraint"
+require "./error"
+require "./metadata"
 
 module Facet
   module Package
-    # Raised for every operator-facing package failure: a malformed
-    # manifest, a broken CHECKSUMS file, an unreadable archive. The
-    # message is a complete one-liner — the CLI and the install job print
-    # it as-is, never a backtrace (the B-26 convention of the portable
-    # domain reader).
-    class Error < ::Exception
-    end
-
     # The package manifest — `package.yml` at the package root.
     #
     # The manifest is the **envelope** around one or more unchanged
@@ -119,7 +113,7 @@ module Facet
         unless File.file?(path)
           raise Error.new("#{path}: file does not exist — not a package source directory")
         end
-        parse(File.read(path), path)
+        parse(Metadata.read_file(path), path)
       end
 
       # The default on-disk / in-registry package file name:

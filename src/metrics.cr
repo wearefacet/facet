@@ -168,6 +168,22 @@ module Facet
       end
     end
 
+    # Deletes one label set from the series and histogram stores. Empty metric
+    # families are removed too. New observations can create the label set again.
+    def self.delete(name : String, labels : Hash(String, String)? = nil) : Nil
+      key = label_key(labels)
+      @@mutex.synchronize do
+        if by_name = @@series[name]?
+          by_name.delete(key)
+          @@series.delete(name) if by_name.empty?
+        end
+        if by_name = @@histograms[name]?
+          by_name.delete(key)
+          @@histograms.delete(name) if by_name.empty?
+        end
+      end
+    end
+
     # Renders the whole registry as Prometheus text exposition 0.0.4:
     # one `# HELP` / `# TYPE` pair per metric name, then one sample per
     # series, names sorted, series sorted by label set.

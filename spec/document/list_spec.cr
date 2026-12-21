@@ -80,6 +80,7 @@ describe Facet::Document::List do
       r.items.should be_empty
       r.total.should eq(5)
       r.more.should be_false
+      r.has_next_page.should be_false
     end
   end
 
@@ -126,6 +127,16 @@ describe Facet::Document::List do
       result = Facet::Document::List.call(db, domain, doctype, page: 2, items_per_page: 2, auth_context: Facet::RBAC::AuthContext.system, aggregate: "count")
       r = result.as(Facet::Document::List::Result)
       r.total.should eq(4)
+
+      # Aggregate count keeps its existing ignore-page/items contract; the
+      # service page cap applies only when a page is materialized.
+      ignored_cap = Facet::Document::List.call(
+        db, domain, doctype,
+        items_per_page: Facet::Document::List::MAX_ITEMS + 1,
+        auth_context: Facet::RBAC::AuthContext.system,
+        aggregate: "count",
+      ).as(Facet::Document::List::Result)
+      ignored_cap.total.should eq(4)
     end
   end
 
@@ -304,6 +315,7 @@ describe Facet::Document::List do
       p1.items.size.should eq(2)
       p1.total.should eq(5)
       p1.more.should be_false
+      p1.has_next_page.should be_true
 
       # Middle page: the count is offset-relative, so it reports what
       # remains from here (3).
@@ -312,6 +324,7 @@ describe Facet::Document::List do
       p2.items.size.should eq(2)
       p2.total.should eq(3)
       p2.more.should be_false
+      p2.has_next_page.should be_true
 
       # Last page: nothing remains after it, even though the page is not full.
       page3 = Facet::Document::List.call(db, domain, doctype, page: 3, items_per_page: 2, auth_context: Facet::RBAC::AuthContext.system)
@@ -319,6 +332,39 @@ describe Facet::Document::List do
       p3.items.size.should eq(1)
       p3.total.should eq(1)
       p3.more.should be_false
+      p3.has_next_page.should be_false
+    end
+  end
+
+  it "refuses a direct page above the service cap before doctype resolution" do
+    with_db do |db|
+      result = Facet::Document::List.call(
+        db, "missing", "Missing",
+        items_per_page: Facet::Document::List::MAX_ITEMS + 1,
+        auth_context: Facet::RBAC::AuthContext.system,
+      )
+      result.should be_a(Facet::ServiceError)
+      error = result.as(Facet::ServiceError)
+      error.status.should eq(422)
+      error.message.should contain("1000")
+    end
+  end
+
+  it "accepts a direct page at the service cap" do
+    with_temp_doctype("listpagecap") do |db, domain, doctype|
+      ensure_domain(db, domain)
+      create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"name": {"type": "string"}}})
+      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system))
+      2.times do |i|
+        expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"name": "u#{i}"}), Facet::RBAC::AuthContext.system))
+      end
+
+      at_cap = Facet::Document::List.call(
+        db, domain, doctype,
+        items_per_page: Facet::Document::List::MAX_ITEMS,
+        auth_context: Facet::RBAC::AuthContext.system,
+      ).as(Facet::Document::List::Result)
+      at_cap.items.size.should eq(2)
     end
   end
 
@@ -339,6 +385,7 @@ describe Facet::Document::List do
       p1.items.size.should eq(2)
       p1.total.should eq(4)
       p1.more.should be_false
+      p1.has_next_page.should be_true
 
       # Page 2: a full page with nothing behind it — the exact-fit case.
       page2 = Facet::Document::List.call(db, domain, doctype, page: 2, items_per_page: 2, auth_context: Facet::RBAC::AuthContext.system)
@@ -346,6 +393,7 @@ describe Facet::Document::List do
       p2.items.size.should eq(2)
       p2.total.should eq(2)
       p2.more.should be_false
+      p2.has_next_page.should be_false
     end
   end
 
@@ -366,6 +414,7 @@ describe Facet::Document::List do
       p1.items.size.should eq(10)
       p1.total.should eq(Facet::Document::List::COUNT_CAP + 1)
       p1.more.should be_true
+      p1.has_next_page.should be_true
 
       # Offset-relative: page 2 starts 10 rows in, so the window holds the
       # 992 rows still ahead of it — the cap was not hit from here.
@@ -373,6 +422,7 @@ describe Facet::Document::List do
       p2 = page2.as(Facet::Document::List::Result)
       p2.total.should eq(Facet::Document::List::COUNT_CAP + 2 - 10)
       p2.more.should be_false
+      p2.has_next_page.should be_true
     end
   end
 

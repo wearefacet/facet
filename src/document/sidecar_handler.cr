@@ -97,9 +97,9 @@ module Facet
 
       # Lists the sidecar documents attached to the host document.
       #
-      # `page` / `items_per_page` default to the REST route's fixed first
-      # page of 1000; the agent tools pass the caller's paging arguments
-      # through so a host with more records than one page stays reachable.
+      # Omitted paging arguments use the child REST list defaults. The REST
+      # route and the agent tools pass the caller's paging arguments through
+      # so a host with more records than one page stays reachable.
       def self.list(
         db : DB::Connection,
         host_domain : String,
@@ -107,8 +107,8 @@ module Facet
         host_id : String,
         segment : String,
         auth_ctx : RBAC::AuthContext,
-        page : Int32 = 1,
-        items_per_page : Int32 = 1000,
+        page : Int32 = HTTP::ListRequest::DEFAULT_PAGE,
+        items_per_page : Int32 = HTTP::ListRequest::DEFAULT_ITEMS,
       ) : Facet::Document::List::Result | Facet::ServiceError
         host_defn = HTTP::Helpers.fetch_doctype_defn(db, "#{host_domain}.#{host_doctype}")
         return Facet::ServiceError.new(404, "Unknown doctype: #{host_domain}.#{host_doctype}") if host_defn.nil?

@@ -22,10 +22,12 @@ module Facet
     # checking references alone would miss artifacts that have owners but no
     # references, and vice versa. See `doc/backend/artifact.md` → Prune.
     module Prune
-      # Returns the ids of every artifact eligible for prune, per the
-      # join-derived eligibility query. `prune_after_days` is the reference
-      # window from `Artifact::Config`. An artifact is eligible when all three
-      # of the following hold:
+      BATCH_SIZE = 256
+
+      # Walks artifact ids eligible for prune in stable id order, one bounded
+      # keyset page at a time. `prune_after_days` is the reference window from
+      # `Artifact::Config`. An artifact is eligible when all three of the
+      # following hold:
       #
       #   1. It is not soft-deleted (`deleted_at IS NULL`).
       #
@@ -44,39 +46,68 @@ module Facet
       #      who uploads then drags the artifact into a longtext/file field has
       #      time to save before being swept.
       #
-      # A window of 0 or less returns nothing — 0 means keep forever.
-      def self.eligible_ids(db : DB::Connection, prune_after_days : Int32) : Array(String)
-        return [] of String if prune_after_days <= 0
+      # A window of 0 or less yields nothing — 0 means keep forever.
+      def self.each_eligible_id(db : DB::Connection, prune_after_days : Int32, & : String ->) : Nil
+        return if prune_after_days <= 0
 
-        db.query_all(
-          <<-SQL,
-              SELECT a.id
-              FROM artifacts a
-              WHERE a.deleted_at IS NULL
-                AND NOT EXISTS (
-                  SELECT 1 FROM artifact_owners o
-                  JOIN projections p
-                    ON p.domain = o.domain
-                   AND p.doc_type = o.doc_type
-                   AND p.id = o.doc_id
-                   AND p.deleted_at IS NULL
-                  WHERE o.artifact_id = a.id
-                )
-                AND NOT EXISTS (
-                  SELECT 1 FROM artifact_references r
-                  WHERE r.artifact_id = a.id
-                    AND r.last_reference_at > now() - (($1)::text || ' days')::interval
-                )
-                -- Dangling-upload floor: an artifact with no live document owner
-                -- and no recent reference is only eligible once its `created_at`
-                -- is older than the prune window. This is the Option D sweep rule —
-                -- a user who uploads and has not yet linked the artifact gets
-                -- at least one prune window to do so.
-                AND a.created_at <= now() - (($1)::text || ' days')::interval
-            SQL
+        after_id : String? = nil
+        loop do
+          ids = eligible_id_page(db, prune_after_days, after_id)
+          break if ids.empty?
+
+          ids.each { |id| yield id }
+          after_id = ids.last
+          break if ids.size < BATCH_SIZE
+        end
+      end
+
+      # Counts eligible rows without materializing their ids for the CLI
+      # header. The predicates are shared with the keyset page query.
+      def self.eligible_count(db : DB::Connection, prune_after_days : Int32) : Int64
+        return 0_i64 if prune_after_days <= 0
+
+        db.query_one(
+          "SELECT COUNT(*) #{eligibility_from(false)}",
           prune_after_days,
-          as: String,
+          as: Int64,
         )
+      end
+
+      private def self.eligible_id_page(db : DB::Connection, prune_after_days : Int32, after_id : String?) : Array(String)
+        sql = "SELECT a.id #{eligibility_from(!after_id.nil?)} ORDER BY a.id ASC LIMIT #{BATCH_SIZE}"
+        if after_id
+          db.query_all(sql, prune_after_days, after_id, as: String)
+        else
+          db.query_all(sql, prune_after_days, as: String)
+        end
+      end
+
+      private def self.eligibility_from(keyset : Bool) : String
+        <<-SQL
+          FROM artifacts a
+          WHERE a.deleted_at IS NULL
+            AND NOT EXISTS (
+              SELECT 1 FROM artifact_owners o
+              JOIN projections p
+                ON p.domain = o.domain
+               AND p.doc_type = o.doc_type
+               AND p.id = o.doc_id
+               AND p.deleted_at IS NULL
+              WHERE o.artifact_id = a.id
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM artifact_references r
+              WHERE r.artifact_id = a.id
+                AND r.last_reference_at > now() - (($1)::text || ' days')::interval
+            )
+            -- Dangling-upload floor: an artifact with no live document owner
+            -- and no recent reference is only eligible once its `created_at`
+            -- is older than the prune window. This is the Option D sweep rule —
+            -- a user who uploads and has not yet linked the artifact gets
+            -- at least one prune window to do so.
+            AND a.created_at <= now() - (($1)::text || ' days')::interval
+            #{keyset ? "AND a.id > $2" : ""}
+        SQL
       end
 
       # Soft-deletes an artifact: sets `deleted_at`. The row stays on the
@@ -132,25 +163,24 @@ module Facet
             else
               n.to_i32
             end
-          ids = ::Facet::Artifact::Prune.eligible_ids(db, prune_after_days)
+          count = ::Facet::Artifact::Prune.eligible_count(db, prune_after_days)
 
-          if ids.empty?
+          if count.zero?
             puts "No artifacts eligible for prune."
-            return
-          end
-
-          puts "Found #{ids.size} artifact(s) eligible for prune (reference window: #{prune_after_days} days)."
-          ids.each do |id|
-            if hard
-              case result = ::Facet::Artifact::Purge.destroy_system(db, id)
-              in ::Facet::Artifact::Purge::Result
-                puts "  HARD-DELETE #{id}"
-              in Facet::ServiceError
-                puts "  FAILED #{id} — #{result.status} #{result.message}"
+          else
+            puts "Found #{count} artifact(s) eligible for prune (reference window: #{prune_after_days} days)."
+            ::Facet::Artifact::Prune.each_eligible_id(db, prune_after_days) do |id|
+              if hard
+                case result = ::Facet::Artifact::Purge.destroy_system(db, id)
+                in ::Facet::Artifact::Purge::Result
+                  puts "  HARD-DELETE #{id}"
+                in Facet::ServiceError
+                  puts "  FAILED #{id} — #{result.status} #{result.message}"
+                end
+              else
+                ::Facet::Artifact::Prune.soft_delete(db, id)
+                puts "  SOFT-DELETE #{id}"
               end
-            else
-              ::Facet::Artifact::Prune.soft_delete(db, id)
-              puts "  SOFT-DELETE #{id}"
             end
           end
         end

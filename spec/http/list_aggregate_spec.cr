@@ -46,6 +46,7 @@ describe "HTTP aggregate=count" do
     body["data"].as_a.should be_empty
     body["meta"]["count"].as_i.should eq(2)
     body["meta"]["more"].as_bool.should be_false
+    body["meta"]["has_next_page"].as_bool.should be_false
   end
 
   it "respects filters the same as a normal list" do
@@ -124,6 +125,7 @@ describe "HTTP list pagination count/more" do
     body["data"].as_a.size.should eq(2)
     body["meta"]["count"].as_i.should eq(3)
     body["meta"]["more"].as_bool.should be_false
+    body["meta"]["has_next_page"].as_bool.should be_true
   end
 
   it "reports the offset-relative count on the last page" do
@@ -137,6 +139,7 @@ describe "HTTP list pagination count/more" do
     body["data"].as_a.size.should eq(1)
     body["meta"]["count"].as_i.should eq(1)
     body["meta"]["more"].as_bool.should be_false
+    body["meta"]["has_next_page"].as_bool.should be_false
   end
 
   it "sets more=false when the result set fits the page exactly" do
@@ -149,5 +152,6 @@ describe "HTTP list pagination count/more" do
     body["data"].as_a.size.should eq(2)
     body["meta"]["count"].as_i.should eq(2)
     body["meta"]["more"].as_bool.should be_false
+    body["meta"]["has_next_page"].as_bool.should be_false
   end
 end

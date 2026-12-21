@@ -66,7 +66,7 @@ describe Facet::Document::Resolve do
       result = Facet::Document::Resolve.call(db, [
         Facet::Document::DocURI.from_projection_id("mcpresolve", doctype, visible.id).to_s,
         Facet::Document::DocURI.from_projection_id("mcpresolve", doctype, hidden.id).to_s,
-      ], ctx)
+      ], ctx, max_bytes: 1_048_576)
       result.size.should eq(1)
       result[Facet::Document::DocURI.from_projection_id("mcpresolve", doctype, visible.id).to_s].content["title"].as_s.should eq("mine")
       result.has_key?(Facet::Document::DocURI.from_projection_id("mcpresolve", doctype, hidden.id).to_s).should be_false
@@ -88,7 +88,7 @@ describe Facet::Document::Resolve do
       result = Facet::Document::Resolve.call(db, [
         Facet::Document::DocURI.from_projection_id("mcpresolve", "Thing", keep.id).to_s,
         Facet::Document::DocURI.from_projection_id("mcpresolve", "Thing", gone.id).to_s,
-      ], Facet::RBAC::AuthContext.system)
+      ], Facet::RBAC::AuthContext.system, max_bytes: 1_048_576)
       result.size.should eq(1)
       result.has_key?(Facet::Document::DocURI.from_projection_id("mcpresolve", "Thing", gone.id).to_s).should be_false
     end
@@ -116,7 +116,7 @@ describe Facet::Document::Resolve do
       )
       ctx = Facet::RBAC::AuthContext.authenticated(create_test_account(db), role)
 
-      result = Facet::Document::Resolve.call(db, [Facet::Document::DocURI.from_projection_id("mcpresolve", "Record", doc.id).to_s], ctx)
+      result = Facet::Document::Resolve.call(db, [Facet::Document::DocURI.from_projection_id("mcpresolve", "Record", doc.id).to_s], ctx, max_bytes: 1_048_576)
       proj = result[Facet::Document::DocURI.from_projection_id("mcpresolve", "Record", doc.id).to_s]
       proj.content["title"].as_s.should eq("R1")
       proj.content.as_h.has_key?("salary").should be_false
@@ -127,6 +127,54 @@ describe Facet::Document::Resolve do
     with_db do |db|
       result = Facet::Document::Resolve.call(db, ["not a urn", ""], Facet::RBAC::AuthContext.system)
       result.should be_empty
+    end
+  end
+
+  it "enforces reference and byte budgets without dropping batch rows" do
+    with_db do |db|
+      ensure_domain(db, "mcpresolve")
+      Facet::Document::Create.call(db, "core", "DocType", %({
+        "doctype": "BudgetGadget", "domain": "mcpresolve", "aggregate_root": true,
+        "search": "{{ display_name }}",
+        "fields": {"title": {"type": "string", "required": true}}
+      }), Facet::RBAC::AuthContext.system)
+      projections = Array.new(3) do |i|
+        Facet::Document::Create.call(
+          db, "mcpresolve", "BudgetGadget", %({"title": "title-#{i}"}),
+          Facet::RBAC::AuthContext.system
+        ).as(Facet::Document::Create::Result).projection
+      end
+      refs = projections.map do |proj|
+        Facet::Document::DocURI.from_projection_id("mcpresolve", "BudgetGadget", proj.id).to_s
+      end
+
+      reference_error = expect_raises(Facet::Document::Resolve::BudgetExceeded) do
+        Facet::Document::Resolve.call(
+          db, refs, Facet::RBAC::AuthContext.system, max_references: 2
+        )
+      end
+      reference_error.budget.should eq("reference_count")
+
+      byte_error = expect_raises(Facet::Document::Resolve::BudgetExceeded) do
+        Facet::Document::Resolve.call(
+          db, refs, Facet::RBAC::AuthContext.system, max_bytes: 1
+        )
+      end
+      byte_error.budget.should eq("resolved_bytes")
+
+      result = Facet::Document::Resolve.call(
+        db, refs, Facet::RBAC::AuthContext.system, batch_size: 1
+      )
+      result.size.should eq(3)
+      refs.each { |urn| result.has_key?(urn).should be_true }
+
+      unknown = Facet::Document::Resolve.call(
+        db,
+        ["urn:facet:mcpresolve.BudgetGadget.unknown"],
+        Facet::RBAC::AuthContext.system,
+        max_bytes: 0,
+      )
+      unknown.should be_empty
     end
   end
 end

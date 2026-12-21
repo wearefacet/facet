@@ -122,7 +122,7 @@ module Facet
           doctypes: envelope.domains.flat_map { |entry| entry.bundle.doctypes.map(&.[:doctype]) }.sort!,
           role_templates: envelope.role_templates.map(&.name).sort!,
           apps: Install.app_rights(envelope),
-          seed_documents: envelope.seed.values.sum(&.size),
+          seed_documents: envelope.seed.size,
           drift: drift,
           template_impact: impact,
           removed_doctypes: removed,
@@ -179,19 +179,14 @@ module Facet
             #    bundled one out — and a refused row is dropped with a
             #    warning instead of failing the job (F12-N3).
             refusals = refused_seed_rows(txn, envelope, map, drift_ids)
-            seeds = envelope.seed
-            unless refusals.empty?
-              seeds = seed_without_refused(envelope.seed, refusals)
-              refusals.each do |refusal|
-                detail = refusal.errors.first
-                field_part = detail.field ? "#{detail.field} " : ""
-                source_file = seed_source_file(refusal)
-                warnings << "seed row '#{source_file}' skipped: " \
-                            "#{field_part}#{detail.message} (the drifted doctype keeps its definition)"
-              end
+            refusals.each do |refusal|
+              detail = refusal.errors.first
+              field_part = detail.field ? "#{detail.field} " : ""
+              source_file = seed_source_file(refusal)
+              warnings << "seed row '#{source_file}' skipped: " \
+                          "#{field_part}#{detail.message} (the drifted doctype keeps its definition)"
             end
-            seeds_created = Domain::Portable::Import.import_documents(txn, seeds, map,
-              Domain::Portable::Import::ACTIONER_ID, source_section: "seed")
+            seeds_created = import_seed_rows(txn, envelope, map, refusals)
 
             # 5. The record — recomputed surfaces (skipped surfaces read
             #    their drifted fingerprints back), the new version, and
@@ -318,7 +313,13 @@ module Facet
             return err
           end
         end
-        Domain::Portable::Import.documents_authorization_error(db, envelope.seed, map, auth_context)
+        envelope.seed.each_row do |source_qualified, doc|
+          documents = {source_qualified => [doc] of Domain::Portable::Archive::DocumentEntry}
+          if err = Domain::Portable::Import.documents_authorization_error(db, documents, map, auth_context)
+            return err
+          end
+        end
+        nil
       end
 
       private def self.missing_surface_permission(
@@ -563,12 +564,12 @@ module Facet
         drift_ids : Set({String, String}),
       ) : Array(SeedRefusal)
         refused = [] of SeedRefusal
-        envelope.seed.each do |source_qualified, docs|
+        envelope.seed.each_doctype do |source_qualified|
           target = Domain::Portable::Rewrite.leading_segment(source_qualified, map)
           next unless drift_ids.includes?({"doctype", target})
           defn = Doctype::DefinitionStore.fetch(db, target)
           next unless defn
-          docs.each do |doc|
+          envelope.seed.each_document(source_qualified) do |doc|
             content = Domain::Portable::Rewrite.any_strings(doc.entry.content, map)
             document = Document::ApplyDefaults.call(content, defn)
             document = Document::Normalize.call(document, defn)
@@ -607,22 +608,23 @@ module Facet
         "seed/#{refusal.source_qualified}/#{refusal.doc.id}.yml"
       end
 
-      # The seed hash with every refused row removed — the copy `call`
-      # imports when a drifted doctype refuses bundled rows. Keys keep
-      # their (possibly empty) arrays; the import skips an empty
-      # section.
-      private def self.seed_without_refused(
-        seed : Hash(String, Array(Domain::Portable::Archive::DocumentEntry)),
+      # Imports one seed row at a time, minus the rows a drifted definition
+      # refused. The existing portable gate still writes and counts each row.
+      private def self.import_seed_rows(
+        txn : DB::Connection,
+        envelope : Archive::Envelope,
+        map : Hash(String, String),
         refusals : Array(SeedRefusal),
-      ) : Hash(String, Array(Domain::Portable::Archive::DocumentEntry))
+      ) : Int32
         dropped = refusals.map { |r| {r.source_qualified, r.doc.id} }.to_set
-        filtered = {} of String => Array(Domain::Portable::Archive::DocumentEntry)
-        seed.each do |source_qualified, docs|
-          filtered[source_qualified] = docs.reject do |doc|
-            dropped.includes?({source_qualified, doc.id})
-          end
+        created = 0
+        envelope.seed.each_row do |source_qualified, doc|
+          next if dropped.includes?({source_qualified, doc.id})
+          documents = {source_qualified => [doc] of Domain::Portable::Archive::DocumentEntry}
+          created += Domain::Portable::Import.import_documents(txn, documents, map,
+            Domain::Portable::Import::ACTIONER_ID, source_section: "seed")
         end
-        filtered
+        created
       end
 
       # ── Verify ─────────────────────────────────────────────────────────

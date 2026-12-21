@@ -5,6 +5,7 @@ require "json"
 require "base64"
 require "openssl"
 require "redis"
+require "../iam/redis"
 
 module Facet
   module OAuth
@@ -255,6 +256,17 @@ module Facet
         return 1
       LUA
 
+      # Stamps a live record only. A poll that raced expiry must not recreate
+      # a partial hash without a TTL.
+      RECORD_POLL_LUA = <<-LUA
+        local device_key = KEYS[1]
+        if redis.call("EXISTS", device_key) == 0 then
+          return nil
+        end
+        redis.call("HSET", device_key, "last_poll_at", ARGV[1])
+        return 1
+      LUA
+
       # Creates a device record and its user-code index. Returns the
       # issuance response the route returns to the CLI. The raw
       # `device_code` exists only here and in the response — Redis holds
@@ -265,37 +277,38 @@ module Facet
         requester_ip : String?,
         requester_ua : String?,
       ) : IssuedDevice
-        r = redis
-        USER_CODE_ATTEMPTS.times do
-          device_code = Random::Secure.urlsafe_base64(32)
-          sha = device_code_hash(device_code)
-          normalized = Device.generate_user_code
-          args = [
-            Device::DEVICE_CODE_TTL_S.to_s,
-            sha,
-            "client_id", client_id,
-            "app_id", app_id,
-            "status", STATUS_PENDING,
-            "user_code", normalized,
-            "created_at", Time.utc.to_rfc3339,
-            "interval", Device::POLL_INTERVAL_S.to_s,
-          ]
-          args += ["requester_ip", requester_ip] if requester_ip
-          args += ["requester_ua", requester_ua] if requester_ua
+        Facet::Redis.with_client do |redis|
+          USER_CODE_ATTEMPTS.times do
+            device_code = Random::Secure.urlsafe_base64(32)
+            sha = device_code_hash(device_code)
+            normalized = Device.generate_user_code
+            args = [
+              Device::DEVICE_CODE_TTL_S.to_s,
+              sha,
+              "client_id", client_id,
+              "app_id", app_id,
+              "status", STATUS_PENDING,
+              "user_code", normalized,
+              "created_at", Time.utc.to_rfc3339,
+              "interval", Device::POLL_INTERVAL_S.to_s,
+            ]
+            args += ["requester_ip", requester_ip] if requester_ip
+            args += ["requester_ua", requester_ua] if requester_ua
 
-          result = r.eval(ISSUE_LUA, keys: [key_for(sha), user_code_key_for(normalized)], args: args)
-          if result.is_a?(Int64) && result == 1_i64
-            return IssuedDevice.new(
-              device_code: device_code,
-              user_code: Device.format_user_code(normalized),
-              expires_in: Device::DEVICE_CODE_TTL_S,
-              interval: Device::POLL_INTERVAL_S,
-            )
+            result = redis.eval(ISSUE_LUA, keys: [key_for(sha), user_code_key_for(normalized)], args: args)
+            if result.is_a?(Int64) && result == 1_i64
+              return IssuedDevice.new(
+                device_code: device_code,
+                user_code: Device.format_user_code(normalized),
+                expires_in: Device::DEVICE_CODE_TTL_S,
+                interval: Device::POLL_INTERVAL_S,
+              )
+            end
+            # Collision: the user code is already indexed by another live
+            # request. Retry with a fresh pair.
           end
-          # Collision: the user code is already indexed by another live
-          # request. Retry with a fresh pair.
+          raise Error.new("Could not allocate a unique user code after #{USER_CODE_ATTEMPTS} attempts")
         end
-        raise Error.new("Could not allocate a unique user code after #{USER_CODE_ATTEMPTS} attempts")
       end
 
       # Reads the record for a raw device code. Non-destructive — the
@@ -309,8 +322,9 @@ module Facet
       # unknown code — the index dies with the record, so an expired or
       # redeemed code resolves to nil the same way.
       def self.find_by_user_code(normalized_code : String) : Record?
-        r = redis
-        sha = r.get(user_code_key_for(normalized_code))
+        sha = Facet::Redis.with_client do |redis|
+          redis.get(user_code_key_for(normalized_code))
+        end
         return nil unless sha.is_a?(String)
         find_by_key(key_for(sha))
       end
@@ -320,11 +334,12 @@ module Facet
       # unknown, expired, or already decided — the route maps false to its
       # `409 already_decided` answer.
       def self.approve(normalized_code : String, account_id : String, role_id : String) : Bool
-        r = redis
-        sha = r.get(user_code_key_for(normalized_code))
-        return false unless sha.is_a?(String)
-        result = r.eval(APPROVE_LUA, keys: [key_for(sha)], args: [account_id, role_id])
-        result.is_a?(Int64) && result == 1_i64
+        Facet::Redis.with_client do |redis|
+          sha = redis.get(user_code_key_for(normalized_code))
+          return false unless sha.is_a?(String)
+          result = redis.eval(APPROVE_LUA, keys: [key_for(sha)], args: [account_id, role_id])
+          result.is_a?(Int64) && result == 1_i64
+        end
       end
 
       # Denies the request: flips `pending` to `denied`. The record stays
@@ -332,11 +347,12 @@ module Facet
       # seeing `access_denied` (RFC 8628 §3.5). Returns false when the
       # code is unknown, expired, or already decided.
       def self.deny(normalized_code : String) : Bool
-        r = redis
-        sha = r.get(user_code_key_for(normalized_code))
-        return false unless sha.is_a?(String)
-        result = r.eval(DENY_LUA, keys: [key_for(sha)], args: [] of String)
-        result.is_a?(Int64) && result == 1_i64
+        Facet::Redis.with_client do |redis|
+          sha = redis.get(user_code_key_for(normalized_code))
+          return false unless sha.is_a?(String)
+          result = redis.eval(DENY_LUA, keys: [key_for(sha)], args: [] of String)
+          result.is_a?(Int64) && result == 1_i64
+        end
       end
 
       # Redeems an approved record. Reads the record to resolve the
@@ -349,30 +365,41 @@ module Facet
         record = find_by_device_code(device_code)
         return nil unless record
 
-        r = redis
-        result = r.eval(REDEEM_LUA,
-          keys: [key_for(device_code_hash(device_code)), user_code_key_for(record.user_code)],
-          args: [] of String)
-        return nil unless result.is_a?(Array)
-        return nil if result.empty?
-        build_record(result)
+        Facet::Redis.with_client do |redis|
+          result = redis.eval(REDEEM_LUA,
+            keys: [key_for(device_code_hash(device_code)), user_code_key_for(record.user_code)],
+            args: [] of String)
+          return nil unless result.is_a?(Array)
+          return nil if result.empty?
+          build_record(result)
+        end
       end
 
       # Stamps the moment of the latest token-endpoint poll. The token
       # endpoint compares it against the stored interval to answer
-      # `slow_down`.
-      def self.record_poll(device_code : String) : Nil
-        redis.hset(key_for(device_code_hash(device_code)), "last_poll_at", Time.utc.to_rfc3339)
+      # `slow_down`. Returns false when the record is missing; a live record
+      # keeps its current TTL.
+      def self.record_poll(device_code : String) : Bool
+        Facet::Redis.with_client do |redis|
+          result = redis.eval(RECORD_POLL_LUA,
+            keys: [key_for(device_code_hash(device_code))],
+            args: [Time.utc.to_rfc3339])
+          result.is_a?(Int64) && result == 1_i64
+        end
       end
 
       # Raises the stored interval by `SLOW_DOWN_STEP_S` (RFC 8628 §3.5).
       # The client reads the raised interval from the next
       # `authorization_pending` cycle's pacing — the endpoint answers
-      # `slow_down` until the client respects it.
-      def self.slow_down(device_code : String) : Nil
-        redis.eval(SLOW_DOWN_LUA,
-          keys: [key_for(device_code_hash(device_code))],
-          args: [Device::POLL_INTERVAL_S.to_s, SLOW_DOWN_STEP_S.to_s])
+      # `slow_down` until the client respects it. Returns false when the record
+      # is missing; a live record keeps its current TTL.
+      def self.slow_down(device_code : String) : Bool
+        Facet::Redis.with_client do |redis|
+          result = redis.eval(SLOW_DOWN_LUA,
+            keys: [key_for(device_code_hash(device_code))],
+            args: [Device::POLL_INTERVAL_S.to_s, SLOW_DOWN_STEP_S.to_s])
+          result.is_a?(Int64) && result == 1_i64
+        end
       end
 
       # The SHA-256 hex of a raw device code — the record key suffix. Only
@@ -391,18 +418,15 @@ module Facet
         "#{USER_CODE_PREFIX}#{normalized}"
       end
 
-      private def self.redis : ::Redis::Client
-        Facet::Redis.client
-      end
-
       # Reads a record hash non-destructively. An empty or missing key
       # answers nil.
       private def self.find_by_key(key : String) : Record?
-        r = redis
-        raw = r.hgetall(key)
-        return nil if raw.is_a?(Array) && raw.empty?
-        return nil unless raw.is_a?(Array)
-        build_record(raw)
+        Facet::Redis.with_client do |redis|
+          raw = redis.hgetall(key)
+          return nil if raw.is_a?(Array) && raw.empty?
+          return nil unless raw.is_a?(Array)
+          build_record(raw)
+        end
       end
 
       # Builds the record from a flat `[k1, v1, k2, v2, …]` array — the

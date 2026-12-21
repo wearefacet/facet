@@ -5,6 +5,7 @@ require "pg"
 require "../util/identifier"
 require "./scope_context"
 require "./scope_predicate"
+require "./metadata_preload"
 require "./enforcer_support"
 
 module Facet
@@ -19,6 +20,13 @@ module Facet
     # - For list: compile the expanded `where` into SQL (never fetch-all-then-filter).
     # - Apply field-level read mask on serialization.
     module ReadEnforcer
+      DOCTYPE_BATCH_SIZE     =  100
+      MAX_DOCTYPE_BATCH_SIZE = 1000
+
+      record DoctypeRow,
+        id : String,
+        domain : String?
+
       # Checks whether the caller may read a single document.
       #
       # Returns `true` if authorized, `false` for non-disclosing not-found.
@@ -265,6 +273,7 @@ module Facet
         start_idx : Int32 = 1,
         authorize_path : Array(String)? = nil,
         authorize_root_id : String? = nil,
+        preload : MetadataPreload? = nil,
       ) : {Array(String), Array(::DB::Any)}
         # Definition-plane children of a readable doctype (B-86 on the nested
         # route): the configuration belongs to the doctype, so a reader of the
@@ -303,9 +312,9 @@ module Facet
           # An unscoped child line still needs a readable parent chain: the
           # child is reached through the parent, so the parent scopes narrow
           # the list even when the child line is unrestricted.
-          child_chain_where_clauses(db, domain, doc_type, auth_context, start_idx)
+          child_chain_where_clauses(db, domain, doc_type, auth_context, start_idx, preload: preload)
         else
-          scoped_where_clauses(db, domain, doc_type, auth_context, gate, metadata, start_idx)
+          scoped_where_clauses(db, domain, doc_type, auth_context, gate, metadata, start_idx, preload: preload)
         end
       end
 
@@ -317,8 +326,9 @@ module Facet
         doc_type : String,
         auth_context : AuthContext,
         start_idx : Int32,
+        preload : MetadataPreload? = nil,
       ) : {Array(String), Array(::DB::Any)}
-        EnforcerSupport.child_parent_scope_clauses(db, domain, doc_type, auth_context, start_idx)
+        EnforcerSupport.child_parent_scope_clauses(db, domain, doc_type, auth_context, start_idx, preload: preload)
       end
 
       # The `Scoped` branch of `list_where_clauses`: OR-ed scope clauses at the
@@ -332,9 +342,10 @@ module Facet
         gate : EnforcerSupport::GateResult,
         metadata : Bool,
         start_idx : Int32,
+        preload : MetadataPreload? = nil,
       ) : {Array(String), Array(::DB::Any)}
         scope_context, context_results, definition =
-          EnforcerSupport.load_scope_inputs(db, domain, doc_type, auth_context)
+          EnforcerSupport.load_scope_inputs(db, domain, doc_type, auth_context, preload: preload)
 
         # Build OR-ed WHERE clauses from scopes at the caller-requested
         # placeholder offset.
@@ -370,7 +381,7 @@ module Facet
         # are AND-ed after the permission OR group, so they cannot become OR
         # alternatives to it.
         chain_clauses, chain_params = child_chain_where_clauses(
-          db, domain, doc_type, auth_context, start_idx + params.size
+          db, domain, doc_type, auth_context, start_idx + params.size, preload: preload
         )
         where = [] of String
         where << "(#{clauses.join(" OR ")})" unless clauses.empty?
@@ -448,59 +459,132 @@ module Facet
         EnforcerSupport.dispatch_action("read", domain, doc_type, auth_context, authorize_path).denied?
       end
 
-      # Enumerates the doctypes the full read gate admits — role permission
-      # AND the layer-1 app-grant ceiling — across every live (non-draft)
-      # domain. A wildcard-domain line widens the
-      # enumeration to every live doctype; concrete lines contribute their
-      # targets. Scopes are NOT evaluated here — the per-doctype list gate
-      # (`list_where_clauses`) narrows rows at query time. Shared by the
-      # cross-doctype read surfaces (`Document::Backrefs`, the MCP
-      # `search_documents` tool).
-      #
-      # A preview principal sees only the doctypes of its bound draft domain
-      # (the `core.DocType` rows whose `content->>'domain'` equals it) — the
-      # same domain-identity rule `Search::Query.readable?` applies. `can?`
-      # raises on a preview principal by contract, so this branch must stay
-      # ahead of the permission walk (B-99).
+      # Enumerates live `core.DocType` rows in deterministic keyset batches.
+      # Domain and live-domain predicates are applied in SQL. The iterator
+      # continues until the final short batch, so it never silently truncates
+      # the doctype set.
+      def self.each_doctype_batch(
+        db : DB::Connection,
+        domain : String? = nil,
+        live_domains_only : Bool = false,
+        batch_size : Int32 = DOCTYPE_BATCH_SIZE,
+        & : Array(DoctypeRow) -> Nil
+      ) : Nil
+        unless batch_size >= 1 && batch_size <= MAX_DOCTYPE_BATCH_SIZE
+          raise ArgumentError.new("Doctype batch size must be between 1 and #{MAX_DOCTYPE_BATCH_SIZE}")
+        end
+
+        after_id : String? = nil
+        loop do
+          rows = doctype_batch(db, domain, live_domains_only, after_id, batch_size)
+          break if rows.empty?
+          # Yield directly so a consumer can stop at its own result cap.
+          yield rows
+          after_id = rows.last.id
+          break if rows.size < batch_size
+        end
+      end
+
+      # Enumerates readable doctypes in bounded batches. The optional domain
+      # and live-domain filters are pushed into the same SQL iterator used by
+      # search. Preview binding remains a hard domain boundary.
+      def self.each_readable_doctype(
+        db : DB::Connection,
+        auth_context : AuthContext,
+        domain : String? = nil,
+        live_domains_only : Bool = false,
+        batch_size : Int32 = DOCTYPE_BATCH_SIZE,
+        & : Array({String, String}) -> Nil
+      ) : Nil
+        preview_domain = auth_context.preview? ? auth_context.preview_domain : nil
+        return if auth_context.preview? && preview_domain.nil?
+        if preview_domain && domain && preview_domain != domain
+          return
+        end
+        enumeration_domain = preview_domain || domain
+
+        each_doctype_batch(
+          db,
+          domain: enumeration_domain,
+          live_domains_only: live_domains_only,
+          batch_size: batch_size,
+        ) do |rows|
+          pairs = [] of {String, String}
+          rows.each do |row|
+            if pair = readable_pair(row, auth_context, preview_domain)
+              pairs << pair
+            end
+          end
+          yield pairs unless pairs.empty?
+        end
+      end
+
+      # Applies the full read gate to one enumerated row. The app-grant
+      # ceiling stays in this check, so a ceiling-denied doctype is skipped.
+      private def self.readable_pair(
+        row : DoctypeRow,
+        auth_context : AuthContext,
+        preview_domain : String?,
+      ) : {String, String}?
+        owner = row.domain
+        return nil unless owner
+        parts = row.id.split('.', 2)
+        return nil unless parts.size == 2
+        doctype = parts[1]
+        return nil if preview_domain && owner != preview_domain
+        return {owner, doctype} if auth_context.system? || auth_context.preview?
+        return nil if EnforcerSupport.dispatch_action("read", owner, doctype, auth_context).denied?
+        {owner, doctype}
+      end
+
+      # Compatibility array form for the remaining AgentTools::Read wrapper.
+      # New code must consume `each_readable_doctype` to keep enumeration
+      # bounded.
       def self.readable_doctypes(db : DB::Connection, auth_context : AuthContext) : Array({String, String})
-        rows = db.query_all(
-          <<-SQL,
-            SELECT id, content->>'domain' AS domain
-            FROM projections
-            WHERE domain = 'core' AND doc_type = 'DocType' AND deleted_at IS NULL
-            ORDER BY id ASC
-          SQL
-          as: {String, String?},
-        )
-        if auth_context.system?
-          return rows.compact_map do |(id, domain)|
-            parts = id.split('.', 2)
-            parts.size == 2 && domain ? {domain, parts[1]} : nil
-          end
-        end
+        pairs = [] of {String, String}
+        each_readable_doctype(db, auth_context) { |batch| pairs.concat(batch) }
+        pairs
+      end
 
-        # Preview principal — the bound draft's doctypes only. Fail closed to
-        # an empty enumeration when the binding is somehow absent.
-        if auth_context.preview?
-          preview_domain = auth_context.preview_domain
-          return [] of {String, String} if preview_domain.nil?
-          return rows.compact_map do |(id, domain)|
-            parts = id.split('.', 2)
-            next nil unless domain && parts.size == 2 && domain == preview_domain
-            {domain, parts[1]}
-          end
+      # Reads one keyset batch of doctype metadata rows.
+      private def self.doctype_batch(
+        db : DB::Connection,
+        domain : String?,
+        live_domains_only : Bool,
+        after_id : String?,
+        batch_size : Int32,
+      ) : Array(DoctypeRow)
+        params = [] of ::DB::Any
+        where_sql = "projections.domain = 'core' AND projections.doc_type = 'DocType' AND projections.deleted_at IS NULL"
+        if domain
+          params << domain
+          where_sql += " AND projections.content->>'domain' = $#{params.size}"
         end
+        if live_domains_only
+          where_sql += " AND EXISTS (" \
+                       "SELECT 1 FROM projections domain_row " \
+                       "WHERE domain_row.domain = 'core' AND domain_row.doc_type = 'Domain' " \
+                       "AND domain_row.id = projections.content->>'domain' " \
+                       "AND domain_row.deleted_at IS NULL " \
+                       "AND (domain_row.content->>'draft' IS NULL OR domain_row.content->>'draft' != 'true')" \
+                       ")"
+        end
+        if after_id
+          params << after_id
+          where_sql += " AND projections.id > $#{params.size}"
+        end
+        params << batch_size
 
-        rows.compact_map do |(id, domain)|
-          next nil unless domain
-          parts = id.split('.', 2)
-          next nil unless parts.size == 2
-          # The full gate — the app-grant ceiling included — so a doctype
-          # the caller cannot actually read is skipped here instead of
-          # failing (or emptying) the per-doctype gate downstream.
-          next nil if EnforcerSupport.dispatch_action("read", domain, parts[1], auth_context).denied?
-          {domain, parts[1]}
+        rows = [] of DoctypeRow
+        db.query_all(
+          "SELECT projections.id, projections.content->>'domain' AS owner " \
+          "FROM projections WHERE #{where_sql} " \
+          "ORDER BY projections.id ASC LIMIT $#{params.size}",
+          args: params,
+        ) do |rs|
+          rows << DoctypeRow.new(id: rs.read(String), domain: rs.read(String?))
         end
+        rows
       end
 
       # Applies the field-level read mask based on the active role's visible_tags.

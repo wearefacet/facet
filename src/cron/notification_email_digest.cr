@@ -105,39 +105,55 @@ module Facet
         config = Facet::Config.instance.notifications
         return 0 unless config.enabled
 
-        cutoff = Time.utc - config.digest_min_age_s.seconds
+        now = Time.utc
+        cutoff = now - config.digest_min_age_s.seconds
         # The safety-net threshold for instant-mode rows: an instant job that
         # never sent leaves a pending row; once it is older than the delay
         # plus an hour, the digest claims it.
-        stale_instant = Time.utc - (config.instant_delay_s + 3600).seconds
+        stale_instant = now - (config.instant_delay_s + 3600).seconds
 
-        accounts = select_accounts(db, cutoff, stale_instant)
-        accounts.each do |account_id|
-          Jobs::Queries.insert(
-            db, Util::ScriptHelpers.ulid, Notification::DigestEmailJob::KIND,
-            JSON::Any.new({
-              "account_id" => JSON::Any.new(account_id),
-              "cutoff"     => JSON::Any.new(cutoff.to_rfc3339),
-            } of String => JSON::Any),
-            max_attempts: Notification::DigestEmailJob.default_max_attempts,
-            backoff: Notification::DigestEmailJob.default_backoff,
-          )
+        enqueued = 0
+        cursor = nil.as(String?)
+        loop do
+          accounts = select_accounts(db, cutoff, stale_instant, cursor)
+          break if accounts.empty?
+
+          accounts.each do |account_id|
+            Jobs::Queries.insert(
+              db, Util::ScriptHelpers.ulid, Notification::DigestEmailJob::KIND,
+              JSON::Any.new({
+                "account_id" => JSON::Any.new(account_id),
+                "cutoff"     => JSON::Any.new(cutoff.to_rfc3339),
+              } of String => JSON::Any),
+              max_attempts: Notification::DigestEmailJob.default_max_attempts,
+              backoff: Notification::DigestEmailJob.default_backoff,
+            )
+          end
+          enqueued += accounts.size
+          cursor = accounts.last
+          break if accounts.size < BATCH_SIZE
         end
-        accounts.size
+        enqueued
       end
 
       # Accounts with a pending, unread backlog that the digest may claim:
       # `digest` mode (or no row), with a row at or before `cutoff`; or
       # `instant` mode with a row at or before `stale_instant`.
-      private def self.select_accounts(db : DB::Connection, cutoff : Time, stale_instant : Time) : Array(String)
+      private def self.select_accounts(
+        db : DB::Connection,
+        cutoff : Time,
+        stale_instant : Time,
+        cursor : String?,
+      ) : Array(String)
         db.query_all(
           <<-SQL,
-            SELECT DISTINCT n.account_id
+            SELECT n.account_id
               FROM notifications n
               LEFT JOIN account_settings s
                 ON s.account_id = n.account_id AND s.app = 'notifications' AND s.key = 'email'
              WHERE n.email_state IS NULL
                AND n.read_at IS NULL
+               AND n.account_id > COALESCE($3::text, '')
                AND (
                  (
                    COALESCE(s.value, to_jsonb('digest'::text)) = to_jsonb('digest'::text)
@@ -148,8 +164,11 @@ module Facet
                    AND n.created_at <= $2
                  )
                )
+             GROUP BY n.account_id
+             ORDER BY n.account_id
+             LIMIT $4
           SQL
-          cutoff, stale_instant, as: String)
+          cutoff, stale_instant, cursor, BATCH_SIZE, as: String)
       end
     end
   end
