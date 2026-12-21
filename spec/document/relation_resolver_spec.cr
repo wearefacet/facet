@@ -20,22 +20,15 @@ describe "Document child relation resolution" do
       root_b = composition_create_root(db, domain, root)
       child_b = composition_create_child(db, domain, child, root_b)
 
-      request = Facet::Document::RelationResolver::Request.new(
-        domain: domain,
-        doc_type: grand,
-        parent_id: child_b,
-        auth_context: composition_system,
-        authorize_path: [root, child, grand],
-        expected_parents: [
-          Facet::Document::RelationResolver::ParentRef.new(root, root_a),
-          Facet::Document::RelationResolver::ParentRef.new(child, child_b),
-        ],
-      )
+      expected_parents = [
+        Facet::Document::RowAccess::ParentRef.new(root, root_a),
+        Facet::Document::RowAccess::ParentRef.new(child, child_b),
+      ]
       result = Facet::Document::Create.call(
         db, domain, grand, %({"body": "Broken"}), composition_system,
         meta_overrides: {"parent_id" => JSON::Any.new(child_b)},
         authorize_path: [root, child, grand],
-        access_request: request,
+        expected_parents: expected_parents,
       )
       err = expect_create_error(result, status: 404)
       err.message.should contain("Parent document")
@@ -200,6 +193,52 @@ describe "Document child relation resolution" do
         "missing.Ghost", as: Int64
       )
       count.should eq(0)
+    end
+  end
+
+  it "canonicalizes qualified parent ids before proof and persistence" do
+    with_temp_doctype("qualified") do |db, domain, root|
+      ensure_domain(db, domain)
+      child = "#{root}Item"
+      grand = "#{root}Note"
+      composition_define_trio(db, domain, root, child, grand)
+      root_id = composition_create_root(db, domain, root)
+      child_id = composition_create_child(db, domain, child, root_id)
+      qualified_root = "#{domain}.#{root}.#{root_id}"
+      qualified_child = "#{domain}.#{child}.#{child_id}"
+      expected = [
+        Facet::Document::RowAccess::ParentRef.new(root, qualified_root),
+        Facet::Document::RowAccess::ParentRef.new(child, qualified_child),
+      ]
+
+      result = Facet::Document::Create.call(
+        db, domain, grand, %({"body": "Note"}), composition_system,
+        meta_overrides: {"parent_id" => JSON::Any.new(qualified_child)},
+        expected_parents: expected,
+      )
+
+      projection = expect_create_success(result).projection
+      projection.meta["parent_id"].as_s.should eq(child_id)
+    end
+  end
+
+  it "prefers an exact qualified stored id over its stripped form" do
+    with_temp_doctype("exactid") do |db, domain, root|
+      ensure_domain(db, domain)
+      child = "#{root}Item"
+      grand = "#{root}Note"
+      composition_define_trio(db, domain, root, child, grand)
+      qualified_id = "#{domain}.#{root}.shared"
+      Facet::Mutation::Client.create(
+        db, domain, root, doc_id: qualified_id,
+        content: %({"name": "Qualified"}), actioner_id: "system:test",
+      )
+      Facet::Mutation::Client.create(
+        db, domain, root, doc_id: "shared",
+        content: %({"name": "Bare"}), actioner_id: "system:test",
+      )
+
+      Facet::Document::RowAccess.canonical_doc_id(db, domain, root, qualified_id).should eq(qualified_id)
     end
   end
 end

@@ -5,7 +5,7 @@ require "json"
 require "opentelemetry"
 require "pg"
 require "./create"
-require "./relation_resolver"
+require "./row_access"
 require "./validation"
 require "./recompute"
 require "../doctype/definition_store"
@@ -148,7 +148,7 @@ module Facet
         auth_context : RBAC::AuthContext,
         actioner_id : String,
         parent_id : String? = nil,
-        ancestor_refs : Array(RelationResolver::ParentRef) = [] of RelationResolver::ParentRef,
+        ancestor_refs : Array(RowAccess::ParentRef) = [] of RowAccess::ParentRef,
       ) : Result | Facet::ServiceError
         # 1. The compound body has exactly two top-level keys. Anything else
         # is silently dropped by the extraction below, so refuse it here —
@@ -181,9 +181,12 @@ module Facet
 
         # 6. Create the parent document, then authorize read on the new row
         # before creating its children.
-        parent_created = create_compound_parent(
+        parent_meta = parent_id.try { |id| {"parent_id" => JSON::Any.new(id)} }
+        expected_parents = parent_id.try { ancestor_refs }
+        parent_created = Document::Create.create_from_parsed(
           db, domain, doc_type, content_val, auth_context, actioner_id,
-          parent_id, ancestor_refs,
+          meta_overrides: parent_meta,
+          expected_parents: expected_parents,
         )
         return parent_created if parent_created.is_a?(Facet::ServiceError)
         parent_projection = parent_created.projection
@@ -192,7 +195,7 @@ module Facet
         # A compound parent is about to be used as an ancestor: authorize
         # read access on the new row (and every ancestor) before creating
         # its children. Failure rolls the complete compound create back.
-        if read_error = RelationResolver.authorize_parent_read(
+        if read_error = Document::Create.authorize_parent_read(
              db, domain, doc_type, parent_projection.id, auth_context,
            )
           return read_error
@@ -200,7 +203,7 @@ module Facet
 
         # 7. Process children — all or nothing. The children authorize on
         # the composition path rooted at THIS compound parent.
-        parent_refs = ancestor_refs + [RelationResolver::ParentRef.new(doc_type, parent_projection.id)]
+        parent_refs = ancestor_refs + [RowAccess::ParentRef.new(doc_type, parent_projection.id)]
         children_results = create_children(
           db, domain, defn, children_raw, parent_projection.id, auth_context, actioner_id,
           parent_refs,
@@ -240,39 +243,6 @@ module Facet
         nil
       end
 
-      # Creates the parent of a compound body. A nested compound call (this
-      # compound body is itself a child of an outer compound create) stamps
-      # `meta.parent_id` so its rows link to the outer parent, and
-      # authorizes on the accumulated composition path.
-      private def self.create_compound_parent(
-        db : DB::Connection,
-        domain : String,
-        doc_type : String,
-        content_val : JSON::Any,
-        auth_context : RBAC::AuthContext,
-        actioner_id : String,
-        parent_id : String?,
-        ancestor_refs : Array(RelationResolver::ParentRef),
-      ) : Document::Create::Result | Facet::ServiceError
-        parent_meta : Hash(String, JSON::Any)? = parent_id ? {"parent_id" => JSON::Any.new(parent_id)} : nil
-        parent_path = parent_id ? ancestor_refs.map(&.doc_type) + [doc_type] : nil
-        parent_request = if parent_id
-                           RelationResolver::Request.new(
-                             domain: domain, doc_type: doc_type, parent_id: parent_id,
-                             auth_context: auth_context, authorize_path: parent_path,
-                             expected_parents: ancestor_refs,
-                           )
-                         else
-                           nil
-                         end
-        Document::Create.create_from_parsed(
-          db, domain, doc_type, content_val, auth_context, actioner_id,
-          meta_overrides: parent_meta,
-          authorize_path: parent_path,
-          access_request: parent_request,
-        )
-      end
-
       # Creates every entry of a compound body's `$children` map under the
       # freshly created parent. Returns the per-relationship results, or the
       # first failure — the caller's transaction then rolls the parent back
@@ -286,7 +256,7 @@ module Facet
         parent_id : String,
         auth_context : RBAC::AuthContext,
         actioner_id : String,
-        parent_refs : Array(RelationResolver::ParentRef) = [] of RelationResolver::ParentRef,
+        parent_refs : Array(RowAccess::ParentRef) = [] of RowAccess::ParentRef,
       ) : Hash(String, Array(ChildResult)) | Facet::ServiceError
         children_results = {} of String => Array(ChildResult)
 
@@ -332,9 +302,7 @@ module Facet
       # goes straight through the create service. Both stage
       # `meta.parent_id` so the child's mutation rows link to the parent.
       #
-      # `parent_refs` carries the doctype chain from the aggregate root — the
-      # child's create authorizes on the composition path, the same rule the
-      # nested REST routes apply.
+      # `parent_refs` carries the expected chain from the root to the parent.
       private def self.create_single_child(
         db : DB::Connection,
         domain : String,
@@ -343,57 +311,46 @@ module Facet
         parent_id : String,
         auth_context : RBAC::AuthContext,
         actioner_id : String,
-        parent_refs : Array(RelationResolver::ParentRef),
+        parent_refs : Array(RowAccess::ParentRef),
       ) : ChildResult | Facet::ServiceError
         child_hash = child_body.as_h?
         return Facet::ServiceError.new(422, "Each child must be a JSON object") if child_hash.nil?
 
+        projection : Mutation::Client::Projection
+        mutation_id : String
+        children : Hash(String, Array(ChildResult))
+
         if child_hash.has_key?("$content")
-          # Recursive compound child — this child has its own children.
-          # It is stamped as a child of the parent being created; its own
-          # children are stamped by the recursion.
           sub_result = create_compound(
             db, domain, child_doctype, child_hash, auth_context, actioner_id,
             parent_id: parent_id,
             ancestor_refs: parent_refs,
           )
           return sub_result unless sub_result.is_a?(Result)
-
-          ChildResult.new(
-            id: sub_result.projection.id,
-            doc_type: child_doctype,
-            mut_id: sub_result.mutation_id,
-            content: sub_result.projection.content,
-            created_at: sub_result.projection.created_at,
-            updated_at: sub_result.projection.updated_at,
-            children: sub_result.children,
-          )
+          projection = sub_result.projection
+          mutation_id = sub_result.mutation_id
+          children = sub_result.children
         else
-          # Plain child body — no nested children.
-          child_path = parent_refs.map(&.doc_type) + [child_doctype]
-          child_request = RelationResolver::Request.new(
-            domain: domain, doc_type: child_doctype, parent_id: parent_id,
-            auth_context: auth_context, authorize_path: child_path,
-            expected_parents: parent_refs,
-          )
           child_result = Document::Create.create_from_parsed(
             db, domain, child_doctype, child_body, auth_context, actioner_id,
             meta_overrides: {"parent_id" => JSON::Any.new(parent_id)},
-            authorize_path: child_path,
-            access_request: child_request,
+            expected_parents: parent_refs,
           )
           return child_result unless child_result.is_a?(Document::Create::Result)
-
-          proj = child_result.projection
-          ChildResult.new(
-            id: proj.id,
-            doc_type: child_doctype,
-            mut_id: child_result.mutation_id,
-            content: proj.content,
-            created_at: proj.created_at,
-            updated_at: proj.updated_at,
-          )
+          projection = child_result.projection
+          mutation_id = child_result.mutation_id
+          children = {} of String => Array(ChildResult)
         end
+
+        ChildResult.new(
+          id: projection.id,
+          doc_type: child_doctype,
+          mut_id: mutation_id,
+          content: projection.content,
+          created_at: projection.created_at,
+          updated_at: projection.updated_at,
+          children: children,
+        )
       end
 
       # Prefixes a child creation failure with the relationship name so the

@@ -231,13 +231,13 @@ describe Facet::Document::Action do
     end
   end
 
-  it "returns 404 for an unknown doctype" do
+  it "returns a non-disclosing 404 for an unknown doctype" do
     with_db do |db|
       result = Facet::Document::Action.call(db, "nonexistent", "Unknown", "some-id", "promote", "{}", Facet::RBAC::AuthContext.system)
       result.should be_a(Facet::ServiceError)
       err = result.as(Facet::ServiceError)
       err.status.should eq(404)
-      err.message.should contain("Unknown doctype")
+      err.message.should contain("not found")
     end
   end
 

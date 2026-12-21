@@ -59,11 +59,8 @@ module Facet
       ) : Update::Result
         prov = provenance || Mutation::Provenance.from(auth_context)
         mut_id, updated_proj = Database.with_transaction(db, ignore_if_set: true) do |txn|
-          # The row lock serializes the coalesce decision per document (and
-          # the MAX(idx)+1 probe with it): a second writer on the same
-          # document probes only after this transaction commits.
-          lock_projection(txn, domain, doc_type, doc_id)
-
+          # Update holds the document chain lock across this decision and
+          # the MAX(idx)+1 probe.
           target = coalesce_target(txn, domain, doc_type, doc_id, actioner_id, prov, cause)
           this_mut_id = if target
                           insert_coalesced_update(txn, defn, domain, doc_type, doc_id, actioner_id, prov, cause, mutation_id, merged, diff, current, target)
@@ -130,20 +127,12 @@ module Facet
       # inside the coalesce window, whose causal cluster has exactly one
       # member (itself — hook and action descendants share the root's trace,
       # so a row with descendants never merges). Adjacency holds by
-      # construction: the probe reads the last row only, and the row lock
-      # above serializes it.
+      # construction: the probe reads the last row only, and the caller's
+      # chain lock serializes it.
       private record CoalesceTarget,
         id : String,
         diff : Mutation::JsonDiff::Result,
         meta_diff : Mutation::JsonDiff::Result
-
-      private def self.lock_projection(db : DB::Connection, domain : String, doc_type : String, doc_id : String) : Nil
-        db.query_one?(
-          "SELECT state FROM projections WHERE domain = $1 AND doc_type = $2 AND id = $3 FOR UPDATE",
-          domain, doc_type, doc_id,
-          as: String
-        )
-      end
 
       private def self.coalesce_target(
         txn : DB::Connection,

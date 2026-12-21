@@ -190,6 +190,20 @@ Paths are fully qualified with array indices: `avatars[0].file`, not `avatars`. 
 
 ---
 
+## Document::Access and RowAccess (`src/document/access.cr`, `src/document/row_access.cr`)
+
+`Document::Access.update`, `delete`, and `action` apply one order to every existing-document write:
+
+1. Check the class gate. A denial answers `403` before a target row read.
+2. Resolve the id and lock the chain. A missing target answers `404`.
+3. Compare the URL parents with the locked links. A mismatch answers `404`.
+4. Check relation and row scope, including tombstones. A denial answers `404`.
+5. Answer `410` for a visible tombstone.
+
+`RowAccess.lock_chain(db, domain, doc_type, doc_id)` reads the stored parent links, locks ancestors root-first and then the target with `FOR UPDATE`, and reads the links again. A changed chain retries inside a new savepoint. Three failed attempts answer `409`. The caller holds the outer transaction.
+
+The result contains the target state, the ancestors found, and chain completeness. Locking tolerates an orphan so it remains deletable. Create requires a live and complete chain. A `CollectionView` or `DocumentView` locks its `DocType` parent only; it does not walk to `Domain`.
+
 ## Document::Create (`src/document/create.cr`)
 
 Service for creating a new document of a given doctype. Delegates to `Doctype::Create` when the target is a `core.DocType` registration.
@@ -211,7 +225,7 @@ Facet::Document::Create.call(
   authorize_path : Array(String)? = nil,
   trusted_write_fields : Set(String) = Set(String).new,
   trusted_reference_fields : Set(String) = Set(String).new,
-  access_request : RelationResolver::Request? = nil,
+  expected_parents : Array(RowAccess::ParentRef)? = nil,
 ) : Result | Facet::ServiceError
 ```
 
@@ -226,7 +240,7 @@ Facet::Document::Create.call(
 
 - **`core.DocType`** — validates the body as a `DoctypeDefinition` via `Doctype::Validation`, then persists it as a `create` mutation.
 - **Other doctypes** — fetches the doctype definition from projections, validates via `Document::Validation`, runs the Lua script's `create()` hook (if defined), then persists.
-- **Child create (`RelationResolver`)** — when `meta_overrides` carries `parent_id` or the caller passes an `access_request`, the create runs in one transaction (`ignore_if_set: true`) and `RelationResolver.resolve_create` resolves the full `member_of` chain root-first. It verifies every actual `meta->>'parent_id'` link on the parent rows and requires a live parent chain. URL expected parents are a suffix of this stored chain, so a single-depth route also works under a mid-chain parent. The resolver locks every parent row `FOR UPDATE` root-first. Each level must pass ancestor read access (app-grant read ceiling, class read grant, and row scope), the per-level create app-grant ceiling, and the per-level create grant.
+- **Child create (`RelationResolver`)** — when `meta_overrides` carries `parent_id`, the create runs in one transaction (`ignore_if_set: true`). `RelationResolver.resolve_create` proves and locks the parent chain with `RowAccess.lock_chain`. It requires a live and complete chain and matches `expected_parents` against a suffix of that chain. The resolver proves relations only. `Document::Create` checks ancestor read access and the create grant through the RBAC enforcers. `EnforcerSupport.dispatch_action` applies the app grant at every level.
 - **Metadata carve-outs** — `core.DocType`, `core.Domain`, and the definition-plane children of `core.DocType` (`core.DocumentView`, `core.CollectionView`) keep the metadata-gate carve-outs and do not need document-plane ancestor grants. A definition-child create still requires its live `core.DocType` parent, including for trusted callers.
 - **Child create errors** — a missing parent, a wrong `parent_id` link, or a row-scope read denial on an ancestor gives a non-disclosing `404`. A class denial (per-level app-grant ceiling or class grant) gives `403`.
 - **`skip_authorization: true`** — skips permission checks, not parent existence or relation proof. The seed pass (`Doctype::Seed`) calls `create_from_parsed` with this flag as the trusted bootstrap. Isolated definition-child seeds register a missing parent definition first.
@@ -456,21 +470,23 @@ Facet::Document::Action.call(
   args_body : String = "{}",
   auth_context : RBAC::AuthContext = RBAC::AuthContext.system,
   reentrant : Bool = false,
+  authorize_path : Array(String)? = nil,
+  expected_parents : Array(RowAccess::ParentRef)? = nil,
 ) : Result | Facet::ServiceError
 ```
 
 ### Flow
 
-The action critical section runs in one transaction (`ignore_if_set: true`). It locks the target row in any state with `RowAccess.lock_with_chain` before authorization, script execution, computed fields, guards, and persistence. The transaction holds the lock until commit. A missing target or a tombstone outside the caller's relation and scope gives `404`. A visible tombstone gives `410` before the script runs; no action mutation is written.
+The action runs in one transaction (`ignore_if_set: true`). `Document::Access.action` applies the shared check order before the script runs. A missing or invisible target answers `404`. A visible tombstone answers `410`; no action mutation is written.
 
-1. Fetch the doctype definition
-2. Authorize the action with live-row and tombstone-aware row checks, validate the action exists, and fetch the current projection
+1. Apply the class gate, chain lock, URL parent check, and tombstone-aware row check
+2. Fetch the doctype definition, validate the action, and fetch the current projection
 3. Run the action's Lua function in a `ScriptContext::Action`, which receives `ctx` and `args`
 4. Re-normalize reference fields, evaluate computed fields, strip `write_only` fields, and run the role-authority boundary and field-write guard
 5. Compute a JsonDiff between the original and resulting document (from `ctx.root_document`)
 6. If changes exist, persist an `update` mutation with the diff; otherwise return the existing projection
 
-After the transaction commits, the service enqueues the event and the `child_changed` frame, runs the parent recompute when the action mutated a child, and drains the notification queue. These post-commit steps stay outside the transaction.
+The service enqueues the event and the `child_changed` frame, runs parent recompute, and drains notifications inside the same transaction. A failure in this work rolls back the action.
 
 ## Document::Update (`src/document/update.cr`)
 
@@ -495,6 +511,7 @@ Facet::Document::Update.call(
   skip_authorization : Bool = false,
   currency_check_mode : MoneyCurrencyCheck::Mode = MoneyCurrencyCheck::Mode::Write,
   authorize_path : Array(String)? = nil,
+  expected_parents : Array(RowAccess::ParentRef)? = nil,
   allow_computed_writes : Bool = false,
 ) : Result | Facet::ServiceError
 ```
@@ -506,10 +523,9 @@ Facet::Document::Update.call(
 | `Result` | `projection : Mutation::Client::Projection`, `mutation_id : String` | Success |
 | `Error` | `status : Int32`, `message : String`, `details : Array(ValidationError)?` | Failure — see [`ValidationError`](../../../src/validation_error.cr) (`field`/`message`/`code`) |
 
-1. Lock the projection row (`RowAccess.lock_live_projection_for_update`, `SELECT ... FOR UPDATE`) and answer `404` for a missing row or a tombstone. Every later step reads inside the same transaction, so an internal writer (the Lua `document.update` helper, an IAM account patch, app deploy, parent recompute) that holds no outer lock can no longer merge, check, and persist over a write that committed in between. Callers that already pre-lock with `lock_with_chain` re-enter the transaction without a second lock.
-2. Authorize via `RBAC::WriteEnforcer.authorize_update`
+1. Apply `Document::Access.update`: class gate, root-first chain lock, URL parent check, relation and scope, then tombstone state. A class denial answers `403`, a missing or invisible row answers `404`, and a visible tombstone answers `410`. Every later step reads under the same locks.
 2. Fetch the doctype definition, parse the patch, run the invisible-field write guard on the raw body (before any format validation — a caller who cannot see a field never learns its type contract from a 422), and validate the patch via `Document::Validation.validate_update`. `allow_computed_writes` (the recompute write) validates the patch without its computed entries — the compute pipeline owns those values, and `DataType#validate` exists to refuse user input only.
-3. Fetch the current projection (returns 404 if deleted/not found)
+3. Fetch the current projection
 4. Deep-merge the patch over the current content
 5. Check `unique: true` fields on the merged document (changed fields only, own row excluded)
 6. Re-check authoring-time RBAC definitions (`iam.Roles` permissions, `core.Domain` context sets)
@@ -541,6 +557,7 @@ Facet::Document::Delete.call(
   reentrant : Bool = false,
   skip_authorization : Bool = false,
   authorize_path : Array(String)? = nil,
+  expected_parents : Array(RowAccess::ParentRef)? = nil,
 ) : Result | Facet::ServiceError
 ```
 
@@ -551,16 +568,16 @@ Facet::Document::Delete.call(
 | `Result` | `mutation_id : String` | Success |
 | `Error` | `status : Int32`, `message : String`, `details : Array(ValidationError)?` | Failure — see [`ValidationError`](../../../src/validation_error.cr) (`field`/`message`/`code`) |
 
-The delete critical section runs in one transaction (`ignore_if_set: true`). It locks the target row in any state (`RowAccess.lock_with_chain`, any-state lock) before authorization, preflight, the Lua hook, and persistence. The transaction holds the lock until commit. A missing target gives `404`; a denied target gives `403` for a class denial and `404` for a row-scope denial. Tombstone visibility uses the same relation and scope rules in any state: a visible tombstone gives `410`, and an invisible one gives `404`.
+The delete runs in one transaction (`ignore_if_set: true`). `Document::Access.delete` applies the shared check order. A class denial answers `403`, a missing or invisible target answers `404`, and a visible tombstone answers `410`. The chain locks stay held until commit.
 
-1. Fetch the doctype definition (`404` for an unknown doctype)
-2. Lock the target row in any state and authorize the delete
-3. Fetch the current projection and run preflight (Domain refusal, tombstone `410`, role-authority boundary, template-reference check)
+1. Apply the class gate, chain lock, URL parent check, and tombstone-aware row check
+2. Fetch the doctype definition
+3. Fetch the current projection and run preflight (Domain refusal, role-authority boundary, template-reference check)
 4. Run the Lua `delete()` lifecycle hook (if defined)
 5. Preflight the complete owned-child cascade set
 6. Insert a `delete` mutation and tombstone the preflighted cascade targets
 
-Cascade children use the same private delete gate as a direct delete. The definition chain supplies the class-grant and app-grant path; the row query verifies the stored parent chain and scope. The cascade walk follows live `meta.parent_id` links, so a system delete can tombstone the children of an orphaned target while a non-system caller still needs a visible chain. The transport pre-locks remain: `RestRoutes` and the sidecar route call `lock_with_chain` before `Document::Delete.call`.
+Cascade children use `Document::Access.delete` with their definition path. This locks each child chain and checks class grant, row scope, and app grant before any write. The cascade walk follows live `meta.parent_id` links, so a system delete can tombstone the children of an orphaned target while a non-system caller still needs a visible chain. Events, parent recompute, and notifications run inside the delete transaction.
 
 ---
 
@@ -740,7 +757,7 @@ Serves the nested sidecar routes (`/Api/:domain/:doctype/:id/:segment[/:sidecar_
 
 ### Target binding (S5)
 
-The per-document path must bind the sidecar to the host named in the URL, or a caller who can read one host record could reach any sidecar by id. Before delegating, `sidecar_targets_host?` reads the sidecar's reference column and compares it to the expected host token `{host_domain}.{host_doctype}.{host_id}` (`host_reference`). A mismatch, a missing row, or a tombstone (`deleted_at` set) answers the same non-disclosing `404 "Not found"` as the host gate. The lookup is a direct projection read — an internal integrity check on one known row, so it needs no filter grammar and no capability or visibility gate. It takes `FOR SHARE` when the session can write, so a concurrent re-point cannot commit between the check and the caller's write; a read-only session (the read path) cannot lock and needs none.
+The per-document path must bind the sidecar to the host named in the URL. A write locks the live host chain first and the sidecar chain second. `sidecar_targets_host?` then reads the reference column under the sidecar write lock and compares it with `{host_domain}.{host_doctype}.{host_id}`. A wrong host, a missing row, or a pruned reference answers `404`. A correct-host visible tombstone reaches the service and answers `410`. Read calls require a live sidecar and take no lock.
 
 ---
 

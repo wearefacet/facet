@@ -96,11 +96,11 @@ describe "GET /Api/iam/apps/:slug/discovery" do
         JSON.parse(%({"name": "update", "required": false, "active": true})),
       ])
 
-      # Cross-section, not installation: the granted doctype and its
-      # composition child, not the whole installation (core.DocType,
-      # iam.Roles, app.App all live too).
+      # Cross-section, not installation: the parent-only app grant reaches
+      # the parent, not its composition child. Other installation doctypes
+      # stay out of the payload too.
       doctypes = body["doctypes"].as_h
-      doctypes.keys.sort!.should eq(["crm.Comment", "crm.Contact"])
+      doctypes.keys.should eq(["crm.Contact"])
       dt = doctypes["crm.Contact"]
       dt["description"].as_s.should eq("A person")
       # A wildcard-tag role runs the unfiltered walk — every field, no
@@ -219,7 +219,7 @@ describe "GET /Api/iam/apps/:slug/discovery" do
     end
   end
 
-  it "resolves a nested child grant to the child definition" do
+  it "refuses a nested-path grant without grants at each bare level" do
     with_db do |db|
       role_id = create_discovery_role(db, "disc_child", [oauth_perm("read", "*.*")])
       app_id, _client_id = create_test_app(db, "disc-child",
@@ -228,20 +228,31 @@ describe "GET /Api/iam/apps/:slug/discovery" do
 
       resp = get_discovery("/Api/iam/apps/#{app_slug(db, app_id)}/discovery",
         discovery_session_headers(account_id, role_id))
-      assert_http_status(resp, 200)
-
-      body = JSON.parse(resp.body)
-      body["doctypes"].as_h.keys.should eq(["crm.Comment"])
-      body["doctypes"]["crm.Comment"]["member_of"].as_s.should eq("Contact")
-      body["permissions"].as_h.keys.should eq(["crm.Contact.Comment"])
+      assert_http_status(resp, 404)
     end
   end
 
-  it "walks the composition children of a reached doctype into the cross-section" do
+  it "refuses a bare child grant without the parent grant" do
+    with_db do |db|
+      role_id = create_discovery_role(db, "disc_bare_child", [oauth_perm("read", "*.*")])
+      app_id, _client_id = create_test_app(db, "disc-bare-child",
+        grants: [oauth_grant("crm.Comment", [oauth_action("read", required: true)])])
+      account_id = create_test_account(db, roles: [role_id], default_role: role_id)
+
+      resp = get_discovery("/Api/iam/apps/#{app_slug(db, app_id)}/discovery",
+        discovery_session_headers(account_id, role_id))
+      assert_http_status(resp, 404)
+    end
+  end
+
+  it "walks composition children when the app grants every level" do
     with_db do |db|
       role_id = create_discovery_role(db, "disc_tree", [oauth_perm("read", "*.*")])
       app_id, _client_id = create_test_app(db, "disc-tree",
-        grants: [oauth_grant("crm.Contact", [oauth_action("read", required: true)])])
+        grants: [
+          oauth_grant("crm.Contact", [oauth_action("read", required: true)]),
+          oauth_grant("crm.Comment", [oauth_action("read", required: true)]),
+        ])
       account_id = create_test_account(db, roles: [role_id], default_role: role_id)
 
       resp = get_discovery("/Api/iam/apps/#{app_slug(db, app_id)}/discovery",
@@ -266,7 +277,10 @@ describe "GET /Api/iam/apps/:slug/discovery" do
         {"action" => "read", "on" => "*.*", "except" => ["crm.Comment"]},
       ])
       app_id, _client_id = create_test_app(db, "disc-carve-child",
-        grants: [oauth_grant("crm.Contact", [oauth_action("read", required: true)])])
+        grants: [
+          oauth_grant("crm.Contact", [oauth_action("read", required: true)]),
+          oauth_grant("crm.Comment", [oauth_action("read")]),
+        ])
       account_id = create_test_account(db, roles: [role_id], default_role: role_id)
 
       resp = get_discovery("/Api/iam/apps/#{app_slug(db, app_id)}/discovery",
@@ -293,7 +307,10 @@ describe "GET /Api/iam/apps/:slug/discovery" do
         oauth_perm("update", "*.*"),
       ])
       app_id, _client_id = create_test_app(db, "disc-carve-action",
-        grants: [oauth_grant("crm.Contact", [oauth_action("read", required: true), oauth_action("update")])])
+        grants: [
+          oauth_grant("crm.Contact", [oauth_action("read", required: true), oauth_action("update")]),
+          oauth_grant("crm.Comment", [oauth_action("read"), oauth_action("update")]),
+        ])
       account_id = create_test_account(db, roles: [role_id], default_role: role_id)
 
       resp = get_discovery("/Api/iam/apps/#{app_slug(db, app_id)}/discovery",
@@ -305,7 +322,8 @@ describe "GET /Api/iam/apps/:slug/discovery" do
       # read fold rides the reserved descendant-carve-out key.
       body = JSON.parse(resp.body)
       body["doctypes"].as_h.keys.sort!.should eq(["crm.Comment", "crm.Contact"])
-      body["permissions"].as_h.keys.sort!.should eq(["crm.Contact", "crm.Contact.except.read"])
+      body["permissions"].as_h.keys.sort!.should eq(["crm.Comment", "crm.Contact", "crm.Contact.except.read"])
+      body["permissions"]["crm.Comment"].as_a.map(&.as_s).should eq(["update"])
       body["permissions"]["crm.Contact"].as_a.map(&.as_s).sort!.should eq(["read", "update"])
     end
   end
@@ -334,7 +352,11 @@ describe "GET /Api/iam/apps/:slug/discovery" do
       }))
       role_id = create_discovery_role(db, "disc_grand", [oauth_perm("read", "*.*")])
       app_id, _client_id = create_test_app(db, "disc-grand",
-        grants: [oauth_grant("crm.Project", [oauth_action("read", required: true)])])
+        grants: [
+          oauth_grant("crm.Project", [oauth_action("read", required: true)]),
+          oauth_grant("crm.Task", [oauth_action("read", required: true)]),
+          oauth_grant("crm.LogEntry", [oauth_action("read", required: true)]),
+        ])
       account_id = create_test_account(db, roles: [role_id], default_role: role_id)
 
       resp = get_discovery("/Api/iam/apps/#{app_slug(db, app_id)}/discovery",
@@ -367,27 +389,29 @@ describe "GET /Api/iam/apps/:slug/discovery" do
     end
   end
 
-  it "reaches a composition child only when the role carries a line at the child's level" do
+  it "reaches a composition child only when the app and role carry every level" do
     with_db do |db|
       parent_only = create_discovery_role(db, "disc_parent_only", [oauth_perm("read", "crm.Contact")])
       parent_and_child = create_discovery_role(db, "disc_parent_child", [
         oauth_perm("read", "crm.Contact"), oauth_perm("read", "crm.Comment"),
       ])
       app_id, _client_id = create_test_app(db, "disc-chain",
-        grants: [oauth_grant("crm.Contact", [oauth_action("read", required: true)])])
+        grants: [
+          oauth_grant("crm.Contact", [oauth_action("read", required: true)]),
+          oauth_grant("crm.Comment", [oauth_action("read")]),
+        ])
       account_id = create_test_account(db, roles: [parent_only, parent_and_child],
         default_role: parent_only)
 
-      # The grant reaches the child by prefix, but the parent-only role has
-      # no line at the child's level — the chain gate would refuse the read,
-      # so the child stays out of the payload.
+      # The parent-only role has no child line. Its effective app scope has
+      # no child entry either, so the child stays out of the payload.
       resp = get_discovery("/Api/iam/apps/#{app_slug(db, app_id)}/discovery",
         discovery_session_headers(account_id, parent_only))
       assert_http_status(resp, 200)
       JSON.parse(resp.body)["doctypes"].as_h.keys.should eq(["crm.Contact"])
 
-      # Adding the child-level line makes the chain hold, and the child
-      # joins the cross-section.
+      # Adding the child role line completes both chains. The child joins
+      # the cross-section.
       resp = get_discovery("/Api/iam/apps/#{app_slug(db, app_id)}/discovery?role=#{parent_and_child}",
         discovery_session_headers(account_id, parent_only))
       assert_http_status(resp, 200)
@@ -400,7 +424,10 @@ describe "GET /Api/iam/apps/:slug/discovery" do
       wildcard_role = create_discovery_role(db, "disc_eq_wild", [oauth_perm("read", "*.*")])
       parent_only = create_discovery_role(db, "disc_eq_parent", [oauth_perm("read", "crm.Contact")])
       app_id, _client_id = create_test_app(db, "disc-eq",
-        grants: [oauth_grant("crm.Contact", [oauth_action("read", required: true)])])
+        grants: [
+          oauth_grant("crm.Contact", [oauth_action("read", required: true)]),
+          oauth_grant("crm.Comment", [oauth_action("read")]),
+        ])
       account_id = create_test_account(db, roles: [wildcard_role, parent_only],
         default_role: wildcard_role)
 
@@ -408,8 +435,8 @@ describe "GET /Api/iam/apps/:slug/discovery" do
         %({"name": "Eq Contact"}), Facet::RBAC::AuthContext.system)
       contact_id = contact.as(Facet::Document::Create::Result).projection.id
 
-      # The wildcard role's payload lists both doctypes; an app token reads
-      # the parent flat and the child through the nested list.
+      # The wildcard role completes the app and role chains. Its payload
+      # lists both doctypes, and its app token reads both routes.
       disc = get_discovery("/Api/iam/apps/#{app_slug(db, app_id)}/discovery",
         discovery_session_headers(account_id, wildcard_role))
       assert_http_status(disc, 200)
@@ -420,8 +447,8 @@ describe "GET /Api/iam/apps/:slug/discovery" do
       assert_http_status(
         get_discovery("/Api/crm/Contact/#{contact_id}/comments", bearer_headers(token)), 200)
 
-      # The parent-only role's payload lists the parent alone; the same app
-      # token shape reads the parent and is refused on the child.
+      # The parent-only role has no effective child grant. Its payload lists
+      # the parent alone, and its app token is refused on the child.
       disc = get_discovery("/Api/iam/apps/#{app_slug(db, app_id)}/discovery?role=#{parent_only}",
         discovery_session_headers(account_id, wildcard_role))
       assert_http_status(disc, 200)
@@ -434,14 +461,17 @@ describe "GET /Api/iam/apps/:slug/discovery" do
     end
   end
 
-  it "gates a nested grant on the role's chain lines at the grant's own level" do
+  it "gates a composition child on the app and role lines at each level" do
     with_db do |db|
       parent_only = create_discovery_role(db, "disc_nested_gap", [oauth_perm("read", "crm.Contact")])
       parent_and_child = create_discovery_role(db, "disc_nested_full", [
         oauth_perm("read", "crm.Contact"), oauth_perm("read", "crm.Comment"),
       ])
       app_id, _client_id = create_test_app(db, "disc-nested-gap",
-        grants: [oauth_grant("crm.Contact.Comment", [oauth_action("read", required: true)])])
+        grants: [
+          oauth_grant("crm.Contact", [oauth_action("read", required: true)]),
+          oauth_grant("crm.Comment", [oauth_action("read")]),
+        ])
       account_id = create_test_account(db, roles: [parent_only, parent_and_child],
         default_role: parent_only)
 
@@ -449,36 +479,27 @@ describe "GET /Api/iam/apps/:slug/discovery" do
         %({"name": "Gap Contact"}), Facet::RBAC::AuthContext.system)
       contact_id = contact.as(Facet::Document::Create::Result).projection.id
 
-      # The entry sits at [Contact, Comment] — the grant's coordinates —
-      # but the parent-only role has no line at the Comment level. The
-      # chain gate would refuse the read, so the cross-section is empty
-      # and discovery answers the non-disclosing 404. The app token is
-      # refused on the nested list as well — today by the bare-parent
-      # grant check in rest_get, which runs before the chain gate, not
-      # by the chain gate itself. When the parent-gate ticket lands, the
-      # refusal moves to the chain gate.
+      # The parent-only role keeps the parent definition. The child stays
+      # out because its effective app grant and role line are both absent.
       resp = get_discovery("/Api/iam/apps/#{app_slug(db, app_id)}/discovery",
         discovery_session_headers(account_id, parent_only))
-      assert_http_status(resp, 404)
+      assert_http_status(resp, 200)
+      JSON.parse(resp.body)["doctypes"].as_h.keys.should eq(["crm.Contact"])
 
       token = sign_app_token(account_id, parent_only, app_id)
       assert_http_status(
         get_discovery("/Api/crm/Contact/#{contact_id}/comments", bearer_headers(token)), 403)
 
-      # The child-level line completes the chain: the leaf definition
-      # joins the cross-section, and the chain gate lets the read through.
+      # The child role line completes both chains. The payload and the app
+      # token now reach the child through the nested route.
       resp = get_discovery("/Api/iam/apps/#{app_slug(db, app_id)}/discovery?role=#{parent_and_child}",
         discovery_session_headers(account_id, parent_only))
       assert_http_status(resp, 200)
-      JSON.parse(resp.body)["doctypes"].as_h.keys.should eq(["crm.Comment"])
+      JSON.parse(resp.body)["doctypes"].as_h.keys.sort!.should eq(["crm.Comment", "crm.Contact"])
 
-      # The served half is pinned with a user credential, which runs the
-      # same chain gate the predicate mirrors. The app-token read waits
-      # on the parent-gate ticket: rest_get checks the bare parent path,
-      # which a nested-grant entry never covers.
+      token = sign_app_token(account_id, parent_and_child, app_id)
       assert_http_status(
-        get_discovery("/Api/crm/Contact/#{contact_id}/comments",
-          discovery_session_headers(account_id, parent_and_child)), 200)
+        get_discovery("/Api/crm/Contact/#{contact_id}/comments", bearer_headers(token)), 200)
     end
   end
 
@@ -853,8 +874,9 @@ describe "GET /Api/iam/apps/:slug/discovery" do
       a2 = get_discovery("/Api/iam/apps/#{app_slug(db, app_a)}/discovery", headers)
       assert_http_status(a2, 200)
       a2.headers["ETag"].should_not eq(a1.headers["ETag"])
+      # Contact keeps a parent-only grant, so Comment stays out.
       JSON.parse(a2.body)["doctypes"].as_h.keys.sort!.should eq(
-        ["crm.Comment", "crm.Contact", "crm.Deal"])
+        ["crm.Contact", "crm.Deal"])
 
       b2 = get_discovery("/Api/iam/apps/#{app_slug(db, app_b)}/discovery", headers)
       assert_http_status(b2, 200)

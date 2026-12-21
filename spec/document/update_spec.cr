@@ -230,7 +230,7 @@ describe Facet::Document::Update do
     end
   end
 
-  it "rejects update to a deleted document" do
+  it "returns 410 for update to a visible deleted document" do
     with_temp_doctype("patchdeleted") do |db, domain, doctype|
       ensure_domain(db, domain)
       create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"title": {"type": "string"}}})
@@ -247,7 +247,7 @@ describe Facet::Document::Update do
       patch = %({"title": "Ghost"})
       result = Facet::Document::Update.call(db, domain, doctype, doc_id, patch, Facet::RBAC::AuthContext.system)
       result.should be_a(Facet::ServiceError)
-      result.as(Facet::ServiceError).status.should eq(404)
+      result.as(Facet::ServiceError).status.should eq(410)
     end
   end
 

@@ -179,7 +179,7 @@ The cascade set is the `cause_kind='cascade'` delete rows causally linked to the
 
 The preflight is all-or-nothing and mirrors the cluster preflight: the caller's `update` right plus the role-authority and field-visibility gates run on every child before any write. One denial aborts the whole restore with `403` — no writes, no events. The parent snapshot and every child restore share one transaction. `Audit::Rollback::Result.cascade_restored` lists each restored child as `{domain, doc_type, doc_id, mut_id}`; it is empty for every other rollback.
 
-Cluster rollback preflights every affected document before any write. A restore branch requires the tombstone-tolerant `update` enforcer (`WriteEnforcer.authorize_restore`) plus the rollback transition gates; a re-tombstone branch requires the tombstone-tolerant `delete` enforcer (`WriteEnforcer.authorize_delete_tombstone`) plus the delete authority transition. Update permission on the cluster root alone is not accepted. One denial aborts the complete cluster with `403` — no document changes, no events.
+Cluster rollback locks every affected document chain before authorization or replay. Locks use a fixed parent-before-child order. A restore branch requires the tombstone-tolerant `update` enforcer (`WriteEnforcer.authorize_restore`) plus the rollback transition gates; a re-tombstone branch requires the tombstone-tolerant `delete` enforcer (`WriteEnforcer.authorize_delete_tombstone`) plus the delete authority transition. Update permission on the cluster root alone is not accepted. One denial aborts the complete cluster with `403` — no document changes, no events.
 
 The restore preflight authorizes against the **tombstone-tolerant** gate (`WriteEnforcer.authorize_restore`), not the ordinary `update` gate. The rows it authorizes — the target document and every cascade child, plus their ancestor chains — are exactly the tombstones the restore brings back, so the live-row predicate (`deleted_at IS NULL`) the ordinary gate pins can never pass. `authorize_restore` keeps the same class-level check (a caller with no `update` permission on the doctype still fails closed with `403`) but evaluates the row and its ancestor chain as they were pre-delete: `deleted_at` is ignored on the target row and on every ancestor. Every other write keeps the live-row gate, so a tombstone stays invisible to ordinary reads and writes.
 
@@ -210,7 +210,7 @@ state.created_at # String (RFC-3339)
 
 ## Audit::Restore (`src/audit/restore.cr`)
 
-Resolves the restore target for a deleted (tombstoned) document: the mutation immediately preceding the document's most recent `delete`. It also owns the restore preflight: the class gate, the any-state row lock, and the tombstone-tolerant authorization. The write half is `Audit::Rollback`, which owns the snapshot write, the cascade restore, and the audit trail entry. A prior restore snapshot is a valid target, so iterative delete/restore loops stay reachable.
+Resolves the restore target for a deleted (tombstoned) document: the mutation immediately preceding the document's most recent `delete`. It also owns the restore preflight: the class gate, the any-state chain lock, and the tombstone-tolerant authorization. The write half is `Audit::Rollback`, which owns the snapshot write, the cascade restore, and the audit trail entry. A prior restore snapshot is a valid target, so iterative delete/restore loops stay reachable.
 
 ### Public API
 
@@ -234,10 +234,10 @@ Audit::Restore.resolve_target(
 `Restore.preflight` authorizes the restore target before any read of mutation history. It runs in this order:
 
 1. **Class gate** — `WriteEnforcer.action_denied?("update", ...)`. A caller with no `update` permission on the doctype gets `403`, for every document state, before the method reads history.
-2. **Any-state row lock** — `RowAccess.lock_projection_for_update` locks the projection row whether it is live or a tombstone. A missing row gives `404`.
+2. **Any-state chain lock** — `RowAccess.lock_chain` locks ancestors root-first and then the target, whether live or tombstoned. A missing target gives `404`. A changed chain retries inside a savepoint.
 3. **Restore authorization** — `WriteEnforcer.authorize_restore` evaluates the tombstone-tolerant scope and relation gate. A denial gives the same `404` as a missing row.
 
-`preflight` returns `nil` when the caller may restore the target. The row lock stays held until the transaction ends.
+`preflight` returns `nil` when the caller may restore the target. The chain locks stay held until the transaction ends.
 
 `Restore.resolve_target` returns the mutation id to roll back to:
 

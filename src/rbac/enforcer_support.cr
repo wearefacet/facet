@@ -7,6 +7,8 @@ require "./scope_context"
 require "./permission"
 require "./scope_predicate"
 require "./metadata_preload"
+require "./app_scope"
+require "./metadata_gate"
 require "../doctype/doctype_definition"
 
 module Facet
@@ -111,18 +113,17 @@ module Facet
           return gate_from_can_result(auth_context.can?(action, domain, [path.last]))
         end
 
-        # Document children: one gate per level, all must pass.
+        # Document paths need an app grant at each bare level.
+        # Sidecar and metadata paths returned above keep their own rules.
+        return GateResult.new(Gate::Denied) unless app_chain_reaches?(auth_context.app_grant, action, domain, path)
+
+        # Document children: one role gate per level, all must pass.
         chain_gate(action, domain, path, auth_context)
       end
 
-      # The definition-plane child paths of `core.DocType`: its listing
-      # surfaces and presentation templates. Mirrors
-      # `MetadataGate.definition_child_path?` without the module dependency.
-      DEFINITION_CHILD_DOCTYPES = ["CollectionView", "DocumentView"]
-
+      # MetadataGate owns the definition-child list.
       private def self.definition_child_path?(domain : String, path : Array(String)) : Bool
-        domain == "core" && path.size == 2 && path[0] == "DocType" &&
-          DEFINITION_CHILD_DOCTYPES.includes?(path[1])
+        domain == "core" && MetadataGate.definition_child_path?(path)
       end
 
       # The authorization paths for a definition-plane child of `core.DocType`:
@@ -209,6 +210,28 @@ module Facet
       # scoping narrows rows, it never class-denies.
       def self.chain_reaches?(permissions : Array(Permission), action : String, domain : String, path : Array(String)) : Bool
         path.all? { |level_doctype| !level_matches(permissions, action, domain, level_doctype).empty? }
+      end
+
+      # True when the app scope grants `action` at every bare level.
+      # A bare-domain or wildcard entry covers every level. A parent entry
+      # does not cover a child. `nil` means that no app ceiling applies.
+      def self.app_chain_reaches?(grant : EffectiveScope?, action : String, domain : String, path : Array(String)) : Bool
+        return true if grant.nil?
+
+        path.all? do |level_doctype|
+          grant.entries.any? do |entry|
+            app_level_match?(entry, action, domain, level_doctype)
+          end
+        end
+      end
+
+      # True when one app entry grants one bare level.
+      private def self.app_level_match?(entry : EffectiveScope::Entry, action : String, domain : String, level_doctype : String) : Bool
+        return false unless entry.domain == domain
+        return false unless entry.actions.includes?(action)
+        return true if entry.path.empty?
+        return true if entry.path == [Permission::WILDCARD_DOCTYPE]
+        entry.path == [level_doctype]
       end
 
       # The role lines that grant `action` at one composition level: exact

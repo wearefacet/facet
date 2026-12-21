@@ -133,10 +133,9 @@ module Facet
       # entry (`domain.*`, the collapse of a wildcard grant with a wildcard
       # role line) expands to every live definition of the domain, minus the
       # doctypes a fold covers — enforcement denies a carved doctype at the
-      # role line before the grant is ever consulted. A concrete or nested
-      # entry walks the composition tree (`add_reached`): the grant reaches
-      # the children of the doctype it names, and their children in turn,
-      # each under the per-level chain rule the document enforcer applies.
+      # role line before the grant is ever consulted. A concrete entry starts
+      # at the full composition path of its leaf definition. The walk adds a
+      # child only when the app and the role grant every bare level.
       private def self.reached_doctypes(
         db : DB::Connection,
         effective : RBAC::EffectiveScope,
@@ -148,7 +147,7 @@ module Facet
           surviving = surviving_actions(entry)
           next if surviving.empty?
 
-          if entry.path == [RBAC::Permission::WILDCARD_DOCTYPE]
+          if entry.path.empty? || entry.path == [RBAC::Permission::WILDCARD_DOCTYPE]
             live_definitions(db, entry.domain).each do |doctype_id, doctype_name|
               granted = surviving.select { |_, folded| !except_covers?(folded, entry.domain, [doctype_name]) }
               next if granted.empty?
@@ -156,42 +155,28 @@ module Facet
               granted.each_key { |action| set << action }
             end
           else
-            # A nested path resolves to the leaf doctype's own definition in
-            # the same domain — the composition path carries doctype names,
-            # and every definition is keyed `{domain}.{Doctype}` (the way
-            # the nested route resolver walks `children` entries). The
-            # entry's own doctype is under the same chain rule as its
-            # children: a nested grant over a parent-only line puts the
-            # entry on a path no role line reaches per level, and
-            # enforcement would refuse the read there. Single-level entries
-            # always pass — their own line matches their one level.
-            roots = surviving.keys.select do |action|
-              RBAC::EnforcerSupport.chain_reaches?(role_permissions, action, entry.domain, entry.path)
-            end.to_set
-            next if roots.empty?
-            add_reached(reached, db, role_permissions, entry.domain, entry.path, roots)
+            if path = composition_path(db, entry.domain, entry.path)
+              roots = surviving.keys.select do |action|
+                reachable_path?(effective, role_permissions, action, entry.domain, path)
+              end.to_set
+              next if roots.empty?
+              add_reached(reached, db, effective, role_permissions, entry.domain, path, roots)
+            end
           end
         end
 
         reached
       end
 
-      # Adds the definition at `path`, then walks its composition children
-      # recursively. A grant on `crm.Account` reaches `crm.Account.LineItem`
-      # rows through the composition (the enforcement prefix rule on grant
-      # targets) — but only when the ROLE reaches them too: enforcement
-      # gates a document child one level at a time, and a parent line never
-      # covers the child level. So each child joins the cross-section only
-      # when `EnforcerSupport.chain_reaches?` holds for the action on the
-      # child's full path against the role's own lines — the same predicate
-      # the chain gate's deny branch applies, so the payload and the
-      # enforced surfaces cannot drift apart. A carve-out subtracts at the
-      # level it names (`crm.Comment`, the leaf form the chain gate reads).
-      # Composition is a tree (`member_of` names a single parent), so a leaf
-      # id never repeats inside one entry's walk.
+      # Adds the definition at `path`, then walks its composition children.
+      # Each child needs the action in the app scope and in the role at every
+      # bare level. A parent grant does not cover the child level. A carve-out
+      # subtracts at the level it names. Composition is a tree, so a leaf id
+      # never repeats inside one entry's walk.
       private def self.add_reached(
         reached : Hash(String, Set(String)),
         db : DB::Connection,
+        effective : RBAC::EffectiveScope,
         role_permissions : Array(RBAC::Permission),
         domain : String,
         path : Array(String),
@@ -206,11 +191,51 @@ module Facet
         definition.children.each_value do |child|
           child_path = path + [child.doctype]
           child_granted = granted.select do |action|
-            RBAC::EnforcerSupport.chain_reaches?(role_permissions, action, domain, child_path)
+            reachable_path?(effective, role_permissions, action, domain, child_path)
           end.to_set
           next if child_granted.empty?
-          add_reached(reached, db, role_permissions, domain, child_path, child_granted)
+          add_reached(reached, db, effective, role_permissions, domain, child_path, child_granted)
         end
+      end
+
+      # Returns the full composition path of the entry's leaf definition.
+      # Metadata paths and bare view entries keep their existing shape.
+      private def self.composition_path(db : DB::Connection, domain : String, path : Array(String)) : Array(String)?
+        leaf = path.last
+        definition = Doctype::DefinitionStore.fetch(db, "#{domain}.#{leaf}")
+        return nil if definition.nil?
+        return path if metadata_exception_path?(domain, path)
+
+        if domain == "core" && path.size == 1 &&
+           definition.member_of == "DocType" &&
+           RBAC::MetadataGate::DEFINITION_CHILDREN.includes?(leaf)
+          return path
+        end
+
+        RBAC::EnforcerSupport.parent_chain(db, domain, leaf) + [leaf]
+      end
+
+      # True for structural metadata and DocType view paths.
+      private def self.metadata_exception_path?(domain : String, path : Array(String)) : Bool
+        RBAC::MetadataGate.metadata_doctype?(domain, path.last) ||
+          (domain == "core" && RBAC::MetadataGate.definition_child_path?(path))
+      end
+
+      # True when the app and role gates can reach this path for the action.
+      # Metadata exceptions keep their existing role path check.
+      private def self.reachable_path?(
+        effective : RBAC::EffectiveScope,
+        role_permissions : Array(RBAC::Permission),
+        action : String,
+        domain : String,
+        path : Array(String),
+      ) : Bool
+        if metadata_exception_path?(domain, path)
+          return RBAC::EnforcerSupport.chain_reaches?(role_permissions, action, domain, path)
+        end
+
+        RBAC::EnforcerSupport.app_chain_reaches?(effective, action, domain, path) &&
+          RBAC::EnforcerSupport.chain_reaches?(role_permissions, action, domain, path)
       end
 
       # The entry's actions that survive the carve-out fold, each mapped to

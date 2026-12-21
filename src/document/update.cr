@@ -9,6 +9,7 @@ require "../mutation/client"
 require "../doctype"
 require "../doctype/doctype_definition"
 require "./validation"
+require "./access"
 require "./coalesce"
 require "./compute"
 require "./script_context"
@@ -84,6 +85,7 @@ module Facet
         skip_authorization : Bool = false,
         currency_check_mode : MoneyCurrencyCheck::Mode = MoneyCurrencyCheck::Mode::Write,
         authorize_path : Array(String)? = nil,
+        expected_parents : Array(RowAccess::ParentRef)? = nil,
         allow_computed_writes : Bool = false,
       ) : Result | Facet::ServiceError
         Facet::Telemetry.trace "document.update" do |span|
@@ -109,47 +111,32 @@ module Facet
           # A same-schema_version change the PUT answers 422, the PATCH
           # answers 422 too.
           if {domain, doc_type} == {"core", "DocType"}
-            result = update_doctype_definition(db, doc_id, body, auth_context, cause)
+            result = Database.with_transaction(db, ignore_if_set: true) do |txn|
+              access = Access.update(
+                txn, domain, doc_type, doc_id, auth_context,
+                authorize_path, expected_parents, skip_authorization,
+              )
+              if access.is_a?(Facet::ServiceError)
+                next access
+              end
+              update_doctype_definition(txn, access.doc_id, body, auth_context, cause)
+            end
             record_update_span(span, result)
             return result
           end
 
-          # 0-7. Lock the projection row first, then authorize, read, check,
-          #      and persist — all inside one transaction.
-          #
-          #      The lock serialises every caller of `Update.call` per
-          #      document, not only the HTTP routes that pre-lock with
-          #      `lock_with_chain`. Internal writers (the Lua `document.update`
-          #      helper, IAM account patches, app deploy, parent recompute)
-          #      hold no such lock, so without this they read the projection
-          #      at step 4, run the merge, the unique and role-authority
-          #      checks, and the Lua hook against that read, and only meet
-          #      the row lock at the coalesce/persist step — where the
-          #      `state` read there is discarded, never compared. A write
-          #      that committed in between silently landed under them.
-          #
-          #      Lock-then-read under READ COMMITTED: the `FOR UPDATE`
-          #      answers only after every competing writer committed, so
-          #      the fetch below sees the winning state and the derived
-          #      columns (search, display_name, links) staged from the
-          #      merged content can never drift from the content the
-          #      trigger lands.
+          # The class gate, chain lock, URL parent check, row scope, and
+          # tombstone check share one order. Locks stay held through the
+          # hook, persistence, and parent recompute.
           result = Database.with_transaction(db, ignore_if_set: true) do |txn|
-            # The lock answers `false` for a missing row and for a
-            # tombstone — the same 404 the fetch used to answer at steps
-            # 4-5, now before any check runs.
-            unless RowAccess.lock_live_projection_for_update(txn, domain, doc_type, doc_id)
-              err = Facet::ServiceError.new(404, "Document #{domain}.#{doc_type}##{doc_id} not found")
-              next Telemetry.record_error(span, err)
+            access = Access.update(
+              txn, domain, doc_type, doc_id, auth_context,
+              authorize_path, expected_parents, skip_authorization,
+            )
+            if access.is_a?(Facet::ServiceError)
+              next Telemetry.record_error(span, access)
             end
-
-            # 0. Authorize the update. `skip_authorization` is set by callers
-            # that have ALREADY enforced an equivalent (or stronger) gate at a
-            # higher layer — today only the nested per-document sidecar route,
-            # which runs the host read gate plus the nested sidecar update grant.
-            if err = authorize_update(txn, domain, doc_type, doc_id, auth_context, skip_authorization, authorize_path)
-              next Telemetry.record_error(span, err)
-            end
+            doc_id = access.doc_id
 
             # 1-3. Fetch the definition, parse the patch, and validate it
             #      against the doctype definition (partial update).
@@ -170,11 +157,6 @@ module Facet
               next projection
             end
             projection = projection.as(Mutation::Client::Projection)
-
-            # 5. Check if document is deleted. Unreachable through the lock
-            #    above (a tombstone answers `false` there); kept as the
-            #    cheap explicit guard it always was.
-            next Telemetry.record_error(span, Facet::ServiceError.new(404, "Document #{doc_id} not found")) if projection.deleted_at
 
             # 6. Deep-merge the patch over the current content. The view
             #    tree fields (`REPLACE_ON_WRITE_FIELDS`) replace instead of
@@ -318,7 +300,6 @@ module Facet
         projection = Mutation::Client.fetch_projection_or_404(db, "core", "DocType", doctype_id, "Document core.DocType##{doctype_id} not found")
         return projection if projection.is_a?(Facet::ServiceError)
         proj = projection.as(Mutation::Client::Projection)
-        return Facet::ServiceError.new(404, "Document #{doctype_id} not found") if proj.deleted_at
 
         patch = parse_body(body)
         return patch if patch.is_a?(Facet::ServiceError)
@@ -489,47 +470,6 @@ module Facet
       end
 
       # ── Private helpers ──────────────────────────────────────
-
-      # Step-0 update gate. Returns `nil` when the caller is authorized, or
-      # the denial error otherwise: a class-level denial — no update
-      # permission on the doctype at all — answers `403`; a scoped caller
-      # whose row check fails answers `404`, so an inaccessible document
-      # is indistinguishable from a missing one. `skip_authorization`
-      # bypasses the enforcer for callers that already enforced a stronger
-      # gate. `authorize_path` overrides the gate path — the composition
-      # path on nested child routes, the bare path on flat routes. An
-      # app-scoped caller is also bound to its own `app.App` row.
-      private def self.authorize_update(
-        db : DB::Connection,
-        domain : String,
-        doc_type : String,
-        doc_id : String,
-        auth_context : RBAC::AuthContext,
-        skip_authorization : Bool,
-        authorize_path : Array(String)? = nil,
-      ) : Facet::ServiceError?
-        # App-scoped callers update only their own app row. Compare the
-        # `app.App` projection id with the caller's `app_id`.
-        if {domain, doc_type} == {"app", "App"}
-          if owner_error = App::FieldGuard.validate_ownership(doc_id, auth_context)
-            return owner_error
-          end
-        end
-
-        return nil if skip_authorization
-
-        # Class-level denial first — no row state is read for a caller the
-        # gate denies outright.
-        if RBAC::WriteEnforcer.action_denied?("update", domain, doc_type, auth_context, authorize_path)
-          IAM::Helpers.write_layer1_denial(db, auth_context, "update", domain, authorize_path || [doc_type])
-          return Facet::ServiceError.new(403, "Forbidden")
-        end
-
-        return nil if RBAC::WriteEnforcer.authorize_update(db, domain, doc_type, doc_id, auth_context, authorize_path)
-
-        IAM::Helpers.write_layer1_denial(db, auth_context, "update", domain, authorize_path || [doc_type])
-        Facet::ServiceError.new(404, "Document #{doc_id} not found")
-      end
 
       # Steps 1-3 of the update pipeline: fetch the doctype definition, parse
       # the patch, and validate it against the definition (partial update).

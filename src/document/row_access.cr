@@ -2,191 +2,224 @@
 # Copyright (c) 2026 Amplitude Solutions Ltd
 
 require "../database"
+require "../error"
 require "../util/projections"
 require "../doctype/doctype_definition"
 require "../doctype/definition_store"
 
 module Facet
   module Document
-    # Row access primitives for the document store: id canonicalization,
-    # row locking with the aggregate-root chain, and doctype definition
-    # lookup. Emits SQL. Holds no HTTP types.
+    # Document id resolution and row locks. Callers hold the transaction.
     module RowAccess
       extend self
 
-      # ── Document id resolution ────────────────────────────────────────────
+      MAX_CHAIN_DEPTH   = 8
+      MAX_LOCK_ATTEMPTS = 3
 
-      # Resolves an `:id` path segment to the canonical `projections.id`.
-      #
-      # Reference values are stored fully qualified ("identity.Person.<id>")
-      # and clients pass such tokens back as the `:id` segment (reference
-      # capsule clicks open "/Api/{domain}/{doctype}/{token}"). The stored
-      # row id is the bare opaque id for documents created through the write
-      # path, and the qualified form itself for seed bundles and the
-      # `core.*` meta-doctypes (the same duality
-      # `Document::DisplayName::DatabaseReferenceResolver` bridges). The
-      # exact id wins; otherwise the prefix-stripped id is tried. A token
-      # whose row does not exist is returned unchanged, so the downstream
-      # read produces its normal non-disclosing 404. Bare ids (the common
-      # case) skip the lookup entirely.
+      # One expected parent row, ordered root-first in a URL or create request.
+      record ParentRef, doc_type : String, id : String
+
+      # The stored state of one locked document row.
+      record Row,
+        doc_type : String,
+        id : String,
+        parent_id : String?,
+        deleted : Bool do
+        def live? : Bool
+          !deleted
+        end
+      end
+
+      # Target and root-first ancestors found before a broken chain stopped
+      # the walk. Orphans remain lockable; create requires `live?`.
+      record Chain,
+        target : Row?,
+        ancestors : Array(Row),
+        complete : Bool do
+        def rows : Array(Row)
+          rows = ancestors.dup
+          rows << target if target = self.target
+          rows
+        end
+
+        def live? : Bool
+          complete && target.try(&.live?) == true && ancestors.all?(&.live?)
+        end
+
+        def path : Array(String)
+          rows.map(&.doc_type)
+        end
+      end
+
+      private class ChainChanged < ::Exception
+      end
+
+      # Resolves a reference token. The exact stored id wins over the stripped form.
       def canonical_doc_id(domain : String, doc_type : String, raw_id : String) : String
+        Database.with_db do |db|
+          canonical_doc_id(db, domain, doc_type, raw_id)
+        end
+      end
+
+      # Connection-scoped form for a write that has passed its class gate.
+      def canonical_doc_id(db : DB::Connection, domain : String, doc_type : String, raw_id : String) : String
         prefix = "#{domain}.#{doc_type}."
         return raw_id unless raw_id.starts_with?(prefix)
+
         stripped = raw_id[prefix.size..]
-        Database.with_db do |db|
-          if Util::Projections.row_exists?(db, domain, doc_type, raw_id)
-            raw_id
-          elsif Util::Projections.row_exists?(db, domain, doc_type, stripped)
-            stripped
-          else
-            raw_id
+        if Util::Projections.row_exists?(db, domain, doc_type, raw_id)
+          raw_id
+        elsif Util::Projections.row_exists?(db, domain, doc_type, stripped)
+          stripped
+        else
+          raw_id
+        end
+      end
+
+      # Locks ancestors root-first, then the target, all FOR UPDATE in any state.
+      # Changed links retry in a fresh savepoint, leaving no stale locks.
+      # The caller holds the outer transaction. Orphans return a partial chain.
+      # Retry exhaustion answers 409.
+      def lock_chain(
+        db : DB::Connection,
+        domain : String,
+        doc_type : String,
+        doc_id : String,
+      ) : Chain | Facet::ServiceError
+        attempt = 0
+        loop do
+          attempt += 1
+          begin
+            chain = Database.with_transaction(db) do |txn|
+              before = read_chain(txn, domain, doc_type, doc_id)
+              before.rows.each do |row|
+                fetch_row(txn, domain, row.doc_type, row.id, lock: true)
+              end
+              after = read_chain(txn, domain, doc_type, doc_id)
+              raise ChainChanged.new unless before == after
+              after
+            end
+            return chain
+          rescue ChainChanged
+            return Facet::ServiceError.new(409, "Document chain changed while locking — retry the request") if attempt >= MAX_LOCK_ATTEMPTS
           end
         end
       end
 
-      # ── Locking ───────────────────────────────────────────────────────────
-
-      # Locks a projection row FOR UPDATE for the given document.
-      # Returns `true` if the row exists (and is now locked), `false` if not found.
-      def lock_projection_for_update(
-        db : DB::Connection,
-        domain : String,
-        doc_type : String,
-        doc_id : String,
-      ) : Bool
-        row = db.query_one?(
-          <<-SQL,
-            SELECT 1 FROM projections
-            WHERE domain = $1 AND doc_type = $2 AND id = $3
-            FOR UPDATE
-          SQL
-          domain, doc_type, doc_id
-        ) do |rs|
-          rs.read(Int32)
-        end
-
-        !row.nil?
-      end
-
-      # Locks a projection row FOR SHARE (for aggregate root when editing a child).
-      # Reports nothing: a missing row locks nothing and answers `nil`.
-      # A caller that needs a missing-row answer uses
-      # `lock_live_projection_for_update` (B-344, B-276).
-      def lock_projection_for_share(
-        db : DB::Connection,
-        domain : String,
-        doc_type : String,
-        doc_id : String,
-      ) : Nil
-        db.exec(
-          "SELECT id FROM projections WHERE domain = $1 AND doc_type = $2 AND id = $3 FOR SHARE",
-          domain, doc_type, doc_id
-        )
-      end
-
-      # Locks a projection row FOR UPDATE and reports whether it is live —
-      # it exists and is not soft-deleted. Unlike `lock_projection_for_update`
-      # a tombstone answers `false`, and unlike `lock_projection_for_share`
-      # the zero-row result is a usable answer the caller surfaces as its
-      # non-disclosing 404 (B-344). The row lock holds to the end of the
-      # transaction, so a concurrent delete of the same row cannot commit
-      # between the check and the caller's write.
-      def lock_live_projection_for_update(
-        db : DB::Connection,
-        domain : String,
-        doc_type : String,
-        doc_id : String,
-      ) : Bool
-        row = db.query_one?(
-          <<-SQL,
-            SELECT 1 FROM projections
-            WHERE domain = $1 AND doc_type = $2 AND id = $3 AND deleted_at IS NULL
-            FOR UPDATE
-          SQL
-          domain, doc_type, doc_id
-        ) do |rs|
-          rs.read(Int32)
-        end
-
-        !row.nil?
-      end
-
-      # Resolves the aggregate root for a document based on its doctype
-      # definition. Returns `{domain, doc_type, doc_id, is_self?}`.
-      #
-      # A doctype is either an aggregate root or an owned child
-      # (`member_of`). The fallback branch covers the struct-default
-      # shape (`aggregate_root: false`, no `member_of`), which the
-      # runtime treats as its own root — `Doctype::Check` reports it as
-      # a root mislabel on authored definitions.
-      def resolve_aggregate_root(
-        defn : Doctype::DoctypeDefinition,
-        doc_domain : String,
-        doc_id : String,
-      ) : {String, String, String, Bool}
-        member_of = defn.member_of
-        if !defn.aggregate_root && !member_of.nil?
-          {doc_domain, member_of.as(String), doc_id, false}
-        else
-          {doc_domain, defn.doctype, doc_id, true}
-        end
-      end
-
-      # Locks the aggregate root of a child document FOR SHARE.
-      # Locks only the specific parent document, not any row of the same type.
-      def lock_parent_for_share(
-        db : DB::Connection,
-        domain : String,
-        defn : Doctype::DoctypeDefinition,
-        parent_id : String,
-      ) : Nil
-        member_of = defn.member_of
-        return if member_of.nil?
-
-        lock_projection_for_share(db, domain, member_of, parent_id)
-      end
-
-      # Locks a document FOR UPDATE and its aggregate root FOR SHARE.
-      # Returns `true` if the document was found and locked, `false` otherwise.
-      #
-      # Lock order: the target row first, then its aggregate root FOR SHARE.
-      # `live_only: true` uses the live-row answer (a tombstone returns
-      # `false`); the default any-state lock lets a delete distinguish a
-      # tombstone from a missing row (`410` versus `404`).
-      def lock_with_chain(
-        db : DB::Connection,
-        domain : String,
-        doc_type : String,
-        doc_id : String,
+      # Matches expected refs against a suffix of the locked chain.
+      # Create includes the target; existing-document writes compare ancestors only.
+      def parents_match?(
+        chain : Chain,
+        expected : Array(ParentRef)?,
         *,
-        live_only : Bool = false,
+        include_target : Bool = false,
       ) : Bool
-        locked = if live_only
-                   lock_live_projection_for_update(db, domain, doc_type, doc_id)
-                 else
-                   lock_projection_for_update(db, domain, doc_type, doc_id)
-                 end
-        return false unless locked
+        return true if expected.nil?
+        return false if expected.empty?
 
-        doctype_id = "#{domain}.#{doc_type}"
-        defn = fetch_doctype_defn(db, doctype_id)
-        if defn && !defn.aggregate_root
-          agg_domain, agg_type, agg_id, _ = resolve_aggregate_root(defn, domain, doc_id)
-          lock_projection_for_share(db, agg_domain, agg_type, agg_id)
+        actual = include_target ? chain.rows : chain.ancestors
+        return false if expected.size > actual.size
+
+        offset = actual.size - expected.size
+        expected.each_with_index.all? do |expected_ref, index|
+          actual_ref = actual[offset + index]
+          actual_ref.doc_type == expected_ref.doc_type && actual_ref.id == expected_ref.id
         end
-
-        true
       end
 
-      # ── Doctype definition lookup ─────────────────────────────────────────
-
-      # Fetches a doctype definition by its qualified ID.
-      # Returns `Doctype::DoctypeDefinition` on success, or `nil` when not found.
+      # Fetches a doctype definition by its qualified id.
       def fetch_doctype_defn(
         db : DB::Connection,
         doctype_id : String,
       ) : Doctype::DoctypeDefinition?
         Doctype::DefinitionStore.fetch(db, doctype_id)
+      end
+
+      private def read_chain(
+        db : DB::Connection,
+        domain : String,
+        doc_type : String,
+        doc_id : String,
+      ) : Chain
+        target_to_root = [] of Row
+        visited = Set(Tuple(String, String)).new
+        current_type = doc_type
+        current_id = doc_id
+        complete = true
+
+        MAX_CHAIN_DEPTH.times do |depth|
+          key = {current_type, current_id}
+          if visited.includes?(key)
+            complete = false
+            break
+          end
+          visited << key
+
+          row = fetch_row(db, domain, current_type, current_id)
+          unless row
+            complete = false
+            break
+          end
+          target_to_root << row
+
+          parent_type, known_definition = parent_doctype(db, domain, current_type)
+          unless known_definition
+            complete = false
+            break
+          end
+          break if parent_type.nil?
+
+          parent_id = row.parent_id
+          if parent_id.nil? || parent_id.empty? || depth + 1 >= MAX_CHAIN_DEPTH
+            complete = false
+            break
+          end
+          current_type = parent_type
+          current_id = parent_id
+        end
+
+        ordered = target_to_root.reverse
+        return Chain.new(target: nil, ancestors: [] of Row, complete: false) if ordered.empty?
+
+        target = ordered[-1]
+        ancestors = ordered[0...(ordered.size - 1)]
+        Chain.new(target: target, ancestors: ancestors, complete: complete)
+      end
+
+      # Returns the parent doctype and whether the definition is known.
+      # Structural metadata stops the chain, so views lock only their DocType parent.
+      private def parent_doctype(
+        db : DB::Connection,
+        domain : String,
+        doc_type : String,
+      ) : {String?, Bool}
+        return {nil, true} if domain == "core" && (doc_type == "DocType" || doc_type == "Domain")
+
+        definition = Doctype::DefinitionStore.fetch(db, "#{domain}.#{doc_type}")
+        return {nil, false} if definition.nil?
+        {definition.member_of, true}
+      end
+
+      private def fetch_row(
+        db : DB::Connection,
+        domain : String,
+        doc_type : String,
+        doc_id : String,
+        *,
+        lock : Bool = false,
+      ) : Row?
+        sql = "SELECT meta->>'parent_id', deleted_at IS NOT NULL FROM projections " \
+              "WHERE domain = $1 AND doc_type = $2 AND id = $3"
+        sql += " FOR UPDATE" if lock
+
+        db.query_one?(sql, domain, doc_type, doc_id) do |rs|
+          Row.new(
+            doc_type: doc_type,
+            id: doc_id,
+            parent_id: rs.read(String?),
+            deleted: rs.read(Bool),
+          )
+        end
       end
     end
   end

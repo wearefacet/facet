@@ -36,6 +36,8 @@ require "digest/sha256"
 #   5. a `$content` part is required (422 without it).
 #   6. a file part whose field path is not a `file` field fails 422.
 #   7. multipart update appends a new owner row for the replaced file.
+#   8. multipart PATCH applies class and row gates before upload.
+#   9. denied PATCH requests leave artifact rows and stored objects unchanged.
 
 HTTPTest.init
 
@@ -44,7 +46,7 @@ MP_BOUNDARY = "facet-test-boundary"
 
 # Builds a multipart request body with a `$content` JSON part and one file
 # part per `{path, bytes, filename}` entry. Returns the request.
-def multipart_request(method : String, path : String, content_json : String, files : Array({String, Bytes, String}))
+private def multipart_request(method : String, path : String, content_json : String, files : Array({String, Bytes, String}))
   io = IO::Memory.new
   HTTP::FormData.build(io, MP_BOUNDARY) do |form|
     form.field("$content", content_json)
@@ -57,7 +59,7 @@ def multipart_request(method : String, path : String, content_json : String, fil
   HTTP::Request.new(method, path, headers, io.to_s)
 end
 
-def truncate_multipart_tables
+private def truncate_multipart_tables
   with_db &.exec("TRUNCATE mutations, projections, artifact_references, artifact_grants, artifact_owners, artifacts RESTART IDENTITY CASCADE")
 end
 
@@ -70,13 +72,14 @@ MP_PUBLISH_SCRIPT = <<-LUA
   return export
 LUA
 
-# Builds a doctype with a `file` field (and an optional `items` array of
-# objects with a `file` field). Returns `{doctype, doc_id}`.
-def setup_multipart_doctype(db, doctype = "Asset", with_array = false)
+# Builds a doctype with a `file` field. Optional parts are an `items` array
+# and an `owner_id` field with a `mine` scope. Returns `{doctype, doc_id}`.
+private def setup_multipart_doctype(db, doctype = "Asset", with_array = false, with_owner_scope = false)
   ensure_domain(db, DOMAIN_MP)
   file_type = Facet::Doctype::FieldType.parse("file")
   fields = {} of String => Facet::Doctype::FieldDefinition
   fields["file"] = Facet::Doctype::FieldDefinition.new(type: file_type)
+  scopes = {} of String => Facet::Doctype::NamedScope
   if with_array
     object_type = Facet::Doctype::FieldType.parse("object")
     array_type = Facet::Doctype::FieldType.parse("array")
@@ -90,10 +93,19 @@ def setup_multipart_doctype(db, doctype = "Asset", with_array = false)
       ),
     )
   end
+  if with_owner_scope
+    string_type = Facet::Doctype::FieldType.parse("string")
+    fields["owner_id"] = Facet::Doctype::FieldDefinition.new(type: string_type)
+    scopes["mine"] = Facet::Doctype::NamedScope.new(
+      name: "mine",
+      where: {"owner_id" => "$self"} of String => String | Array(String),
+    )
+  end
   defn = Facet::Doctype::DoctypeDefinition.new(
     doctype: doctype,
     domain: DOMAIN_MP,
     fields: fields,
+    scopes: scopes,
   )
   Facet::Document::Create.call(
     db, "core", "DocType", defn.to_json, Facet::RBAC::AuthContext.system,
@@ -101,7 +113,7 @@ def setup_multipart_doctype(db, doctype = "Asset", with_array = false)
   {doctype, nil}
 end
 
-def mp_png_bytes : Bytes
+private def mp_png_bytes : Bytes
   Base64.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAvCBxjw=")
 end
 
@@ -139,13 +151,85 @@ private def multipart_tempfile_count : Int32
 end
 
 # Returns the artifact id stored in a document's `file` field.
-def doc_file_artifact(db, domain, doctype, doc_id) : String?
+private def doc_file_artifact(db, domain, doctype, doc_id) : String?
   Facet::Mutation::Client.fetch_content(db, domain, doctype, doc_id).as_h["file"]?.try(&.as_s?)
 end
 
 # Returns the owner rows for an artifact.
-def owner_rows_for(db, artifact_id) : Array(Facet::Artifact::Store::OwnerRow)
+private def owner_rows_for(db, artifact_id) : Array(Facet::Artifact::Store::OwnerRow)
   Facet::Artifact::Store.find_owner_rows(db, artifact_id)
+end
+
+private def multipart_auth(
+  account_id : String,
+  doctype : String,
+  actions : Array(String),
+  scope : Array(String)? = nil,
+)
+  permissions = actions.map do |action|
+    rbac_perm(action, "#{DOMAIN_MP}.#{doctype}", scope)
+  end
+  role = rbac_role(permissions, "#{account_id}_multipart_role")
+  Facet::RBAC::AuthContext.authenticated(account_id, role)
+end
+
+private def create_multipart_document(db, doctype : String, content_json : String) : String
+  result = Facet::Document::Create.call(
+    db, DOMAIN_MP, doctype, content_json, Facet::RBAC::AuthContext.system,
+  )
+  result.should be_a(Facet::Document::Create::Result)
+  result.as(Facet::Document::Create::Result).projection.id
+end
+
+private def create_multipart_tombstone(db, doctype : String) : String
+  doc_id = create_multipart_document(db, doctype, %({"owner_id": "alice"}))
+  result = Facet::Document::Delete.call(
+    db, DOMAIN_MP, doctype, doc_id, Facet::RBAC::AuthContext.system,
+  )
+  result.should be_a(Facet::Document::Delete::Result)
+  doc_id
+end
+
+# Returns stored keys for one payload digest. Specs add a unique suffix to
+# the PNG bytes so other specs cannot change this count in the shared store.
+private def multipart_object_keys(bytes : Bytes) : Array(String)
+  prefix = "#{Digest::SHA256.hexdigest(bytes)}/"
+  keys = [] of String
+  Facet::Artifact::Uploader.each_object do |key, _mtime|
+    keys << key if key.starts_with?(prefix)
+  end
+  keys.sort!
+end
+
+private def multipart_upload_snapshot(db, bytes : Bytes)
+  {
+    rows: {
+      artifacts:  db.query_one("SELECT COUNT(*) FROM artifacts", as: Int64),
+      owners:     db.query_one("SELECT COUNT(*) FROM artifact_owners", as: Int64),
+      references: db.query_one("SELECT COUNT(*) FROM artifact_references", as: Int64),
+      grants:     db.query_one("SELECT COUNT(*) FROM artifact_grants", as: Int64),
+    },
+    objects: multipart_object_keys(bytes),
+  }
+end
+
+private def assert_multipart_no_upload(before, bytes : Bytes)
+  with_db do |db|
+    multipart_upload_snapshot(db, bytes).should eq(before)
+  end
+end
+
+private def multipart_patch(
+  doc_id : String,
+  doctype : String,
+  auth : Facet::RBAC::AuthContext,
+  bytes : Bytes,
+)
+  request = multipart_request(
+    "PATCH", "/Api/#{DOMAIN_MP}/#{doctype}/#{doc_id}", %({}),
+    [{"file", bytes, "patch.png"}],
+  )
+  call_api_as(request, auth)
 end
 
 describe "Artifact multipart intake" do
@@ -274,6 +358,81 @@ describe "Artifact multipart intake" do
       owners = owner_rows_for(db, new_artifact.not_nil!)
       owners.size.should eq(1)
       owners.first.doc_id.should eq(doc_id)
+    end
+  end
+
+  describe "multipart PATCH access gates" do
+    after_each { Fiber.current.auth_context = nil }
+
+    it "returns 404 for a missing document and stores no upload" do
+      with_db { |db| setup_multipart_doctype(db) }
+      auth = multipart_auth("editor", "Asset", ["read", "update"])
+      missing_id = Facet::Util::ScriptHelpers.ulid
+      bytes = mp_png_bytes + Facet::Util::ScriptHelpers.ulid.to_slice
+      before = with_db { |db| multipart_upload_snapshot(db, bytes) }
+
+      response = multipart_patch(missing_id, "Asset", auth, bytes)
+
+      assert_http_status(response, 404)
+      assert_multipart_no_upload(before, bytes)
+    end
+
+    it "returns 403 before upload when a live document caller has no update grant" do
+      doc_id = with_db do |db|
+        setup_multipart_doctype(db)
+        create_multipart_document(db, "Asset", %({}))
+      end
+      auth = multipart_auth("reader", "Asset", ["read"])
+      bytes = mp_png_bytes + Facet::Util::ScriptHelpers.ulid.to_slice
+      before = with_db { |db| multipart_upload_snapshot(db, bytes) }
+
+      response = multipart_patch(doc_id, "Asset", auth, bytes)
+
+      assert_http_status(response, 403)
+      assert_multipart_no_upload(before, bytes)
+    end
+
+    it "applies the class gate before row access for a missing document" do
+      with_db { |db| setup_multipart_doctype(db) }
+      auth = multipart_auth("reader", "Asset", ["read"])
+      missing_id = Facet::Util::ScriptHelpers.ulid
+      bytes = mp_png_bytes + Facet::Util::ScriptHelpers.ulid.to_slice
+      before = with_db { |db| multipart_upload_snapshot(db, bytes) }
+
+      response = multipart_patch(missing_id, "Asset", auth, bytes)
+
+      assert_http_status(response, 403)
+      assert_multipart_no_upload(before, bytes)
+    end
+
+    it "returns 410 for a visible tombstone and stores no upload" do
+      doc_id = with_db do |db|
+        setup_multipart_doctype(db, "ScopedAsset", with_owner_scope: true)
+        create_multipart_tombstone(db, "ScopedAsset")
+      end
+      auth = multipart_auth("alice", "ScopedAsset", ["read", "update"], ["$mine"])
+      bytes = mp_png_bytes + Facet::Util::ScriptHelpers.ulid.to_slice
+      before = with_db { |db| multipart_upload_snapshot(db, bytes) }
+
+      response = multipart_patch(doc_id, "ScopedAsset", auth, bytes)
+
+      assert_http_status(response, 410)
+      assert_multipart_no_upload(before, bytes)
+    end
+
+    it "returns 404 for an invisible tombstone and stores no upload" do
+      doc_id = with_db do |db|
+        setup_multipart_doctype(db, "ScopedAsset", with_owner_scope: true)
+        create_multipart_tombstone(db, "ScopedAsset")
+      end
+      auth = multipart_auth("bob", "ScopedAsset", ["read", "update"], ["$mine"])
+      bytes = mp_png_bytes + Facet::Util::ScriptHelpers.ulid.to_slice
+      before = with_db { |db| multipart_upload_snapshot(db, bytes) }
+
+      response = multipart_patch(doc_id, "ScopedAsset", auth, bytes)
+
+      assert_http_status(response, 404)
+      assert_multipart_no_upload(before, bytes)
     end
   end
 

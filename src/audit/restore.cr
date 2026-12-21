@@ -52,12 +52,13 @@ module Facet
       #
       # The order is:
       # 1. Class gate: no `update` permission on the doctype gives `403`.
-      # 2. Lock the any-state projection row. A missing row gives `404`.
-      # 3. Restore authorization: scope, relation, and existence. A denial
-      #    gives the same `404` as a missing row.
+      # 2. Lock the any-state projection chain, root first. A missing target
+      #    gives `404`; a lock retry exhaustion keeps its `409`.
+      # 3. Restore authorization: scope, relation, and existence, with
+      #    tombstones included. A denial gives the same `404` as a missing row.
       #
-      # Returns `nil` when the caller may restore the target. The row lock
-      # stays held until the surrounding transaction ends.
+      # Returns `nil` when the caller may restore the target. The chain locks
+      # stay held until the surrounding transaction ends.
       def self.preflight(
         db : DB::Connection,
         domain : String,
@@ -69,9 +70,10 @@ module Facet
           return Facet::ServiceError.new(403, "restore refused: your role cannot write the target document")
         end
 
-        unless Facet::Document::RowAccess.lock_projection_for_update(db, domain, doc_type, doc_id)
-          return not_found_error
-        end
+        locked = Facet::Document::RowAccess.lock_chain(db, domain, doc_type, doc_id)
+        return locked if locked.is_a?(Facet::ServiceError)
+        chain = locked.as(Facet::Document::RowAccess::Chain)
+        return not_found_error if chain.target.nil?
 
         unless RBAC::WriteEnforcer.authorize_restore(db, domain, doc_type, doc_id, auth_context)
           return not_found_error

@@ -357,6 +357,22 @@ describe "Children parent_id linkage" do
       resp = call_api(request)
       assert_http_status(resp, 404)
     end
+
+    it "answers 403 before resolving qualified ids when the class gate denies" do
+      c1_id = create_doc_id_http("childtest", "Customer", j(%({"name": "Customer A"})))
+      contact_id = create_child_doc_id_http("childtest", "Customer", c1_id, "contacts", j(%({"name": "Alice"})))
+      ctx = Facet::RBAC::AuthContext.authenticated("alice", rbac_role([] of Facet::RBAC::Permission))
+
+      [contact_id, "missing"].each do |id|
+        qualified_id = "childtest.Contact.#{id}"
+        request = HTTP::Request.new(
+          "PATCH",
+          "/Api/childtest/Customer/#{c1_id}/contacts/#{qualified_id}",
+          body: j(%({"name": "Denied"}))
+        )
+        assert_http_status(call_api_as(request, ctx), 403)
+      end
+    end
   end
 
   # ───────────────────────────────────────────────────────────────────────

@@ -176,7 +176,7 @@ module Facet
       # reported by `Doctype::Check` instead: the struct defaults
       # `aggregate_root` to `false`, so that shape is common in
       # programmatically built definitions, and the runtime treats it as
-      # its own aggregate root (see `Helpers.resolve_aggregate_root`).
+      # its own aggregate root (see `Document::RowAccess.lock_chain`).
       private def self.validate_aggregation(definition, errors : Array(ValidationError))
         if parent = definition.member_of
           if parent.empty?

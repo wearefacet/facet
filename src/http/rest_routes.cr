@@ -61,11 +61,9 @@ module Facet
           return Helpers.write_json_error(env, 400, "Nested path is empty")
         end
 
-        # A client may address the root document by its fully qualified
-        # reference token ("hr.Employee.<id>") — e.g. a capsule click opens
-        # /Api/{domain}/{doctype}/{token}/history. Resolve it to the row's
-        # stored id before any dispatch (read, action, rollback, children).
-        root_id = Helpers.canonical_doc_id(domain, root_doctype, root_id)
+        # Read routes resolve a qualified root id before dispatch. Write
+        # services resolve it after their class gate.
+        root_id = Helpers.canonical_doc_id(domain, root_doctype, root_id) if method == "get"
 
         case method
         when "get"   then rest_get(env, domain, root_doctype, root_id, segments)
@@ -414,7 +412,7 @@ module Facet
       ) : String?
         return nil unless segments.size == 2
 
-        sidecar_domain, sidecar_doctype = resolve_sidecar_doctype(domain, root_doctype, segments[0])
+        _sidecar_domain, sidecar_doctype = resolve_sidecar_doctype(domain, root_doctype, segments[0])
         return nil unless sidecar_doctype
 
         auth_ctx = Helpers.auth_context(env)
@@ -422,10 +420,8 @@ module Facet
           sidecar_id = segments[1]
           case method
           when "patch"
-            next Facet::ServiceError.new(404, "Not found") unless Helpers.lock_with_chain(db, sidecar_domain.as(String), sidecar_doctype.as(String), sidecar_id)
             Document::SidecarHandler.update(db, domain, root_doctype, root_id, segments[0], sidecar_id, body, auth_ctx)
           else
-            next Facet::ServiceError.new(404, "Not found") unless Helpers.lock_with_chain(db, sidecar_domain.as(String), sidecar_doctype.as(String), sidecar_id)
             Document::SidecarHandler.delete(db, domain, root_doctype, root_id, segments[0], sidecar_id, auth_ctx)
           end
         end
@@ -515,25 +511,21 @@ module Facet
             end
             if defn.actions.has_key?(rel_or_action)
               is_action = true
-              next Facet::ServiceError.new(404, "Not found") unless Helpers.lock_projection_for_update(db, domain, root_doctype, root_id)
-              Facet::Document::Action.call(db, domain, root_doctype, root_id, rel_or_action, body, Helpers.auth_context(env))
+              Facet::Document::Action.call(
+                db, domain, root_doctype, root_id, rel_or_action, body, Helpers.auth_context(env),
+                authorize_path: [root_doctype],
+              )
             else
               child = defn.children[rel_or_action]?
               next unknown_relation_or_action_error(rel_or_action, defn) if child.nil?
               parent_meta = {"parent_id" => JSON::Any.new(root_id)}
               auth = Helpers.auth_context(env)
               authorize_path = [root_doctype, child.doctype]
-              request = Facet::Document::RelationResolver::Request.new(
-                domain: domain, doc_type: child.doctype, parent_id: root_id,
-                auth_context: auth, authorize_path: authorize_path,
-                expected_parents: [Facet::Document::RelationResolver::ParentRef.new(root_doctype, root_id)],
-              )
-              # The shared resolver locks the parent row, verifies the live
-              # link, and authorizes ancestor read and per-level create.
+              expected_parents = [Facet::Document::RowAccess::ParentRef.new(root_doctype, root_id)]
               Facet::Document::Create.call(
                 db, domain, child.doctype, body, auth,
                 meta_overrides: parent_meta, authorize_path: authorize_path,
-                access_request: request,
+                expected_parents: expected_parents,
               )
             end
           else
@@ -590,15 +582,10 @@ module Facet
 
           parent_meta = {"parent_id" => JSON::Any.new(t_id_s)}
           auth = Helpers.auth_context(env)
-          request = Facet::Document::RelationResolver::Request.new(
-            domain: t_domain_s, doc_type: child_rel.doctype, parent_id: t_id_s,
-            auth_context: auth, authorize_path: path,
-            expected_parents: expected_parents,
-          )
           Facet::Document::Create.call(
             db, t_domain_s, child_rel.doctype, body, auth,
             meta_overrides: parent_meta, authorize_path: path,
-            access_request: request,
+            expected_parents: expected_parents,
           )
         end
         Event::Publisher.flush
@@ -612,7 +599,7 @@ module Facet
         path : Array(String),
         root_id : String,
         segments : Array(String),
-      ) : Array(Facet::Document::RelationResolver::ParentRef)?
+      ) : Array(Facet::Document::RowAccess::ParentRef)?
         parent_types = path[0...-1]
         ids = [root_id]
         idx = 1
@@ -622,9 +609,9 @@ module Facet
         end
         return nil unless parent_types.size == ids.size
 
-        refs = [] of Facet::Document::RelationResolver::ParentRef
+        refs = [] of Facet::Document::RowAccess::ParentRef
         parent_types.each_with_index do |doc_type, index|
-          refs << Facet::Document::RelationResolver::ParentRef.new(doc_type, ids[index])
+          refs << Facet::Document::RowAccess::ParentRef.new(doc_type, ids[index])
         end
         refs
       end
@@ -690,9 +677,17 @@ module Facet
         return if target.nil?
         t_domain, t_doctype, t_id = target
 
+        path = composition_path(domain, root_doctype, root_id, segments)
+        unless path
+          Helpers.write_json_error(env, 404, "Not found")
+          return
+        end
+        expected_parents = build_expected_parents(path, root_id, segments)
         result = Database.with_transaction do |db|
-          Helpers.lock_with_chain(db, t_domain, t_doctype, t_id)
-          Facet::Document::Update.call(db, t_domain, t_doctype, t_id, body, Helpers.auth_context(env), authorize_path: composition_path(domain, root_doctype, root_id, segments))
+          Facet::Document::Update.call(
+            db, t_domain, t_doctype, t_id, body, Helpers.auth_context(env),
+            authorize_path: path, expected_parents: expected_parents,
+          )
         end
         Event::Publisher.flush
         Helpers.write_result(env, result)
@@ -714,9 +709,17 @@ module Facet
         return if target.nil?
         t_domain, t_doctype, t_id = target
 
+        path = composition_path(domain, root_doctype, root_id, segments)
+        unless path
+          Helpers.write_json_error(env, 404, "Not found")
+          return
+        end
+        expected_parents = build_expected_parents(path, root_id, segments)
         result = Database.with_transaction do |db|
-          next Facet::ServiceError.new(404, "Not found") unless Helpers.lock_with_chain(db, t_domain, t_doctype, t_id)
-          Facet::Document::Delete.call(db, t_domain, t_doctype, t_id, Helpers.auth_context(env), authorize_path: composition_path(domain, root_doctype, root_id, segments))
+          Facet::Document::Delete.call(
+            db, t_domain, t_doctype, t_id, Helpers.auth_context(env),
+            authorize_path: path, expected_parents: expected_parents,
+          )
         end
         Event::Publisher.flush
         Helpers.write_result(env, result)
@@ -756,21 +759,12 @@ module Facet
 
       # ── Resolver helpers ────────────────────────────────────────────────
 
-      # Resolves the child target for a write operation (PATCH/DELETE) and
-      # applies the non-disclosing gates: an unresolved path writes the
-      # resolver's error, and a target whose `parent_id` meta does not match
-      # the expected parent writes the 404. Returns `{domain, doctype, id}`
-      # for a writable target, or `nil` after the error response is written.
+      # Resolves the child target coordinates for a write. The service checks
+      # the URL parents again under the chain lock.
       private def self.resolve_child_for_write(env, domain, root_doctype, root_id, segments) : {String, String, String}?
         t_domain, t_doctype, t_id, err = resolve_child_target(domain, root_doctype, root_id, segments)
         if err
           Helpers.write_json_error(env, err[:status], err[:message])
-          return nil
-        end
-
-        expected_parent_id = resolve_expected_parent_id(domain, root_doctype, root_id, segments)
-        if expected_parent_id && !child_belongs_to_parent?(t_domain.as(String), t_doctype.as(String), t_id.as(String), expected_parent_id)
-          Helpers.write_json_error(env, 404, "Not found")
           return nil
         end
 

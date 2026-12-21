@@ -18,8 +18,8 @@ require "../support/rbac_helper"
 #   - Inside-the-grant operations succeed; outside-the-grant operations
 #     produce denial (403 on read/create/update/delete/action, or an empty
 #     result set on list — non-disclosing).
-#   - Nested-child doctype path: a grant on `crm.Contact` permits reads on
-#     `crm.Contact.Comment` (prefix match, mirroring `Grant#covers?`).
+#   - Nested-child doctype path: the app and role need the action at every
+#     bare level. A parent-only grant does not reach the child.
 #   - Named action: `Document::Action.call` honours the grant on the
 #     action's name.
 #   - WebSocket subscription: `SubscriptionResolver.resolve_and_authorize`
@@ -186,24 +186,19 @@ describe "AuthContext app-grant enforcement" do
       ctx.app_grant_permits?("create", "crm", ["Contact"]).should be_false
     end
 
-    it "permits descendant doctype paths (prefix match, mirrors Grant#covers?)" do
-      # A grant on `crm.Contact` covers a role permission on
-      # `crm.Contact.Comment` (grant collapse), so the EffectiveScope
-      # entry's domain/path are `crm`/`Comment`. But the prefix match in
-      # app_grant_permits? is on the *query* path against the entry's
-      # concrete path. Here we test the inverse — a grant that resolved
-      # to `[Contact]` must permit a query for `[Contact, Comment]`.
+    it "keeps host-prefix matching for a sidecar path" do
+      r = rbac_role([rbac_perm("read", "hr.Employee")])
       grant = effective_scope(
-        %([{"target": "crm.Contact", "actions": [{"name": "read", "required": true}]}]),
-        rbac_role([rbac_perm("read", "crm.Contact")]), # role on Contact → entry path=[Contact]
+        %([{"target": "hr.Employee", "actions": [{"name": "read", "required": true}]}]),
+        r,
       )
-      ctx = app_ctx("alice", rbac_role([rbac_perm("read", "crm.Contact")]), grant)
-      # Descendant query is permitted.
-      ctx.app_grant_permits?("read", "crm", ["Contact", "Comment"]).should be_true
-      # Sibling doctype is not.
-      ctx.app_grant_permits?("read", "crm", ["Other"]).should be_false
-      # Different domain is not.
-      ctx.app_grant_permits?("read", "hr", ["Contact"]).should be_false
+      ctx = app_ctx("alice", r, grant)
+
+      # This pure prefix check serves sidecar host paths. Document-child
+      # dispatch adds the per-level app check.
+      ctx.app_grant_permits?("read", "hr", ["Employee", "Comment"]).should be_true
+      ctx.app_grant_permits?("read", "hr", ["Other"]).should be_false
+      ctx.app_grant_permits?("read", "crm", ["Employee"]).should be_false
     end
 
     it "expands write to create+update in the EffectiveScope (Phase 2 carry-through)" do
@@ -341,35 +336,25 @@ describe "AuthContext app-grant enforcement" do
       end
     end
 
-    it "permits reads on a descendant doctype when the grant covers the parent" do
-      with_db do |db|
-        # Role can read crm.Contact.Comment; grant covers crm.Contact (parent).
-        r = rbac_role([rbac_perm("read", "crm.Contact.Comment")])
-        grant = effective_scope(
-          %([{"target": "crm.Contact", "actions": [{"name": "read", "required": true}]}]),
-          # Use a role that covers crm.Contact so the EffectiveScope entry
-          # resolves with domain=crm, path=[Contact].
-          rbac_role([rbac_perm("read", "crm.Contact")]),
-        )
-        ctx = app_ctx("alice", r, grant)
+    it "denies a document-child read when the app grant covers only the parent" do
+      r = rbac_role([
+        rbac_perm("read", "crm.Contact"),
+        rbac_perm("read", "crm.Comment"),
+      ])
+      grant = effective_scope(
+        %([{"target": "crm.Contact", "actions": [{"name": "read", "required": true}]}]),
+        r,
+      )
+      ctx = app_ctx("alice", r, grant)
+      path = ["Contact", "Comment"]
 
-        # A query for `crm.Contact.Comment` — the descendant — must be
-        # permitted because the grant entry path `[Contact]` is a prefix
-        # of the query path `[Contact, Comment]`.
-        ctx.app_grant_permits?("read", "crm", ["Contact", "Comment"]).should be_true
+      # Ancestor read and the role chain both pass.
+      ctx.app_grant_permits?("read", "crm", ["Contact"]).should be_true
+      Facet::RBAC::EnforcerSupport.chain_reaches?(r.permissions, "read", "crm", path).should be_true
 
-        # Service layer: parent_authorized? is the gate used by nested
-        # child routes. A standalone read on the descendant doctype
-        # goes through with_scoped which runs the pre-check first.
-        # Construct the child doctype + a row, then verify the read
-        # enforcer permits it (it will deny because the role has no
-        # permission on the Comment doctype — but the *pre-check* passes,
-        # which is what this spec asserts). The right shape is:
-        # `app_grant_permits? == true` AND `can? == Denied` ⇒ 404.
-        make_doc(db, "crm", "Contact", %({"name": "parent"}))
-        # Just verify the pure pre-check passed for the descendant path:
-        ctx.app_grant_permits?("read", "crm", ["Contact", "Comment"]).should be_true
-      end
+      Facet::RBAC::EnforcerSupport.dispatch_action(
+        "read", "crm", "Comment", ctx, path
+      ).denied?.should be_true
     end
 
     it "denies a named action outside the grant, permits inside" do
@@ -492,7 +477,7 @@ describe "AuthContext app-grant enforcement" do
   # (no line on the child), and `create fieldops.WorkLog` alone is refused
   # (no line on the parent). The full nested-path line
   # `create fieldops.WorkOrder.WorkLog` does not substitute for the per-level
-  # lines either. The two levels plus the app grant must all pass.
+  # lines either. The role and the app grant must pass at both levels.
   describe "nested child create authorizes on the composition path" do
     it "accepts a grant and a permission on both levels (parent and child)" do
       with_db do |db|
@@ -523,9 +508,15 @@ describe "AuthContext app-grant enforcement" do
     it "refuses a parent-only permission — the child level needs its own line" do
       with_db do |db|
         order = make_parent_child_doctypes(db)
-        r = rbac_role([rbac_perm("create", "fieldops.WorkOrder")])
+        r = rbac_role([
+          rbac_perm("read", "fieldops.WorkOrder"),
+          rbac_perm("create", "fieldops.WorkOrder"),
+        ])
         grant = effective_scope(
-          %([{"target": "fieldops.WorkOrder", "actions": [{"name": "create", "required": true}]}]),
+          %([{"target": "fieldops.WorkOrder", "actions": [
+            {"name": "read", "required": true},
+            {"name": "create", "required": true}
+          ]}]),
           r,
         )
         ctx = app_ctx("alice", r, grant)
@@ -543,9 +534,15 @@ describe "AuthContext app-grant enforcement" do
     it "refuses a full nested-path permission alone — it does not cover the parent level" do
       with_db do |db|
         order = make_parent_child_doctypes(db)
-        r = rbac_role([rbac_perm("create", "fieldops.WorkOrder.WorkLog")])
+        r = rbac_role([
+          rbac_perm("read", "fieldops.WorkOrder"),
+          rbac_perm("create", "fieldops.WorkOrder.WorkLog"),
+        ])
         grant = effective_scope(
-          %([{"target": "fieldops.WorkOrder.WorkLog", "actions": [{"name": "create", "required": true}]}]),
+          %([
+            {"target": "fieldops.WorkOrder", "actions": [{"name": "read", "required": true}]},
+            {"target": "fieldops.WorkOrder.WorkLog", "actions": [{"name": "create", "required": true}]}
+          ]),
           r,
         )
         ctx = app_ctx("alice", r, grant)
@@ -563,12 +560,17 @@ describe "AuthContext app-grant enforcement" do
     it "refuses a bare-child grant and permission — the flat rule does not reach the nested route" do
       with_db do |db|
         order = make_parent_child_doctypes(db)
-        # A grant and a permission on the bare child doctype only. Under the
-        # composition-path rule the nested route refuses it (the flat route is
-        # where the bare path applies, and it too requires the parent line).
-        r = rbac_role([rbac_perm("create", "fieldops.WorkLog")])
+        # A grant and a permission on the bare child doctype only. Ancestor
+        # read passes. The create gate still needs the parent level.
+        r = rbac_role([
+          rbac_perm("read", "fieldops.WorkOrder"),
+          rbac_perm("create", "fieldops.WorkLog"),
+        ])
         grant = effective_scope(
-          %([{"target": "fieldops.WorkLog", "actions": [{"name": "create", "required": true}]}]),
+          %([
+            {"target": "fieldops.WorkOrder", "actions": [{"name": "read", "required": true}]},
+            {"target": "fieldops.WorkLog", "actions": [{"name": "create", "required": true}]}
+          ]),
           r,
         )
         ctx = app_ctx("alice", r, grant)

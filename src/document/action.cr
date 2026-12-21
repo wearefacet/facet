@@ -8,7 +8,8 @@ require "../doctype/doctype_definition"
 require "../mutation/json_diff"
 require "../mutation/client"
 require "./script_context"
-require "./row_access"
+require "./recompute"
+require "./access"
 require "./strip_write_only"
 require "./normalize"
 require "./search"
@@ -50,6 +51,8 @@ module Facet
         args_body : String = "{}",
         auth_context : RBAC::AuthContext = RBAC::AuthContext.system,
         reentrant : Bool = false,
+        authorize_path : Array(String)? = nil,
+        expected_parents : Array(RowAccess::ParentRef)? = nil,
       ) : Result | Facet::ServiceError
         actioner_id = auth_context.account_id
 
@@ -61,78 +64,28 @@ module Facet
 
           prov = Mutation::Provenance.from(auth_context)
 
-          # The action critical section runs inside one transaction: the
-          # target row is locked in any state before authorization, script
-          # execution, and persistence, and the lock stays held through commit.
-          outcome = Database.with_transaction(db, ignore_if_set: true) do |txn|
+          # The access check, Lua action, mutation, events, recompute, and
+          # notifications share one transaction and one lock lifetime.
+          result = Database.with_transaction(db, ignore_if_set: true) do |txn|
             run_locked_action(
               txn, span, domain, doc_type, doc_id, action_name, args_body,
-              auth_context, actioner_id, prov,
+              auth_context, actioner_id, prov, reentrant,
+              authorize_path, expected_parents,
             )
           end
-          if outcome.is_a?(Facet::ServiceError)
-            return Telemetry.record_error(span, outcome)
+          if result.is_a?(Facet::ServiceError)
+            return Telemetry.record_error(span, result)
           end
 
-          if outcome.changed
-            mut_id = outcome.result.mutation_id
-            span["mutation_id"] = mut_id
-
-            Event::Publisher.enqueue(
-              domain: domain, doc_type: doc_type, doc_id: doc_id,
-              event: outcome.event_name, mutation_id: mut_id, actioner_id: actioner_id,
-              cause: outcome.cause.to_json_any, reentrant: reentrant,
-            )
-
-            # Aggregate push: an action on a child (meta.parent_id rides the
-            # projection row) also emits one `child_changed` frame keyed to
-            # the parent. The frame's action is the mutation kind — an action
-            # persists an update mutation.
-            if parent_id = outcome.parent_id
-              Event::Publisher.enqueue_child_changed(
-                db, domain, doc_type, doc_id,
-                parent_doc_id: parent_id, action: "updated",
-                mutation_id: mut_id, actioner_id: actioner_id,
-                cause: outcome.cause, reentrant: reentrant,
-              )
-            end
-
-            # Parent recompute: an action that mutated a composition child is
-            # a mutation of that child — the same trigger rule the create /
-            # update / delete services apply. A recompute-caused write skips
-            # the walk (the loop guard).
-            if recompute_error = Recompute.after_child_mutation(db, domain, doc_type, doc_id, mut_id, outcome.cause, prov, actioner_id)
-              return Telemetry.record_error(span, recompute_error)
-            end
-          else
-            # Nothing changed — return success with the same projection.
-            span["mutation_id"] = outcome.result.mutation_id
-          end
-
-          # Drain the action's notification queue now that the mutation
-          # persisted. `doc_ref = nil` entries resolve to the actioned
-          # document.
-          Notification::Queue.drain(db, outcome.pending, domain, doc_type, doc_id)
-
-          outcome.result
+          span["mutation_id"] = result.mutation_id
+          result
         end
       end
 
       # ── Private helpers ──────────────────────────────────────────
 
-      # Completed locked action: the result, pending notifications, the
-      # action cause, the event name, and whether an update persisted.
-      private record ActionOutcome,
-        result : Result,
-        pending : Array(Notification::Pending),
-        cause : Mutation::Cause,
-        event_name : String,
-        changed : Bool,
-        parent_id : String?
-
-      # Runs the locked action critical section: definition lookup, any-state
-      # row lock, authorization, script, computed fields, guards, and persistence.
-      # The caller holds the transaction, so the lock stays held until commit.
+      # Runs the action critical section. The caller holds the transaction,
+      # so every chain lock stays held until commit.
       private def self.run_locked_action(
         txn : DB::Connection,
         span : OpenTelemetry::API::Span,
@@ -144,16 +97,20 @@ module Facet
         auth_context : RBAC::AuthContext,
         actioner_id : String,
         prov : Mutation::Provenance,
-      ) : ActionOutcome | Facet::ServiceError
+        reentrant : Bool,
+        authorize_path : Array(String)?,
+        expected_parents : Array(RowAccess::ParentRef)?,
+      ) : Result | Facet::ServiceError
+        access = Access.action(
+          txn, domain, doc_type, doc_id, action_name, auth_context,
+          authorize_path, expected_parents,
+        )
+        return access if access.is_a?(Facet::ServiceError)
+        doc_id = access.doc_id
+
         doctype_id = "#{domain}.#{doc_type}"
-        # The definition loads before the lock so an unknown doctype keeps
-        # its explicit 404 instead of a generic missing-row answer.
         defn = Doctype::DefinitionStore.fetch!(txn, doctype_id)
         return defn if defn.is_a?(Facet::ServiceError)
-
-        unless RowAccess.lock_with_chain(txn, domain, doc_type, doc_id)
-          return Facet::ServiceError.new(404, "Document #{domain}.#{doc_type}##{doc_id} not found")
-        end
 
         prepared = prepare_action(txn, domain, doc_type, doc_id, action_name, args_body, auth_context, span, defn)
         return prepared if prepared.is_a?(Facet::ServiceError)
@@ -268,36 +225,62 @@ module Facet
           txn, domain, doc_type, doc_id, defn, final_document,
           actioner_id, proj, action_mut_id, prov, root_cause, span,
         )
+        complete_action(
+          txn, domain, doc_type, doc_id, proj, persisted, pending,
+          event_name, root_cause, prov, actioner_id, reentrant,
+        )
+      end
+
+      # Finishes the action while the caller's chain locks are held.
+      private def self.complete_action(
+        txn : DB::Connection,
+        domain : String,
+        doc_type : String,
+        doc_id : String,
+        proj : Mutation::Client::Projection,
+        persisted : {String, Mutation::Client::Projection}? | Facet::ServiceError,
+        pending : Array(Notification::Pending),
+        event_name : String,
+        root_cause : Mutation::Cause,
+        prov : Mutation::Provenance,
+        actioner_id : String,
+        reentrant : Bool,
+      ) : Result | Facet::ServiceError
         return persisted if persisted.is_a?(Facet::ServiceError)
 
         parent_id = proj.meta["parent_id"]?.try(&.as_s?)
         if persisted
           mut_id, updated_proj = persisted
-          ActionOutcome.new(
-            result: Result.new(projection: updated_proj, mutation_id: mut_id),
-            pending: pending,
-            cause: root_cause,
-            event_name: event_name,
-            changed: true,
-            parent_id: parent_id,
+          result = Result.new(projection: updated_proj, mutation_id: mut_id)
+          Event::Publisher.enqueue(
+            domain: domain, doc_type: doc_type, doc_id: doc_id,
+            event: event_name, mutation_id: mut_id, actioner_id: actioner_id,
+            cause: root_cause.to_json_any, reentrant: reentrant,
           )
+          if parent_id
+            Event::Publisher.enqueue_child_changed(
+              txn, domain, doc_type, doc_id,
+              parent_doc_id: parent_id, action: "updated",
+              mutation_id: mut_id, actioner_id: actioner_id,
+              cause: root_cause, reentrant: reentrant,
+            )
+          end
+          if recompute_error = Recompute.after_child_mutation(
+               txn, domain, doc_type, doc_id, mut_id, root_cause, prov, actioner_id
+             )
+            return recompute_error
+          end
         else
-          ActionOutcome.new(
-            result: Result.new(projection: proj, mutation_id: proj.state),
-            pending: pending,
-            cause: root_cause,
-            event_name: event_name,
-            changed: false,
-            parent_id: parent_id,
-          )
+          result = Result.new(projection: proj, mutation_id: proj.state)
         end
+
+        Notification::Queue.drain(txn, pending, domain, doc_type, doc_id)
+        result
       end
 
-      # Steps 0–5: authorize the action, fetch the current projection,
-      # resolve the event name, and parse/normalize/validate the arguments.
-      # The doctype definition is loaded by the caller before the row lock.
-      # Returns the inputs the script phase needs (projection, args, event
-      # name, script), or the `Facet::ServiceError` to surface.
+      # Fetches the current projection, resolves the event name, and
+      # parses/normalizes/validates the arguments after the shared access check.
+      # Returns the inputs the script phase needs, or the error to surface.
       private def self.prepare_action(
         db : DB::Connection,
         domain : String,
@@ -310,20 +293,6 @@ module Facet
         defn : Doctype::DoctypeDefinition,
       ) : {Mutation::Client::Projection, JSON::Any, String, String} | Facet::ServiceError
         doctype_id = "#{domain}.#{doc_type}"
-
-        # 0. Authorize the action. A class-level denial — no permission for
-        # the action on the doctype at all — answers 403 before row
-        # authorization. The any-state row check applies the same relation and
-        # scope rules so a visible tombstone can reach the `410` check below.
-        # An invisible target keeps the non-disclosing `404`.
-        if RBAC::WriteEnforcer.action_denied?(action_name, domain, doc_type, auth_context)
-          IAM::Helpers.write_layer1_denial(db, auth_context, action_name, domain, [doc_type])
-          return Facet::ServiceError.new(403, "Forbidden")
-        end
-        unless RBAC::WriteEnforcer.authorize_action(db, domain, doc_type, doc_id, action_name, auth_context, include_deleted: true)
-          IAM::Helpers.write_layer1_denial(db, auth_context, action_name, domain, [doc_type])
-          return Facet::ServiceError.new(404, "Document #{domain}.#{doc_type}##{doc_id} not found")
-        end
 
         # 2. Validate the action exists and resolve the event name
         unless defn.actions.has_key?(action_name)
@@ -338,9 +307,6 @@ module Facet
         proj_result = Mutation::Client.fetch_projection_or_404(db, domain, doc_type, doc_id, "Document #{domain}.#{doc_type}##{doc_id} not found")
         return proj_result if proj_result.is_a?(Facet::ServiceError)
         proj = proj_result.as(Mutation::Client::Projection)
-        if proj.deleted_at
-          return Facet::ServiceError.new(410, "Document #{domain}.#{doc_type}##{doc_id} was already deleted")
-        end
 
         # 3a. Role-authority target protection for the IAM doctypes: an
         # action on an account or role whose current ceiling is above the

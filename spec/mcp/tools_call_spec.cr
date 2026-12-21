@@ -238,4 +238,95 @@ describe "MCP tools/call JSON-RPC envelope" do
       end
     end
   end
+
+  describe "child document creates" do
+    it "creates a child through create_document with parent_id" do
+      with_db do |db|
+        account_id = create_test_account(db, roles: ["iam.Roles.editor"], default_role: "iam.Roles.editor")
+        token = sign_mcp_token_for_call(account_id, "iam.Roles.editor")
+        domain, parent, child = build_parent_child_doctypes(db, "mcpapi")
+        parent_id = create_doc_via_service(db, domain, parent, %({}))
+
+        resp = mcp_request("iam.Roles.editor", token, "tools/call", params: mcp_call_params("create_document", %({
+          "domain": "#{domain}", "doctype": "#{child}",
+          "content": {"role": "primary"}, "parent_id": "#{parent_id}"
+        })))
+
+        resp.status_code.should eq(200)
+        body = JSON.parse(resp.body)
+        result = body["result"]
+        result["isError"].as_bool.should be_false
+        payload = result["structuredContent"]
+        payload["data"]["role"].as_s.should eq("primary")
+        payload["meta"]["parent_id"].as_s.should eq(parent_id)
+        child_id = payload["meta"]["id"].as_s
+        stored_parent_id = db.query_one(
+          "SELECT meta->>'parent_id' FROM projections WHERE domain = $1 AND doc_type = $2 AND id = $3",
+          domain, child, child_id, as: String)
+        stored_parent_id.should eq(parent_id)
+      end
+    end
+
+    it "creates a child through a batch op with parent_id" do
+      with_db do |db|
+        account_id = create_test_account(db, roles: ["iam.Roles.editor"], default_role: "iam.Roles.editor")
+        token = sign_mcp_token_for_call(account_id, "iam.Roles.editor")
+        domain, parent, child = build_parent_child_doctypes(db, "mcpapi")
+        parent_id = create_doc_via_service(db, domain, parent, %({}))
+
+        resp = mcp_request("iam.Roles.editor", token, "tools/call", params: mcp_call_params("batch", %({
+          "ops": [
+            {"op": "create", "domain": "#{domain}", "doctype": "#{child}",
+             "content": {"role": "primary"}, "parent_id": "#{parent_id}"}
+          ]
+        })))
+
+        resp.status_code.should eq(200)
+        body = JSON.parse(resp.body)
+        result = body["result"]
+        result["isError"].as_bool.should be_false
+        payload = result["structuredContent"]
+        payload["meta"]["ops"].as_i64.should eq(1)
+        items = payload["data"].as_a
+        items.size.should eq(1)
+        items[0]["op"].as_s.should eq("create")
+        items[0]["data"]["role"].as_s.should eq("primary")
+        items[0]["meta"]["parent_id"].as_s.should eq(parent_id)
+        child_count = db.query_one(
+          "SELECT count(*) FROM projections WHERE domain = $1 AND doc_type = $2",
+          domain, child, as: Int64)
+        child_count.should eq(1)
+      end
+    end
+
+    it "rolls back a batch when a child op has a wrong parent" do
+      with_db do |db|
+        account_id = create_test_account(db, roles: ["iam.Roles.editor"], default_role: "iam.Roles.editor")
+        token = sign_mcp_token_for_call(account_id, "iam.Roles.editor")
+        domain, parent, child = build_parent_child_doctypes(db, "mcpapi")
+        _other_domain, other_doctype = build_simple_doctype(db, domain)
+        parent_id = create_doc_via_service(db, domain, parent, %({}))
+        wrong_parent_id = create_doc_via_service(db, domain, other_doctype, %({"name": "Wrong parent"}))
+
+        resp = mcp_request("iam.Roles.editor", token, "tools/call", params: mcp_call_params("batch", %({
+          "ops": [
+            {"op": "create", "domain": "#{domain}", "doctype": "#{child}",
+             "content": {"role": "first"}, "parent_id": "#{parent_id}"},
+            {"op": "create", "domain": "#{domain}", "doctype": "#{child}",
+             "content": {"role": "second"}, "parent_id": "#{wrong_parent_id}"}
+          ]
+        })))
+
+        resp.status_code.should eq(200)
+        body = JSON.parse(resp.body)
+        body["error"]["code"].as_i.should eq(-32602)
+        body["error"]["data"]["reason"].as_s.should eq("not_found")
+        body["error"]["data"]["op_index"].as_i64.should eq(1)
+        child_count = db.query_one(
+          "SELECT count(*) FROM projections WHERE domain = $1 AND doc_type = $2",
+          domain, child, as: Int64)
+        child_count.should eq(0)
+      end
+    end
+  end
 end

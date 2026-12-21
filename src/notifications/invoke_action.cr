@@ -142,8 +142,8 @@ module Facet
       # ── Private helpers ──────────────────────────────────────────────
 
       # The transaction body: resolve, check ownership, look up the
-      # descriptor, lock the source document, dispatch. Raises `NotFound`
-      # and `UnknownAction` before any write happens; otherwise returns
+      # descriptor, and dispatch. Raises `NotFound` and `UnknownAction`
+      # before any write happens; otherwise returns
       # the dispatch outcome — a successful `InvokeResult` (read-mark
       # applied) or the action's `ServiceError` for post-commit
       # translation.
@@ -167,10 +167,6 @@ module Facet
         domain = row[:domain]
         doc_type = row[:doc_type]
         doc_id = row[:doc_id]
-
-        # Lock the source document — the same lock-then-dispatch sequence
-        # the direct action route takes.
-        raise NotFound.new unless Facet::HTTP::Helpers.lock_projection_for_update(txn, domain, doc_type, doc_id)
 
         result = Facet::Document::Action.call(txn, domain, doc_type, doc_id, action_key, args.to_json, auth)
         if result.is_a?(Facet::Document::Action::Result)

@@ -1147,5 +1147,29 @@ describe Facet::Audit do
         Facet::Mutation::Client.fetch_projection(db, DOMAIN, child_dt, child_id).deleted_at.should be_nil
       end
     end
+
+    it "keeps the delete outcome for a history-only cluster member" do
+      with_db do |db|
+        doc = create_test_doc(db, "ClusMissingProjection")
+        db.exec(
+          "DELETE FROM projections WHERE domain = $1 AND doc_type = $2 AND id = $3",
+          DOMAIN, "ClusMissingProjection", doc[:id],
+        )
+
+        result = Facet::Audit::Rollback.call(
+          db, doc[:mut_id], Facet::RBAC::AuthContext.system,
+          scope: Facet::Audit::Rollback::Scope::Cluster,
+        )
+        result.should be_a(Facet::Audit::Rollback::ClusterResult)
+        cluster = result.as(Facet::Audit::Rollback::ClusterResult)
+        cluster.documents.size.should eq(1)
+        cluster.documents[0].outcome.should eq("deleted")
+
+        remaining = db.query_one(
+          "SELECT COUNT(*) FROM projections WHERE domain = $1 AND doc_type = $2 AND id = $3",
+          DOMAIN, "ClusMissingProjection", doc[:id], as: Int64)
+        remaining.should eq(0)
+      end
+    end
   end
 end

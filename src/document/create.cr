@@ -29,7 +29,9 @@ require "./money_currency_check"
 require "./unique_constraint"
 require "./view_template_gate"
 require "./collection_view_gate"
+require "./row_access"
 require "./relation_resolver"
+require "./access"
 require "../grants/validator"
 require "../app/grants_validator"
 require "../app/field_guard"
@@ -70,13 +72,6 @@ module Facet
         document : JSON::Any,
         pending : Array(Notification::Pending)
 
-      # The create authorization result: the composition path the lifecycle
-      # runs under, or the refusal. `path` is the caller's path when no
-      # composition resolution applies.
-      private record AccessResolution,
-        path : Array(String)?,
-        error : Facet::ServiceError?
-
       # Creates a document of the given domain/doctype.
       #
       # Requires an `auth_context` for RBAC authorization.
@@ -96,7 +91,7 @@ module Facet
         authorize_path : Array(String)? = nil,
         trusted_write_fields : Set(String) = Set(String).new,
         trusted_reference_fields : Set(String) = Set(String).new,
-        access_request : RelationResolver::Request? = nil,
+        expected_parents : Array(RowAccess::ParentRef)? = nil,
       ) : Result | Facet::ServiceError
         Facet::Telemetry.trace "document.create" do |span|
           span["domain"] = domain
@@ -120,15 +115,14 @@ module Facet
                      # could mint a live domain. Mirror `create_from_parsed`:
                      # authorize before anything else (skipped for callers
                      # that already enforced an equivalent gate upstream).
-                     unless skip_authorization || RBAC::WriteEnforcer.authorize_create(db, "core", "Domain", auth_context)
-                       IAM::Helpers.write_layer1_denial(db, auth_context, "create", "core", ["Domain"])
-                       return Facet::ServiceError.new(403, "Forbidden")
+                     if gate = authorize_create_gate(db, "core", "Domain", auth_context, skip_authorization, nil)
+                       return gate
                      end
                      domain_name = domain_create_name(body)
                      return domain_name if domain_name.is_a?(Facet::ServiceError)
                      create_domain_instance(db, domain_name, body, actioner_id, provenance: Mutation::Provenance.from(auth_context), cause: cause)
                    else
-                     create_document(db, domain, doc_type, body, auth_context, actioner_id, meta_overrides, doc_id, allow_system_writes, skip_authorization, cause, authorize_path, trusted_write_fields, trusted_reference_fields, access_request)
+                     create_document(db, domain, doc_type, body, auth_context, actioner_id, meta_overrides, doc_id, allow_system_writes, skip_authorization, cause, authorize_path, trusted_write_fields, trusted_reference_fields, expected_parents)
                    end
 
           case result
@@ -143,6 +137,24 @@ module Facet
         end
       end
 
+      # Authorizes read on a new compound parent before its children are created.
+      # The caller holds the outer transaction for the complete compound write.
+      def self.authorize_parent_read(
+        db : DB::Connection,
+        domain : String,
+        doc_type : String,
+        doc_id : String,
+        auth_context : RBAC::AuthContext,
+      ) : Facet::ServiceError?
+        locked = RowAccess.lock_chain(db, domain, doc_type, doc_id)
+        return locked if locked.is_a?(Facet::ServiceError)
+        chain = locked.as(RowAccess::Chain)
+        return RelationResolver.parent_unavailable(domain, doc_type, doc_id) unless chain.live?
+        return nil if metadata_carveout_path?(domain, chain.path)
+
+        authorize_read_rows(db, domain, chain.rows, auth_context)
+      end
+
       # ── Private ──────────────────────────────────────────────────────────
 
       # Step-0 create gate: the flat `create` grant on the target doctype.
@@ -154,10 +166,8 @@ module Facet
       # `create hr.Employee.Comment`) reach the create path, which the flat
       # `create core.Comment` gate would otherwise deny.
       #
-      # `authorize_path` overrides the path the gate checks — nested child
-      # routes pass the composition path (`["WorkOrder", "WorkLog"]`), so a
-      # parent grant/permission covers the nested create. The flat route
-      # keeps the bare path. See `EnforcerSupport.dispatch_action`.
+      # `authorize_path` selects the flat or composition path.
+      # `EnforcerSupport.dispatch_action` checks each required level.
       private def self.authorize_create_gate(
         db : DB::Connection,
         domain : String,
@@ -169,8 +179,33 @@ module Facet
         return nil if skip_authorization
         return nil if RBAC::WriteEnforcer.authorize_create(db, domain, doc_type, auth_context, authorize_path)
 
-        IAM::Helpers.write_layer1_denial(db, auth_context, "create", domain, authorize_path || [doc_type])
-        Facet::ServiceError.new(403, "Forbidden")
+        Access.forbidden(db, auth_context, "create", domain, authorize_path || [doc_type])
+      end
+
+      # Metadata rows and DocType views keep their metadata-gate rules.
+      private def self.metadata_carveout_path?(domain : String, path : Array(String)) : Bool
+        return false if path.empty?
+        return true if RBAC::MetadataGate.metadata_doctype?(domain, path.last)
+        domain == "core" && RBAC::MetadataGate.definition_child_path?(path)
+      end
+
+      # Checks each locked row with the flat read gate.
+      # A class denial answers 403. A row-scope denial answers 404.
+      private def self.authorize_read_rows(
+        db : DB::Connection,
+        domain : String,
+        rows : Array(RowAccess::Row),
+        auth_context : RBAC::AuthContext,
+      ) : Facet::ServiceError?
+        rows.each do |row|
+          if RBAC::ReadEnforcer.read_denied?(domain, row.doc_type, auth_context)
+            return Access.forbidden(db, auth_context, "read", domain, [row.doc_type])
+          end
+          unless RBAC::ReadEnforcer.authorized?(db, domain, row.doc_type, row.id, auth_context, nil)
+            return RelationResolver.parent_unavailable(domain, row.doc_type, row.id)
+          end
+        end
+        nil
       end
 
       # Handles general document creation: parse JSON body, then delegate to
@@ -190,7 +225,7 @@ module Facet
         authorize_path : Array(String)? = nil,
         trusted_write_fields : Set(String) = Set(String).new,
         trusted_reference_fields : Set(String) = Set(String).new,
-        access_request : RelationResolver::Request? = nil,
+        expected_parents : Array(RowAccess::ParentRef)? = nil,
       ) : Result | Facet::ServiceError
         document = begin
           JSON.parse(body)
@@ -198,7 +233,7 @@ module Facet
           return Facet::ServiceError.new(422, "Invalid JSON body: #{ex.message}")
         end
 
-        create_from_parsed(db, domain, doc_type, document, auth_context, actioner_id, cause: cause, meta_overrides: meta_overrides, doc_id: doc_id, allow_system_writes: allow_system_writes, skip_authorization: skip_authorization, authorize_path: authorize_path, trusted_write_fields: trusted_write_fields, trusted_reference_fields: trusted_reference_fields, access_request: access_request)
+        create_from_parsed(db, domain, doc_type, document, auth_context, actioner_id, cause: cause, meta_overrides: meta_overrides, doc_id: doc_id, allow_system_writes: allow_system_writes, skip_authorization: skip_authorization, authorize_path: authorize_path, trusted_write_fields: trusted_write_fields, trusted_reference_fields: trusted_reference_fields, expected_parents: expected_parents)
       end
 
       # Core document creation pipeline from a pre-parsed JSON document.
@@ -234,10 +269,10 @@ module Facet
         authorize_path : Array(String)? = nil,
         trusted_reference_fields : Set(String) = Set(String).new,
         trusted_write_fields : Set(String) = Set(String).new,
-        access_request : RelationResolver::Request? = nil,
+        expected_parents : Array(RowAccess::ParentRef)? = nil,
       ) : Result | Facet::ServiceError
         parent_id = meta_overrides.try(&.["parent_id"]?).try(&.as_s?)
-        if !parent_id.nil? || !access_request.nil?
+        if !parent_id.nil? || !expected_parents.nil?
           # A child create holds the parent-row locks until commit. A direct
           # caller without an outer transaction still gets one transaction for
           # the complete create; an outer transaction owns the outcome.
@@ -248,7 +283,7 @@ module Facet
               reentrant: reentrant, doc_id: doc_id, allow_system_writes: allow_system_writes,
               skip_authorization: skip_authorization, currency_check_mode: currency_check_mode,
               authorize_path: authorize_path, trusted_reference_fields: trusted_reference_fields,
-              trusted_write_fields: trusted_write_fields, access_request: access_request,
+              trusted_write_fields: trusted_write_fields, expected_parents: expected_parents,
             ).as(Result | Facet::ServiceError)
           end
         else
@@ -258,7 +293,7 @@ module Facet
             reentrant: reentrant, doc_id: doc_id, allow_system_writes: allow_system_writes,
             skip_authorization: skip_authorization, currency_check_mode: currency_check_mode,
             authorize_path: authorize_path, trusted_reference_fields: trusted_reference_fields,
-            trusted_write_fields: trusted_write_fields, access_request: nil,
+            trusted_write_fields: trusted_write_fields, expected_parents: nil,
           )
         end
       end
@@ -281,11 +316,12 @@ module Facet
         authorize_path : Array(String)? = nil,
         trusted_reference_fields : Set(String) = Set(String).new,
         trusted_write_fields : Set(String) = Set(String).new,
-        access_request : RelationResolver::Request? = nil,
+        expected_parents : Array(RowAccess::ParentRef)? = nil,
       ) : Result | Facet::ServiceError
         parent_id = meta_overrides.try(&.["parent_id"]?).try(&.as_s?)
+        early_flat_gate = parent_id.nil? && expected_parents.nil?
 
-        if parent_id.nil? && access_request.nil?
+        if early_flat_gate
           gate = authorize_create_gate(db, domain, doc_type, auth_context, skip_authorization, authorize_path)
           return gate if gate
         end
@@ -306,6 +342,13 @@ module Facet
         defn = Doctype::DefinitionStore.fetch!(db, doctype_id)
         return defn if defn.is_a?(Facet::ServiceError)
 
+        relation = canonical_create_relation(
+          db, domain, defn, parent_id, expected_parents, meta_overrides,
+        )
+        parent_id = relation[:parent_id]
+        expected_parents = relation[:expected_parents]
+        meta_overrides = relation[:meta_overrides]
+
         # Sidecar flat-create block. A sidecar record is reachable only
         # through the host's nested route (`SidecarHandler`), which sets
         # the `target` reference from the path and enforces the route's
@@ -323,77 +366,84 @@ module Facet
           return guard
         end
 
-        access = resolve_create_access(
+        resolved_path = authorize_create_path(
           db, domain, doc_type, defn, parent_id, auth_context,
-          skip_authorization, authorize_path, access_request,
+          skip_authorization, authorize_path, expected_parents, early_flat_gate,
         )
-        if error = access.error
-          return error
-        end
+        return resolved_path if resolved_path.is_a?(Facet::ServiceError)
 
         prepare_and_persist_create(
           db, domain, doc_type, document, defn, auth_context, actioner_id,
           cause: cause, provenance: provenance, meta_overrides: meta_overrides,
           reentrant: reentrant, doc_id: doc_id, allow_system_writes: allow_system_writes,
-          currency_check_mode: currency_check_mode, resolved_path: access.path,
+          currency_check_mode: currency_check_mode, resolved_path: resolved_path,
           trusted_reference_fields: trusted_reference_fields,
           trusted_write_fields: trusted_write_fields,
         )
       end
 
-      private def self.resolve_create_access(
+      # Canonicalizes the parent id before relation proof and persistence.
+      private def self.canonical_create_relation(
+        db : DB::Connection,
+        domain : String,
+        definition : Doctype::DoctypeDefinition,
+        parent_id : String?,
+        expected_parents : Array(RowAccess::ParentRef)?,
+        meta_overrides : Hash(String, JSON::Any)?,
+      ) : {parent_id: String?, expected_parents: Array(RowAccess::ParentRef)?, meta_overrides: Hash(String, JSON::Any)?}
+        parent_type = definition.member_of
+        parent_type ||= expected_parents.try(&.last?).try(&.doc_type)
+        return {parent_id: parent_id, expected_parents: expected_parents, meta_overrides: meta_overrides} unless parent_id && parent_type
+
+        canonical_parent_id = RowAccess.canonical_doc_id(db, domain, parent_type, parent_id)
+        canonical_meta = meta_overrides.try(&.dup) || Hash(String, JSON::Any).new
+        canonical_meta["parent_id"] = JSON::Any.new(canonical_parent_id)
+        canonical_parents = RelationResolver.canonical_parents(db, domain, expected_parents)
+        {
+          parent_id:        canonical_parent_id,
+          expected_parents: canonical_parents,
+          meta_overrides:   canonical_meta,
+        }
+      end
+
+      # Selects the authorization path after the early flat gate.
+      # Child creates use the locked chain. Other creates use the caller path.
+      private def self.authorize_create_path(
         db : DB::Connection,
         domain : String,
         doc_type : String,
-        defn : Doctype::DoctypeDefinition,
+        definition : Doctype::DoctypeDefinition,
         parent_id : String?,
         auth_context : RBAC::AuthContext,
         skip_authorization : Bool,
         authorize_path : Array(String)?,
-        access_request : RelationResolver::Request?,
-      ) : AccessResolution
-        if parent_id.nil?
-          gate = authorize_create_gate(db, domain, doc_type, auth_context, skip_authorization, authorize_path)
-          return AccessResolution.new(authorize_path, gate)
-        end
+        expected_parents : Array(RowAccess::ParentRef)?,
+        early_flat_gate : Bool,
+      ) : Array(String)? | Facet::ServiceError
+        return authorize_path if early_flat_gate
 
-        request = resolve_parent_request(
-          domain, doc_type, parent_id, auth_context, skip_authorization, authorize_path, access_request,
-        )
-        return AccessResolution.new(nil, request) if request.is_a?(Facet::ServiceError)
-
-        resolvable = !defn.member_of.nil? || !request.expected_parents.nil?
-        unless resolvable
-          gate = authorize_create_gate(db, domain, doc_type, auth_context, skip_authorization, authorize_path)
-          return AccessResolution.new(authorize_path, gate)
-        end
-
-        resolved = RelationResolver.resolve_create(db, defn, request)
-        return AccessResolution.new(nil, resolved) if resolved.is_a?(Facet::ServiceError)
-        AccessResolution.new(resolved, nil)
-      end
-
-      private def self.resolve_parent_request(
-        domain : String,
-        doc_type : String,
-        parent_id : String,
-        auth_context : RBAC::AuthContext,
-        skip_authorization : Bool,
-        authorize_path : Array(String)?,
-        access_request : RelationResolver::Request?,
-      ) : RelationResolver::Request | Facet::ServiceError
-        if request = access_request
-          if request.domain != domain || request.doc_type != doc_type || request.parent_id != parent_id
-            return Facet::ServiceError.new(404, "Not found")
-          end
-          request
-        else
-          RelationResolver::Request.new(
-            domain: domain, doc_type: doc_type, parent_id: parent_id,
-            auth_context: auth_context, authorize_path: authorize_path,
-            skip_authorization: skip_authorization,
+        if parent_id && (!definition.member_of.nil? || !expected_parents.nil?)
+          resolved = RelationResolver.resolve_create(
+            db, definition, domain, doc_type, parent_id, expected_parents,
           )
+          return resolved if resolved.is_a?(Facet::ServiceError)
+          chain = resolved.as(RowAccess::Chain)
+          composition_path = chain.path + [doc_type]
+
+          unless skip_authorization || metadata_carveout_path?(domain, composition_path)
+            if read_error = authorize_read_rows(db, domain, chain.rows, auth_context)
+              return read_error
+            end
+          end
+
+          gate = authorize_create_gate(db, domain, doc_type, auth_context, skip_authorization, composition_path)
+          return gate if gate
+          return composition_path
         end
+
+        gate = authorize_create_gate(db, domain, doc_type, auth_context, skip_authorization, authorize_path)
+        return gate if gate
+        authorize_path
       end
 
       # Validates, runs the create lifecycle, persists, and drains the

@@ -8,6 +8,7 @@ require "../mutation/client"
 require "../mutation/json_diff"
 require "../mutation/retention"
 require "../document/snapshot_persist"
+require "../document/row_access"
 require "../event"
 require "../rbac"
 require "../app/field_guard"
@@ -99,6 +100,9 @@ module Facet
         # auditable causal cluster.
         trace : String
 
+      # The earliest mutation per document.
+      private alias ClusterGroups = Hash(Tuple(String, String, String), NamedTuple(id: String, idx: Int32))
+
       # Hard cap on cluster size. Beyond this the undo is refused — an
       # unbounded cluster (a runaway hook) must not silently rewrite ten
       # thousand documents in one call.
@@ -171,6 +175,28 @@ module Facet
         auth_context : RBAC::AuthContext,
         reentrant : Bool,
       ) : Result | Facet::ServiceError
+        Database.with_transaction(db, ignore_if_set: true) do |txn|
+          locked = Facet::Document::RowAccess.lock_chain(txn, t[:domain], t[:doc_type], t[:doc_id])
+          if locked.is_a?(Facet::ServiceError)
+            locked
+          else
+            # A missing projection stays tolerated here. History-only documents
+            # keep their existing authorization and replay-error behavior.
+            rollback_document_locked(txn, t, mutation_id, actioner_id, auth_context, reentrant)
+          end
+        end
+      end
+
+      # Runs the complete document rollback under the target-chain locks. The
+      # caller opens or joins the surrounding transaction before locking.
+      private def self.rollback_document_locked(
+        db : DB::Connection,
+        t : NamedTuple(domain: String, doc_type: String, doc_id: String, idx: Int32, action: String, cause_trace: String),
+        mutation_id : String,
+        actioner_id : String,
+        auth_context : RBAC::AuthContext,
+        reentrant : Bool,
+      ) : Result | Facet::ServiceError
         t_domain = t[:domain]
         t_doc_type = t[:doc_type]
         t_doc_id = t[:doc_id]
@@ -233,26 +259,21 @@ module Facet
         end
 
         # 1. All-or-nothing: the parent snapshot and every child restore
-        # share one transaction. The restore route already wraps this call
-        # in one; a standalone call opens one here. The shape mirrors the
-        # cluster undo.
-        parent, restored = Database.with_transaction(db, ignore_if_set: true) do |txn|
-          result = rollback_document_to(
-            txn, t_domain, t_doc_type, t_doc_id, t_idx, target_mutation_id,
+        # use the transaction that holds the target and cascade-chain locks.
+        parent = rollback_document_to(
+          db, t_domain, t_doc_type, t_doc_id, t_idx, target_mutation_id,
+          actioner_id, auth_context, reentrant, nil,
+        )
+        restored = cascade_children.map do |child|
+          child_result = rollback_document_to(
+            db, child.domain, child.doc_type, child.doc_id,
+            child.target_idx, child.target_mut_id,
             actioner_id, auth_context, reentrant, nil,
           )
-          children = cascade_children.map do |child|
-            child_result = rollback_document_to(
-              txn, child.domain, child.doc_type, child.doc_id,
-              child.target_idx, child.target_mut_id,
-              actioner_id, auth_context, reentrant, nil,
-            )
-            CascadeRestored.new(
-              domain: child.domain, doc_type: child.doc_type,
-              doc_id: child.doc_id, mut_id: child_result.mutation_id,
-            )
-          end
-          {result, children}
+          CascadeRestored.new(
+            domain: child.domain, doc_type: child.doc_type,
+            doc_id: child.doc_id, mut_id: child_result.mutation_id,
+          )
         end
 
         Result.new(
@@ -349,9 +370,11 @@ module Facet
       private def self.authorize_cluster_preflight(
         db : DB::Connection,
         groups : Hash(Tuple(String, String, String), NamedTuple(id: String, idx: Int32)),
+        ordered : Array(Tuple(String, String, String)),
         auth_context : RBAC::AuthContext,
       ) : Facet::ServiceError?
-        groups.each do |doc, first|
+        ordered.each do |doc|
+          first = groups[doc]
           domain = doc[0]
           doc_type = doc[1]
           doc_id = doc[2]
@@ -434,66 +457,14 @@ module Facet
         auth_context : RBAC::AuthContext,
         reentrant : Bool,
       ) : ClusterResult | Facet::ServiceError
-        trace = t[:cause_trace]
-
-        # 1. Group the cluster's mutations by document.
-        groups = cluster_groups(db, trace)
-        if groups.nil?
-          return Facet::ServiceError.new(422, "Cluster #{trace} has more than #{CLUSTER_MUTATION_CAP} mutations; refusing to undo it in one call")
+        result = Database.with_transaction(db, ignore_if_set: true) do |txn|
+          rollback_cluster_locked(txn, t, actioner_id, auth_context, reentrant)
         end
-        if groups.empty?
-          return Facet::ServiceError.new(404, "No mutations found for cluster #{trace}")
-        end
+        return result if result.is_a?(Facet::ServiceError)
 
-        # 2. RBAC preflight: every affected document must pass its own action
-        # enforcer (row scope and app grant included) and transition gates
-        # before any write. One denial aborts the complete cluster.
-        if auth_error = authorize_cluster_preflight(db, groups, auth_context)
-          return auth_error
-        end
-
-        undo_trace = Mutation::Client.new_id
-        undos = [] of DocumentUndo
-
-        # 3. All-or-nothing: the whole undo in one transaction.
-        Database.with_transaction(db, ignore_if_set: true) do |txn|
-          groups.each do |doc, first|
-            domain = doc[0]
-            doc_type = doc[1]
-            doc_id = doc[2]
-            if first[:idx] == 1 || pre_cluster_state_is_tombstone?(txn, domain, doc_type, doc_id, first[:idx])
-              mut_id = Mutation::Client.delete(
-                txn, domain, doc_type, doc_id,
-                actioner_id: actioner_id,
-                provenance: Mutation::Provenance.from(auth_context),
-                cause: Mutation::Cause.new(
-                  kind: Mutation::CauseKind::Rollback,
-                  event: "rolled_back",
-                  parent: first[:id],
-                  trace: undo_trace,
-                ),
-                mutation_id: Mutation::Client.new_id,
-              )
-              undos << DocumentUndo.new(
-                domain: domain, doc_type: doc_type, doc_id: doc_id,
-                mutation_id: mut_id, outcome: "deleted",
-              )
-            else
-              result = rollback_document_to(
-                txn, domain, doc_type, doc_id, first[:idx] - 1,
-                prior_mutation_id(txn, domain, doc_type, doc_id, first[:idx]),
-                actioner_id, auth_context, reentrant, undo_trace,
-              )
-              undos << DocumentUndo.new(
-                domain: domain, doc_type: doc_type, doc_id: doc_id,
-                mutation_id: result.mutation_id, outcome: "restored",
-              )
-            end
-          end
-        end
-
-        # 4. Events after commit — one per document.
-        undos.each do |undo|
+        cluster = result.as(ClusterResult)
+        # Events stay after commit — one per document.
+        cluster.documents.each do |undo|
           Event::Publisher.enqueue(
             domain: undo.domain, doc_type: undo.doc_type, doc_id: undo.doc_id,
             event: undo.outcome == "restored" ? "rolled_back" : "deleted",
@@ -502,18 +473,92 @@ module Facet
             cause: Mutation::Cause.new(
               kind: Mutation::CauseKind::Rollback,
               event: "rolled_back",
-              trace: undo_trace,
+              trace: cluster.trace,
             ).to_json_any,
             reentrant: reentrant,
           )
+        end
+
+        cluster
+      end
+
+      # Groups, locks, authorizes, and writes the complete cluster in the
+      # caller's transaction. Every lock is taken before authorization or
+      # history replay starts.
+      private def self.rollback_cluster_locked(
+        db : DB::Connection,
+        t : NamedTuple(domain: String, doc_type: String, doc_id: String, idx: Int32, action: String, cause_trace: String),
+        actioner_id : String,
+        auth_context : RBAC::AuthContext,
+        reentrant : Bool,
+      ) : ClusterResult | Facet::ServiceError
+        trace = t[:cause_trace]
+        groups = cluster_groups(db, trace)
+        if groups.nil?
+          return Facet::ServiceError.new(422, "Cluster #{trace} has more than #{CLUSTER_MUTATION_CAP} mutations; refusing to undo it in one call")
+        end
+        if groups.empty?
+          return Facet::ServiceError.new(404, "No mutations found for cluster #{trace}")
+        end
+
+        ordered = cluster_lock_order(db, groups.keys)
+
+        # Lock every affected chain before any cluster authorization or replay.
+        # A missing target is deliberate: history-only cluster members keep their
+        # existing delete or snapshot behavior instead of gaining a new 404.
+        ordered.each do |doc|
+          locked = Facet::Document::RowAccess.lock_chain(db, doc[0], doc[1], doc[2])
+          return locked if locked.is_a?(Facet::ServiceError)
+        end
+
+        # Every affected document passes its own action enforcer and transition
+        # gates after all locks are held. One denial aborts the complete cluster.
+        if auth_error = authorize_cluster_preflight(db, groups, ordered, auth_context)
+          return auth_error
+        end
+
+        undo_trace = Mutation::Client.new_id
+        undos = [] of DocumentUndo
+        ordered.each do |doc|
+          first = groups[doc]
+          domain = doc[0]
+          doc_type = doc[1]
+          doc_id = doc[2]
+          if first[:idx] == 1 || pre_cluster_state_is_tombstone?(db, domain, doc_type, doc_id, first[:idx])
+            mut_id = Mutation::Client.delete(
+              db, domain, doc_type, doc_id,
+              actioner_id: actioner_id,
+              provenance: Mutation::Provenance.from(auth_context),
+              cause: Mutation::Cause.new(
+                kind: Mutation::CauseKind::Rollback,
+                event: "rolled_back",
+                parent: first[:id],
+                trace: undo_trace,
+              ),
+              mutation_id: Mutation::Client.new_id,
+            )
+            undos << DocumentUndo.new(
+              domain: domain, doc_type: doc_type, doc_id: doc_id,
+              mutation_id: mut_id, outcome: "deleted",
+            )
+          else
+            result = rollback_document_to(
+              db, domain, doc_type, doc_id, first[:idx] - 1,
+              prior_mutation_id(db, domain, doc_type, doc_id, first[:idx]),
+              actioner_id, auth_context, reentrant, undo_trace,
+            )
+            undos << DocumentUndo.new(
+              domain: domain, doc_type: doc_type, doc_id: doc_id,
+              mutation_id: result.mutation_id, outcome: "restored",
+            )
+          end
         end
 
         ClusterResult.new(documents: undos, trace: undo_trace)
       end
 
       # Groups a cluster's mutations by document. Returns the earliest
-      # mutation per document as `{(domain, doc_type, doc_id) => {id, idx}}`,
-      # or `nil` when the cluster exceeds the mutation cap.
+      # mutation per document, or `nil` when the cluster exceeds the mutation cap.
       #
       # The cap is pushed into SQL (`LIMIT cap + 1`) so a runaway cluster is
       # never streamed. An early `return` out of a row loop would abandon the
@@ -523,7 +568,7 @@ module Facet
       private def self.cluster_groups(
         db : DB::Connection,
         trace : String,
-      ) : Hash(Tuple(String, String, String), NamedTuple(id: String, idx: Int32))?
+      ) : ClusterGroups?
         rows = db.query_all(
           "SELECT domain, doc_type, doc_id, idx, id FROM mutations " \
           "WHERE cause_trace = $1 ORDER BY idx ASC LIMIT $2",
@@ -532,13 +577,56 @@ module Facet
         )
         return nil if rows.size > CLUSTER_MUTATION_CAP
 
-        earliest = Hash(Tuple(String, String, String), NamedTuple(id: String, idx: Int32)).new
+        earliest = ClusterGroups.new
         rows.each do |(domain, doc_type, doc_id, idx, id)|
           key = {domain, doc_type, doc_id}
           current = earliest[key]?
           earliest[key] = {id: id, idx: idx} if current.nil? || idx < current[:idx]
         end
         earliest
+      end
+
+      # Returns affected documents in composition-depth order, then by their
+      # stable document key. This total sort chooses the lock order.
+      private def self.cluster_lock_order(
+        db : DB::Connection,
+        keys : Array(Tuple(String, String, String)),
+      ) : Array(Tuple(String, String, String))
+        depths = Hash(Tuple(String, String), Int32).new
+        keys.sort_by! do |doc|
+          {cluster_depth(db, doc[0], doc[1], depths), doc[0], doc[1], doc[2]}
+        end
+      end
+
+      # Composition depth comes from definitions, so parent doctypes sort
+      # before child doctypes. Unknown or cyclic definitions stop the walk and
+      # use the stable document key as the tie-breaker.
+      private def self.cluster_depth(
+        db : DB::Connection,
+        domain : String,
+        doc_type : String,
+        depths : Hash(Tuple(String, String), Int32),
+      ) : Int32
+        key = {domain, doc_type}
+        if cached = depths[key]?
+          return cached
+        end
+
+        current = doc_type
+        depth = 0
+        visited = Set(String).new
+        while depth < Facet::Document::RowAccess::MAX_CHAIN_DEPTH && !visited.includes?(current)
+          visited << current
+          break if domain == "core" && (current == "DocType" || current == "Domain")
+
+          definition = Doctype::DefinitionStore.fetch(db, "#{domain}.#{current}")
+          break if definition.nil?
+          parent = definition.member_of
+          break if parent.nil?
+          current = parent
+          depth += 1
+        end
+        depths[key] = depth
       end
 
       # True when the document was already tombstoned before the cluster's
@@ -696,6 +784,11 @@ module Facet
             visited << row_id
             frontier << row_id
 
+            locked = Facet::Document::RowAccess.lock_chain(db, domain, doc_type, doc_id)
+            return locked if locked.is_a?(Facet::ServiceError)
+            # A missing child projection keeps the existing history-only
+            # behavior; the authorization and persist gates decide the result.
+
             # A newer mutation on the child (a later create, update, or a
             # delete of its own) keeps the child out of this restore.
             later = db.query_one?("SELECT 1 FROM mutations WHERE domain = $1 AND doc_type = $2 AND doc_id = $3 AND idx > $4 LIMIT 1",
@@ -775,27 +868,22 @@ module Facet
         # The shared persist primitive stages the projection GUCs and writes
         # the snapshot. The definition is not known here — the doctype may
         # have been dropped since the mutations were recorded — so the
-        # primitive resolves it (or clears the GUCs) inside the transaction.
+        # primitive resolves it (or clears the GUCs).
         #
-        # Both GUCs are transaction-local, so the full persist sequence runs
-        # in one transaction.
-        mut_id, updated_proj = Database.with_transaction(db, ignore_if_set: true) do |txn|
-          this_mut_id = Document.persist_snapshot_mutation(
-            txn, domain, doc_type, doc_id,
-            content: content, meta: persisted_meta,
-            actioner_id: actioner_id,
-            cause: cause,
-            definition: nil,
-            version: version,
-            created_at: created_at,
-            provenance: provenance,
-            mutation_id: mutation_id,
-            reconcile_artifact_refs: true,
-          )
-
-          this_proj = Mutation::Client.fetch_projection(txn, domain, doc_type, doc_id)
-          {this_mut_id, this_proj}
-        end
+        # The GUCs are transaction-local. The caller holds the transaction.
+        mut_id = Document.persist_snapshot_mutation(
+          db, domain, doc_type, doc_id,
+          content: content, meta: persisted_meta,
+          actioner_id: actioner_id,
+          cause: cause,
+          definition: nil,
+          version: version,
+          created_at: created_at,
+          provenance: provenance,
+          mutation_id: mutation_id,
+          reconcile_artifact_refs: true,
+        )
+        updated_proj = Mutation::Client.fetch_projection(db, domain, doc_type, doc_id)
 
         Event::Publisher.enqueue(
           domain: domain, doc_type: doc_type, doc_id: doc_id,
