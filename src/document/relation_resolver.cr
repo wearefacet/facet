@@ -12,15 +12,14 @@ require "../doctype/doctype_definition"
 
 module Facet
   module Document
-    # Shared composition resolver for child creates, compound creates, and
-    # cascade deletes.
+    # Shared composition resolver for child and compound creates.
     #
     # The resolver owns the complete `member_of` chain: it resolves every
     # ancestor doctype, verifies each actual `meta->>'parent_id'` link on the
     # parent rows, requires a live parent chain, checks ancestor read access
-    # and row scope, checks the create/delete grant at every level, and
-    # applies the app-grant ceiling at every level. Creates lock the parent
-    # rows root-first in one consistent order.
+    # and row scope, checks the create grant at every level, and applies the
+    # app-grant ceiling at every level. Creates lock the parent rows root-first
+    # in one consistent order.
     #
     # Structural metadata (`core.DocType`, `core.Domain`) and the
     # definition-plane children of `core.DocType` keep the existing metadata
@@ -121,42 +120,6 @@ module Facet
         return nil if composition.metadata_exempt
 
         authorize_read_refs(db, domain, composition.refs, auth_context)
-      end
-
-      # Authorizes a cascade-deleted owned child with the same composition
-      # model as a direct nested delete: verify the complete live parent chain,
-      # apply the per-level app ceiling and delete grant, then evaluate the
-      # row scope (which includes ancestor read and scope).
-      def self.authorize_delete_composition(
-        db : DB::Connection,
-        domain : String,
-        doc_type : String,
-        doc_id : String,
-        auth_context : RBAC::AuthContext,
-      ) : Facet::ServiceError?
-        composition = existing_composition(db, domain, doc_type, doc_id)
-        return composition if composition.is_a?(Facet::ServiceError)
-
-        path = composition.path
-
-        unless composition.metadata_exempt
-          path.each do |level|
-            unless auth_context.app_grant_permits?("delete", domain, [level])
-              return forbidden(db, auth_context, "delete", domain, path)
-            end
-          end
-        end
-
-        if RBAC::WriteEnforcer.action_denied?("delete", domain, doc_type, auth_context, path)
-          return forbidden(db, auth_context, "delete", domain, path)
-        end
-
-        unless RBAC::WriteEnforcer.authorize_delete(db, domain, doc_type, doc_id, auth_context, path)
-          IAM::Helpers.write_layer1_denial(db, auth_context, "delete", domain, path)
-          return Facet::ServiceError.new(404, "Document #{doc_id} not found")
-        end
-
-        nil
       end
 
       # Resolves the complete live composition of an existing row and verifies
@@ -323,11 +286,11 @@ module Facet
         end
 
         parent_refs = [] of ParentRef
-        unless request.skip_authorization
-          found, _ = fetch_row_parent(db, domain, "DocType", request.parent_id, lock: true)
-          return parent_unavailable(domain, "DocType", request.parent_id) unless found
-          parent_refs << ParentRef.new("DocType", request.parent_id)
+        found, _ = fetch_row_parent(db, domain, "DocType", request.parent_id, lock: true)
+        return parent_unavailable(domain, "DocType", request.parent_id) unless found
+        parent_refs << ParentRef.new("DocType", request.parent_id)
 
+        unless request.skip_authorization
           path = request.authorize_path
           unless RBAC::WriteEnforcer.authorize_create(db, domain, doc_type, request.auth_context, path)
             return forbidden(db, request.auth_context, "create", domain, path || [doc_type])
@@ -353,11 +316,13 @@ module Facet
         ancestors = ancestor_doctypes(db, domain, definition)
 
         if member_of = definition.member_of
-          if expected = request.expected_parents
-            return validate_expected_parents(domain, member_of, parent_id, ancestors, expected)
-          end
           return parent_unavailable(domain, member_of, parent_id) if ancestors.empty?
-          return build_create_refs(db, domain, ancestors, parent_id)
+          refs = build_create_refs(db, domain, ancestors, parent_id)
+          return refs if refs.is_a?(Facet::ServiceError)
+          if expected = request.expected_parents
+            return validate_expected_parents(domain, member_of, parent_id, refs, expected)
+          end
+          return refs
         end
 
         if expected = request.expected_parents
@@ -374,16 +339,21 @@ module Facet
         domain : String,
         member_of : String,
         parent_id : String,
-        ancestors : Array(String),
+        refs : Array(ParentRef),
         expected : Array(ParentRef),
       ) : Array(ParentRef) | Facet::ServiceError
-        if expected.empty? || expected.last.doc_type != member_of || expected.last.id != parent_id
+        if expected.empty? || expected.size > refs.size
           return parent_unavailable(domain, member_of, parent_id)
         end
-        unless expected.map(&.doc_type) == ancestors
-          return parent_unavailable(domain, member_of, parent_id)
+
+        offset = refs.size - expected.size
+        expected.each_with_index do |expected_ref, index|
+          actual = refs[offset + index]
+          unless actual.doc_type == expected_ref.doc_type && actual.id == expected_ref.id
+            return parent_unavailable(domain, member_of, parent_id)
+          end
         end
-        expected
+        refs
       end
 
       private def self.build_create_refs(
@@ -545,8 +515,8 @@ module Facet
         Facet::ServiceError.new(403, "Forbidden")
       end
 
-      private def self.parent_unavailable(domain : String, doc_type : String, doc_id : String) : Facet::ServiceError
-        Facet::ServiceError.new(404, "Parent document #{domain}.#{doc_type}##{doc_id} is not available")
+      private def self.parent_unavailable(_domain : String, _doc_type : String, _doc_id : String) : Facet::ServiceError
+        Facet::ServiceError.new(404, "Parent document is not available")
       end
 
       private def self.document_not_found(domain : String, doc_type : String, doc_id : String) : Facet::ServiceError

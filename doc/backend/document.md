@@ -25,7 +25,7 @@ src/document/
 ├── collection_version.cr    # Facet::Document::CollectionVersion — collection-version validators
 ├── sequence_id.cr           # Facet::Document::SequenceId — sequential identifier generation
 ├── row_access.cr            # Facet::Document::RowAccess — row access primitives (id canonicalization, lock chain, definition lookup)
-├── relation_resolver.cr     # Facet::Document::RelationResolver — shared composition resolver (child creates, compound creates, cascade deletes)
+├── relation_resolver.cr     # Facet::Document::RelationResolver — shared composition resolver (child and compound creates)
 ├── script_context.cr        # Facet::Document::ScriptContext — require root; concern lives in script_context/
 ├── script_context/
 │   ├── json_bridge.cr       # JSON ↔ Lua value converters
@@ -226,10 +226,10 @@ Facet::Document::Create.call(
 
 - **`core.DocType`** — validates the body as a `DoctypeDefinition` via `Doctype::Validation`, then persists it as a `create` mutation.
 - **Other doctypes** — fetches the doctype definition from projections, validates via `Document::Validation`, runs the Lua script's `create()` hook (if defined), then persists.
-- **Child create (`RelationResolver`)** — when `meta_overrides` carries `parent_id` or the caller passes an `access_request`, the create runs in one transaction (`ignore_if_set: true`) and `RelationResolver.resolve_create` resolves the full `member_of` chain root-first. It verifies every actual `meta->>'parent_id'` link on the parent rows and requires a live parent chain. It locks the parent rows `FOR UPDATE` root-first, so the links cannot change during the create. Each level must pass ancestor read access (app-grant read ceiling, class read grant, and row scope), the per-level create app-grant ceiling, and the per-level create grant.
-- **Metadata carve-outs** — `core.DocType`, `core.Domain`, and the definition-plane children of `core.DocType` (`core.DocumentView`, `core.CollectionView`) keep the metadata-gate carve-outs and do not need document-plane ancestor grants.
+- **Child create (`RelationResolver`)** — when `meta_overrides` carries `parent_id` or the caller passes an `access_request`, the create runs in one transaction (`ignore_if_set: true`) and `RelationResolver.resolve_create` resolves the full `member_of` chain root-first. It verifies every actual `meta->>'parent_id'` link on the parent rows and requires a live parent chain. URL expected parents are a suffix of this stored chain, so a single-depth route also works under a mid-chain parent. The resolver locks every parent row `FOR UPDATE` root-first. Each level must pass ancestor read access (app-grant read ceiling, class read grant, and row scope), the per-level create app-grant ceiling, and the per-level create grant.
+- **Metadata carve-outs** — `core.DocType`, `core.Domain`, and the definition-plane children of `core.DocType` (`core.DocumentView`, `core.CollectionView`) keep the metadata-gate carve-outs and do not need document-plane ancestor grants. A definition-child create still requires its live `core.DocType` parent, including for trusted callers.
 - **Child create errors** — a missing parent, a wrong `parent_id` link, or a row-scope read denial on an ancestor gives a non-disclosing `404`. A class denial (per-level app-grant ceiling or class grant) gives `403`.
-- **`skip_authorization: true`** — skips the authorization checks, including the child-create relation checks. The seed pass (`Doctype::Seed`) calls `create_from_parsed` with this flag as the trusted bootstrap.
+- **`skip_authorization: true`** — skips permission checks, not parent existence or relation proof. The seed pass (`Doctype::Seed`) calls `create_from_parsed` with this flag as the trusted bootstrap. Isolated definition-child seeds register a missing parent definition first.
 - **`trusted_write_fields` / `trusted_reference_fields`** — a calling route names the fields it owns and writes itself. Only the names in `trusted_write_fields` skip the read-only caller-write gate (`Document::Validation.readonly_write_errors`), and only the names in `trusted_reference_fields` resolve under system in the reference filter check. Every other caller-supplied field keeps its normal gate.
 - Every create path sets `actioner_id` from `auth_context.account_id`.
 
@@ -461,10 +461,10 @@ Facet::Document::Action.call(
 
 ### Flow
 
-The action critical section runs in one transaction (`ignore_if_set: true`). It locks the live target row with `RowAccess.lock_with_chain(..., live_only: true)` before authorization, script execution, computed fields, guards, and persistence. The transaction holds the lock until commit. A missing or tombstoned target gives a non-disclosing `404`.
+The action critical section runs in one transaction (`ignore_if_set: true`). It locks the target row in any state with `RowAccess.lock_with_chain` before authorization, script execution, computed fields, guards, and persistence. The transaction holds the lock until commit. A missing target or a tombstone outside the caller's relation and scope gives `404`. A visible tombstone gives `410` before the script runs; no action mutation is written.
 
 1. Fetch the doctype definition
-2. Authorize the action, validate the action exists, and fetch the current projection
+2. Authorize the action with live-row and tombstone-aware row checks, validate the action exists, and fetch the current projection
 3. Run the action's Lua function in a `ScriptContext::Action`, which receives `ctx` and `args`
 4. Re-normalize reference fields, evaluate computed fields, strip `write_only` fields, and run the role-authority boundary and field-write guard
 5. Compute a JsonDiff between the original and resulting document (from `ctx.root_document`)
@@ -551,7 +551,7 @@ Facet::Document::Delete.call(
 | `Result` | `mutation_id : String` | Success |
 | `Error` | `status : Int32`, `message : String`, `details : Array(ValidationError)?` | Failure — see [`ValidationError`](../../../src/validation_error.cr) (`field`/`message`/`code`) |
 
-The delete critical section runs in one transaction (`ignore_if_set: true`). It locks the target row in any state (`RowAccess.lock_with_chain`, any-state lock) before authorization, preflight, the Lua hook, and persistence. The transaction holds the lock until commit. A missing target gives `404`; a denied target gives `403` for a class denial and `404` for a row-scope denial. An authorized tombstone still gives `410`.
+The delete critical section runs in one transaction (`ignore_if_set: true`). It locks the target row in any state (`RowAccess.lock_with_chain`, any-state lock) before authorization, preflight, the Lua hook, and persistence. The transaction holds the lock until commit. A missing target gives `404`; a denied target gives `403` for a class denial and `404` for a row-scope denial. Tombstone visibility uses the same relation and scope rules in any state: a visible tombstone gives `410`, and an invisible one gives `404`.
 
 1. Fetch the doctype definition (`404` for an unknown doctype)
 2. Lock the target row in any state and authorize the delete
@@ -560,7 +560,7 @@ The delete critical section runs in one transaction (`ignore_if_set: true`). It 
 5. Preflight the complete owned-child cascade set
 6. Insert a `delete` mutation and tombstone the preflighted cascade targets
 
-Cascade children use `RelationResolver.authorize_delete_composition`: the same composition model as a direct nested delete. Each child must pass the complete live parent chain check, the per-level delete app-grant ceiling, the per-level delete grant, and the row scope (which includes ancestor read). The transport pre-locks remain: `RestRoutes` and the sidecar route call `lock_with_chain` before `Document::Delete.call`.
+Cascade children use the same private delete gate as a direct delete. The definition chain supplies the class-grant and app-grant path; the row query verifies the stored parent chain and scope. The cascade walk follows live `meta.parent_id` links, so a system delete can tombstone the children of an orphaned target while a non-system caller still needs a visible chain. The transport pre-locks remain: `RestRoutes` and the sidecar route call `lock_with_chain` before `Document::Delete.call`.
 
 ---
 

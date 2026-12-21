@@ -164,6 +164,25 @@ describe "Post-lock authorization during lazy migration" do
     f18_stored(doctype, id).deleted_at.should_not be_nil
   end
 
+  it "returns 404 for a read deleted and moved out of scope while waiting for the migration lock" do
+    doctype, id = f18_stale_doc
+    ctx = f18_alice_ctx(doctype)
+
+    result = f18_during_row_lock(
+      id,
+      %(UPDATE projections SET deleted_at = now(), content = jsonb_set(content, '{owner_id}', '"bob"'::jsonb) WHERE id = $1),
+    ) do
+      with_db { |db| Facet::Document::Read.call(db, F18_DOMAIN, doctype, id, ctx) }
+    end
+
+    result.should be_a(Facet::ServiceError)
+    result.as(Facet::ServiceError).status.should eq(404)
+    stored = f18_stored(doctype, id)
+    stored.deleted_at.should_not be_nil
+    stored.content["owner_id"].as_s.should eq("bob")
+    stored.content["migrated"]?.should be_nil
+  end
+
   it "omits a list row deleted while waiting for the migration lock" do
     doctype, id = f18_stale_doc
     ctx = f18_alice_ctx(doctype)

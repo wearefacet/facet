@@ -222,20 +222,21 @@ module Facet
       end
 
       # Seeds one doctype definition directory when its `core.DocType`
-      # document is missing, then seeds its `documents.yml` when the
-      # definition was created. Idempotent. Unlike `seed`, it touches
-      # nothing else — no other definitions and no other doctype's seed
-      # documents. Returns true when the definition was created, false
-      # when it already existed (or the directory has no definition file).
+      # document is missing, then seeds any missing documents from its
+      # `documents.yml`. Existing documents are never rewritten. Idempotent.
+      # Unlike `seed`, it touches no other doctype's seed documents; a
+      # definition child may register its parent definition first. Returns
+      # true only when the definition was created.
       def self.ensure_doctype(db : DB::Connection, domain : String, doctype : String) : Bool
         dir = "#{domain}.#{doctype}"
-        return false unless seed_definition(db, dir, domain, doctype)
+        created = seed_definition(db, dir, domain, doctype)
+        return false if created.nil? && !doctype_exists?(db, dir)
 
         documents_path = documents_file(dir)
         if documents_path && !document_exclusions.includes?(dir)
           seed_dir_documents(db, domain, doctype, documents_path)
         end
-        true
+        !created.nil?
       end
 
       # Seeds a single directory's definition (documents are seeded in the
@@ -565,6 +566,8 @@ module Facet
             hash.each_with_object(Hash(String, JSON::Any).new) { |(k, v), acc| acc[k] = v }
           end
 
+          ensure_definition_parent(db, domain, doctype, meta_overrides)
+
           # One transaction per document — the same unit the HTTP create
           # route uses — so a hook's side effects roll back with its
           # mutation when anything fails.
@@ -588,6 +591,24 @@ module Facet
             raise "Seed document #{domain}.#{doctype}##{doc_id} failed: #{error.message}#{detail ? " (#{detail})" : ""}"
           end
         end
+      end
+
+      # Isolated `ensure_doctype` calls do not run the full definition pass.
+      # Register a definition child's parent before its seed documents so the
+      # normal relation proof still applies.
+      private def self.ensure_definition_parent(
+        db : DB::Connection,
+        domain : String,
+        doctype : String,
+        meta_overrides : Hash(String, JSON::Any)?,
+      ) : Nil
+        return unless domain == "core" && RBAC::MetadataGate::DEFINITION_CHILDREN.includes?(doctype)
+        parent_id = meta_overrides.try(&.["parent_id"]?).try(&.as_s?)
+        return unless parent_id
+
+        parent_domain, parent_doctype = parse_dir_name(parent_id)
+        return if parent_domain.nil? || parent_doctype.nil?
+        ensure_doctype_definition(db, parent_domain, parent_doctype)
       end
 
       # The canonical definition JSON a seed directory stores: the parsed

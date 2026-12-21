@@ -1,6 +1,6 @@
 # Plan — Unified document access and CRUD
 
-Status: **revised draft — unblocked defect fixes may start. Policy-dependent work remains blocked as marked.**
+Status: **active cleanup — the first regression patch passes the full suite. Architecture refactor and policy-dependent work remain open as marked.**
 
 Target baseline: **`origin/master` at `b5c174c8`**. The commit was fetched and inspected for this revision. PR #35 merged the F01 work at 16:24 on 2026-12-21.
 
@@ -98,25 +98,25 @@ Recommendations from the review agent are not owner approvals.
 
 | ID | Finding and evidence | Current disposition |
 |---|---|---|
-| F01 | Lazy migration could overwrite newer writes and resurrect tombstones. PR #35 changed `Document::Read` and `Document::List` to hold locks in transactions and added six specs. | **Fixed in the target baseline for the covered cases.** Merge verified; F18 is fixed locally (see F18). |
+| F01 | Lazy migration could overwrite newer writes and resurrect tombstones. PR #35 changed `Document::Read` and `Document::List` to hold locks in transactions and added six specs. | **Fixed in the target baseline for the covered cases.** Merge verified; F18 is partly addressed locally (see F18). |
 | F02 | `SidecarHandler` and `skip_authorization` bypass nested row scopes. Sidecar create also enables system writes for the whole body. | **Partly fixed locally (2026-12-21).** Sidecar create exempts only its declared reference column through `trusted_write_fields` and `trusted_reference_fields`; caller-supplied `edited_at` is blocked and other read-only or replicated fields are refused. The scoped-host leak fix waits for the host-scope decision. |
 | F03 | Derived-output masking differs between list, read, resolve, and HTTP metadata. | **Medium, mainly legacy definitions.** Current authoring rejects tagged shared templates. Presenter missing-definition behaviour and named-scope visibility remain separate open items. |
-| F04 | HTTP, MCP, and cascade child operations use different parent and composition checks. | **Fixed locally (2026-12-21).** One `Document::RelationResolver` covers HTTP, deep and compound create, MCP single and batch, and `create_document`. Targeted specs pass; the full-suite gate remains. |
+| F04 | HTTP, MCP, and cascade child operations use different parent and composition checks. | **Partly fixed; cleanup in progress.** Child create derives the full stored chain and treats URL parents as its suffix. Trusted definition-child creates require a live parent, and ancestor errors no longer disclose ids. Cascade delete uses the direct delete gate, which fixes system deletes below an orphaned target. The full suite passes. Consistent lock order remains under F17. |
 | F05 | Lua has direct and indirect cross-domain paths. | Move analysis and decisions to the Lua plan. Do not change foreign behaviour under D8 yet. |
 | F06 | A mutable service-account role is not an immutable domain boundary. | Move to the Lua plan’s D17 identity decision. |
-| F07 | Nested scope authoring resolves `perm.domain + perm.path.last` instead of the actual `SidecarRef` definition. | **Fixed locally (2026-12-21).** `Rbac::Validator` resolves nested sidecar aliases through the actual `SidecarRef#doctype` and context domain. Targeted specs pass; the full-suite gate remains. |
+| F07 | Nested scope authoring resolves `perm.domain + perm.path.last` instead of the actual `SidecarRef` definition. | **Fixed locally (2026-12-21).** `Rbac::Validator` resolves nested sidecar aliases through the actual `SidecarRef#doctype` and context domain. The full suite passes. |
 | F08 | Create, update, and action lack uniform candidate-row scope semantics. | Policy blocked by D7. Use the aliased-subquery proposal if approved. |
-| F09 | Atomicity depends on transport and `ignore_if_set`. | **Partly addressed locally (2026-12-21).** F19 scoped rollback is fixed and `ignore_if_set` semantics are defined in `doc/backend/workflow.md`. D10 remains open. |
-| F10 | Restore and rollback can reveal state before authorization. Other tombstone paths also differ. | **Restore ordering fixed locally (2026-12-21).** `Audit::Restore.preflight` locks and authorizes the any-state target before history inspection. Targeted specs pass; the full-suite gate remains. Other tombstone paths stay in Phase 4. |
+| F09 | Atomicity depends on transport and `ignore_if_set`. | **Partly addressed locally (2026-12-21).** Savepoint event scoping and `ignore_if_set` semantics are defined in `doc/backend/workflow.md`. Cross-connection event scope remains open under F19. D10 remains open. |
+| F10 | Restore and rollback can reveal state before authorization. Other tombstone paths also differ. | **Restore ordering fixed locally (2026-12-21).** `Audit::Restore.preflight` locks and authorizes the any-state target before history inspection. The full suite passes. Other tombstone paths stay in Phase 4. |
 | F11 | WebSocket has independent subscription, revocation, delete-event, and payload policy. | Open for Phase 4. |
 | F12 | HTTP and agent pre-work can change denial order. Special core writes and multipart ordering need review. | Open for Phase 3. Multipart ordering is not confirmed by the latest characterization run. |
 | F13 | Nested field-visibility paths are not explicit. | Open; not independently reviewed in the latest run. |
 | F14 | Lua provisioning, routing, and audit cross domain boundaries. | Move to the Lua plan. D16 is deferred. |
 | F15 | Sidecar authoring, cache, reconciliation, and fan-out paths need review. | Open; not independently reviewed in the latest run. |
 | F16 | Existing scripts and docs encode current Lua behaviour. | Move to the Lua plan and its rollout inventory. |
-| F17 | Direct `Delete` and `Action` calls can deadlock against lazy migration. | **Fixed locally (2026-12-21).** `Document::Delete` and `Document::Action` acquire their own row locks inside one transaction before authorization, hooks, and persistence. Targeted deadlock specs against lazy migration pass; the full-suite gate remains. Transport pre-locks stay in place. |
-| F18 | Lazy migration does not re-check row authorization after waiting for the lock. A row can move out of scope and still be returned once. | **Fixed locally (2026-12-21).** `Document::Read` and `Document::List` re-run row authorization on the locked row before migration; denial gives `404` or omits the list row. Targeted specs pass; the full-suite gate remains. |
-| F19 | Savepoint rollback leaves the fiber-local event queue intact. A later outer commit can publish events for rolled-back writes. | **Fixed locally (2026-12-21).** `Event::Publisher` scopes queued events to transaction frames; savepoint rollback discards only that scope and its descendants; top-level rollback discards the whole queue. Targeted specs pass; the full-suite gate remains. |
+| F17 | Direct `Delete` and `Action` calls can deadlock against lazy migration. | **Open.** Self-locking exists, but review confirmed a wrong parent id and different create/action/delete lock orders. The next refactor must include `Update` and the transport pre-locks, with one root-first protocol. |
+| F18 | Lazy migration does not re-check row authorization after waiting for the lock. A row can move out of scope and still be returned once. | **Partly fixed.** `Document::Read` now checks current relation and scope before choosing `404` or `410`, with tombstone-aware scope evaluation. Delete-plus-rescope returns `404`. `Document::List` can still report a stale total after it omits a row. |
+| F19 | Savepoint rollback leaves the fiber-local event queue intact. A later outer commit can publish events for rolled-back writes. | **Partly fixed.** Savepoint rollback specs pass. The scope stack is still fiber-global rather than per-connection; a probe reproduced event loss for a write committed on another connection. No current production nesting path was found. |
 
 ---
 
@@ -237,7 +237,7 @@ D4 is confirmed. D5 class-level `403` remains a working assumption until approve
 | Missing | `404`; omission in collections and reference batches; no WebSocket frame |
 | Live, relation and scope allowed | Perform the operation |
 | Live, relation or scope denied | `404`; omission or suppression |
-| Tombstoned, relation and scope allowed | `410` for ordinary read/update/repeated delete; restore may write |
+| Tombstoned, relation and scope allowed | `410` for ordinary read/update/repeated delete and action refusal; restore may write |
 | Tombstoned, relation or scope denied | `404`; omission or suppression |
 | Wrong parent or host | `404` in every lifecycle state |
 | Trusted caller | Trust may replace scope only; missing and wrong-relation rows remain `404` |
@@ -300,7 +300,7 @@ These fixes do not require the four Lua decisions.
 
 The F02 scoped-host leak is **not** in this unblocked list. It waits for the host-scope decision.
 
-Status (2026-12-21): items 1 to 6 are implemented locally in the working tree. The design under F18 uses per-item authorization, not a query restart. Targeted specs pass; the full-suite gate remains.
+Status (2026-12-21): the first cleanup patch fixes deep single-depth create, trusted definition-parent proof, hidden ancestor ids, orphan cascade delete, and tombstone visibility for read/action/repeat delete. It also repairs the broken-search fixture and isolated seed ordering. The full suite passes. Lock order and list totals remain open; F18 still uses per-item authorization, not a query restart.
 
 ### Phase 2 — Event queue and unit of work
 
@@ -314,7 +314,7 @@ Status (2026-12-21): items 1 to 6 are implemented locally in the working tree. T
 4. Approve D10 before wrapping Lua helpers in a new atomicity contract.
 5. Remove transport pre-locks only after Phase 1 direct-service specs and Phase 2 event specs pass.
 
-Status (2026-12-21): items 1 to 3 are implemented locally in the working tree. `ignore_if_set` with an open transaction yields without a savepoint and opens no event scope. Transport pre-locks stay in place.
+Status (2026-12-21): savepoint event scopes and `ignore_if_set` semantics are implemented locally. `ignore_if_set` with an open transaction yields without a savepoint and opens no event scope. Cross-connection scope ownership remains open. Transport pre-locks stay in place.
 
 ### Phase 3 — Central document access
 
@@ -436,10 +436,10 @@ No numeric LoC target is justified before the target signatures are approved.
 
 ### Current status
 
-- Target baseline verified at `b5c174c8`; F01 is merged.
-- Unblocked work is implemented locally on 2026-12-21 in the working tree, uncommitted. It is not committed to `master`.
-- Implemented: sidecar route-owned writes, F04 child creation, F07 authoring validation, F10 restore ordering, F17 self-locking Delete and Action, F18 post-lock authorization, and F19 scoped event rollback. `ignore_if_set` semantics are documented.
-- Concern docs and the plans index are updated for the implemented behaviour.
-- New focused specs cover each implemented item. Targeted specs and `ameba` pass; the full `make test` gate remains for finalization.
-- The characterization baseline spec is still absent locally.
+- Target baseline verified at `b5c174c8`; F01 is merged. PR #36 preserves the original WIP as commit `bea2647` on `fix/unified-document-access-review`.
+- The first cleanup patch is uncommitted on that branch. It fixes the deep single-depth create regression, trusted definition-parent proof, hidden ancestor ids, orphan cascade delete, tombstone read/action/repeat-delete visibility, the broken-search fixture, and isolated seed ordering.
+- Action on a tombstone now returns `410` when relation and scope still allow visibility, and `404` otherwise. No action script or mutation runs.
+- Concern docs are updated for the changed contracts.
+- Validation passes: `make check`, `make spec_defs_check`, full `make test` (**9,610 examples, 0 failures**), and `bin/ameba` (**1,295 files, 0 failures**).
+- Remaining cleanup: one root-first lock protocol including `Update`, list totals after post-lock omission, per-connection event scopes, concern-based spec reorganization, the absent characterization baseline, and the app-grant behavior release note.
 - Policy-dependent implementation remains blocked only for the affected work.

@@ -153,7 +153,7 @@ describe "Document delete and action self-locking" do
     end
   end
 
-  it "returns 404 for an action on a tombstoned document" do
+  it "returns 410 for an action on a tombstoned document" do
     doctype, id = f17_stale_document
     with_db do |db|
       Facet::Document::Delete.call(
@@ -165,7 +165,7 @@ describe "Document delete and action self-locking" do
         %({"status": "x"}), Facet::RBAC::AuthContext.system,
       )
       acted.should be_a(Facet::ServiceError)
-      acted.as(Facet::ServiceError).status.should eq(404)
+      acted.as(Facet::ServiceError).status.should eq(410)
     end
   end
 

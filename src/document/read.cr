@@ -127,13 +127,13 @@ module Facet
         db.exec("SELECT id FROM projections WHERE domain = $1 AND doc_type = $2 AND id = $3 FOR UPDATE", domain, doc_type, doc_id)
         proj = fetch_projection(db, domain, doc_type, doc_id)
         return proj if proj.is_a?(Facet::ServiceError)
-        if deleted_at = proj.deleted_at
-          return tombstone_error(doc_id, deleted_at, proj.display_name)
-        end
         unless skip_authorization
-          unless RBAC::ReadEnforcer.authorized?(db, domain, doc_type, doc_id, auth_context, authorize_path, authorize_root_id)
+          unless authorized_row?(db, domain, doc_type, doc_id, auth_context, authorize_path, authorize_root_id)
             return Facet::ServiceError.new(404, "Document #{doc_id} not found")
           end
+        end
+        if deleted_at = proj.deleted_at
+          return tombstone_error(doc_id, deleted_at, proj.display_name)
         end
         proj
       end
@@ -185,6 +185,27 @@ module Facet
         end
       end
 
+      # Checks the live row first, then the same relation and scope rules in
+      # any state. The fallback only lets a visible tombstone reach the `410`.
+      private def self.authorized_row?(
+        db : DB::Connection,
+        domain : String,
+        doc_type : String,
+        doc_id : String,
+        auth_context : RBAC::AuthContext,
+        authorize_path : Array(String)? = nil,
+        authorize_root_id : String? = nil,
+      ) : Bool
+        authorized = RBAC::ReadEnforcer.authorized?(
+          db, domain, doc_type, doc_id, auth_context, authorize_path, authorize_root_id
+        )
+        authorized ||= RBAC::ReadEnforcer.authorized?(
+          db, domain, doc_type, doc_id, auth_context, authorize_path, authorize_root_id,
+          include_deleted: true
+        )
+        authorized
+      end
+
       # Step-0 read gate. Returns `nil` when the caller is authorized, or the
       # non-disclosing 404 error otherwise. `skip_authorization` bypasses the
       # enforcer for callers that already enforced a stronger gate.
@@ -214,7 +235,7 @@ module Facet
           return Facet::ServiceError.new(403, "Forbidden")
         end
 
-        return nil if RBAC::ReadEnforcer.authorized?(db, domain, doc_type, doc_id, auth_context, authorize_path, authorize_root_id)
+        return nil if authorized_row?(db, domain, doc_type, doc_id, auth_context, authorize_path, authorize_root_id)
 
         # An app-scoped denial is audited with app attribution.
         # No-op for ordinary browser-session denials (no app_id attached).

@@ -401,7 +401,9 @@ module Facet
           return Facet::ServiceError.new(403, "Forbidden")
         end
 
-        return nil if RBAC::WriteEnforcer.authorize_delete(db, domain, doc_type, doc_id, auth_context, authorize_path)
+        authorized = RBAC::WriteEnforcer.authorize_delete(db, domain, doc_type, doc_id, auth_context, authorize_path)
+        authorized ||= RBAC::WriteEnforcer.authorize_delete_tombstone(db, domain, doc_type, doc_id, auth_context, authorize_path)
+        return nil if authorized
 
         IAM::Helpers.write_layer1_denial(db, auth_context, "delete", domain, authorize_path || [doc_type])
         Facet::ServiceError.new(404, "Document #{doc_id} not found")
@@ -451,12 +453,10 @@ module Facet
           next unless child_defn && child_defn.member_of == parent_doctype
 
           Mutation::Client.owned_child_ids(db, parent_domain, child_doctype, parent_id).each do |child_id|
-            # Cascade children use the same composition model as a direct
-            # nested delete: full live parent chain, per-level app ceiling,
-            # per-level delete grant, and row scope including ancestor read.
-            if err = RelationResolver.authorize_delete_composition(
-                 db, parent_domain, child_doctype, child_id, auth_context,
-               )
+            # Use the direct delete gate with the definition path for class
+            # and app grants. Its row query verifies the stored parent chain.
+            path = RBAC::EnforcerSupport.parent_chain(db, parent_domain, child_doctype) + [child_doctype]
+            if err = authorize_delete(db, parent_domain, child_doctype, child_id, auth_context, false, path)
               return err
             end
 

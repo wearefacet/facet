@@ -61,9 +61,9 @@ module Facet
 
           prov = Mutation::Provenance.from(auth_context)
 
-          # The action critical section runs inside one transaction: the live
-          # target row is locked before authorization, script execution, and
-          # persistence, and the lock stays held through commit.
+          # The action critical section runs inside one transaction: the
+          # target row is locked in any state before authorization, script
+          # execution, and persistence, and the lock stays held through commit.
           outcome = Database.with_transaction(db, ignore_if_set: true) do |txn|
             run_locked_action(
               txn, span, domain, doc_type, doc_id, action_name, args_body,
@@ -130,8 +130,8 @@ module Facet
         changed : Bool,
         parent_id : String?
 
-      # Runs the locked action critical section: definition lookup, live row
-      # lock, authorization, script, computed fields, guards, and persistence.
+      # Runs the locked action critical section: definition lookup, any-state
+      # row lock, authorization, script, computed fields, guards, and persistence.
       # The caller holds the transaction, so the lock stays held until commit.
       private def self.run_locked_action(
         txn : DB::Connection,
@@ -151,7 +151,7 @@ module Facet
         defn = Doctype::DefinitionStore.fetch!(txn, doctype_id)
         return defn if defn.is_a?(Facet::ServiceError)
 
-        unless RowAccess.lock_with_chain(txn, domain, doc_type, doc_id, live_only: true)
+        unless RowAccess.lock_with_chain(txn, domain, doc_type, doc_id)
           return Facet::ServiceError.new(404, "Document #{domain}.#{doc_type}##{doc_id} not found")
         end
 
@@ -312,15 +312,17 @@ module Facet
         doctype_id = "#{domain}.#{doc_type}"
 
         # 0. Authorize the action. A class-level denial — no permission for
-        # the action on the doctype at all — answers 403 before any row
-        # state is read. A scoped caller whose row check fails answers
-        # 404: an inaccessible document is indistinguishable from a
-        # missing one.
+        # the action on the doctype at all — answers 403 before row
+        # authorization. The any-state fallback applies the same relation and
+        # scope rules so a visible tombstone can reach the `410` check below.
+        # A caller who fails both row checks keeps the non-disclosing `404`.
         if RBAC::WriteEnforcer.action_denied?(action_name, domain, doc_type, auth_context)
           IAM::Helpers.write_layer1_denial(db, auth_context, action_name, domain, [doc_type])
           return Facet::ServiceError.new(403, "Forbidden")
         end
-        unless RBAC::WriteEnforcer.authorize_action(db, domain, doc_type, doc_id, action_name, auth_context)
+        authorized = RBAC::WriteEnforcer.authorize_action(db, domain, doc_type, doc_id, action_name, auth_context)
+        authorized ||= RBAC::WriteEnforcer.authorize_action_tombstone(db, domain, doc_type, doc_id, action_name, auth_context)
+        unless authorized
           IAM::Helpers.write_layer1_denial(db, auth_context, action_name, domain, [doc_type])
           return Facet::ServiceError.new(404, "Document #{domain}.#{doc_type}##{doc_id} not found")
         end
@@ -338,6 +340,9 @@ module Facet
         proj_result = Mutation::Client.fetch_projection_or_404(db, domain, doc_type, doc_id, "Document #{domain}.#{doc_type}##{doc_id} not found")
         return proj_result if proj_result.is_a?(Facet::ServiceError)
         proj = proj_result.as(Mutation::Client::Projection)
+        if proj.deleted_at
+          return Facet::ServiceError.new(410, "Document #{domain}.#{doc_type}##{doc_id} was already deleted")
+        end
 
         # 3a. Role-authority target protection for the IAM doctypes: an
         # action on an account or role whose current ceiling is above the

@@ -586,7 +586,14 @@ describe "Search endpoint — child to root" do
     create_doctype_expect_ok(build_doctype(domain, root_dt, %(, "children": {"items": {"doctype": "#{child_dt}", "collection": true}})))
     create_doctype_expect_ok(build_child_doctype(domain, child_dt, root_dt))
 
-    create_search_child(domain, child_dt, "Broken Chain", "missing_parent_id")
+    root_id = create_search_doc(domain, root_dt, "Valid Root")
+    child_id = create_search_child(domain, child_dt, "Broken Chain", root_id)
+    with_db do |db|
+      db.exec(
+        "UPDATE projections SET meta = jsonb_set(meta, '{parent_id}', '\"missing_parent_id\"'::jsonb) WHERE id = $1",
+        child_id,
+      )
+    end
 
     resp = get_search("/Api/#{domain}/search?q=broken")
     assert_http_status(resp, 200)

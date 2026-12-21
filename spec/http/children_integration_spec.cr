@@ -426,6 +426,15 @@ describe "Children parent_id linkage" do
       body["meta"]["parent_id"].should eq(contact_id)
     end
 
+    it "creates a note through a single-depth route under a child parent" do
+      c_id = create_doc_id_http("childtest", "Customer", j(%({"name": "A customer"})))
+      contact_id = create_child_doc_id_http("childtest", "Customer", c_id, "contacts", j(%({"name": "John"})))
+
+      resp = create_child_document_http("childtest", "Contact", contact_id, "notes", j(%({"content": "Single depth"})))
+      assert_http_status(resp, 201)
+      parse_body(resp)["meta"]["parent_id"].should eq(contact_id)
+    end
+
     it "lists notes scoped to the correct contact" do
       c_id = create_doc_id_http("childtest", "Customer", j(%({"name": "A customer"})))
       c2_id = create_doc_id_http("childtest", "Customer", j(%({"name": "Another"})))

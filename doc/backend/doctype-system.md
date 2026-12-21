@@ -144,6 +144,8 @@ The runner reconciles the corpus with the database and runs in two passes (plus 
 
 Because seed documents now go through authoring-time validation (including RBAC permission validation on `iam.Roles` documents and the reference-existence check), a seed document's reference targets and scope aliases must exist by the time it is created. `iam.Roles` is hoisted ahead of the alphabetical order in the documents pass — roles are the common reference target of seed documents; roles whose scopes reference unregistered fixture doctypes belong in `data/fixtures/` bundles, not in the seeds.
 
+Isolated `ensure_doctype` calls also register a missing `core.DocType` parent before seeding definition-child documents. This preserves relation proof without requiring the full definition pass.
+
 The `documents.yml` file supports seeding initial data. For example, `core.Domain/documents.yml` creates the `core`, `iam`, and `app` domain documents, while `iam.Roles/documents.yml` creates the default admin, editor, viewer, and cli roles.
 
 The seeding is called automatically at the end of `Migrate.db_reset`, which means it runs before the test suite and during development `db_reset`. It also runs at every server start (`run_server`, through `Seed.seed_full`, after the migration gate and before the currency-registry warm-up) — that boot reconcile is what applies changed seeds to an existing database, and it makes a migrate-only bootstrap boot complete (definitions missing on a fresh volume are created at server start). The boot reconcile holds a Postgres advisory lock (`Seed::RECONCILE_LOCK_KEY`, polling form) so concurrent server boots serialize; a boot that cannot take the lock within the timeout skips the pass — the lock holder is running the same reconcile.
@@ -161,7 +163,7 @@ The seeding is called automatically at the end of `Migrate.db_reset`, which mean
 | --- | --- |
 | `Seed.seed(db)` | The reconcile runner. Creates missing definitions, updates drifted ones, seeds missing documents. Skips the documents pass for directories named in `document_exclusions` (default empty). Returns a `Report` (`created` / `updated` id lists) |
 | `Seed.seed_full(db)` | The complete corpus regardless of `document_exclusions` — the entry point for the production bootstrap (`Migrate.seed_core`, `Migrate.db_reset`, the server boot reconcile), whose contract is a full baseline |
-| `Seed.ensure_doctype(db, domain, doctype)` | Seeds one directory's definition, then its documents (unless excluded). Idempotent |
+| `Seed.ensure_doctype(db, domain, doctype)` | Seeds a missing definition and any missing documents (unless excluded), even when the definition already exists. Existing documents are never rewritten. Returns true only when the definition was created. Definition-child documents register a missing parent definition first |
 | `Seed.ensure_doctype_definition(db, domain, doctype)` | Seeds one directory's definition only — never its documents. For callers that need the doctype registered (e.g. a reference-target check) while seeding their own rows |
 | `Seed.document_exclusions` | Directories whose seed *documents* are skipped (definitions still seed). Settable; the test suite pins `core.Currency` (money validation reads the in-memory registry, not the rows) |
 | `Seed.reconcile_lock_timeout` | How long a boot waits for the reconcile advisory lock before skipping the pass. Settable; the test suite pins it down for the lock-busy example |

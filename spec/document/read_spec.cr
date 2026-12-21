@@ -8,6 +8,23 @@ require "../../src/doctype"
 require "../../src/document"
 require "../../src/rbac"
 
+private def create_read_tombstone(db : DB::Connection, domain : String, doctype : String, owner_id : String) : String
+  ensure_domain(db, domain)
+  create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"title": {"type": "string"}, "owner_id": {"type": "string"}}, "scopes": {"mine": {"where": {"owner_id": "$self"}}}})
+  expect_create_success(Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system))
+
+  created = expect_create_success(Facet::Document::Create.call(
+    db, domain, doctype,
+    %({"title": "Owned", "owner_id": "#{owner_id}"}),
+    Facet::RBAC::AuthContext.system
+  ))
+  doc_id = created.projection.id
+  Facet::Document::Delete.call(
+    db, domain, doctype, doc_id, Facet::RBAC::AuthContext.system
+  ).should be_a(Facet::Document::Delete::Result)
+  doc_id
+end
+
 describe Facet::Document::Read do
   it "reads an existing document" do
     with_temp_doctype("readtest") do |db, domain, doctype|
@@ -61,6 +78,40 @@ describe Facet::Document::Read do
       err = result.as(Facet::ServiceError)
       err.status.should eq(410)
       err.message.should contain("was deleted")
+    end
+  end
+
+  it "returns 410 for a scoped owner read of a visible tombstone" do
+    with_temp_doctype("readtombscope") do |db, domain, doctype|
+      doc_id = create_read_tombstone(db, domain, doctype, "alice")
+      role = rbac_role([
+        rbac_perm("read", "#{domain}.#{doctype}", ["$mine"]),
+      ])
+      auth = Facet::RBAC::AuthContext.authenticated("alice", role)
+
+      result = Facet::Document::Read.call(db, domain, doctype, doc_id, auth)
+
+      result.should be_a(Facet::ServiceError)
+      err = result.as(Facet::ServiceError)
+      err.status.should eq(410)
+      err.message.should contain("was deleted")
+    end
+  end
+
+  it "returns 404 for an out-of-scope read of a tombstone" do
+    with_temp_doctype("readtombscope") do |db, domain, doctype|
+      doc_id = create_read_tombstone(db, domain, doctype, "alice")
+      role = rbac_role([
+        rbac_perm("read", "#{domain}.#{doctype}", ["$mine"]),
+      ])
+      auth = Facet::RBAC::AuthContext.authenticated("bob", role)
+
+      result = Facet::Document::Read.call(db, domain, doctype, doc_id, auth)
+
+      result.should be_a(Facet::ServiceError)
+      err = result.as(Facet::ServiceError)
+      err.status.should eq(404)
+      err.message.should contain("not found")
     end
   end
 

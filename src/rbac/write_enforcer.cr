@@ -223,6 +223,23 @@ module Facet
         authorize_existing(db, action_name, domain, doc_type, doc_id, auth_context)
       end
 
+      # Authorizes row visibility for an action on a tombstoned document.
+      # Relation and scope rules still apply. This check only selects the
+      # `410` response; it never allows the action to run.
+      def self.authorize_action_tombstone(
+        db : DB::Connection,
+        domain : String,
+        doc_type : String,
+        doc_id : String,
+        action_name : String,
+        auth_context : AuthContext,
+      ) : Bool
+        return true if auth_context.system?
+        return PreviewEnforcer.authorizes?(db, action_name, domain, doc_type, doc_id, auth_context) if auth_context.preview?
+
+        EnforcerSupport.row_authorized?(db, action_name, domain, doc_type, doc_id, auth_context, include_deleted: true)
+      end
+
       # Authorizes a sidecar create attached to a host document.
       #
       # Two-gate contract (host gate runs first in the handler):

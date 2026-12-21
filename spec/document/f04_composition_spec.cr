@@ -199,7 +199,8 @@ describe "F04 child composition resolver" do
         meta_overrides: {"parent_id" => JSON::Any.new(child_id)},
         authorize_path: [root, child, grand],
       )
-      expect_create_error(scoped_result, status: 404)
+      hidden_error = expect_create_error(scoped_result, status: 404)
+      hidden_error.message.should_not contain(root_id)
 
       no_child_read = f04c_ctx([
         rbac_perm("read", "#{domain}.#{root}"),
@@ -311,7 +312,7 @@ describe "F04 child composition resolver" do
     end
   end
 
-  it "verifies an existing row's live actual chain for cascade authorization" do
+  it "allows a system cascade delete across a broken stored parent link" do
     with_temp_doctype("f04casc") do |db, domain, root|
       ensure_domain(db, domain)
       child = "#{root}Item"
@@ -321,9 +322,29 @@ describe "F04 child composition resolver" do
       root_id = f04c_create_root(db, domain, root)
       child_id = f04c_create_child(db, domain, child, root_id)
       grand_id = expect_create_success(f04c_create_grand(db, domain, grand, child_id)).projection.id
+      db.exec(
+        "UPDATE projections SET meta = jsonb_set(meta, '{parent_id}', '\"ghost-root\"'::jsonb) WHERE id = $1",
+        child_id,
+      )
 
-      # Break the stored child link. The composition model must reject the
-      # grandchild instead of trusting the member_of chain alone.
+      result = Facet::Document::Delete.call(db, domain, child, child_id, f04c_system)
+      result.should be_a(Facet::Document::Delete::Result)
+      Facet::Mutation::Client.fetch_projection(db, domain, child, child_id).deleted_at.should_not be_nil
+      Facet::Mutation::Client.fetch_projection(db, domain, grand, grand_id).deleted_at.should_not be_nil
+      Facet::Mutation::Client.fetch_projection(db, domain, root, root_id).deleted_at.should be_nil
+    end
+  end
+
+  it "denies a direct delete across a broken stored parent link" do
+    with_temp_doctype("f04cascdeny") do |db, domain, root|
+      ensure_domain(db, domain)
+      child = "#{root}Item"
+      grand = "#{root}Note"
+      f04c_define_trio(db, domain, root, child, grand)
+
+      root_id = f04c_create_root(db, domain, root)
+      child_id = f04c_create_child(db, domain, child, root_id)
+      grand_id = expect_create_success(f04c_create_grand(db, domain, grand, child_id)).projection.id
       db.exec(
         "UPDATE projections SET meta = jsonb_set(meta, '{parent_id}', '\"ghost-root\"'::jsonb) WHERE id = $1",
         child_id,
@@ -335,9 +356,35 @@ describe "F04 child composition resolver" do
         rbac_perm("delete", "#{domain}.#{child}"),
         rbac_perm("delete", "#{domain}.#{grand}"),
       ])
-      err = Facet::Document::RelationResolver.authorize_delete_composition(db, domain, grand, grand_id, ctx)
-      err.should be_a(Facet::ServiceError)
-      err.as(Facet::ServiceError).status.should eq(404)
+
+      result = Facet::Document::Delete.call(db, domain, child, child_id, ctx)
+      result.should be_a(Facet::ServiceError)
+      result.as(Facet::ServiceError).status.should eq(404)
+      Facet::Mutation::Client.fetch_projection(db, domain, root, root_id).deleted_at.should be_nil
+      Facet::Mutation::Client.fetch_projection(db, domain, child, child_id).deleted_at.should be_nil
+      Facet::Mutation::Client.fetch_projection(db, domain, grand, grand_id).deleted_at.should be_nil
+    end
+  end
+
+  it "requires a live parent for trusted definition-child creates" do
+    with_db do |db|
+      restore_seeded_baseline(db)
+      [true, false].each do |skip|
+        result = Facet::Document::Create.call(
+          db, "core", "CollectionView",
+          %({"name": "probe", "label": "Probe", "kind": "grid", "view": "grid", "config": {}}),
+          f04c_system,
+          meta_overrides: {"parent_id" => JSON::Any.new("missing.Ghost")},
+          skip_authorization: skip,
+        )
+        expect_create_error(result, status: 404)
+      end
+
+      count = db.query_one(
+        "SELECT count(*) FROM projections WHERE domain = 'core' AND doc_type = 'CollectionView' AND meta->>'parent_id' = $1",
+        "missing.Ghost", as: Int64
+      )
+      count.should eq(0)
     end
   end
 end

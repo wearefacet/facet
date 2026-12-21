@@ -56,6 +56,31 @@ describe Facet::Document::Delete do
     end
   end
 
+  it "returns 410 only when a scoped caller can see the tombstone" do
+    with_temp_doctype("deletetombstonescope") do |db, domain, doctype|
+      ensure_domain(db, domain)
+      create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"owner_id": {"type": "string"}}, "scopes": {"mine": {"where": {"owner_id": "$self"}}}})
+      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system))
+
+      doc_res = Facet::Document::Create.call(db, domain, doctype, %({"owner_id": "alice"}), Facet::RBAC::AuthContext.system)
+      doc_id = expect_create_success(doc_res).projection.id
+      Facet::Document::Delete.call(db, domain, doctype, doc_id, Facet::RBAC::AuthContext.system)
+
+      role = rbac_role([rbac_perm("delete", "#{domain}.#{doctype}", ["$mine"])])
+      visible = Facet::Document::Delete.call(
+        db, domain, doctype, doc_id, Facet::RBAC::AuthContext.authenticated("alice", role)
+      )
+      visible.should be_a(Facet::ServiceError)
+      visible.as(Facet::ServiceError).status.should eq(410)
+
+      hidden = Facet::Document::Delete.call(
+        db, domain, doctype, doc_id, Facet::RBAC::AuthContext.authenticated("bob", role)
+      )
+      hidden.should be_a(Facet::ServiceError)
+      hidden.as(Facet::ServiceError).status.should eq(404)
+    end
+  end
+
   # ── Lua delete lifecycle hook ──────────────────────────────────────
 
   it "runs the Lua delete hook when the doctype has a script" do
