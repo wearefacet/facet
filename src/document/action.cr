@@ -256,6 +256,7 @@ module Facet
             domain: domain, doc_type: doc_type, doc_id: doc_id,
             event: event_name, mutation_id: mut_id, actioner_id: actioner_id,
             cause: root_cause.to_json_any, reentrant: reentrant,
+            connection: txn,
           )
           if parent_id
             Event::Publisher.enqueue_child_changed(

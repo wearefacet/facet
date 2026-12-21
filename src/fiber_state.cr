@@ -62,8 +62,9 @@ class Fiber
 
   # Active transaction event scopes in dynamic call order, innermost last.
   # Each scope names its connection and links only to a parent on that same
-  # connection. An event takes the top scope at enqueue time. Lazily allocated
-  # — fibers that never open a transaction keep it nil.
+  # connection. An event takes the innermost scope on its writing connection
+  # (the top scope when no connection is given). Lazily allocated — fibers that
+  # never open a transaction keep it nil.
   property event_scope_stack : Array(Facet::Event::Publisher::Scope)?
 
   # Telemetry suppression depth for the current fiber. Incremented by

@@ -39,6 +39,8 @@ module Facet
       # The count window is shared with every other `meta.count` surface.
       COUNT_CAP = HTTP::Responders::COUNT_CAP
       MAX_ITEMS = HTTP::ListRequest::MAX_ITEMS
+      # Bounded reruns when a post-lock recheck omits a row from the page.
+      MAX_MIGRATION_RECHECK_ATTEMPTS = 3
 
       # One list page. `total` is the number of matching rows from the page
       # offset, counted up to `COUNT_CAP`; `more` is true only when the
@@ -225,17 +227,34 @@ module Facet
       ) : Result | Facet::ServiceError
         offset = Util::Pagination.offset(page, items_per_page)
         return Util::Pagination.error if offset.nil?
-        items, total, has_next_page = run_queries(db, where_sql, order_sql, all_params, offset, items_per_page)
 
-        # 4. Lazy-migrate stale documents before applying read mask
-        migrated_items = migrate_stale_items(db, items, defn, auth_context, skip_authorization, authorize_path, authorize_root_id)
-        masked_items = present_list_items(migrated_items, auth_context, defn)
+        attempt = 0
+        loop do
+          attempt += 1
+          items, total, has_next_page = run_queries(db, where_sql, order_sql, all_params, offset, items_per_page)
 
-        span["total"] = total
-        # The count window reads up to `COUNT_CAP + 1` rows past the page
-        # offset, so `total > COUNT_CAP` is the "counting was truncated"
-        # signal.
-        Result.new(items: masked_items, total: total, more: total > COUNT_CAP, has_next_page: has_next_page)
+          # 4. Lazy-migrate stale documents before applying read mask
+          migrated_items, omitted = migrate_stale_items(db, items, defn, auth_context, skip_authorization, authorize_path, authorize_root_id)
+
+          if omitted > 0
+            if attempt < MAX_MIGRATION_RECHECK_ATTEMPTS
+              next
+            end
+
+            # Final attempt: keep the metadata aligned with the rows that
+            # survived the post-lock recheck.
+            total = Math.max(0_i64, total - omitted.to_i64)
+            has_next_page = total > migrated_items.size.to_i64
+          end
+
+          masked_items = present_list_items(migrated_items, auth_context, defn)
+
+          span["total"] = total
+          # The count window reads up to `COUNT_CAP + 1` rows past the page
+          # offset, so `total > COUNT_CAP` is the "counting was truncated"
+          # signal.
+          return Result.new(items: masked_items, total: total, more: total > COUNT_CAP, has_next_page: has_next_page)
+        end
       end
 
       # Validates the call-level page size and aggregate before any database
@@ -922,6 +941,9 @@ module Facet
       # ro pin. A result set with no stale items never escalates — the
       # pre-pass is an in-memory comparison, so a current document checks
       # out no second connection.
+      #
+      # Returns the migrated items and the number of rows omitted by the
+      # post-lock recheck.
       private def self.migrate_stale_items(
         db : DB::Connection,
         items : Array(Mutation::Client::Projection),
@@ -930,17 +952,17 @@ module Facet
         skip_authorization : Bool,
         authorize_path : Array(String)? = nil,
         authorize_root_id : String? = nil,
-      ) : Array(Mutation::Client::Projection)
+      ) : {Array(Mutation::Client::Projection), Int32}
         needs_migration = items.any? do |item|
           item.deleted_at.nil? &&
             Document::Migrate.migration_needed?(item, definition) &&
             !Document::Migrate.migration_blocked?(item)
         end
         unless needs_migration
-          return items
+          return {items, 0}
         end
 
-        Database.with_db(:read_write) do |rw_db|
+        migrated = Database.with_db(:read_write) do |rw_db|
           items.compact_map do |item|
             unless Document::Migrate.migration_needed?(item, definition)
               next item
@@ -958,6 +980,7 @@ module Facet
             end
           end
         end
+        {migrated, items.size - migrated.size}
       end
 
       # Migrates one stale item under a row lock. Returns the current row, or
@@ -983,9 +1006,13 @@ module Facet
         # Re-fetch after lock (another process may have migrated it)
         cur = Mutation::Client.fetch_projection(txn, item.domain, item.doc_type, item.id)
 
-        # Re-check row authorization on the current row (F18)
+        # Re-check row authorization on the current row (F18), bound to the
+        # fetched row state.
         unless skip_authorization
-          unless RBAC::ReadEnforcer.authorized?(txn, item.domain, item.doc_type, item.id, auth_context, authorize_path, authorize_root_id)
+          unless RBAC::ReadEnforcer.authorized?(
+                   txn, item.domain, item.doc_type, item.id, auth_context, authorize_path, authorize_root_id,
+                   expected_state: cur.state
+                 )
             return nil
           end
         end

@@ -98,7 +98,7 @@ module Facet
           data.to_json, serialize_actions(actions), app_id,
         ) { |rs| rs.read(Time) }
 
-        enqueue_event(id, account_id, domain, doc_type, doc_id, kind, icon,
+        enqueue_event(db, id, account_id, domain, doc_type, doc_id, kind, icon,
           title, body, data, actions, created_at, app_id)
 
         maybe_enqueue_email(db, id, account_id)
@@ -174,6 +174,7 @@ module Facet
       # private to its recipient, so it must not land on the document
       # fanout channel where any watcher of the document would read it.
       private def self.enqueue_event(
+        db : DB::Connection,
         id : String,
         account_id : String,
         domain : String,
@@ -215,6 +216,7 @@ module Facet
           actioner_id: "system",
           payload: payload,
           fanout_channels: [Event.notifications_fanout_channel(account_id)],
+          connection: db,
         )
       end
 

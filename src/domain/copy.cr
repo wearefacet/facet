@@ -125,6 +125,7 @@ module Facet
         Event::Publisher.enqueue(
           domain: "core", doc_type: "Domain", doc_id: to,
           event: "created", mutation_id: domain_mut_id, actioner_id: actioner_id,
+          connection: db,
         )
 
         # 3. Copy each doctype definition under the source domain, then copy
@@ -295,6 +296,7 @@ module Facet
           Event::Publisher.enqueue(
             domain: "core", doc_type: "DocType", doc_id: doc_id,
             event: event, mutation_id: mut_id, actioner_id: actioner_id,
+            connection: db,
           )
         end
 

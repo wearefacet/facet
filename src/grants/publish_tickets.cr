@@ -408,6 +408,7 @@ module Facet
         Event::Publisher.enqueue(
           domain: "core", doc_type: "DomainGrant", doc_id: doc_id,
           event: "created", mutation_id: mut_id, actioner_id: actioner_id,
+          connection: db,
         )
       end
 
@@ -437,6 +438,7 @@ module Facet
         Event::Publisher.enqueue(
           domain: "core", doc_type: "DomainGrant", doc_id: grant_id,
           event: "updated", mutation_id: mut_id, actioner_id: actioner_id,
+          connection: db,
         )
       end
 

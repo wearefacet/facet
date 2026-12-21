@@ -135,6 +135,7 @@ module Facet
         Event::Publisher.enqueue(
           domain: "core", doc_type: "Domain", doc_id: domain_id,
           event: "deleted", mutation_id: mut_id, actioner_id: actioner_id,
+          connection: db,
         )
 
         Result.new(domain: domain_id)

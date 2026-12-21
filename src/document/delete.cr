@@ -156,6 +156,7 @@ module Facet
           domain: domain, doc_type: doc_type, doc_id: doc_id,
           event: "deleted", mutation_id: this_mut_id, actioner_id: actioner_id,
           cause: resolved_cause.to_json_any, reentrant: reentrant,
+          connection: txn,
         )
         enqueue_child_changed_delete(
           txn, domain, doc_type, doc_id, proj,
@@ -428,6 +429,7 @@ module Facet
             domain: target.domain, doc_type: target.doc_type, doc_id: target.doc_id,
             event: "deleted", mutation_id: child_mut, actioner_id: actioner_id,
             cause: target.cause.to_json_any, reentrant: reentrant,
+            connection: db,
           )
           child_mut
         end

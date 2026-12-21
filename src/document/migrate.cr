@@ -140,6 +140,7 @@ module Facet
             event: "migrated", mutation_id: mut_id,
             actioner_id: "system:migration",
             cause: Mutation::Cause.root(Mutation::CauseKind::Migration, event: "migrated").resolve(mut_id).to_json_any,
+            connection: db,
           )
 
           span["migration_count"] = migration_ids.size

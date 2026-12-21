@@ -272,6 +272,7 @@ module Facet
           doc_id: "#{definition.domain}.#{definition.doctype}",
           event: "registered", mutation_id: mut_id,
           actioner_id: actioner_id,
+          connection: db,
         )
 
         # The replication registry is NOT eagerly refreshed here. The

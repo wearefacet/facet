@@ -457,29 +457,12 @@ module Facet
         auth_context : RBAC::AuthContext,
         reentrant : Bool,
       ) : ClusterResult | Facet::ServiceError
-        result = Database.with_transaction(db, ignore_if_set: true) do |txn|
+        # Events queue inside the cluster transaction and take its scope. A
+        # rollback of that transaction discards them; the caller flushes after
+        # commit.
+        Database.with_transaction(db, ignore_if_set: true) do |txn|
           rollback_cluster_locked(txn, t, actioner_id, auth_context, reentrant)
         end
-        return result if result.is_a?(Facet::ServiceError)
-
-        cluster = result.as(ClusterResult)
-        # Events stay after commit — one per document.
-        cluster.documents.each do |undo|
-          Event::Publisher.enqueue(
-            domain: undo.domain, doc_type: undo.doc_type, doc_id: undo.doc_id,
-            event: undo.outcome == "restored" ? "rolled_back" : "deleted",
-            mutation_id: undo.mutation_id,
-            actioner_id: actioner_id,
-            cause: Mutation::Cause.new(
-              kind: Mutation::CauseKind::Rollback,
-              event: "rolled_back",
-              trace: cluster.trace,
-            ).to_json_any,
-            reentrant: reentrant,
-          )
-        end
-
-        cluster
       end
 
       # Groups, locks, authorizes, and writes the complete cluster in the
@@ -550,6 +533,24 @@ module Facet
               mutation_id: result.mutation_id, outcome: "restored",
             )
           end
+        end
+
+        # One event per document, queued inside the transaction so the scope
+        # follows the transaction connection.
+        undos.each do |undo|
+          Event::Publisher.enqueue(
+            domain: undo.domain, doc_type: undo.doc_type, doc_id: undo.doc_id,
+            event: undo.outcome == "restored" ? "rolled_back" : "deleted",
+            mutation_id: undo.mutation_id,
+            actioner_id: actioner_id,
+            cause: Mutation::Cause.new(
+              kind: Mutation::CauseKind::Rollback,
+              event: "rolled_back",
+              trace: undo_trace,
+            ).to_json_any,
+            reentrant: reentrant,
+            connection: db,
+          )
         end
 
         ClusterResult.new(documents: undos, trace: undo_trace)
@@ -857,6 +858,7 @@ module Facet
           domain: domain, doc_type: doc_type, doc_id: doc_id,
           event: "rolled_back", mutation_id: mut_id,
           actioner_id: actioner_id, cause: cause.to_json_any, reentrant: reentrant,
+          connection: db,
         )
 
         Result.new(projection: updated_proj, mutation_id: mut_id)

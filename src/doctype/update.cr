@@ -65,26 +65,45 @@ module Facet
           if RBAC::WriteEnforcer.action_denied?("update", "core", "DocType", auth_context)
             Facet::ServiceError.new(403, "Forbidden")
           else
-            locked = Document::RowAccess.lock_chain(txn, "core", "DocType", doctype_id)
-            if locked.is_a?(Facet::ServiceError)
-              locked
-            elsif locked.as(Document::RowAccess::Chain).target.nil?
-              Facet::ServiceError.new(404, "Doctype '#{doctype_id}' not found")
-            else
-              update(txn, doctype_id, body, auth_context, cause)
-            end
+            locked_update(txn, doctype_id, body, auth_context, cause)
           end
         end
       end
 
-      # The caller holds the definition lock from this first read through the
-      # write. The domain lock comes later, in the same order as document PATCH.
+      # Locks the core.Domain row first, then the core.DocType row, and runs
+      # the update. This is the shared Domain -> DocType order used by PUT,
+      # PATCH, and publish teardown. A missing Domain row adds no lock.
+      private def self.locked_update(
+        db : DB::Connection,
+        doctype_id : String,
+        body : String,
+        auth_context : RBAC::AuthContext,
+        cause : Mutation::Cause?,
+      ) : Result | Facet::ServiceError
+        domain = doctype_id.split('.', 2).first
+        domain_lock = Document::RowAccess.lock_chain(db, "core", "Domain", domain)
+        return domain_lock if domain_lock.is_a?(Facet::ServiceError)
+
+        locked = Document::RowAccess.lock_chain(db, "core", "DocType", doctype_id)
+        return locked if locked.is_a?(Facet::ServiceError)
+
+        target = locked.as(Document::RowAccess::Chain).target
+        if target.nil?
+          return Facet::ServiceError.new(404, "Doctype '#{doctype_id}' not found")
+        end
+
+        update(db, doctype_id, body, auth_context, cause, target.deleted)
+      end
+
+      # The caller holds the domain and definition locks from this first read
+      # through the write, in Domain -> DocType order.
       private def self.update(
         db : DB::Connection,
         doctype_id : String,
         body : String,
         auth_context : RBAC::AuthContext,
         cause : Mutation::Cause?,
+        target_deleted : Bool,
       ) : Result | Facet::ServiceError
         Facet::Telemetry.trace "doctype.update" do |span|
           domain = doctype_id.split('.')[0]
@@ -94,9 +113,19 @@ module Facet
 
           actioner_id = auth_context.account_id
 
-          # 0. Authorize the doctype update
-          unless RBAC::WriteEnforcer.authorize_update(db, "core", "DocType", doctype_id, auth_context)
-            return Facet::ServiceError.new(403, "Forbidden")
+          # 0. Authorize the locked definition row. The class gate ran in
+          #    `call`; a scoped grant that does not cover this row answers
+          #    404, the same as PATCH, so an out-of-scope definition is not
+          #    disclosed. A visible tombstone answers 410 after the row check
+          #    passes.
+          unless RBAC::WriteEnforcer.authorize_update(
+                   db, "core", "DocType", doctype_id, auth_context,
+                   include_deleted: target_deleted,
+                 )
+            return Facet::ServiceError.new(404, "Doctype '#{doctype_id}' not found")
+          end
+          if target_deleted
+            return Facet::ServiceError.new(410, "Doctype '#{doctype_id}' was already deleted")
           end
 
           # 1. Parse body and extract $force flag
@@ -185,6 +214,7 @@ module Facet
             doc_id: doctype_id,
             event: "updated", mutation_id: mut_id,
             actioner_id: actioner_id,
+            connection: db,
           )
 
           # The replication registry is NOT eagerly refreshed here. The
@@ -215,12 +245,11 @@ module Facet
       # changes). The dirty history never escapes draft mode because
       # publish copies structure only and drops the draft's data.
       #
-      # The draft lookup is `SELECT ... FOR UPDATE` on the core.Domain row,
-      # taken inside this update's transaction (Doctype::Update.call is
-      # always invoked within Database.with_transaction by callers).
-      # This serialises against the publish path's write of the same row
-      # and eliminates any TOCTOU between the draft check and the
-      # subsequent overwrite.
+      # The draft lookup reads the core.Domain row under the lock that
+      # `Doctype::Update.call` already holds (`core.Domain` is locked before
+      # the `core.DocType` row). This serialises against the publish path's
+      # write of the same row and eliminates any TOCTOU between the draft
+      # check and the subsequent overwrite.
       #
       # Cross-doctype resolution (replicate source/grant existence,
       # reference target existence) is NOT enforced at authoring time —
@@ -344,12 +373,13 @@ module Facet
       end
 
       # Reads the `draft` flag from the source domain's `core.Domain`
-      # projection row. Locks `FOR UPDATE` so this read serialises against
-      # any concurrent publish transaction writing the same row. Treats a
-      # missing row, missing field, or any non-`true` value as "not a draft"
-      # (fail-closed — live domains take the strict path).
+      # projection row. The caller already holds the `core.Domain` row lock
+      # (`Doctype::Update.call` locks Domain before DocType), so this read
+      # does not lock again. Treats a missing row, missing field, or any
+      # non-`true` value as "not a draft" (fail-closed — live domains take
+      # the strict path).
       private def self.draft_domain?(db : DB::Connection, domain : String) : Bool
-        Util::Projections.draft_domain?(db, domain, lock: true)
+        Util::Projections.draft_domain?(db, domain)
       end
 
       private def self.validate_version(current_version : Int32, new_version : Int32) : Facet::ServiceError?

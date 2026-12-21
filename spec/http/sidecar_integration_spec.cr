@@ -1225,8 +1225,9 @@ describe "Sidecar nested routes" do
       outcomes = [] of SidecarPatchOutcome
 
       begin
-        # Hold the immediate host row. The first PATCH must lock the root
-        # before it waits here, and must not lock the sidecar yet.
+        # Hold the immediate host row. The first PATCH locks the combined
+        # host and sidecar chains in the shared root-first order before it
+        # waits here, so both the root and the sidecar are locked.
         locker.exec("BEGIN")
         locker.exec(
           "SELECT 1 FROM projections WHERE domain = $1 AND doc_type = $2 AND id = $3 FOR UPDATE",
@@ -1263,7 +1264,7 @@ describe "Sidecar nested routes" do
       outcomes.each { |outcome| assert_sidecar_patch_success(outcome) }
       first_waiting.should be_true
       root_locked.should be_true
-      sidecar_locked.should be_false
+      sidecar_locked.should be_true
       both_waiting.should be_true
 
       final = get_document_http("core", "Comment", comment_id)

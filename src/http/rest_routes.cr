@@ -295,8 +295,9 @@ module Facet
       #
       # Authorization gates run before any response — including an ETag 304 —
       # so a caller without access gets the non-disclosing 404, never a cache
-      # short-circuit. `Document::SidecarHandler.list` re-runs the same gates before its
-      # query.
+      # short-circuit. The host gate checks a live host row and the full host
+      # ancestor chain before the ETag is evaluated. `Document::SidecarHandler.list`
+      # re-runs the same gates before its query.
       private def self.render_sidecar_list(
         env,
         domain : String,
@@ -311,13 +312,21 @@ module Facet
         return nil unless sidecar_ref
 
         sidecar_domain, sidecar_doctype = Document::SidecarHandler.split_qualified(sidecar_ref.doctype)
-        sidecar_authorized = Database.with_db(:read_only) do |db|
-          Facet::RBAC::ReadEnforcer.sidecar_authorized?(db, domain, root_doctype, sidecar_domain, sidecar_doctype, auth_ctx)
+        host_gate = Database.with_db(:read_only) do |db|
+          host_result = Document::SidecarHandler.authorize_host_read(db, domain, root_doctype, root_id, auth_ctx)
+          if host_result.is_a?(Facet::ServiceError)
+            host_result
+          elsif !Facet::RBAC::ReadEnforcer.sidecar_authorized?(db, domain, root_doctype, sidecar_domain, sidecar_doctype, auth_ctx)
+            Facet::ServiceError.new(404, "Not found")
+          else
+            host_result.as(String)
+          end
         end
-        unless sidecar_authorized
-          Helpers.write_json_error(env, 404, "Not found")
+        if host_gate.is_a?(Facet::ServiceError)
+          Helpers.error_response(env, host_gate.status, host_gate.message)
           return ""
         end
+        root_id = host_gate.as(String)
 
         sidecar_req = HTTP::ListRequest.from_query(
           env.params.query,

@@ -21,6 +21,10 @@ module Facet
     # stored schema_version is lower than the doctype definition's
     # current schema_version.
     module Read
+      # Bounded attempts to authorize a projection whose state can change
+      # between the fetch and the gate.
+      MAX_AUTHORIZATION_ATTEMPTS = 3
+
       record Result,
         projection : Mutation::Client::Projection,
         migrated : Bool,
@@ -80,18 +84,11 @@ module Facet
           definition_state = Doctype::DefinitionStore.fetch_state(db, doctype_id)
 
           # 2. Fetch the projection and authorize the exact target state read.
-          proj = fetch_projection(db, domain, doc_type, doc_id)
+          proj = fetch_and_authorize_projection(
+            db, domain, doc_type, doc_id, auth_context, skip_authorization, authorize_path, authorize_root_id
+          )
           if proj.is_a?(Facet::ServiceError)
-            if err = authorize_read_row(db, domain, doc_type, doc_id, auth_context, skip_authorization, authorize_path, authorize_root_id)
-              return Telemetry.record_error(span, err)
-            end
             return Telemetry.record_error(span, proj)
-          end
-          if err = authorize_read_row(
-               db, domain, doc_type, doc_id, auth_context, skip_authorization,
-               authorize_path, authorize_root_id, projection: proj
-             )
-            return Telemetry.record_error(span, err)
           end
 
           # 3. Check if document is deleted
@@ -147,7 +144,7 @@ module Facet
         unless skip_authorization
           unless authorized_row?(
                    db, domain, doc_type, doc_id, auth_context, authorize_path, authorize_root_id,
-                   include_deleted: !proj.deleted_at.nil?
+                   include_deleted: !proj.deleted_at.nil?, expected_state: proj.state
                  )
             return Facet::ServiceError.new(404, "Document #{doc_id} not found")
           end
@@ -218,10 +215,11 @@ module Facet
         authorize_root_id : String? = nil,
         *,
         include_deleted : Bool = false,
+        expected_state : String? = nil,
       ) : Bool
         RBAC::ReadEnforcer.authorized?(
           db, domain, doc_type, doc_id, auth_context, authorize_path, authorize_root_id,
-          include_deleted: include_deleted
+          include_deleted: include_deleted, expected_state: expected_state
         )
       end
 
@@ -246,6 +244,51 @@ module Facet
         nil
       end
 
+      # Fetches the projection and authorizes the exact fetched state. A
+      # concurrent update can move the row into scope between the fetch and the
+      # gate, so a failed gate refetches the state and retries while the state
+      # moves. Only a stable denial writes one audit event and answers 404.
+      private def self.fetch_and_authorize_projection(
+        db : DB::Connection,
+        domain : String,
+        doc_type : String,
+        doc_id : String,
+        auth_context : RBAC::AuthContext,
+        skip_authorization : Bool,
+        authorize_path : Array(String)? = nil,
+        authorize_root_id : String? = nil,
+      ) : Mutation::Client::Projection | Facet::ServiceError
+        proj = fetch_projection(db, domain, doc_type, doc_id)
+        if proj.is_a?(Facet::ServiceError)
+          if err = authorize_read_row(db, domain, doc_type, doc_id, auth_context, skip_authorization, authorize_path, authorize_root_id)
+            return err
+          end
+          return proj
+        end
+        return proj if skip_authorization
+
+        attempt = 0
+        loop do
+          attempt += 1
+          if authorized_row?(
+               db, domain, doc_type, doc_id, auth_context, authorize_path, authorize_root_id,
+               include_deleted: !proj.deleted_at.nil?, expected_state: proj.state
+             )
+            return proj
+          end
+          break if attempt >= MAX_AUTHORIZATION_ATTEMPTS
+
+          refetched = fetch_projection(db, domain, doc_type, doc_id)
+          if refetched.is_a?(Facet::ServiceError)
+            break
+          end
+          break if refetched.state == proj.state
+          proj = refetched
+        end
+
+        read_denial(db, domain, doc_type, doc_id, auth_context)
+      end
+
       # Step-2 row gate. The projection is the same row used for the response;
       # a missing projection uses the live-row check and keeps the usual audit.
       private def self.authorize_read_row(
@@ -262,11 +305,24 @@ module Facet
         return nil if skip_authorization
 
         include_deleted = !projection.try(&.deleted_at).nil?
+        expected_state = projection.try(&.state)
         return nil if authorized_row?(
                         db, domain, doc_type, doc_id, auth_context, authorize_path, authorize_root_id,
-                        include_deleted: include_deleted
+                        include_deleted: include_deleted, expected_state: expected_state
                       )
 
+        read_denial(db, domain, doc_type, doc_id, auth_context)
+      end
+
+      # Writes the single-document read denial audit and returns the
+      # non-disclosing 404 response.
+      private def self.read_denial(
+        db : DB::Connection,
+        domain : String,
+        doc_type : String,
+        doc_id : String,
+        auth_context : RBAC::AuthContext,
+      ) : Facet::ServiceError
         # An app-scoped denial is audited with app attribution. Ordinary
         # browser-session denials do not write this event.
         IAM::Helpers.write_layer1_denial(db, auth_context, "read", domain, [doc_type])

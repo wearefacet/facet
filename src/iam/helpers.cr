@@ -153,6 +153,10 @@ module Facet
         domain : String,
         doctype_path : Array(String),
       ) : Nil
+        # An ordinary browser denial has no app binding and writes no event.
+        # Return before the checkout so this path takes no second connection.
+        app_id = auth_context.app_id
+        return if app_id.nil? || app_id.empty?
         if Database.transaction_open?(db)
           Database.with_independent_connection(resource: "iam") do |audit_db|
             write_layer1_denial(audit_db, auth_context, action, domain, doctype_path)

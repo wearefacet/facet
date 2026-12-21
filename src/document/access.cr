@@ -103,7 +103,10 @@ module Facet
         Result.new(doc_id: canonical_id)
       end
 
-      private def self.class_error(
+      # The class-level gate for one action. Returns a 403 when the caller
+      # holds no permission for the doctype at all; nil when the check
+      # passes. The caller holds the transaction.
+      def self.class_error(
         db : DB::Connection,
         action : String,
         domain : String,

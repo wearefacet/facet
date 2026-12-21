@@ -141,6 +141,14 @@ module Facet
       # with no data touched. Data rows, personal (owner-bound) collection
       # views, and artifact provenance survive.
       def self.dispose_definitions!(db : DB::Connection, domain : String) : Nil
+        # Lock the core.Domain row first, before any core.DocType row write.
+        # This keeps the shared Domain -> DocType lock order with
+        # Doctype::Update and Domain::Publish. A missing row adds no lock.
+        db.query_one?(
+          "SELECT 1 FROM projections " \
+          "WHERE domain = 'core' AND doc_type = 'Domain' AND id = $1 FOR UPDATE",
+          domain, as: Int32)
+
         # 1. Drop the domain's physical indexes and field statistics
         #    objects, then hard-delete the tracking rows. The managed
         #    indexes are partial indexes on the shared `projections` table

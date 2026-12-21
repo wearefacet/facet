@@ -122,6 +122,7 @@ module Facet
         Event::Publisher.enqueue(
           domain: "core", doc_type: "Domain", doc_id: draft_name,
           event: "created", mutation_id: mut_id, actioner_id: actioner_id,
+          connection: db,
         )
 
         Result.new(projection: projection, mutation_id: mut_id)

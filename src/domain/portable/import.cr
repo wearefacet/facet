@@ -1136,6 +1136,7 @@ module Facet
             domain: "iam", doc_type: "RoleTemplate",
             doc_id: target_id, event: "created",
             mutation_id: mut_id, actioner_id: actioner_id,
+            connection: txn,
           )
         end
 
@@ -1192,6 +1193,7 @@ module Facet
             domain: "iam", doc_type: "RoleTemplate",
             doc_id: target_id, event: "updated",
             mutation_id: mut_id, actioner_id: actioner_id,
+            connection: txn,
           )
 
           template_name = target_id.lchop("iam.RoleTemplate.")
@@ -1582,6 +1584,7 @@ module Facet
             domain: "core", doc_type: "Domain",
             doc_id: target_domain, event: "created",
             mutation_id: mut_id, actioner_id: actioner_id,
+            connection: txn,
           )
         end
 
@@ -1664,6 +1667,7 @@ module Facet
             domain: "core", doc_type: "DocType",
             doc_id: qualified, event: event,
             mutation_id: mutation_id, actioner_id: actioner_id,
+            connection: db,
           )
           defn = Doctype::DoctypeDefinition.from_json(new_content.to_json)
           Index::Manager.sync(db, defn)
@@ -1699,6 +1703,7 @@ module Facet
             domain: "core", doc_type: doc_type,
             doc_id: new_id, event: "created",
             mutation_id: new_id, actioner_id: actioner_id,
+            connection: txn,
           )
         end
 
@@ -1726,6 +1731,7 @@ module Facet
             domain: "core", doc_type: doc_type,
             doc_id: target_id, event: "updated",
             mutation_id: mut_id, actioner_id: actioner_id,
+            connection: txn,
           )
           true
         end

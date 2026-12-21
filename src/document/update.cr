@@ -111,16 +111,10 @@ module Facet
           # A same-schema_version change the PUT answers 422, the PATCH
           # answers 422 too.
           if {domain, doc_type} == {"core", "DocType"}
-            result = Database.with_transaction(db, ignore_if_set: true) do |txn|
-              access = Access.update(
-                txn, domain, doc_type, doc_id, auth_context,
-                authorize_path, expected_parents, skip_authorization,
-              )
-              if access.is_a?(Facet::ServiceError)
-                next access
-              end
-              update_doctype_definition(txn, access.doc_id, body, auth_context, cause)
-            end
+            result = update_definition_patch(
+              db, domain, doc_type, doc_id, body, auth_context, cause,
+              authorize_path, expected_parents, skip_authorization,
+            )
             record_update_span(span, result)
             return result
           end
@@ -245,6 +239,50 @@ module Facet
           end
 
           result
+        end
+      end
+
+      # Runs a flat core.DocType PATCH through the definition update path,
+      # locking the core.Domain row before the core.DocType row.
+      private def self.update_definition_patch(
+        db : DB::Connection,
+        domain : String,
+        doc_type : String,
+        doc_id : String,
+        body : String,
+        auth_context : RBAC::AuthContext,
+        cause : Mutation::Cause?,
+        authorize_path : Array(String)?,
+        expected_parents : Array(RowAccess::ParentRef)?,
+        skip_authorization : Bool,
+      ) : Result | Facet::ServiceError
+        Database.with_transaction(db, ignore_if_set: true) do |txn|
+          if gate_error = Access.class_error(
+               txn, "update", domain, doc_type, auth_context,
+               authorize_path, skip_authorization,
+             )
+            next gate_error
+          end
+
+          # Lock the core.Domain row first, then let Access.update lock
+          # the core.DocType row. Doctype::Update uses the same
+          # Domain -> DocType order, so PATCH, PUT, and publish teardown
+          # share one order.
+          canonical_id = RowAccess.canonical_doc_id(txn, domain, doc_type, doc_id)
+          definition_domain = canonical_id.split('.', 2).first
+          domain_lock = RowAccess.lock_chain(txn, "core", "Domain", definition_domain)
+          if domain_lock.is_a?(Facet::ServiceError)
+            next domain_lock
+          end
+
+          access = Access.update(
+            txn, domain, doc_type, doc_id, auth_context,
+            authorize_path, expected_parents, skip_authorization,
+          )
+          if access.is_a?(Facet::ServiceError)
+            next access
+          end
+          update_doctype_definition(txn, access.doc_id, body, auth_context, cause)
         end
       end
 

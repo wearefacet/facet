@@ -5,6 +5,7 @@ require "json"
 require "pg"
 require "../database"
 require "../http/helpers"
+require "../util/projections"
 require "../util/qualified_ref"
 require "../rbac"
 require "../rbac/read_enforcer"
@@ -118,10 +119,9 @@ module Facet
         sidecar_ref = host_defn.sidecars[segment]?
         return Facet::ServiceError.new(404, "Unknown sidecar '#{segment}'") if sidecar_ref.nil?
 
-        if RBAC::ReadEnforcer.read_denied?(host_domain, host_doctype, auth_ctx)
-          return Facet::ServiceError.new(403, "Forbidden")
-        end
-        return Facet::ServiceError.new(404, "Not found") unless RBAC::ReadEnforcer.authorized?(db, host_domain, host_doctype, host_id, auth_ctx)
+        host_result = authorize_host_read(db, host_domain, host_doctype, host_id, auth_ctx)
+        return host_result if host_result.is_a?(Facet::ServiceError)
+        host_id = host_result.as(String)
 
         # Secondary read gate: the caller must hold a nested read grant
         # (`read hr.Employee.Comment`). Prefix matching lets a host `read`
@@ -174,10 +174,9 @@ module Facet
         end
         sidecar_ref = resolved[0].as(Doctype::SidecarRef)
 
-        if RBAC::ReadEnforcer.read_denied?(host_domain, host_doctype, auth_ctx)
-          return Facet::ServiceError.new(403, "Forbidden")
-        end
-        return Facet::ServiceError.new(404, "Not found") unless RBAC::ReadEnforcer.authorized?(db, host_domain, host_doctype, host_id, auth_ctx)
+        host_result = authorize_host_read(db, host_domain, host_doctype, host_id, auth_ctx)
+        return host_result if host_result.is_a?(Facet::ServiceError)
+        host_id = host_result.as(String)
 
         sidecar_domain, sidecar_doctype = split_qualified(sidecar_ref.doctype)
         unless RBAC::ReadEnforcer.sidecar_authorized?(db, host_domain, host_doctype, sidecar_domain, sidecar_doctype, auth_ctx)
@@ -214,17 +213,21 @@ module Facet
         if RBAC::ReadEnforcer.read_denied?(host_domain, host_doctype, auth_ctx)
           return Facet::ServiceError.new(403, "Forbidden")
         end
-        host_id = RowAccess.canonical_doc_id(db, host_domain, host_doctype, host_id)
-        host_chain = lock_live_host(db, host_domain, host_doctype, host_id)
-        return host_chain if host_chain.is_a?(Facet::ServiceError)
-        return Facet::ServiceError.new(404, "Not found") unless RBAC::ReadEnforcer.authorized?(db, host_domain, host_doctype, host_id, auth_ctx)
 
         sidecar_domain, sidecar_doctype = split_qualified(sidecar_ref.doctype)
         return Facet::ServiceError.new(403, "Forbidden") unless RBAC::WriteEnforcer.authorize_sidecar_update(db, host_domain, host_doctype, sidecar_domain, sidecar_doctype, auth_ctx)
 
+        host_id = RowAccess.canonical_doc_id(db, host_domain, host_doctype, host_id)
         sidecar_id = RowAccess.canonical_doc_id(db, sidecar_domain, sidecar_doctype, sidecar_id)
-        sidecar_chain = RowAccess.lock_chain(db, sidecar_domain, sidecar_doctype, sidecar_id)
-        return sidecar_chain if sidecar_chain.is_a?(Facet::ServiceError)
+        chains = RowAccess.lock_chains(db, [
+          {host_domain, host_doctype, host_id},
+          {sidecar_domain, sidecar_doctype, sidecar_id},
+        ])
+        return chains if chains.is_a?(Facet::ServiceError)
+        host_chain = chains[0]
+        sidecar_chain = chains[1]
+        return Facet::ServiceError.new(404, "Not found") unless host_chain.live?
+        return Facet::ServiceError.new(404, "Not found") unless RBAC::ReadEnforcer.authorized?(db, host_domain, host_doctype, host_id, auth_ctx)
         return Facet::ServiceError.new(404, "Not found") if sidecar_chain.target.nil?
         return Facet::ServiceError.new(404, "Not found") unless sidecar_targets_host?(db, sidecar_domain, sidecar_doctype, sidecar_ref.column, sidecar_id, host_reference(host_domain, host_doctype, host_id), include_deleted: true)
 
@@ -252,17 +255,21 @@ module Facet
         if RBAC::ReadEnforcer.read_denied?(host_domain, host_doctype, auth_ctx)
           return Facet::ServiceError.new(403, "Forbidden")
         end
-        host_id = RowAccess.canonical_doc_id(db, host_domain, host_doctype, host_id)
-        host_chain = lock_live_host(db, host_domain, host_doctype, host_id)
-        return host_chain if host_chain.is_a?(Facet::ServiceError)
-        return Facet::ServiceError.new(404, "Not found") unless RBAC::ReadEnforcer.authorized?(db, host_domain, host_doctype, host_id, auth_ctx)
 
         sidecar_domain, sidecar_doctype = split_qualified(sidecar_ref.doctype)
         return Facet::ServiceError.new(403, "Forbidden") unless RBAC::WriteEnforcer.authorize_sidecar_delete(db, host_domain, host_doctype, sidecar_domain, sidecar_doctype, auth_ctx)
 
+        host_id = RowAccess.canonical_doc_id(db, host_domain, host_doctype, host_id)
         sidecar_id = RowAccess.canonical_doc_id(db, sidecar_domain, sidecar_doctype, sidecar_id)
-        sidecar_chain = RowAccess.lock_chain(db, sidecar_domain, sidecar_doctype, sidecar_id)
-        return sidecar_chain if sidecar_chain.is_a?(Facet::ServiceError)
+        chains = RowAccess.lock_chains(db, [
+          {host_domain, host_doctype, host_id},
+          {sidecar_domain, sidecar_doctype, sidecar_id},
+        ])
+        return chains if chains.is_a?(Facet::ServiceError)
+        host_chain = chains[0]
+        sidecar_chain = chains[1]
+        return Facet::ServiceError.new(404, "Not found") unless host_chain.live?
+        return Facet::ServiceError.new(404, "Not found") unless RBAC::ReadEnforcer.authorized?(db, host_domain, host_doctype, host_id, auth_ctx)
         return Facet::ServiceError.new(404, "Not found") if sidecar_chain.target.nil?
         return Facet::ServiceError.new(404, "Not found") unless sidecar_targets_host?(db, sidecar_domain, sidecar_doctype, sidecar_ref.column, sidecar_id, host_reference(host_domain, host_doctype, host_id), include_deleted: true)
 
@@ -294,6 +301,30 @@ module Facet
         end
 
         {sidecar_ref, nil}
+      end
+
+      # Checks the host read gate for a nested sidecar route. Returns the
+      # canonical host id on success, or the error to surface. A class read
+      # denial answers 403. A missing, tombstoned, or out-of-scope host answers
+      # the non-disclosing 404 for every principal, including System and
+      # preview. The live-row check runs even when the enforcer grant is
+      # unscoped. `ReadEnforcer.authorized?` checks the host and its ancestor
+      # chain. Public so `RestRoutes` can run the same gate before the list
+      # ETag short-circuit.
+      def self.authorize_host_read(
+        db : DB::Connection,
+        host_domain : String,
+        host_doctype : String,
+        host_id : String,
+        auth_ctx : RBAC::AuthContext,
+      ) : String | Facet::ServiceError
+        if RBAC::ReadEnforcer.read_denied?(host_domain, host_doctype, auth_ctx)
+          return Facet::ServiceError.new(403, "Forbidden")
+        end
+        host_id = RowAccess.canonical_doc_id(db, host_domain, host_doctype, host_id)
+        return Facet::ServiceError.new(404, "Not found") unless Util::Projections.exists?(db, host_domain, host_doctype, host_id)
+        return Facet::ServiceError.new(404, "Not found") unless RBAC::ReadEnforcer.authorized?(db, host_domain, host_doctype, host_id, auth_ctx)
+        host_id
       end
 
       # Locks a live, complete host chain. The caller checks row scope after

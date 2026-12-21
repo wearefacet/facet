@@ -182,6 +182,71 @@ module Facet
         Access.forbidden(db, auth_context, "create", domain, authorize_path || [doc_type])
       end
 
+      # Builds the definition-only composition path for a child create.
+      # Reads doctype definitions only and never reads parent rows. Structural
+      # metadata stops the walk, so a view locks and authorizes only its
+      # DocType parent.
+      private def self.class_composition_path(
+        db : DB::Connection,
+        domain : String,
+        doc_type : String,
+        definition : Doctype::DoctypeDefinition,
+        expected_parents : Array(RowAccess::ParentRef)?,
+      ) : Array(String)
+        if !definition.member_of.nil?
+          chain = [] of String
+          current : Doctype::DoctypeDefinition? = definition
+          RowAccess::MAX_CHAIN_DEPTH.times do
+            parent = current.try(&.member_of)
+            break if parent.nil?
+            chain.unshift(parent)
+            break if domain == "core" && (parent == "DocType" || parent == "Domain")
+            current = Doctype::DefinitionStore.fetch(db, "#{domain}.#{parent}")
+          end
+          chain + [doc_type]
+        elsif parents = expected_parents
+          parents.map(&.doc_type) + [doc_type]
+        else
+          [doc_type]
+        end
+      end
+
+      # Class-level gates for a child create: ancestor read denials and the
+      # create gate on the composition path. Runs before any parent row
+      # lookup, so a missing parent answers 403 on a class denial.
+      private def self.authorize_child_class_gates(
+        db : DB::Connection,
+        domain : String,
+        doc_type : String,
+        auth_context : RBAC::AuthContext,
+        composition_path : Array(String),
+      ) : Facet::ServiceError?
+        unless metadata_carveout_path?(domain, composition_path)
+          composition_path[0...-1].each do |ancestor|
+            if RBAC::ReadEnforcer.read_denied?(domain, ancestor, auth_context)
+              return Access.forbidden(db, auth_context, "read", domain, [ancestor])
+            end
+          end
+        end
+        authorize_create_gate(db, domain, doc_type, auth_context, false, composition_path)
+      end
+
+      # Runs the child class gates when this is a nested or composed create.
+      private def self.child_class_gate_error(
+        db : DB::Connection,
+        domain : String,
+        doc_type : String,
+        definition : Doctype::DoctypeDefinition,
+        auth_context : RBAC::AuthContext,
+        skip_authorization : Bool,
+        early_flat_gate : Bool,
+        expected_parents : Array(RowAccess::ParentRef)?,
+      ) : Facet::ServiceError?
+        return nil if skip_authorization || early_flat_gate
+        composition_path = class_composition_path(db, domain, doc_type, definition, expected_parents)
+        authorize_child_class_gates(db, domain, doc_type, auth_context, composition_path)
+      end
+
       # Metadata rows and DocType views keep their metadata-gate rules.
       private def self.metadata_carveout_path?(domain : String, path : Array(String)) : Bool
         return false if path.empty?
@@ -341,6 +406,15 @@ module Facet
         doctype_id = "#{domain}.#{doc_type}"
         defn = Doctype::DefinitionStore.fetch!(db, doctype_id)
         return defn if defn.is_a?(Facet::ServiceError)
+
+        # Child class gates run before parent row lookup. Both an existing
+        # and a missing parent answer 403 on a class denial.
+        if class_error = child_class_gate_error(
+             db, domain, doc_type, defn, auth_context,
+             skip_authorization, early_flat_gate, expected_parents,
+           )
+          return class_error
+        end
 
         relation = canonical_create_relation(
           db, domain, defn, parent_id, expected_parents, meta_overrides,
@@ -1136,6 +1210,7 @@ module Facet
           event: "created", mutation_id: mut_id, actioner_id: actioner_id,
           cause_struct: (cause || Mutation::Cause.root(Mutation::CauseKind::Request)).resolve(mut_id),
           reentrant: reentrant,
+          connection: db,
         )
 
         # Aggregate push: a child create (nested route, compound create)
@@ -1252,6 +1327,7 @@ module Facet
           domain: "core", doc_type: "Domain", doc_id: domain_name,
           event: "created", mutation_id: mut_id, actioner_id: actioner_id,
           cause: (cause || Mutation::Cause.root(Mutation::CauseKind::Request)).resolve(mut_id).to_json_any,
+          connection: db,
         )
 
         Result.new(projection: projection, mutation_id: mut_id)

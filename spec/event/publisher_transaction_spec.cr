@@ -218,4 +218,78 @@ describe "Event::Publisher transaction scopes" do
       event_manager.events_for("fanout:core.DocType:joined-kept").size.should eq(1)
     end
   end
+
+  it "tags an event with the writing connection scope when joined under another connection" do
+    Facet::Database.with_db(:read_only) do |first|
+      with_db do |second|
+        result = Facet::Database.with_transaction(first) do |outer|
+          Facet::Event::Publisher.enqueue(
+            "core", "DocType", "outer-kept", "created",
+            connection: outer,
+          )
+
+          inner = Facet::Database.with_transaction(second) do |second_txn|
+            Facet::Event::Publisher.enqueue(
+              "core", "DocType", "second-dropped", "created",
+              connection: second_txn,
+            )
+
+            # The join opens no scope: the second connection stays on top
+            # of the stack while the event belongs to the first connection.
+            joined = Facet::Database.with_transaction(outer, ignore_if_set: true) do |txn|
+              Facet::Event::Publisher.enqueue(
+                "core", "DocType", "joined-kept", "created",
+                connection: txn,
+              )
+              :joined_ok
+            end
+            joined.should eq(:joined_ok)
+
+            Facet::ServiceError.new(422, "second refused")
+          end
+          inner.should be_a(Facet::ServiceError)
+
+          # The second transaction rolled back its own scope. The event
+          # tagged to the first connection stays pending.
+          Facet::Event::Publisher.pending_count.should eq(2)
+          :outer_ok
+        end
+
+        result.should eq(:outer_ok)
+        Facet::Event::Publisher.flush
+        event_manager.events_for("fanout:core.DocType:outer-kept").size.should eq(1)
+        event_manager.events_for("fanout:core.DocType:joined-kept").size.should eq(1)
+        event_manager.events_for("fanout:core.DocType:second-dropped").should be_empty
+      end
+    end
+  end
+
+  it "keeps the first connection's event when a second connection rolls back at top level" do
+    Facet::Database.with_db(:read_only) do |first|
+      with_db do |second|
+        result = Facet::Database.with_transaction(first) do |outer|
+          Facet::Event::Publisher.enqueue(
+            "core", "DocType", "first-kept", "created",
+            connection: outer,
+          )
+
+          inner = Facet::Database.with_transaction(second) do |second_txn|
+            Facet::Event::Publisher.enqueue(
+              "core", "DocType", "second-dropped", "created",
+              connection: second_txn,
+            )
+            Facet::ServiceError.new(422, "second refused")
+          end
+          inner.should be_a(Facet::ServiceError)
+          Facet::Event::Publisher.pending_count.should eq(1)
+          :outer_ok
+        end
+
+        result.should eq(:outer_ok)
+        Facet::Event::Publisher.flush
+        event_manager.events_for("fanout:core.DocType:first-kept").size.should eq(1)
+        event_manager.events_for("fanout:core.DocType:second-dropped").should be_empty
+      end
+    end
+  end
 end

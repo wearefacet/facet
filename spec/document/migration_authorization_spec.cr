@@ -51,6 +51,21 @@ private def migration_auth_stale_doc : {String, String}
   end
 end
 
+private def migration_auth_stale_pair : {String, String, String}
+  doctype = "P#{unique_suffix}"
+  with_db do |db|
+    migration_auth_define_doctype(db, doctype, 1)
+    first = expect_create_success(
+      Facet::Document::Create.call(db, MIGRATION_AUTH_DOMAIN, doctype, %({"title": "one", "owner_id": "alice"}), Facet::RBAC::AuthContext.system)
+    ).projection.id
+    second = expect_create_success(
+      Facet::Document::Create.call(db, MIGRATION_AUTH_DOMAIN, doctype, %({"title": "two", "owner_id": "alice"}), Facet::RBAC::AuthContext.system)
+    ).projection.id
+    migration_auth_define_doctype(db, doctype, 2)
+    {doctype, first, second}
+  end
+end
+
 private def migration_auth_stale_child(
   db : DB::Connection,
   domain : String,
@@ -195,11 +210,47 @@ describe "Migration authorization after row locking" do
     end
 
     result.should be_a(Facet::Document::List::Result)
-    result.as(Facet::Document::List::Result).items.should be_empty
+    list = result.as(Facet::Document::List::Result)
+    list.items.should be_empty
+    list.total.should eq(0_i64)
+    list.more.should be_false
+    list.has_next_page.should be_false
 
     stored = migration_auth_stored(doctype, id)
     stored.content["owner_id"].as_s.should eq("bob")
     stored.content["migrated"]?.should be_nil
+  end
+
+  it "keeps list metadata aligned when a stale row leaves scope while waiting for the migration lock" do
+    doctype, first_id, second_id = migration_auth_stale_pair
+    ctx = migration_auth_alice_ctx(doctype)
+
+    result = migration_auth_during_row_lock(
+      second_id,
+      %(UPDATE projections SET content = jsonb_set(content, '{owner_id}', '"bob"'::jsonb) WHERE id = $1),
+    ) do
+      with_db do |db|
+        Facet::Document::List.call(
+          db, MIGRATION_AUTH_DOMAIN, doctype,
+          filters: {} of String => JSON::Any,
+          sort: ["id"],
+          page: 1,
+          items_per_page: 100,
+          auth_context: ctx,
+        )
+      end
+    end
+
+    result.should be_a(Facet::Document::List::Result)
+    list = result.as(Facet::Document::List::Result)
+    list.items.size.should eq(1)
+    list.items.first.id.should eq(first_id)
+    list.total.should eq(1_i64)
+    list.more.should be_false
+    list.has_next_page.should be_false
+
+    migration_auth_stored(doctype, second_id).content["owner_id"].as_s.should eq("bob")
+    migration_auth_stored(doctype, first_id).content["migrated"].as_bool.should be_true
   end
 
   it "returns 410 for a read deleted while waiting for the migration lock" do
@@ -297,7 +348,11 @@ describe "Migration authorization after row locking" do
     end
 
     result.should be_a(Facet::Document::List::Result)
-    result.as(Facet::Document::List::Result).items.should be_empty
+    list = result.as(Facet::Document::List::Result)
+    list.items.should be_empty
+    list.total.should eq(0_i64)
+    list.more.should be_false
+    list.has_next_page.should be_false
 
     stored = migration_auth_stored(doctype, id)
     stored.deleted_at.should_not be_nil

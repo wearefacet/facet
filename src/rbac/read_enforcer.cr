@@ -40,6 +40,8 @@ module Facet
       # reads the configuration row too — the nested twin of B-86.
       # `include_deleted` relaxes only the row-state predicate for the
       # tombstone visibility fallback. Relation and scope rules still apply.
+      # `expected_state` binds the row gate to one projection version; a
+      # mismatched version answers `false`.
       def self.authorized?(
         db : DB::Connection,
         domain : String,
@@ -50,6 +52,7 @@ module Facet
         authorize_root_id : String? = nil,
         *,
         include_deleted : Bool = false,
+        expected_state : String? = nil,
       ) : Bool
         return PreviewEnforcer.authorizes?(db, "read", domain, doc_type, doc_id, auth_context) if auth_context.preview?
 
@@ -73,7 +76,7 @@ module Facet
           return MetadataGate.row_readable?(doc_type, doc_id, auth_context)
         end
 
-        result = EnforcerSupport.row_authorized?(db, "read", domain, doc_type, doc_id, auth_context, authorize_path, include_deleted: include_deleted)
+        result = EnforcerSupport.row_authorized?(db, "read", domain, doc_type, doc_id, auth_context, authorize_path, include_deleted: include_deleted, expected_state: expected_state)
 
         # Monotonic union (B-123): a scoped read line whose row scope fails
         # still serves the row when the metadata gate reaches it.

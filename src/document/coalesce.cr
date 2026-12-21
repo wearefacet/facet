@@ -105,6 +105,7 @@ module Facet
           event: "updated", mutation_id: mut_id, actioner_id: actioner_id,
           cause_struct: (cause || Mutation::Cause.root(Mutation::CauseKind::Request)).resolve(mut_id),
           reentrant: reentrant,
+          connection: db,
         )
 
         # Aggregate push: an update on a child (meta.parent_id rides the

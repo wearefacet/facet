@@ -121,6 +121,12 @@ module Facet
       # Enqueue a resource event for publication after the current DB
       # transaction commits. Uses fiber-local storage so concurrent requests
       # on different fibers do not interfere.
+      #
+      # `connection` selects the transaction scope that tags the event: the
+      # event takes the innermost scope of that connection. A connection with
+      # no active scope gives an unscoped event; the scope of another
+      # connection is never used. When `connection` is nil, the event takes
+      # the top scope of the stack.
       def self.enqueue(
         domain : String,
         doc_type : String,
@@ -133,6 +139,7 @@ module Facet
         payload : Hash(String, ::JSON::Any)? = nil,
         fanout_channels : Array(String)? = nil,
         cause_struct : Mutation::Cause? = nil,
+        connection : DB::Connection? = nil,
       ) : Nil
         queue = Fiber.current.event_publish_queue ||= [] of PendingEvent
         queue << PendingEvent.new(
@@ -147,16 +154,24 @@ module Facet
           payload: payload,
           fanout_channels: fanout_channels,
           cause_struct: cause_struct,
-          scope: current_scope,
+          scope: current_scope(connection),
         )
       end
 
       # ── Transaction scopes ──────────────────────────────────────────────────
 
       # The innermost active scope in dynamic call order, or nil when the
-      # fiber is outside every transaction.
-      def self.current_scope : Scope?
-        Fiber.current.event_scope_stack.try(&.last?)
+      # fiber is outside every transaction. When `connection` is set, only
+      # scopes on that connection are eligible; a connection with no active
+      # scope returns nil.
+      def self.current_scope(connection : DB::Connection? = nil) : Scope?
+        stack = Fiber.current.event_scope_stack
+        return nil unless stack
+        return stack.last? if connection.nil?
+        stack.reverse_each do |candidate|
+          return candidate if candidate.connection.same?(connection)
+        end
+        nil
       end
 
       # Pushes a transaction scope for `db`. The parent is the active scope
@@ -372,6 +387,7 @@ module Facet
           reentrant: reentrant,
           payload: payload,
           fanout_channels: ["fanout:#{domain}.#{parent_doctype}:#{parent_doc_id}"],
+          connection: db,
         )
       end
     end

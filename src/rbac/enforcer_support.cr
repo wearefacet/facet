@@ -472,6 +472,11 @@ module Facet
       # NULL` predicate can never pass. Every other caller keeps the default
       # (`false`), so a tombstoned row stays invisible to ordinary reads and
       # writes.
+      #
+      # `expected_state` binds the answer to one projection version. When it is
+      # set, both query branches require `state = expected_state`, so a row that
+      # a concurrent write moved into scope after the caller fetched it cannot
+      # authorize the older content.
       def self.row_authorized?(
         db : DB::Connection,
         action : String,
@@ -481,6 +486,7 @@ module Facet
         auth_context : AuthContext,
         authorize_path : Array(String)? = nil,
         include_deleted : Bool = false,
+        expected_state : String? = nil,
       ) : Bool
         return true if auth_context.system?
 
@@ -491,15 +497,24 @@ module Facet
         # unscoped child line does not make the parent readable. `Allowed`
         # skips only the leaf scope clause, not the chain.
         if gate.allowed?
-          chain_clauses, chain_params = child_parent_scope_clauses(
-            db, domain, doc_type, auth_context, start_idx: 4, include_deleted: include_deleted
-          )
-          return true if chain_clauses.empty?
+          base_params = [domain, doc_type, doc_id] of ::DB::Any
+          state_clause = state_binding_clause(base_params, expected_state)
 
-          deleted_clause = include_deleted ? "" : " AND deleted_at IS NULL"
+          chain_clauses, chain_params = child_parent_scope_clauses(
+            db, domain, doc_type, auth_context, start_idx: base_params.size + 1, include_deleted: include_deleted
+          )
+          # A root row with no parent chain is allowed without a query only
+          # when no state binding was requested.
+          return true if chain_clauses.empty? && state_clause.nil?
+
+          where_parts = ["domain = $1", "doc_type = $2", "id = $3"]
+          where_parts << state_clause if state_clause
+          where_parts << "deleted_at IS NULL" unless include_deleted
+          where_parts.concat(chain_clauses)
+
           exists = db.query_one?(
-            "SELECT 1 FROM projections WHERE domain = $1 AND doc_type = $2 AND id = $3#{deleted_clause} AND #{chain_clauses.join(" AND ")} LIMIT 1",
-            args: [domain, doc_type, doc_id] of ::DB::Any + chain_params,
+            "SELECT 1 FROM projections WHERE #{where_parts.join(" AND ")} LIMIT 1",
+            args: base_params + chain_params,
             as: Int32
           )
           return !exists.nil?
@@ -509,6 +524,8 @@ module Facet
           load_scope_inputs(db, domain, doc_type, auth_context)
 
         base_params = [domain, doc_type, doc_id] of ::DB::Any
+        state_clause = state_binding_clause(base_params, expected_state)
+
         scope_clauses, scope_params =
           build_permission_scope_clauses(gate.permissions, scope_context, context_results, definition, start_idx: base_params.size + 1)
 
@@ -524,6 +541,7 @@ module Facet
         # chain clauses are AND-ed after it. Joining them all with `AND`
         # would AND the permission alternatives together.
         where_parts = ["domain = $1", "doc_type = $2", "id = $3"]
+        where_parts << state_clause if state_clause
         where_parts << "deleted_at IS NULL" unless include_deleted
         where_parts << "(#{scope_clauses.join(" OR ")})" unless scope_clauses.empty?
         where_parts.concat(chain_clauses)
@@ -534,6 +552,17 @@ module Facet
           as: Int32
         )
         !exists.nil?
+      end
+
+      # Appends the expected projection state to the base bind parameters and
+      # returns its `state = $N` clause, or nil when no state binding is set.
+      private def self.state_binding_clause(
+        base_params : Array(::DB::Any),
+        expected_state : String?,
+      ) : String?
+        return nil if (state = expected_state).nil?
+        base_params << state
+        "state = $#{base_params.size}"
       end
 
       # Resolves the ancestor doctype chain of a child doctype, from the

@@ -463,6 +463,7 @@ module Facet
           event: "updated",
           mutation_id: mut_id,
           actioner_id: "system",
+          connection: db,
         )
 
         doctype_id
