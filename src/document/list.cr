@@ -906,9 +906,11 @@ module Facet
 
       # Lazily migrates stale documents in the result set.
       #
-      # For each item whose meta.schema_version is lower than the doctype
+      # For each live item whose meta.schema_version is lower than the doctype
       # definition's current version, acquires a row lock and runs the
       # migration. Returns the (possibly migrated) items in the same order.
+      # The transaction holds the row lock until the snapshot write commits,
+      # so a concurrent update or delete applies after the migration.
       #
       # The stale loop escalates as ONE rw block per request (§4.6.2): the
       # row locks, the migration writes, and the follow-up re-reads all run
@@ -922,7 +924,9 @@ module Facet
         definition : Doctype::DoctypeDefinition,
       ) : Array(Mutation::Client::Projection)
         needs_migration = items.any? do |item|
-          Document::Migrate.migration_needed?(item, definition) && !Document::Migrate.migration_blocked?(item)
+          item.deleted_at.nil? &&
+            Document::Migrate.migration_needed?(item, definition) &&
+            !Document::Migrate.migration_blocked?(item)
         end
         unless needs_migration
           return items
@@ -939,35 +943,39 @@ module Facet
               next item
             end
 
-            # Row lock to prevent concurrent migration
-            locked = rw_db.query_one?(
-              "SELECT id FROM projections WHERE domain = $1 AND doc_type = $2 AND id = $3 FOR UPDATE",
-              item.domain, item.doc_type, item.id,
-              as: String
-            )
-            if locked.nil?
-              next item
-            end
+            next item if item.deleted_at
 
-            # Re-fetch after lock (another process may have migrated it)
-            cur = Mutation::Client.fetch_projection(rw_db, item.domain, item.doc_type, item.id)
+            Database.with_transaction(rw_db, ignore_if_set: true) do |txn|
+              # Row lock to prevent concurrent migration
+              locked = txn.query_one?(
+                "SELECT id FROM projections WHERE domain = $1 AND doc_type = $2 AND id = $3 AND deleted_at IS NULL FOR UPDATE",
+                item.domain, item.doc_type, item.id,
+                as: String
+              )
+              if locked.nil?
+                next item
+              end
 
-            unless Document::Migrate.migration_needed?(cur, definition)
-              next cur
-            end
+              # Re-fetch after lock (another process may have migrated it)
+              cur = Mutation::Client.fetch_projection(txn, item.domain, item.doc_type, item.id)
 
-            # Double-check after re-fetch (another process may have marked it)
-            if Document::Migrate.migration_blocked?(cur)
-              next cur
-            end
+              unless Document::Migrate.migration_needed?(cur, definition)
+                next cur
+              end
 
-            result = Document::Migrate.call(rw_db, definition, cur)
-            case result
-            in Document::Migrate::Result
-              result.projection
-            in Facet::ServiceError
-              # Mark the document so we don't retry on every list
-              Document::Migrate.write_migration_error_marker(rw_db, definition, cur, result.message, result.details)
+              # Double-check after re-fetch (another process may have marked it)
+              if Document::Migrate.migration_blocked?(cur)
+                next cur
+              end
+
+              result = Document::Migrate.call(txn, definition, cur)
+              case result
+              in Document::Migrate::Result
+                result.projection
+              in Facet::ServiceError
+                # Mark the document so we don't retry on every list
+                Document::Migrate.write_migration_error_marker(txn, definition, cur, result.message, result.details)
+              end
             end
           end
         end

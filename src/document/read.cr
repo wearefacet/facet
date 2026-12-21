@@ -89,11 +89,15 @@ module Facet
           # projection's schema_version lags the definition. The migration
           # block escalates as one unit: the row lock, the migration write,
           # and the follow-up read of the migrated row all run on a nested
-          # rw connection (the read-only scope must never write). A current
-          # document never escalates — the check is an in-memory comparison.
+          # rw connection (the read-only scope must never write). The transaction
+          # holds the row lock until the snapshot write commits, so a concurrent
+          # update or delete applies after the migration. A current document never
+          # escalates — the check is an in-memory comparison.
           if Document::Migrate.migration_needed?(proj, definition)
             result = Database.with_db(:read_write) do |rw_db|
-              migrated = migrate_read(rw_db, span, domain, doc_type, doc_id, definition, proj, auth_context, definition_state)
+              migrated = Database.with_transaction(rw_db, ignore_if_set: true) do |txn|
+                migrate_read(txn, span, domain, doc_type, doc_id, definition, proj, auth_context, definition_state)
+              end
               Telemetry.record_error(span, migrated) if migrated.is_a?(Facet::ServiceError)
               migrated
             end
