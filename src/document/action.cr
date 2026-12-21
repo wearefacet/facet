@@ -313,16 +313,14 @@ module Facet
 
         # 0. Authorize the action. A class-level denial — no permission for
         # the action on the doctype at all — answers 403 before row
-        # authorization. The any-state fallback applies the same relation and
+        # authorization. The any-state row check applies the same relation and
         # scope rules so a visible tombstone can reach the `410` check below.
-        # A caller who fails both row checks keeps the non-disclosing `404`.
+        # An invisible target keeps the non-disclosing `404`.
         if RBAC::WriteEnforcer.action_denied?(action_name, domain, doc_type, auth_context)
           IAM::Helpers.write_layer1_denial(db, auth_context, action_name, domain, [doc_type])
           return Facet::ServiceError.new(403, "Forbidden")
         end
-        authorized = RBAC::WriteEnforcer.authorize_action(db, domain, doc_type, doc_id, action_name, auth_context)
-        authorized ||= RBAC::WriteEnforcer.authorize_action_tombstone(db, domain, doc_type, doc_id, action_name, auth_context)
-        unless authorized
+        unless RBAC::WriteEnforcer.authorize_action(db, domain, doc_type, doc_id, action_name, auth_context, include_deleted: true)
           IAM::Helpers.write_layer1_denial(db, auth_context, action_name, domain, [doc_type])
           return Facet::ServiceError.new(404, "Document #{domain}.#{doc_type}##{doc_id} not found")
         end

@@ -5,6 +5,38 @@ require "../spec_helper"
 require "../../src/document"
 require "json"
 require "../../src/rbac"
+require "../support/composition_helper"
+
+private def delete_composition_tree(
+  db : DB::Connection,
+  domain : String,
+  root : String,
+  child : String,
+  grand : String,
+  child_owner : String = "alice",
+) : {String, String, String}
+  ensure_domain(db, domain)
+  composition_define_trio(db, domain, root, child, grand)
+  root_id = composition_create_root(db, domain, root)
+  child_id = composition_create_child(db, domain, child, root_id, owner: child_owner)
+  grand_id = composition_create_grand_id(db, domain, grand, child_id)
+  {root_id, child_id, grand_id}
+end
+
+private def delete_broken_chain_tree(
+  db : DB::Connection,
+  domain : String,
+  root : String,
+  child : String,
+  grand : String,
+) : {String, String, String}
+  ids = delete_composition_tree(db, domain, root, child, grand)
+  db.exec(
+    "UPDATE projections SET meta = jsonb_set(meta, '{parent_id}', '\"ghost-root\"'::jsonb) WHERE id = $1",
+    ids[1],
+  )
+  ids
+end
 
 describe Facet::Document::Delete do
   it "soft-deletes a document" do
@@ -372,6 +404,135 @@ describe Facet::Document::Delete do
 
         Facet::Mutation::Client.fetch_projection(db, domain, doctype, parent_id).deleted_at.should_not be_nil
         Facet::Mutation::Client.fetch_projection(db, domain, child_dt, child_id).deleted_at.should_not be_nil
+      end
+    end
+  end
+
+  describe "deep composition chains" do
+    it "tombstones a three-level tree when every ancestor is readable and every delete level is allowed" do
+      with_temp_doctype("cascok") do |db, domain, root|
+        child = "#{root}Child"
+        grand = "#{root}Note"
+        root_id, child_id, grand_id = delete_composition_tree(db, domain, root, child, grand)
+        ctx = composition_ctx([
+          rbac_perm("read", "#{domain}.#{root}"),
+          rbac_perm("read", "#{domain}.#{child}"),
+          rbac_perm("delete", "#{domain}.#{root}"),
+          rbac_perm("delete", "#{domain}.#{child}"),
+          rbac_perm("delete", "#{domain}.#{grand}"),
+        ])
+
+        result = Facet::Document::Delete.call(db, domain, root, root_id, ctx)
+        result.should be_a(Facet::Document::Delete::Result)
+        composition_live?(db, domain, root, root_id).should be_false
+        composition_live?(db, domain, child, child_id).should be_false
+        composition_live?(db, domain, grand, grand_id).should be_false
+      end
+    end
+
+    it "aborts the cascade before any write when an ancestor lacks read access" do
+      with_temp_doctype("cascnoread") do |db, domain, root|
+        child = "#{root}Child"
+        grand = "#{root}Note"
+        root_id, child_id, grand_id = delete_composition_tree(db, domain, root, child, grand)
+        ctx = composition_ctx([
+          rbac_perm("read", "#{domain}.#{root}"),
+          rbac_perm("delete", "#{domain}.#{root}"),
+          rbac_perm("delete", "#{domain}.#{child}"),
+          rbac_perm("delete", "#{domain}.#{grand}"),
+        ])
+
+        result = Facet::Document::Delete.call(db, domain, root, root_id, ctx)
+        result.should be_a(Facet::ServiceError)
+        result.as(Facet::ServiceError).status.should eq(404)
+        composition_live?(db, domain, root, root_id).should be_true
+        composition_live?(db, domain, child, child_id).should be_true
+        composition_live?(db, domain, grand, grand_id).should be_true
+      end
+    end
+
+    it "aborts the cascade before any write when an ancestor row is out of scope" do
+      with_temp_doctype("cascscope") do |db, domain, root|
+        child = "#{root}Child"
+        grand = "#{root}Note"
+        root_id, child_id, grand_id = delete_composition_tree(db, domain, root, child, grand, child_owner: "bob")
+        ctx = composition_ctx([
+          rbac_perm("read", "#{domain}.#{root}"),
+          rbac_perm("read", "#{domain}.#{child}", ["$mine"]),
+          rbac_perm("delete", "#{domain}.#{root}"),
+          rbac_perm("delete", "#{domain}.#{child}"),
+          rbac_perm("delete", "#{domain}.#{grand}"),
+        ])
+
+        result = Facet::Document::Delete.call(db, domain, root, root_id, ctx)
+        result.should be_a(Facet::ServiceError)
+        result.as(Facet::ServiceError).status.should eq(404)
+        composition_live?(db, domain, root, root_id).should be_true
+        composition_live?(db, domain, child, child_id).should be_true
+        composition_live?(db, domain, grand, grand_id).should be_true
+      end
+    end
+
+    it "applies the per-level app-grant ceiling to a cascade child" do
+      with_temp_doctype("cascapp") do |db, domain, root|
+        child = "#{root}Child"
+        grand = "#{root}Note"
+        root_id, child_id, grand_id = delete_composition_tree(db, domain, root, child, grand)
+        role = rbac_role([
+          rbac_perm("read", "#{domain}.#{root}"),
+          rbac_perm("read", "#{domain}.#{child}"),
+          rbac_perm("delete", "#{domain}.#{root}"),
+          rbac_perm("delete", "#{domain}.#{child}"),
+          rbac_perm("delete", "#{domain}.#{grand}"),
+        ], "composition_delete_app_role")
+        ctx = composition_app_ctx(role, %([
+          {"target": "#{domain}.#{root}", "actions": [{"name": "read", "required": true}, {"name": "delete", "required": true}]},
+          {"target": "#{domain}.#{child}", "actions": [{"name": "read", "required": true}, {"name": "delete", "required": true}]},
+          {"target": "#{domain}.#{grand}", "actions": [{"name": "read", "required": true}]}
+        ]))
+
+        result = Facet::Document::Delete.call(db, domain, root, root_id, ctx)
+        result.should be_a(Facet::ServiceError)
+        result.as(Facet::ServiceError).status.should eq(403)
+        composition_live?(db, domain, root, root_id).should be_true
+        composition_live?(db, domain, child, child_id).should be_true
+        composition_live?(db, domain, grand, grand_id).should be_true
+      end
+    end
+
+    it "allows a system cascade delete across a broken stored parent link" do
+      with_temp_doctype("cascbroken") do |db, domain, root|
+        child = "#{root}Item"
+        grand = "#{root}Note"
+        root_id, child_id, grand_id = delete_broken_chain_tree(db, domain, root, child, grand)
+
+        result = Facet::Document::Delete.call(db, domain, child, child_id, composition_system)
+        result.should be_a(Facet::Document::Delete::Result)
+        Facet::Mutation::Client.fetch_projection(db, domain, child, child_id).deleted_at.should_not be_nil
+        Facet::Mutation::Client.fetch_projection(db, domain, grand, grand_id).deleted_at.should_not be_nil
+        Facet::Mutation::Client.fetch_projection(db, domain, root, root_id).deleted_at.should be_nil
+      end
+    end
+
+    it "denies a direct delete across a broken stored parent link" do
+      with_temp_doctype("cascdeny") do |db, domain, root|
+        child = "#{root}Item"
+        grand = "#{root}Note"
+        root_id, child_id, grand_id = delete_broken_chain_tree(db, domain, root, child, grand)
+        ctx = composition_ctx([
+          rbac_perm("read", "#{domain}.#{root}"),
+          rbac_perm("read", "#{domain}.#{child}"),
+          rbac_perm("delete", "#{domain}.#{root}"),
+          rbac_perm("delete", "#{domain}.#{child}"),
+          rbac_perm("delete", "#{domain}.#{grand}"),
+        ])
+
+        result = Facet::Document::Delete.call(db, domain, child, child_id, ctx)
+        result.should be_a(Facet::ServiceError)
+        result.as(Facet::ServiceError).status.should eq(404)
+        Facet::Mutation::Client.fetch_projection(db, domain, root, root_id).deleted_at.should be_nil
+        Facet::Mutation::Client.fetch_projection(db, domain, child, child_id).deleted_at.should be_nil
+        Facet::Mutation::Client.fetch_projection(db, domain, grand, grand_id).deleted_at.should be_nil
       end
     end
   end

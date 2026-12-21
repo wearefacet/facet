@@ -784,5 +784,40 @@ module Facet::Document
       errors = Validation.validate_update(patch, defn, allow_system_writes: true)
       errors.should be_empty
     end
+
+    it "rejects read-only fields by default and exempts only trusted_write_fields" do
+      defn = Facet::Doctype::DoctypeDefinition.from_json(%({
+        "doctype": "ValidationFixture",
+        "domain": "production",
+        "fields": {
+          "target": { "type": "reference", "read_only": true, "dangling": true },
+          "edited_at": { "type": "datetime", "read_only": true }
+        }
+      }))
+      doc = JSON.parse(%({"target": "hr.Employee.01HOST", "edited_at": "2026-01-01T00:00:00Z"}))
+
+      all_errors = Validation.readonly_write_errors(doc, defn)
+      all_errors.compact_map(&.field).sort!.should eq(["edited_at", "target"])
+
+      trusted_errors = Validation.readonly_write_errors(doc, defn, trusted_write_fields: Set{"target"})
+      trusted_errors.compact_map(&.field).should eq(["edited_at"])
+      trusted_errors.first.code.should eq("read_only")
+    end
+
+    it "exempts a named replicated field only" do
+      defn = Facet::Doctype::DoctypeDefinition.from_json(%({
+        "doctype": "ReplicatedFixture",
+        "domain": "production",
+        "fields": {
+          "remote_status": { "type": "string", "replicate": {"via": "target", "field": "status"} },
+          "other_status": { "type": "string", "replicate": {"via": "target", "field": "other"} }
+        }
+      }))
+      doc = JSON.parse(%({"remote_status": "open", "other_status": "closed"}))
+
+      errors = Validation.readonly_write_errors(doc, defn, trusted_write_fields: Set{"remote_status"})
+      errors.compact_map(&.field).should eq(["other_status"])
+      errors.first.code.should eq("read_only")
+    end
   end
 end

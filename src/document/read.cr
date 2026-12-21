@@ -185,8 +185,8 @@ module Facet
         end
       end
 
-      # Checks the live row first, then the same relation and scope rules in
-      # any state. The fallback only lets a visible tombstone reach the `410`.
+      # Checks relation and scope in any state so a visible tombstone can
+      # reach the `410`; live-row results are unchanged.
       private def self.authorized_row?(
         db : DB::Connection,
         domain : String,
@@ -196,14 +196,10 @@ module Facet
         authorize_path : Array(String)? = nil,
         authorize_root_id : String? = nil,
       ) : Bool
-        authorized = RBAC::ReadEnforcer.authorized?(
-          db, domain, doc_type, doc_id, auth_context, authorize_path, authorize_root_id
-        )
-        authorized ||= RBAC::ReadEnforcer.authorized?(
+        RBAC::ReadEnforcer.authorized?(
           db, domain, doc_type, doc_id, auth_context, authorize_path, authorize_root_id,
           include_deleted: true
         )
-        authorized
       end
 
       # Step-0 read gate. Returns `nil` when the caller is authorized, or the

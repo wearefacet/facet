@@ -6,14 +6,9 @@ require "../../src/database"
 require "../../src/event"
 require "json"
 
-# F19: savepoint rollback is scoped to the events of the rolled-back frame.
-#
-# Each `Database.with_transaction` frame that issues BEGIN or SAVEPOINT pushes
-# an event scope. Events enqueued during that frame carry its scope. A savepoint
-# rollback discards only the events of that scope and its nested scopes; the
-# outer transaction keeps its events for its own commit and flush. A top-level
-# rollback still discards the whole fiber queue.
-describe "Event::Publisher scoped rollback" do
+# Events carry the scope of their transaction frame. A savepoint rollback
+# discards only that scope and its nested scopes.
+describe "Event::Publisher transaction scopes" do
   before_each do
     Facet::Event::Publisher.discard
     Fiber.current.event_scope_stack = nil

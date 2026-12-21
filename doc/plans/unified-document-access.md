@@ -1,6 +1,6 @@
 # Plan — Unified document access and CRUD
 
-Status: **active cleanup — the first regression patch passes the full suite. Architecture refactor and policy-dependent work remain open as marked.**
+Status: **active cleanup — the correctness and first size-reduction patches pass the full suite. Architecture refactor and policy-dependent work remain open as marked.**
 
 Target baseline: **`origin/master` at `b5c174c8`**. The commit was fetched and inspected for this revision. PR #35 merged the F01 work at 16:24 on 2026-12-21.
 
@@ -417,13 +417,12 @@ No numeric LoC target is justified before the target signatures are approved.
 
 ### Start now
 
-- Sidecar `edited_at` and route-owned write separation.
-- F04 child creation.
-- F07 authoring validation.
-- F10 restore ordering.
-- F17 self-locking Delete and Action.
-- F18 post-lock authorization.
-- F19 event-queue design and regression specs, before expanded Lua savepoint use.
+- Continue production size reduction; remove duplicate transport paths only after service parity is proven.
+- F17: define one root-first lock protocol and include `Update` and transport pre-locks.
+- F18: fix list totals after post-lock omission and evaluate a bounded query restart.
+- F19: key event scopes by connection and add the missing nested-transaction specs.
+- Add real MCP JSON-RPC child-create and batch coverage; direct `AgentTools.call` specs do not cover that transport.
+- Integrate the missing characterization baseline.
 
 ### Wait for owner decisions
 
@@ -436,10 +435,12 @@ No numeric LoC target is justified before the target signatures are approved.
 
 ### Current status
 
-- Target baseline verified at `b5c174c8`; F01 is merged. PR #36 preserves the original WIP as commit `bea2647` on `fix/unified-document-access-review`.
-- The first cleanup patch is uncommitted on that branch. It fixes the deep single-depth create regression, trusted definition-parent proof, hidden ancestor ids, orphan cascade delete, tombstone read/action/repeat-delete visibility, the broken-search fixture, and isolated seed ordering.
-- Action on a tombstone now returns `410` when relation and scope still allow visibility, and `404` otherwise. No action script or mutation runs.
-- Concern docs are updated for the changed contracts.
-- Validation passes: `make check`, `make spec_defs_check`, full `make test` (**9,610 examples, 0 failures**), and `bin/ameba` (**1,295 files, 0 failures**).
-- Remaining cleanup: one root-first lock protocol including `Update`, list totals after post-lock omission, per-connection event scopes, concern-based spec reorganization, the absent characterization baseline, and the app-grant behavior release note.
+- Target baseline verified at `b5c174c8`; F01 is merged. PR #36 contains the original WIP (`bea2647`) and the correctness patch (`37365db`) on `fix/unified-document-access-review`.
+- The correctness patch fixed deep single-depth create, trusted definition-parent proof, hidden ancestor ids, orphan cascade delete, tombstone read/action/repeat-delete visibility, the broken-search fixture, and isolated seed ordering.
+- Action on a tombstone returns `410` when relation and scope still allow visibility, and `404` otherwise. No action script or mutation runs.
+- The size-reduction pass is uncommitted on that branch. Against `b5c174c8`, the production diff falls from **+1,230 to +1,013 net lines** (**217 fewer**). The total diff is **915 lines smaller** than the pushed correctness commit.
+- Task-named spec files are replaced by concern-owned files. Duplicate matrices are consolidated, with shared composition fixtures in `spec/support/composition_helper.cr`.
+- Concern docs are updated for the changed contracts, including keyword-based tombstone gates and standard agent-error mapping.
+- Validation passes: `make check`, `make spec_defs_check`, full `make test` (**9,603 examples, 0 failures**), and `bin/ameba` (**1,291 files, 0 failures**).
+- Remaining cleanup: further production reduction, one root-first lock protocol including `Update`, list totals after post-lock omission, per-connection event scopes, real MCP JSON-RPC coverage, the absent characterization baseline, and the app-grant behavior release note.
 - Policy-dependent implementation remains blocked only for the affected work.

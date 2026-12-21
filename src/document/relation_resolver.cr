@@ -25,8 +25,6 @@ module Facet
     # definition-plane children of `core.DocType` keep the existing metadata
     # gate carve-outs and do not require document-plane ancestor grants.
     module RelationResolver
-      MAX_CHAIN_DEPTH = 8
-
       # One expected parent row in the composition chain, ordered root-first.
       record ParentRef, doc_type : String, id : String
 
@@ -40,25 +38,6 @@ module Facet
         expected_parents : Array(ParentRef)? = nil,
         skip_authorization : Bool = false
 
-      # Resolved create composition. `authorize_path` is the composition path
-      # for a document-plane child, or the caller path preserved for metadata
-      # carve-outs.
-      record Composition,
-        domain : String,
-        doc_type : String,
-        parent_refs : Array(ParentRef),
-        authorize_path : Array(String)?,
-        metadata_exempt : Bool
-
-      # Resolved existing row composition. `path` runs from the aggregate root
-      # (or the metadata carve-out root) through the target row.
-      record ExistingComposition,
-        domain : String,
-        doc_type : String,
-        refs : Array(ParentRef),
-        path : Array(String),
-        metadata_exempt : Bool
-
       # Resolves and authorizes a child create.
       #
       # The caller holds a transaction. Every parent row is locked FOR UPDATE
@@ -68,23 +47,19 @@ module Facet
         db : DB::Connection,
         definition : Doctype::DoctypeDefinition,
         request : Request,
-      ) : Composition | Facet::ServiceError
+      ) : Array(String)? | Facet::ServiceError
         domain = request.domain
         doc_type = request.doc_type
 
-        if structural_metadata?(domain, doc_type)
-          return authorize_metadata_create(db, domain, doc_type, request)
-        end
-
-        if definition_child?(domain, doc_type, definition.member_of)
-          return resolve_definition_child_create(db, domain, doc_type, request)
-        end
+        return authorize_metadata_create(db, domain, doc_type, request) if structural_metadata?(domain, doc_type)
+        return resolve_definition_child_create(db, domain, doc_type, request) if definition_child?(domain, doc_type, definition.member_of)
 
         refs = resolve_create_refs(db, domain, definition, request)
         return refs if refs.is_a?(Facet::ServiceError)
 
-        locked = lock_parent_refs(db, domain, refs)
-        return locked if locked.is_a?(Facet::ServiceError)
+        if error = lock_parent_refs(db, domain, refs)
+          return error
+        end
 
         path = refs.map(&.doc_type) + [doc_type]
 
@@ -93,13 +68,7 @@ module Facet
           return auth_error if auth_error
         end
 
-        Composition.new(
-          domain: domain,
-          doc_type: doc_type,
-          parent_refs: refs,
-          authorize_path: path,
-          metadata_exempt: false,
-        )
+        path
       end
 
       # Authorizes read access to a freshly inserted compound parent before
@@ -112,122 +81,59 @@ module Facet
         parent_id : String,
         auth_context : RBAC::AuthContext,
       ) : Facet::ServiceError?
-        composition = existing_composition(db, domain, parent_doctype, parent_id)
-        if composition.is_a?(Facet::ServiceError)
-          return parent_unavailable(domain, parent_doctype, parent_id)
-        end
+        refs = existing_composition(db, domain, parent_doctype, parent_id)
+        return parent_unavailable(domain, parent_doctype, parent_id) if refs.is_a?(Facet::ServiceError)
+        return nil if refs.nil?
 
-        return nil if composition.metadata_exempt
-
-        authorize_read_refs(db, domain, composition.refs, auth_context)
+        authorize_read_refs(db, domain, refs, auth_context)
       end
 
-      # Resolves the complete live composition of an existing row and verifies
-      # every actual `meta->>'parent_id'` link. Read-only: the caller owns any
-      # needed row locks.
-      def self.existing_composition(
+      # Resolves the live parent refs of an existing row. Metadata-exempt rows
+      # return nil because compound create skips their document-plane read gate.
+      private def self.existing_composition(
         db : DB::Connection,
         domain : String,
         doc_type : String,
         doc_id : String,
-      ) : ExistingComposition | Facet::ServiceError
+      ) : Array(ParentRef)? | Facet::ServiceError
         definition = Doctype::DefinitionStore.fetch(db, "#{domain}.#{doc_type}")
         return unknown_doctype(domain, doc_type) if definition.nil?
-        return existing_structural_composition(db, domain, doc_type, doc_id) if structural_metadata?(domain, doc_type)
-        if definition_child?(domain, doc_type, definition.member_of)
-          return existing_definition_child_composition(db, domain, doc_type, doc_id)
+
+        if structural_metadata?(domain, doc_type)
+          found, _ = fetch_row_parent(db, domain, doc_type, doc_id)
+          return document_not_found(domain, doc_type, doc_id) unless found
+          return nil
         end
 
-        ancestors = ancestor_doctypes(db, domain, definition)
+        return existing_definition_child_composition(db, domain, doc_type, doc_id) if definition_child?(domain, doc_type, definition.member_of)
+
+        ancestors = RBAC::EnforcerSupport.parent_chain(db, domain, definition.doctype)
         found, parent_id = fetch_row_parent(db, domain, doc_type, doc_id)
         return document_not_found(domain, doc_type, doc_id) unless found
-
-        if ancestors.empty?
-          return single_existing_composition(domain, doc_type, doc_id, metadata_exempt: false)
-        end
+        return [ParentRef.new(doc_type, doc_id)] if ancestors.empty?
         return document_not_found(domain, doc_type, doc_id) if parent_id.nil? || parent_id.empty?
 
-        refs = build_existing_refs(db, domain, ancestors, parent_id, doc_type, doc_id)
-        return refs if refs.is_a?(Facet::ServiceError)
-
-        ExistingComposition.new(
-          domain: domain,
-          doc_type: doc_type,
-          refs: refs,
-          path: refs.map(&.doc_type),
-          metadata_exempt: false,
-        )
+        refs = build_refs(db, domain, ancestors, parent_id, ParentRef.new(doc_type, doc_id))
+        if refs.is_a?(Tuple(String, String))
+          return document_not_found(domain, refs[0], refs[1])
+        end
+        refs
       end
 
-      private def self.single_existing_composition(
-        domain : String,
-        doc_type : String,
-        doc_id : String,
-        *,
-        metadata_exempt : Bool,
-      ) : ExistingComposition
-        ExistingComposition.new(
-          domain: domain,
-          doc_type: doc_type,
-          refs: [ParentRef.new(doc_type, doc_id)],
-          path: [doc_type],
-          metadata_exempt: metadata_exempt,
-        )
-      end
-
-      private def self.existing_structural_composition(
-        db : DB::Connection,
-        domain : String,
-        doc_type : String,
-        doc_id : String,
-      ) : ExistingComposition | Facet::ServiceError
-        found, _ = fetch_row_parent(db, domain, doc_type, doc_id)
-        return document_not_found(domain, doc_type, doc_id) unless found
-        single_existing_composition(domain, doc_type, doc_id, metadata_exempt: true)
-      end
-
+      # Proves the DocType parent before the metadata gate replaces the
+      # document-plane read check. Success returns nil like other exempt rows.
       private def self.existing_definition_child_composition(
         db : DB::Connection,
         domain : String,
         doc_type : String,
         doc_id : String,
-      ) : ExistingComposition | Facet::ServiceError
+      ) : Array(ParentRef)? | Facet::ServiceError
         found, parent_id = fetch_row_parent(db, domain, doc_type, doc_id)
         return document_not_found(domain, doc_type, doc_id) unless found
         return document_not_found(domain, doc_type, doc_id) if parent_id.nil? || parent_id.empty?
-
         parent_found, _ = fetch_row_parent(db, domain, "DocType", parent_id)
         return document_not_found(domain, doc_type, doc_id) unless parent_found
-
-        ExistingComposition.new(
-          domain: domain,
-          doc_type: doc_type,
-          refs: [ParentRef.new("DocType", parent_id), ParentRef.new(doc_type, doc_id)],
-          path: ["DocType", doc_type],
-          metadata_exempt: true,
-        )
-      end
-
-      # Returns the ancestor doctypes of `definition` in root-first order
-      # (root down to immediate parent). Returns an empty array for a root.
-      def self.ancestor_doctypes(
-        db : DB::Connection,
-        domain : String,
-        definition : Doctype::DoctypeDefinition,
-      ) : Array(String)
-        chain = [] of String
-        current = definition.member_of
-        depth = 0
-
-        while current && depth < MAX_CHAIN_DEPTH
-          chain.unshift(current)
-          parent = Doctype::DefinitionStore.fetch(db, "#{domain}.#{current}")
-          break if parent.nil?
-          current = parent.member_of
-          depth += 1
-        end
-
-        chain
+        nil
       end
 
       def self.structural_metadata?(domain : String, doc_type : String) : Bool
@@ -256,7 +162,7 @@ module Facet
         domain : String,
         doc_type : String,
         request : Request,
-      ) : Composition | Facet::ServiceError
+      ) : Array(String)? | Facet::ServiceError
         unless request.skip_authorization
           path = request.authorize_path
           unless RBAC::WriteEnforcer.authorize_create(db, domain, doc_type, request.auth_context, path)
@@ -264,13 +170,7 @@ module Facet
           end
         end
 
-        Composition.new(
-          domain: domain,
-          doc_type: doc_type,
-          parent_refs: [] of ParentRef,
-          authorize_path: request.authorize_path,
-          metadata_exempt: true,
-        )
+        request.authorize_path
       end
 
       private def self.resolve_definition_child_create(
@@ -278,32 +178,15 @@ module Facet
         domain : String,
         doc_type : String,
         request : Request,
-      ) : Composition | Facet::ServiceError
+      ) : Array(String)? | Facet::ServiceError
         if expected = request.expected_parents
-          if expected.size != 1 || expected.first.doc_type != "DocType" || expected.first.id != request.parent_id
-            return parent_unavailable(domain, "DocType", request.parent_id)
-          end
+          return parent_unavailable(domain, "DocType", request.parent_id) unless expected.size == 1 && expected.first.doc_type == "DocType" && expected.first.id == request.parent_id
         end
 
-        parent_refs = [] of ParentRef
         found, _ = fetch_row_parent(db, domain, "DocType", request.parent_id, lock: true)
         return parent_unavailable(domain, "DocType", request.parent_id) unless found
-        parent_refs << ParentRef.new("DocType", request.parent_id)
 
-        unless request.skip_authorization
-          path = request.authorize_path
-          unless RBAC::WriteEnforcer.authorize_create(db, domain, doc_type, request.auth_context, path)
-            return forbidden(db, request.auth_context, "create", domain, path || [doc_type])
-          end
-        end
-
-        Composition.new(
-          domain: domain,
-          doc_type: doc_type,
-          parent_refs: parent_refs,
-          authorize_path: request.authorize_path,
-          metadata_exempt: true,
-        )
+        authorize_metadata_create(db, domain, doc_type, request)
       end
 
       private def self.resolve_create_refs(
@@ -313,12 +196,14 @@ module Facet
         request : Request,
       ) : Array(ParentRef) | Facet::ServiceError
         parent_id = request.parent_id
-        ancestors = ancestor_doctypes(db, domain, definition)
+        ancestors = RBAC::EnforcerSupport.parent_chain(db, domain, definition.doctype)
 
         if member_of = definition.member_of
           return parent_unavailable(domain, member_of, parent_id) if ancestors.empty?
-          refs = build_create_refs(db, domain, ancestors, parent_id)
-          return refs if refs.is_a?(Facet::ServiceError)
+          refs = build_refs(db, domain, ancestors, parent_id)
+          if refs.is_a?(Tuple(String, String))
+            return parent_unavailable(domain, refs[0], refs[1])
+          end
           if expected = request.expected_parents
             return validate_expected_parents(domain, member_of, parent_id, refs, expected)
           end
@@ -326,9 +211,7 @@ module Facet
         end
 
         if expected = request.expected_parents
-          if expected.empty? || expected.last.id != parent_id
-            return parent_unavailable(domain, expected.last?.try(&.doc_type) || definition.doctype, parent_id)
-          end
+          return parent_unavailable(domain, expected.last?.try(&.doc_type) || definition.doctype, parent_id) if expected.empty? || expected.last.id != parent_id
           return expected
         end
 
@@ -356,28 +239,15 @@ module Facet
         refs
       end
 
-      private def self.build_create_refs(
+      # Walks the stored parent links and builds root-first refs. A tuple
+      # identifies the broken hop; the optional target appends the existing row.
+      private def self.build_refs(
         db : DB::Connection,
         domain : String,
         ancestors : Array(String),
         parent_id : String,
-      ) : Array(ParentRef) | Facet::ServiceError
-        ids = walk_ancestor_ids(db, domain, ancestors, parent_id)
-        if ids.is_a?(Tuple(String, String))
-          return parent_unavailable(domain, ids[0], ids[1])
-        end
-        ancestors.map_with_index { |ancestor_doctype, index| ParentRef.new(ancestor_doctype, ids[index]) }
-      end
-
-      # Walks the stored `meta->>'parent_id'` links from the given parent up
-      # to the root ancestor. Returns the ancestor ids root-first, or the
-      # `{doctype, id}` pair of the broken hop.
-      private def self.walk_ancestor_ids(
-        db : DB::Connection,
-        domain : String,
-        ancestors : Array(String),
-        parent_id : String,
-      ) : Array(String) | {String, String}
+        target : ParentRef? = nil,
+      ) : Array(ParentRef) | {String, String}
         ids = Array(String).new(ancestors.size, "")
         current_parent_id = parent_id
 
@@ -388,31 +258,12 @@ module Facet
 
           ids[level] = current_parent_id
           next if level == 0
-
-          if ancestor_parent.nil? || ancestor_parent.empty?
-            return {ancestors[level - 1], current_parent_id}
-          end
+          return {ancestors[level - 1], current_parent_id} if ancestor_parent.nil? || ancestor_parent.empty?
           current_parent_id = ancestor_parent
         end
 
-        ids
-      end
-
-      private def self.build_existing_refs(
-        db : DB::Connection,
-        domain : String,
-        ancestors : Array(String),
-        parent_id : String,
-        doc_type : String,
-        doc_id : String,
-      ) : Array(ParentRef) | Facet::ServiceError
-        ids = walk_ancestor_ids(db, domain, ancestors, parent_id)
-        if ids.is_a?(Tuple(String, String))
-          return document_not_found(domain, ids[0], ids[1])
-        end
-
         refs = ancestors.map_with_index { |ancestor_doctype, index| ParentRef.new(ancestor_doctype, ids[index]) }
-        refs << ParentRef.new(doc_type, doc_id)
+        refs << target if target
         refs
       end
 
@@ -425,11 +276,8 @@ module Facet
           found, meta_parent = fetch_row_parent(db, domain, ref.doc_type, ref.id, lock: true)
           return parent_unavailable(domain, ref.doc_type, ref.id) unless found
 
-          if index > 0
-            expected_parent_id = refs[index - 1].id
-            if meta_parent.nil? || meta_parent != expected_parent_id
-              return parent_unavailable(domain, ref.doc_type, ref.id)
-            end
+          if index > 0 && (meta_parent.nil? || meta_parent != refs[index - 1].id)
+            return parent_unavailable(domain, ref.doc_type, ref.id)
           end
         end
 
@@ -473,9 +321,7 @@ module Facet
           unless auth_context.app_grant_permits?("read", domain, [ref.doc_type])
             return forbidden(db, auth_context, "read", domain, [ref.doc_type])
           end
-          if RBAC::ReadEnforcer.read_denied?(domain, ref.doc_type, auth_context)
-            return forbidden(db, auth_context, "read", domain, [ref.doc_type])
-          end
+          return forbidden(db, auth_context, "read", domain, [ref.doc_type]) if RBAC::ReadEnforcer.read_denied?(domain, ref.doc_type, auth_context)
           unless RBAC::ReadEnforcer.authorized?(db, domain, ref.doc_type, ref.id, auth_context, nil)
             return parent_unavailable(domain, ref.doc_type, ref.id)
           end

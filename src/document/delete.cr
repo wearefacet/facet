@@ -401,9 +401,7 @@ module Facet
           return Facet::ServiceError.new(403, "Forbidden")
         end
 
-        authorized = RBAC::WriteEnforcer.authorize_delete(db, domain, doc_type, doc_id, auth_context, authorize_path)
-        authorized ||= RBAC::WriteEnforcer.authorize_delete_tombstone(db, domain, doc_type, doc_id, auth_context, authorize_path)
-        return nil if authorized
+        return nil if RBAC::WriteEnforcer.authorize_delete(db, domain, doc_type, doc_id, auth_context, authorize_path, include_deleted: true)
 
         IAM::Helpers.write_layer1_denial(db, auth_context, "delete", domain, authorize_path || [doc_type])
         Facet::ServiceError.new(404, "Document #{doc_id} not found")

@@ -2,6 +2,7 @@
 # Copyright (c) 2026 Amplitude Solutions Ltd
 
 require "../spec_helper"
+require "json"
 require "../../src/iam"
 require "../../src/document"
 require "../../src/rbac/auth_context"
@@ -9,7 +10,7 @@ require "../../src/agent_tools"
 require "../support/doctype_helper"
 require "../support/agent_tools_helper"
 
-# Write tool group (MCP tools plan, step 5).
+# Write tool coverage through direct `AgentTools.call`, without JSON-RPC framing.
 #
 # Acceptance:
 # - `create_document` persists a document and returns {data, meta} with the
@@ -215,7 +216,7 @@ describe "AgentTools::Write" do
       domain, _parent, child = build_parent_child_doctypes(db, "mcpwrite")
       ctx = build_context(db, "iam.Roles.editor")
 
-      expect_raises(Facet::AgentTools::NotFound, /parent/i) do
+      expect_raises(Facet::AgentTools::NotFound, /not found/i) do
         call_tool(ctx, "create_document", %({
           "domain": "#{domain}", "doctype": "#{child}",
           "content": {"role": "primary"}, "parent_id": "absent-parent"
@@ -291,4 +292,154 @@ describe "AgentTools::Write" do
       names.should contain("list_documents")
     end
   end
+
+  describe "child chains" do
+    it "creates a grandchild when every ancestor is readable and allowed" do
+      with_db do |db|
+        domain = "mcpwrite"
+        root, child, grand, _root_id, child_id = write_child_chain_fixture(db, domain)
+        ctx = write_child_context(write_child_chain_perms(domain, root, child, grand))
+
+        result = call_tool(ctx, "create_document", write_grandchild_args(domain, grand, child_id))
+        result.as_h["meta"].as_h["parent_id"].as_s.should eq(child_id)
+      end
+    end
+
+    it "rejects a grandchild when an ancestor has no read grant" do
+      with_db do |db|
+        domain = "mcpwrite"
+        root, child, grand, _root_id, child_id = write_child_chain_fixture(db, domain)
+        perms = write_child_chain_perms(domain, root, child, grand).reject do |perm|
+          perm.action == "read" && perm.path == [root]
+        end
+
+        expect_raises(Facet::AgentTools::RbacDenied) do
+          call_tool(write_child_context(perms), "create_document", write_grandchild_args(domain, grand, child_id))
+        end
+        write_child_count(db, domain, grand).should eq(0)
+      end
+    end
+
+    it "rejects a grandchild when an ancestor row is out of scope" do
+      with_db do |db|
+        domain = "mcpwrite"
+        root, child, grand, _root_id, child_id = write_child_chain_fixture(db, domain, owner: "bob")
+        perms = write_child_chain_perms(domain, root, child, grand, root_scope: ["$mine"])
+
+        expect_raises(Facet::AgentTools::NotFound) do
+          call_tool(write_child_context(perms), "create_document", write_grandchild_args(domain, grand, child_id))
+        end
+        write_child_count(db, domain, grand).should eq(0)
+      end
+    end
+
+    it "rejects a grandchild when the stored parent link breaks the chain" do
+      with_db do |db|
+        domain = "mcpwrite"
+        root, child, grand, _root_id, child_id = write_child_chain_fixture(db, domain)
+        ctx = write_child_context(write_child_chain_perms(domain, root, child, grand))
+        db.exec(
+          "UPDATE projections SET meta = jsonb_set(meta, '{parent_id}', '\"ghost-root\"'::jsonb) WHERE id = $1",
+          child_id,
+        )
+
+        expect_raises(Facet::AgentTools::NotFound) do
+          call_tool(ctx, "create_document", write_grandchild_args(domain, grand, child_id))
+        end
+        write_child_count(db, domain, grand).should eq(0)
+      end
+    end
+
+    it "requires the create grant at every level" do
+      with_db do |db|
+        domain = "mcpwrite"
+        root, child, grand, _root_id, child_id = write_child_chain_fixture(db, domain)
+        perms = write_child_chain_perms(domain, root, child, grand)
+        no_ancestor_create = perms.reject { |perm| perm.action == "create" && perm.path != [grand] }
+        no_leaf_create = perms.reject { |perm| perm.action == "create" && perm.path == [grand] }
+
+        expect_raises(Facet::AgentTools::RbacDenied) do
+          call_tool(write_child_context(no_ancestor_create), "create_document", write_grandchild_args(domain, grand, child_id))
+        end
+        expect_raises(Facet::AgentTools::RbacDenied) do
+          call_tool(write_child_context(no_leaf_create), "create_document", write_grandchild_args(domain, grand, child_id))
+        end
+        write_child_count(db, domain, grand).should eq(0)
+      end
+    end
+
+    it "applies the app-grant ceiling to every required leg" do
+      with_db do |db|
+        domain = "mcpwrite"
+        root, child, grand, _root_id, child_id = write_child_chain_fixture(db, domain)
+        role = rbac_role(write_child_chain_perms(domain, root, child, grand), "write_child_app_role")
+        no_root_create = write_child_app_context(role, %([
+          {"target": "#{domain}.#{root}", "actions": [{"name": "read", "required": true}]},
+          {"target": "#{domain}.#{child}", "actions": [{"name": "read", "required": true}, {"name": "create", "required": true}]},
+          {"target": "#{domain}.#{grand}", "actions": [{"name": "create", "required": true}]}
+        ]))
+        no_child_read = write_child_app_context(role, %([
+          {"target": "#{domain}.#{root}", "actions": [{"name": "read", "required": true}, {"name": "create", "required": true}]},
+          {"target": "#{domain}.#{child}", "actions": [{"name": "create", "required": true}]},
+          {"target": "#{domain}.#{grand}", "actions": [{"name": "create", "required": true}]}
+        ]))
+
+        expect_raises(Facet::AgentTools::RbacDenied) do
+          call_tool(no_root_create, "create_document", write_grandchild_args(domain, grand, child_id))
+        end
+        expect_raises(Facet::AgentTools::RbacDenied) do
+          call_tool(no_child_read, "create_document", write_grandchild_args(domain, grand, child_id))
+        end
+        write_child_count(db, domain, grand).should eq(0)
+      end
+    end
+  end
+end
+
+private def write_child_chain_fixture(db, domain : String, owner : String = "alice")
+  ensure_domain(db, domain)
+  suffix = unique_suffix
+  root = "R#{suffix}"
+  child = "C#{suffix}"
+  grand = "G#{suffix}"
+  root_def = %({"doctype": "#{root}", "domain": "#{domain}", "aggregate_root": true, "search": "{{ display_name }}", "fields": {"name": {"type": "string"}, "owner_id": {"type": "string"}}, "scopes": {"mine": {"where": {"owner_id": "$self"}}}, "children": {"items": {"doctype": "#{child}", "collection": true}}})
+  child_def = %({"doctype": "#{child}", "domain": "#{domain}", "aggregate_root": false, "member_of": "#{root}", "fields": {"label": {"type": "string"}, "owner_id": {"type": "string"}}, "scopes": {"mine": {"where": {"owner_id": "$self"}}}, "children": {"notes": {"doctype": "#{grand}", "collection": true}}})
+  grand_def = %({"doctype": "#{grand}", "domain": "#{domain}", "aggregate_root": false, "member_of": "#{child}", "fields": {"body": {"type": "string"}}})
+  {root => root_def, child => child_def, grand => grand_def}.each do |doctype, defn|
+    Facet::Doctype::DefinitionStore.invalidate("#{domain}.#{doctype}")
+    expect_create_success(Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system))
+  end
+  root_id = create_doc_via_service(db, domain, root, %({"name": "Root", "owner_id": "#{owner}"}))
+  child_id = create_child_doc_via_service(db, domain, child, root_id, %({"label": "Child", "owner_id": "#{owner}"}))
+  {root, child, grand, root_id, child_id}
+end
+
+private def write_child_chain_perms(domain : String, root : String, child : String, grand : String, root_scope : Array(String)? = nil)
+  [
+    rbac_perm("read", "#{domain}.#{root}", root_scope),
+    rbac_perm("read", "#{domain}.#{child}"),
+    rbac_perm("create", "#{domain}.#{root}"),
+    rbac_perm("create", "#{domain}.#{child}"),
+    rbac_perm("create", "#{domain}.#{grand}"),
+  ]
+end
+
+private def write_child_context(perms : Array(Facet::RBAC::Permission)) : Facet::RBAC::AuthContext
+  Facet::RBAC::AuthContext.authenticated("alice", rbac_role(perms, "write_child_role"))
+end
+
+private def write_child_app_context(role : Facet::RBAC::ActiveRole, grants_json : String) : Facet::RBAC::AuthContext
+  app = Facet::RBAC::AppScope.from_content("app_write_child", JSON.parse(%({"grants": #{grants_json}})))
+  effective = Facet::RBAC::GrantResolver.resolve(app, role)
+  Facet::RBAC::AuthContext.app_scoped("alice", role, effective, "app_write_child")
+end
+
+private def write_grandchild_args(domain : String, doctype : String, parent_id : String) : String
+  %({"domain": "#{domain}", "doctype": "#{doctype}", "content": {"body": "N"}, "parent_id": "#{parent_id}"})
+end
+
+private def write_child_count(db, domain : String, doctype : String) : Int64
+  db.query_one(
+    "SELECT count(*) FROM projections WHERE domain = $1 AND doc_type = $2 AND deleted_at IS NULL",
+    domain, doctype, as: Int64)
 end

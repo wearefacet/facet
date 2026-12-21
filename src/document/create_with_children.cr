@@ -148,7 +148,6 @@ module Facet
         auth_context : RBAC::AuthContext,
         actioner_id : String,
         parent_id : String? = nil,
-        composition_prefix : Array(String)? = nil,
         ancestor_refs : Array(RelationResolver::ParentRef) = [] of RelationResolver::ParentRef,
       ) : Result | Facet::ServiceError
         # 1. The compound body has exactly two top-level keys. Anything else
@@ -184,7 +183,7 @@ module Facet
         # before creating its children.
         parent_created = create_compound_parent(
           db, domain, doc_type, content_val, auth_context, actioner_id,
-          parent_id, composition_prefix, ancestor_refs,
+          parent_id, ancestor_refs,
         )
         return parent_created if parent_created.is_a?(Facet::ServiceError)
         parent_projection = parent_created.projection
@@ -201,11 +200,10 @@ module Facet
 
         # 7. Process children — all or nothing. The children authorize on
         # the composition path rooted at THIS compound parent.
-        child_prefix = (composition_prefix || [] of String) + [doc_type]
         parent_refs = ancestor_refs + [RelationResolver::ParentRef.new(doc_type, parent_projection.id)]
         children_results = create_children(
           db, domain, defn, children_raw, parent_projection.id, auth_context, actioner_id,
-          child_prefix, parent_refs,
+          parent_refs,
         )
         return children_results if children_results.is_a?(Facet::ServiceError)
 
@@ -254,11 +252,10 @@ module Facet
         auth_context : RBAC::AuthContext,
         actioner_id : String,
         parent_id : String?,
-        composition_prefix : Array(String)?,
         ancestor_refs : Array(RelationResolver::ParentRef),
       ) : Document::Create::Result | Facet::ServiceError
         parent_meta : Hash(String, JSON::Any)? = parent_id ? {"parent_id" => JSON::Any.new(parent_id)} : nil
-        parent_path = composition_prefix ? composition_prefix + [doc_type] : nil
+        parent_path = parent_id ? ancestor_refs.map(&.doc_type) + [doc_type] : nil
         parent_request = if parent_id
                            RelationResolver::Request.new(
                              domain: domain, doc_type: doc_type, parent_id: parent_id,
@@ -279,8 +276,8 @@ module Facet
       # Creates every entry of a compound body's `$children` map under the
       # freshly created parent. Returns the per-relationship results, or the
       # first failure — the caller's transaction then rolls the parent back
-      # with it (all or nothing). `composition_prefix` is the doctype chain
-      # from the aggregate root down to the parent.
+      # with it (all or nothing). `parent_refs` is the chain from the aggregate
+      # root down to the parent.
       private def self.create_children(
         db : DB::Connection,
         domain : String,
@@ -289,7 +286,6 @@ module Facet
         parent_id : String,
         auth_context : RBAC::AuthContext,
         actioner_id : String,
-        composition_prefix : Array(String) = [] of String,
         parent_refs : Array(RelationResolver::ParentRef) = [] of RelationResolver::ParentRef,
       ) : Hash(String, Array(ChildResult)) | Facet::ServiceError
         children_results = {} of String => Array(ChildResult)
@@ -315,7 +311,7 @@ module Facet
           child_bodies.each do |child_body|
             result = create_single_child(
               db, domain, child_doctype, child_body, parent_id, auth_context, actioner_id,
-              composition_prefix, parent_refs,
+              parent_refs,
             )
             case result
             in ChildResult
@@ -336,9 +332,9 @@ module Facet
       # goes straight through the create service. Both stage
       # `meta.parent_id` so the child's mutation rows link to the parent.
       #
-      # `composition_prefix` carries the doctype chain from the aggregate
-      # root — the child's create authorizes on the composition path, the
-      # same rule the nested REST routes apply.
+      # `parent_refs` carries the doctype chain from the aggregate root — the
+      # child's create authorizes on the composition path, the same rule the
+      # nested REST routes apply.
       private def self.create_single_child(
         db : DB::Connection,
         domain : String,
@@ -347,7 +343,6 @@ module Facet
         parent_id : String,
         auth_context : RBAC::AuthContext,
         actioner_id : String,
-        composition_prefix : Array(String),
         parent_refs : Array(RelationResolver::ParentRef),
       ) : ChildResult | Facet::ServiceError
         child_hash = child_body.as_h?
@@ -360,7 +355,6 @@ module Facet
           sub_result = create_compound(
             db, domain, child_doctype, child_hash, auth_context, actioner_id,
             parent_id: parent_id,
-            composition_prefix: composition_prefix,
             ancestor_refs: parent_refs,
           )
           return sub_result unless sub_result.is_a?(Result)
@@ -376,7 +370,7 @@ module Facet
           )
         else
           # Plain child body — no nested children.
-          child_path = composition_prefix + [child_doctype]
+          child_path = parent_refs.map(&.doc_type) + [child_doctype]
           child_request = RelationResolver::Request.new(
             domain: domain, doc_type: child_doctype, parent_id: parent_id,
             auth_context: auth_context, authorize_path: child_path,

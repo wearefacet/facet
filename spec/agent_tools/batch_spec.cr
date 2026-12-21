@@ -9,7 +9,8 @@ require "../../src/agent_tools"
 require "../support/doctype_helper"
 require "../support/agent_tools_helper"
 
-# The `batch` tool — an ordered list of writes in one transaction.
+# The `batch` tool through direct `AgentTools.call`, without JSON-RPC framing.
+# An ordered list of writes runs in one transaction.
 #
 # Acceptance:
 # - Three creates land together.
@@ -167,4 +168,110 @@ describe "AgentTools::Batch" do
       listed.as_h["data"].as_a.first.as_h["data"].as_h["name"].as_s.should eq("New")
     end
   end
+
+  describe "child chains" do
+    it "creates a child when every level is allowed" do
+      with_db do |db|
+        domain = "mcpbatch"
+        root, child, _grand = batch_child_chain_fixture(db, domain)
+        root_id = create_doc_via_service(db, domain, root, %({"name": "Root", "owner_id": "alice"}))
+        ctx = Facet::RBAC::AuthContext.authenticated("alice", rbac_role([
+          rbac_perm("read", "#{domain}.#{root}"),
+          rbac_perm("create", "#{domain}.#{root}"),
+          rbac_perm("create", "#{domain}.#{child}"),
+        ], "batch_child_role"))
+
+        result = call_tool(ctx, "batch", %({
+          "ops": [
+            {"op": "create", "domain": "#{domain}", "doctype": "#{child}",
+             "content": {"label": "C"}, "parent_id": "#{root_id}"}
+          ]
+        }))
+        items = result.as_h["data"].as_a
+        items.size.should eq(1)
+        items[0].as_h["meta"].as_h["parent_id"].as_s.should eq(root_id)
+      end
+    end
+
+    it "rolls back when a child op misses ancestor read access" do
+      with_db do |db|
+        domain = "mcpbatch"
+        root, child, grand = batch_child_chain_fixture(db, domain)
+        root_id = create_doc_via_service(db, domain, root, %({"name": "Root", "owner_id": "alice"}))
+        child_id = create_child_doc_via_service(db, domain, child, root_id, %({"label": "Child", "owner_id": "alice"}))
+        ctx = Facet::RBAC::AuthContext.authenticated("alice", rbac_role([
+          rbac_perm("read", "#{domain}.#{child}"),
+          rbac_perm("create", "#{domain}.#{root}"),
+          rbac_perm("create", "#{domain}.#{child}"),
+          rbac_perm("create", "#{domain}.#{grand}"),
+        ], "batch_child_role"))
+        before = batch_child_count(db, domain, root)
+
+        ex = expect_raises(Facet::AgentTools::InvalidParams, /op 1/) do
+          call_tool(ctx, "batch", %({
+            "ops": [
+              {"op": "create", "domain": "#{domain}", "doctype": "#{root}", "content": {"name": "Extra", "owner_id": "alice"}},
+              {"op": "create", "domain": "#{domain}", "doctype": "#{grand}",
+               "content": {"body": "N"}, "parent_id": "#{child_id}"}
+            ]
+          }))
+        end
+        ex.data.not_nil!.as_h["op_index"].as_i64.should eq(1)
+        batch_child_count(db, domain, root).should eq(before)
+        batch_child_count(db, domain, grand).should eq(0)
+      end
+    end
+
+    it "rolls back when a child op has a wrong parent link" do
+      with_db do |db|
+        domain = "mcpbatch"
+        root, child, grand = batch_child_chain_fixture(db, domain)
+        root_id = create_doc_via_service(db, domain, root, %({"name": "Root", "owner_id": "alice"}))
+        ctx = Facet::RBAC::AuthContext.authenticated("alice", rbac_role([
+          rbac_perm("read", "#{domain}.#{root}"),
+          rbac_perm("create", "#{domain}.#{root}"),
+          rbac_perm("create", "#{domain}.#{child}"),
+          rbac_perm("create", "#{domain}.#{grand}"),
+        ], "batch_child_role"))
+        before = batch_child_count(db, domain, root)
+
+        ex = expect_raises(Facet::AgentTools::InvalidParams, /op 1/) do
+          call_tool(ctx, "batch", %({
+            "ops": [
+              {"op": "create", "domain": "#{domain}", "doctype": "#{root}", "content": {"name": "Extra", "owner_id": "alice"}},
+              {"op": "create", "domain": "#{domain}", "doctype": "#{grand}",
+               "content": {"body": "N"}, "parent_id": "#{root_id}"}
+            ]
+          }))
+        end
+        ex.data.not_nil!.as_h["op_index"].as_i64.should eq(1)
+        batch_child_count(db, domain, root).should eq(before)
+        batch_child_count(db, domain, grand).should eq(0)
+      end
+    end
+  end
+end
+
+private def batch_child_chain_fixture(db, domain : String)
+  ensure_domain(db, domain)
+  suffix = unique_suffix
+  root = "R#{suffix}"
+  child = "C#{suffix}"
+  grand = "G#{suffix}"
+  definitions = {
+    root  => %({"doctype": "#{root}", "domain": "#{domain}", "aggregate_root": true, "search": "{{ display_name }}", "fields": {"name": {"type": "string"}, "owner_id": {"type": "string"}}, "scopes": {"mine": {"where": {"owner_id": "$self"}}}, "children": {"items": {"doctype": "#{child}", "collection": true}}}),
+    child => %({"doctype": "#{child}", "domain": "#{domain}", "aggregate_root": false, "member_of": "#{root}", "fields": {"label": {"type": "string"}, "owner_id": {"type": "string"}}, "scopes": {"mine": {"where": {"owner_id": "$self"}}}, "children": {"notes": {"doctype": "#{grand}", "collection": true}}}),
+    grand => %({"doctype": "#{grand}", "domain": "#{domain}", "aggregate_root": false, "member_of": "#{child}", "fields": {"body": {"type": "string"}}}),
+  }
+  definitions.each do |doctype, defn|
+    Facet::Doctype::DefinitionStore.invalidate("#{domain}.#{doctype}")
+    expect_create_success(Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system))
+  end
+  {root, child, grand}
+end
+
+private def batch_child_count(db, domain : String, doctype : String) : Int64
+  db.query_one(
+    "SELECT count(*) FROM projections WHERE domain = $1 AND doc_type = $2 AND deleted_at IS NULL",
+    domain, doctype, as: Int64)
 end

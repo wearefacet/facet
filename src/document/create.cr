@@ -241,14 +241,16 @@ module Facet
           # A child create holds the parent-row locks until commit. A direct
           # caller without an outer transaction still gets one transaction for
           # the complete create; an outer transaction owns the outcome.
-          create_from_parsed_in_txn(
-            db, domain, doc_type, document, auth_context, actioner_id,
-            cause: cause, provenance: provenance, meta_overrides: meta_overrides,
-            reentrant: reentrant, doc_id: doc_id, allow_system_writes: allow_system_writes,
-            skip_authorization: skip_authorization, currency_check_mode: currency_check_mode,
-            authorize_path: authorize_path, trusted_reference_fields: trusted_reference_fields,
-            trusted_write_fields: trusted_write_fields, access_request: access_request,
-          )
+          Database.with_transaction(db, ignore_if_set: true) do |txn|
+            create_from_parsed_pipeline(
+              txn, domain, doc_type, document, auth_context, actioner_id,
+              cause: cause, provenance: provenance, meta_overrides: meta_overrides,
+              reentrant: reentrant, doc_id: doc_id, allow_system_writes: allow_system_writes,
+              skip_authorization: skip_authorization, currency_check_mode: currency_check_mode,
+              authorize_path: authorize_path, trusted_reference_fields: trusted_reference_fields,
+              trusted_write_fields: trusted_write_fields, access_request: access_request,
+            ).as(Result | Facet::ServiceError)
+          end
         else
           create_from_parsed_pipeline(
             db, domain, doc_type, document, auth_context, actioner_id,
@@ -257,38 +259,6 @@ module Facet
             skip_authorization: skip_authorization, currency_check_mode: currency_check_mode,
             authorize_path: authorize_path, trusted_reference_fields: trusted_reference_fields,
             trusted_write_fields: trusted_write_fields, access_request: nil,
-          )
-        end
-      end
-
-      private def self.create_from_parsed_in_txn(
-        db : DB::Connection,
-        domain : String,
-        doc_type : String,
-        document : JSON::Any,
-        auth_context : RBAC::AuthContext,
-        actioner_id : String,
-        cause : Mutation::Cause? = nil,
-        provenance : Mutation::Provenance? = nil,
-        meta_overrides : Hash(String, JSON::Any)? = nil,
-        reentrant : Bool = false,
-        doc_id : String? = nil,
-        allow_system_writes : Bool = false,
-        skip_authorization : Bool = false,
-        currency_check_mode : MoneyCurrencyCheck::Mode = MoneyCurrencyCheck::Mode::Write,
-        authorize_path : Array(String)? = nil,
-        trusted_reference_fields : Set(String) = Set(String).new,
-        trusted_write_fields : Set(String) = Set(String).new,
-        access_request : RelationResolver::Request? = nil,
-      ) : Result | Facet::ServiceError
-        Database.with_transaction(db, ignore_if_set: true) do |txn|
-          create_from_parsed_pipeline(
-            txn, domain, doc_type, document, auth_context, actioner_id,
-            cause: cause, provenance: provenance, meta_overrides: meta_overrides,
-            reentrant: reentrant, doc_id: doc_id, allow_system_writes: allow_system_writes,
-            skip_authorization: skip_authorization, currency_check_mode: currency_check_mode,
-            authorize_path: authorize_path, trusted_reference_fields: trusted_reference_fields,
-            trusted_write_fields: trusted_write_fields, access_request: access_request,
           )
         end
       end
@@ -315,7 +285,7 @@ module Facet
       ) : Result | Facet::ServiceError
         parent_id = meta_overrides.try(&.["parent_id"]?).try(&.as_s?)
 
-        unless defer_create_gate?(parent_id, access_request)
+        if parent_id.nil? && access_request.nil?
           gate = authorize_create_gate(db, domain, doc_type, auth_context, skip_authorization, authorize_path)
           return gate if gate
         end
@@ -371,13 +341,6 @@ module Facet
         )
       end
 
-      private def self.defer_create_gate?(
-        parent_id : String?,
-        access_request : RelationResolver::Request?,
-      ) : Bool
-        !parent_id.nil? || !access_request.nil?
-      end
-
       private def self.resolve_create_access(
         db : DB::Connection,
         domain : String,
@@ -407,7 +370,7 @@ module Facet
 
         resolved = RelationResolver.resolve_create(db, defn, request)
         return AccessResolution.new(nil, resolved) if resolved.is_a?(Facet::ServiceError)
-        AccessResolution.new(resolved.authorize_path, nil)
+        AccessResolution.new(resolved, nil)
       end
 
       private def self.resolve_parent_request(

@@ -147,9 +147,6 @@ module Facet
         in Facet::Document::Create::Result
           mutation_result(ctx, result.projection, result.mutation_id)
         in Facet::ServiceError
-          if result.status == 404 && result.message.includes?("Parent document")
-            raise NotFound.new(result.message, data: JSON.parse(%({"reason": "not_found"})))
-          end
           raise AgentTools.service_error(result, context: "#{domain}.#{doctype}")
         end
       end
@@ -498,12 +495,8 @@ module Facet
 
         case result
         when Facet::ServiceError
-          context = "#{cmd.domain}.#{cmd.doctype}##{cmd.doc_id}"
-          tool_err = if result.status == 404 && result.message.includes?("Parent document")
-                       NotFound.new(result.message, data: JSON.parse(%({"reason": "not_found"})))
-                     else
-                       AgentTools.service_error(result, context: context)
-                     end
+          context = cmd.kind == "create" ? "#{cmd.domain}.#{cmd.doctype}" : "#{cmd.domain}.#{cmd.doctype}##{cmd.doc_id}"
+          tool_err = AgentTools.service_error(result, context: context)
           data = JSON.parse(%({"reason": "batch_op_failed", "op_index": #{index}})).as_h
           tool_err.data.try(&.as_h.each { |k, v| data[k] = v })
           raise InvalidParams.new("Batch op #{index} (#{cmd.kind}) failed: #{tool_err.message}", data: JSON::Any.new(data))

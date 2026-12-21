@@ -881,3 +881,234 @@ describe "child list filters" do
     assert_error_contains(bad, "ghost")
   end
 end
+
+private CHILD_CREATE_DOMAIN = "childcreate"
+private CHILD_CREATE_ROOT   = "ChildCustomer"
+private CHILD_CREATE_CHILD  = "ChildContact"
+private CHILD_CREATE_GRAND  = "ChildNote"
+
+private def setup_child_create_chain! : Nil
+  assert_http_status(create_domain_http(CHILD_CREATE_DOMAIN), 201)
+  create_doctype_with_children!(CHILD_CREATE_DOMAIN, CHILD_CREATE_ROOT,
+    %({"contacts": {"doctype": "#{CHILD_CREATE_CHILD}", "collection": true}}),
+    %({"name": {"type": "string"}, "owner_id": {"type": "string"}}),
+    scopes: {"mine" => {"where" => {"owner_id" => "$self"}}})
+  child_def = %({"doctype": "#{CHILD_CREATE_CHILD}", "domain": "#{CHILD_CREATE_DOMAIN}", "aggregate_root": false, "member_of": "#{CHILD_CREATE_ROOT}", "fields": {"label": {"type": "string"}, "owner_id": {"type": "string"}}, "scopes": {"mine": {"where": {"owner_id": "$self"}}}, "children": {"notes": {"doctype": "#{CHILD_CREATE_GRAND}", "collection": true}}})
+  assert_http_status(create_doctype_http(child_def), 201)
+  create_simple_doctype!(CHILD_CREATE_DOMAIN, CHILD_CREATE_GRAND, CHILD_CREATE_CHILD, %({"body": {"type": "string"}}))
+end
+
+private def child_create_request(
+  method : String,
+  path : String,
+  body : String? = nil,
+  ctx : Facet::RBAC::AuthContext = Facet::RBAC::AuthContext.system,
+) : HTTP::Client::Response
+  request = body ? HTTP::Request.new(method, path, body: body) : HTTP::Request.new(method, path)
+  call_api_as(request, ctx)
+end
+
+private def child_create_post(
+  suffix : String,
+  body : String,
+  ctx : Facet::RBAC::AuthContext = Facet::RBAC::AuthContext.system,
+) : HTTP::Client::Response
+  child_create_request("POST", "/Api/#{CHILD_CREATE_DOMAIN}/#{suffix}", body, ctx)
+end
+
+private def child_create_context(perms : Array(Facet::RBAC::Permission)) : Facet::RBAC::AuthContext
+  Facet::RBAC::AuthContext.authenticated("alice", rbac_role(perms, "child_create_role"))
+end
+
+private def child_create_app_context(role : Facet::RBAC::ActiveRole, grants_json : String) : Facet::RBAC::AuthContext
+  app = Facet::RBAC::AppScope.from_content("app_child_create", JSON.parse(%({"grants": #{grants_json}})))
+  effective = Facet::RBAC::GrantResolver.resolve(app, role)
+  Facet::RBAC::AuthContext.app_scoped("alice", role, effective, "app_child_create")
+end
+
+private def child_create_single_perms(root_scope : Array(String)? = nil)
+  [
+    rbac_perm("read", "#{CHILD_CREATE_DOMAIN}.#{CHILD_CREATE_ROOT}", root_scope),
+    rbac_perm("create", "#{CHILD_CREATE_DOMAIN}.#{CHILD_CREATE_ROOT}"),
+    rbac_perm("create", "#{CHILD_CREATE_DOMAIN}.#{CHILD_CREATE_CHILD}"),
+  ]
+end
+
+private def child_create_deep_perms(root_scope : Array(String)? = nil)
+  [
+    rbac_perm("read", "#{CHILD_CREATE_DOMAIN}.#{CHILD_CREATE_ROOT}", root_scope),
+    rbac_perm("read", "#{CHILD_CREATE_DOMAIN}.#{CHILD_CREATE_CHILD}"),
+    rbac_perm("create", "#{CHILD_CREATE_DOMAIN}.#{CHILD_CREATE_ROOT}"),
+    rbac_perm("create", "#{CHILD_CREATE_DOMAIN}.#{CHILD_CREATE_CHILD}"),
+    rbac_perm("create", "#{CHILD_CREATE_DOMAIN}.#{CHILD_CREATE_GRAND}"),
+  ]
+end
+
+private def child_create_deep_ids(owner : String = "alice")
+  root_id = create_doc_id_http(CHILD_CREATE_DOMAIN, CHILD_CREATE_ROOT, %({"name": "Root", "owner_id": "#{owner}"}))
+  child_id = create_child_doc_id_http(CHILD_CREATE_DOMAIN, CHILD_CREATE_ROOT, root_id, "contacts", %({"label": "C", "owner_id": "#{owner}"}))
+  {root_id, child_id}
+end
+
+private def child_create_deep_path(root_id : String, child_id : String) : String
+  "#{CHILD_CREATE_ROOT}/#{root_id}/contacts/#{child_id}/notes"
+end
+
+private def child_create_compound_body(owner : String, nested : Bool = false) : String
+  child = nested ? %({"$content": {"label": "C", "owner_id": "alice"}, "$children": {"notes": [{"body": "N"}]}}) : %({"label": "C", "owner_id": "alice"})
+  %({"$content": {"name": "P", "owner_id": "#{owner}"}, "$children": {"contacts": [#{child}]}})
+end
+
+private def child_create_count(doctype : String) : Int64
+  with_db do |db|
+    db.query_one(
+      "SELECT count(*) FROM projections WHERE domain = $1 AND doc_type = $2 AND deleted_at IS NULL",
+      CHILD_CREATE_DOMAIN, doctype, as: Int64)
+  end
+end
+
+describe "Child create authorization and compound writes" do
+  before_each do
+    Fiber.current.auth_context = Facet::RBAC::AuthContext.system
+    setup_child_create_chain!
+  end
+
+  describe "single depth" do
+    it "creates a child when ancestor read and per-level create grants pass" do
+      root_id = create_doc_id_http(CHILD_CREATE_DOMAIN, CHILD_CREATE_ROOT, %({"name": "Root", "owner_id": "bob"}))
+      ctx = child_create_context(child_create_single_perms)
+
+      resp = child_create_post("#{CHILD_CREATE_ROOT}/#{root_id}/contacts", %({"label": "Child", "owner_id": "bob"}), ctx)
+      assert_http_status(resp, 201)
+      parse_body(resp)["meta"]["parent_id"].as_s.should eq(root_id)
+    end
+
+    it "rejects an unreadable ancestor class and an out-of-scope ancestor row" do
+      root_id = create_doc_id_http(CHILD_CREATE_DOMAIN, CHILD_CREATE_ROOT, %({"name": "Root", "owner_id": "bob"}))
+      no_read = child_create_single_perms.reject { |perm| perm.action == "read" }
+      class_denied = child_create_post("#{CHILD_CREATE_ROOT}/#{root_id}/contacts", %({"label": "Denied"}), child_create_context(no_read))
+      assert_http_status(class_denied, 403)
+
+      scoped = child_create_context(child_create_single_perms(["$mine"]))
+      row_denied = child_create_post("#{CHILD_CREATE_ROOT}/#{root_id}/contacts", %({"label": "Hidden"}), scoped)
+      assert_http_status(row_denied, 404)
+      child_create_count(CHILD_CREATE_CHILD).should eq(0)
+    end
+
+    it "requires the create grant at every level and applies the app ceiling" do
+      root_id = create_doc_id_http(CHILD_CREATE_DOMAIN, CHILD_CREATE_ROOT, %({"name": "Root", "owner_id": "alice"}))
+      path = "#{CHILD_CREATE_ROOT}/#{root_id}/contacts"
+      no_parent_create = child_create_single_perms.reject { |perm| perm.action == "create" && perm.path == [CHILD_CREATE_ROOT] }
+      no_leaf_create = child_create_single_perms.reject { |perm| perm.action == "create" && perm.path == [CHILD_CREATE_CHILD] }
+      assert_http_status(child_create_post(path, %({"label": "A"}), child_create_context(no_parent_create)), 403)
+      assert_http_status(child_create_post(path, %({"label": "B"}), child_create_context(no_leaf_create)), 403)
+
+      role = rbac_role(child_create_single_perms, "child_create_app_role")
+      no_root_create = child_create_app_context(role, %([
+        {"target": "#{CHILD_CREATE_DOMAIN}.#{CHILD_CREATE_ROOT}", "actions": [{"name": "read", "required": true}]},
+        {"target": "#{CHILD_CREATE_DOMAIN}.#{CHILD_CREATE_CHILD}", "actions": [{"name": "create", "required": true}]}
+      ]))
+      no_root_read = child_create_app_context(role, %([
+        {"target": "#{CHILD_CREATE_DOMAIN}.#{CHILD_CREATE_ROOT}", "actions": [{"name": "create", "required": true}]},
+        {"target": "#{CHILD_CREATE_DOMAIN}.#{CHILD_CREATE_CHILD}", "actions": [{"name": "create", "required": true}]}
+      ]))
+      assert_http_status(child_create_post(path, %({"label": "C"}), no_root_create), 403)
+      assert_http_status(child_create_post(path, %({"label": "D"}), no_root_read), 403)
+      child_create_count(CHILD_CREATE_CHILD).should eq(0)
+    end
+  end
+
+  describe "deep child create" do
+    it "rejects a parent link that does not match the URL chain" do
+      root_a, _child_a = child_create_deep_ids
+      _root_b, child_b = child_create_deep_ids
+
+      resp = child_create_post("#{CHILD_CREATE_ROOT}/#{root_a}/contacts/#{child_b}/notes", %({"body": "Wrong chain"}))
+      assert_http_status(resp, 404)
+      child_create_count(CHILD_CREATE_GRAND).should eq(0)
+    end
+
+    it "rejects a tombstoned hop" do
+      root_id, child_id = child_create_deep_ids
+      deleted = child_create_request("DELETE", "/Api/#{CHILD_CREATE_DOMAIN}/#{CHILD_CREATE_CHILD}/#{child_id}")
+      assert_http_status(deleted, 204)
+
+      resp = child_create_post(child_create_deep_path(root_id, child_id), %({"body": "After delete"}))
+      assert_http_status(resp, 404)
+      child_create_count(CHILD_CREATE_GRAND).should eq(0)
+    end
+
+    it "requires ancestor read access and row scope at every depth" do
+      root_id, child_id = child_create_deep_ids(owner: "bob")
+      path = child_create_deep_path(root_id, child_id)
+      out_of_scope = child_create_context(child_create_deep_perms(["$mine"]))
+      assert_http_status(child_create_post(path, %({"body": "Hidden"}), out_of_scope), 404)
+
+      no_child_read = child_create_deep_perms.reject { |perm| perm.action == "read" && perm.path == [CHILD_CREATE_CHILD] }
+      assert_http_status(child_create_post(path, %({"body": "No hop read"}), child_create_context(no_child_read)), 403)
+      child_create_count(CHILD_CREATE_GRAND).should eq(0)
+    end
+
+    it "requires the create grant at every level of a deep path" do
+      root_id, child_id = child_create_deep_ids
+      path = child_create_deep_path(root_id, child_id)
+      no_note_create = child_create_deep_perms.reject { |perm| perm.action == "create" && perm.path == [CHILD_CREATE_GRAND] }
+      assert_http_status(child_create_post(path, %({"body": "No leaf"}), child_create_context(no_note_create)), 403)
+
+      note_only = child_create_deep_perms.select do |perm|
+        perm.action == "read" || (perm.action == "create" && perm.path == [CHILD_CREATE_GRAND])
+      end
+      assert_http_status(child_create_post(path, %({"body": "Leaf only"}), child_create_context(note_only)), 403)
+      child_create_count(CHILD_CREATE_GRAND).should eq(0)
+    end
+
+    it "creates a deep child when the full chain passes" do
+      root_id, child_id = child_create_deep_ids
+      ctx = child_create_context(child_create_deep_perms)
+
+      resp = child_create_post(child_create_deep_path(root_id, child_id), %({"body": "Allowed"}), ctx)
+      assert_http_status(resp, 201)
+      parse_body(resp)["meta"]["parent_id"].as_s.should eq(child_id)
+    end
+  end
+
+  describe "compound create" do
+    it "rejects an out-of-scope new parent and rolls back parent and child" do
+      ctx = child_create_context(child_create_single_perms(["$mine"]))
+      resp = child_create_post(CHILD_CREATE_ROOT, child_create_compound_body("bob"), ctx)
+
+      assert_http_status(resp, 404)
+      child_create_count(CHILD_CREATE_ROOT).should eq(0)
+      child_create_count(CHILD_CREATE_CHILD).should eq(0)
+    end
+
+    it "rejects a new parent with no read grant and rolls back parent and child" do
+      perms = child_create_single_perms.reject { |perm| perm.action == "read" }
+      resp = child_create_post(CHILD_CREATE_ROOT, child_create_compound_body("alice"), child_create_context(perms))
+
+      assert_http_status(resp, 403)
+      child_create_count(CHILD_CREATE_ROOT).should eq(0)
+      child_create_count(CHILD_CREATE_CHILD).should eq(0)
+    end
+
+    it "creates a nested compound body when every new parent is readable and allowed" do
+      ctx = child_create_context(child_create_deep_perms)
+      resp = child_create_post(CHILD_CREATE_ROOT, child_create_compound_body("alice", nested: true), ctx)
+
+      assert_http_status(resp, 201)
+      child_create_count(CHILD_CREATE_ROOT).should eq(1)
+      child_create_count(CHILD_CREATE_CHILD).should eq(1)
+      child_create_count(CHILD_CREATE_GRAND).should eq(1)
+    end
+
+    it "rolls back a nested compound when a new nested parent is unreadable" do
+      perms = child_create_deep_perms.reject { |perm| perm.action == "read" && perm.path == [CHILD_CREATE_CHILD] }
+      resp = child_create_post(CHILD_CREATE_ROOT, child_create_compound_body("alice", nested: true), child_create_context(perms))
+
+      assert_http_status(resp, 403)
+      child_create_count(CHILD_CREATE_ROOT).should eq(0)
+      child_create_count(CHILD_CREATE_CHILD).should eq(0)
+      child_create_count(CHILD_CREATE_GRAND).should eq(0)
+    end
+  end
+end
