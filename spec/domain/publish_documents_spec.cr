@@ -6,6 +6,37 @@ require "json"
 require "pg"
 require "../../src/domain"
 
+# Counts source-row decodes without changing the publish stream.
+module Facet::Domain::PublishDocuments
+  @@spec_row_decodes = 0_i64
+
+  def self.spec_row_decodes : Int64
+    @@spec_row_decodes
+  end
+
+  def self.reset_spec_row_decodes : Nil
+    @@spec_row_decodes = 0_i64
+  end
+
+  private def self.read_row(rs)
+    @@spec_row_decodes += 1_i64
+    previous_def
+  end
+
+  # Exposes the private batch stream to this spec file.
+  def self.spec_stream_documents(
+    db : DB::Connection,
+    draft_domain_id : String,
+    definition : Facet::Doctype::DoctypeDefinition,
+    limits : Facet::Domain::Portable::BatchBudget::Limits,
+    & : Array(Facet::Domain::Portable::Archive::DocumentEntry) ->
+  ) : Nil
+    stream_documents(db, draft_domain_id, definition, limits) do |documents|
+      yield documents
+    end
+  end
+end
+
 # Publishing a draft carries documents only when the caller selects the
 # doctypes to import. A fresh publish may import any draft doctype; an
 # overwrite publish may import only the doctypes the live target does not
@@ -65,6 +96,38 @@ end
 
 private def pd_selection(names : Array(String))
   Facet::Domain::PublishDocuments::Selection.new(names)
+end
+
+private def pd_definition(db, domain, doctype)
+  Facet::Doctype::DefinitionStore.fetch(db, "#{domain}.#{doctype}")
+    .as(Facet::Doctype::DoctypeDefinition)
+end
+
+private def pd_document_bytes(db, domain, doctype, ids) : Array(Int64)
+  ids.map do |id|
+    projection = Facet::Mutation::Client.fetch_projection(db, domain, doctype, id)
+    Facet::Domain::Portable::BatchBudget.document_bytes(id, projection.content, projection.meta)
+  end
+end
+
+private def pd_stream_batches(db, draft, definition, limits)
+  batches = [] of Array(Facet::Domain::Portable::Archive::DocumentEntry)
+  Facet::Domain::PublishDocuments.spec_stream_documents(db, draft, definition, limits) do |documents|
+    batches << documents
+  end
+  batches
+end
+
+private def pd_expect_batches(db, domain, doctype, batches, expected_ids)
+  batches.map { |batch| batch.map(&.id) }.should eq(expected_ids)
+  documents = batches.flatten
+  documents.map(&.id).should eq(expected_ids.flatten)
+  documents.each do |document|
+    projection = Facet::Mutation::Client.fetch_projection(db, domain, doctype, document.id)
+    document.entry.content.should eq(projection.content)
+    document.entry.meta.should eq(projection.meta)
+  end
+  documents
 end
 
 describe Facet::Domain::Publish do
@@ -168,6 +231,95 @@ describe Facet::Domain::Publish do
           as: String,
         )
         names.should eq(["first", "second", "third"])
+      end
+    end
+
+    it "decodes each row once in one-row id-order byte batches" do
+      with_db do |db|
+        draft = pd_draft(db)
+        pd_doctype(db, draft, "Status", %({"name": {"type": "string"}}))
+        ids = %w[a b c d].map do |suffix|
+          pd_doc(db, draft, "Status", "#{draft}.Status.#{suffix}", %({"name": "same"}))
+        end
+
+        # Domain, doctype, and deleted-row filters still apply to the cursor.
+        deleted = pd_doc(db, draft, "Status", "#{draft}.Status.z", %({"name": "deleted"}))
+        Facet::Mutation::Client.delete(db, draft, "Status", deleted, actioner_id: "system:test")
+        pd_doctype(db, draft, "Sample", %({"name": {"type": "string"}}))
+        pd_doc(db, draft, "Sample", "#{draft}.Sample.a", %({"name": "other doctype"}))
+        other_draft = pd_draft(db)
+        pd_doctype(db, other_draft, "Status", %({"name": {"type": "string"}}))
+        pd_doc(db, other_draft, "Status", "#{other_draft}.Status.a", %({"name": "other domain"}))
+
+        bytes = pd_document_bytes(db, draft, "Status", ids)
+        bytes.uniq.size.should eq(1)
+        limits = Facet::Domain::Portable::BatchBudget::Limits.new(10, bytes.first, bytes.first)
+        definition = pd_definition(db, draft, "Status")
+
+        Facet::Domain::PublishDocuments.reset_spec_row_decodes
+        batches = pd_stream_batches(db, draft, definition, limits)
+
+        documents = pd_expect_batches(db, draft, "Status", batches, ids.map { |id| [id] })
+        documents.map { |document| Facet::Domain::Portable::BatchBudget.document_bytes(document) }.should eq(bytes)
+        Facet::Domain::PublishDocuments.spec_row_decodes.should eq(ids.size)
+      end
+    end
+
+    it "decodes each row once in one-row ordered byte batches with nulls last" do
+      with_db do |db|
+        draft = pd_draft(db)
+        pd_doctype(db, draft, "Status",
+          %({"name": {"type": "string"}, "sort_order": {"type": "integer"}}))
+        fixtures = [
+          {"a", 3000_i64},
+          {"b", 1000_i64},
+          {"c", 4000_i64},
+          {"d", 2000_i64},
+          {"e", nil},
+          {"f", nil},
+          {"g", 1000_i64},
+        ] of Tuple(String, Int64?)
+        ids = fixtures.map do |suffix, order|
+          value = order.nil? ? "null" : order.to_s
+          pd_doc(db, draft, "Status", "#{draft}.Status.#{suffix}",
+            %({"name": "same", "sort_order": #{value}}))
+        end
+        deleted = pd_doc(db, draft, "Status", "#{draft}.Status.h",
+          %({"name": "same", "sort_order": null}))
+        Facet::Mutation::Client.delete(db, draft, "Status", deleted, actioner_id: "system:test")
+
+        expected_ids = %w[b g d a c e f].map { |suffix| "#{draft}.Status.#{suffix}" }
+        bytes = pd_document_bytes(db, draft, "Status", expected_ids)
+        bytes.uniq.size.should eq(1)
+        limits = Facet::Domain::Portable::BatchBudget::Limits.new(10, bytes.first, bytes.first)
+        definition = pd_definition(db, draft, "Status")
+
+        Facet::Domain::PublishDocuments.reset_spec_row_decodes
+        batches = pd_stream_batches(db, draft, definition, limits)
+
+        documents = pd_expect_batches(db, draft, "Status", batches, expected_ids.map { |id| [id] })
+        documents.map { |document| Facet::Domain::Portable::BatchBudget.document_bytes(document) }.should eq(bytes)
+        Facet::Domain::PublishDocuments.spec_row_decodes.should eq(ids.size)
+      end
+    end
+
+    it "keeps row-cap batches and yields the final partial batch" do
+      with_db do |db|
+        draft = pd_draft(db)
+        pd_doctype(db, draft, "Status", %({"name": {"type": "string"}}))
+        ids = %w[a b c d e].map do |suffix|
+          pd_doc(db, draft, "Status", "#{draft}.Status.#{suffix}", %({"name": "same"}))
+        end
+        bytes = pd_document_bytes(db, draft, "Status", ids)
+        byte_limit = bytes.sum + 1_i64
+        limits = Facet::Domain::Portable::BatchBudget::Limits.new(2, byte_limit, byte_limit)
+        definition = pd_definition(db, draft, "Status")
+
+        Facet::Domain::PublishDocuments.reset_spec_row_decodes
+        batches = pd_stream_batches(db, draft, definition, limits)
+
+        pd_expect_batches(db, draft, "Status", batches, [ids[0, 2], ids[2, 2], ids[4, 1]])
+        Facet::Domain::PublishDocuments.spec_row_decodes.should eq(ids.size)
       end
     end
 

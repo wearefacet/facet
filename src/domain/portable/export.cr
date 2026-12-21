@@ -193,7 +193,7 @@ module Facet
         # path. One `REPEATABLE READ, READ ONLY` transaction holds the
         # whole bundle to a single point-in-time snapshot (a definition
         # read and a document read can never disagree about a row). Bounded
-        # keyset batches flow to the writer's shard sink under row and byte
+        # cursor batches flow to the writer's shard sink under row and byte
         # budgets. `omit_secrets` strips each row's secret markers as it passes.
         #
         # The definitions section is written first; a refusal before the
@@ -258,10 +258,12 @@ module Facet
               # same tolerance the in-memory export shows.
               defn = omit_secrets ? Doctype::DefinitionStore.fetch(txn, qualified) : nil
               writer.each_doctype_sink(qualified) do |sink|
-                stream_documents(txn, qualified, limits) do |doc|
-                  SecretStripper.strip!(defn, doc.entry.content) if defn
-                  sink.write(doc)
-                  document_count += 1
+                stream_documents(txn, qualified, limits) do |documents|
+                  documents.each do |doc|
+                    SecretStripper.strip!(defn, doc.entry.content) if defn
+                    sink.write(doc)
+                    document_count += 1
+                  end
                 end
               end
             end
@@ -291,53 +293,51 @@ module Facet
           true
         end
 
-        # Streams one doctype's non-deleted documents in id-keyset batches.
-        # The batch chains on the last included id of the previous one, so
-        # rows deferred by the byte budget are read again without gaps.
-        # The global row order is `id`
-        # ascending across batch boundaries — the order the shard writer
+        # Reads one doctype's non-deleted documents through one SQL cursor.
+        # A row that crosses the row or byte budget starts the next batch. The
+        # cursor stays open across yields, so every source row is decoded once.
+        # The global row order is id ascending — the order the shard writer
         # preserves on disk.
         private def self.stream_documents(
           db : DB::Connection,
           qualified_doctype : String,
           limits : BatchBudget::Limits,
-          & : Archive::DocumentEntry ->
+          & : Array(Archive::DocumentEntry) ->
         ) : Nil
           domain_segment, _, doctype_segment = qualified_doctype.partition('.')
-          last_id = ""
-          loop do
-            rows = [] of Archive::DocumentEntry
-            accumulator = limits.accumulator("portable export")
-            full = false
-            db.query(
-              <<-SQL,
-                SELECT id, content, meta FROM projections
-                WHERE domain = $1 AND doc_type = $2
-                  AND deleted_at IS NULL
-                  AND id > $3
-                ORDER BY id ASC
-                LIMIT #{limits.rows}
-              SQL
-              domain_segment, doctype_segment, last_id,
-            ) do |rs|
-              rs.each do
-                id = rs.read(String)
-                content = rs.read(JSON::Any)
-                meta = rs.read(JSON::Any)
-                next if full
-                document = Archive::DocumentEntry.new(id, Archive::Entry.new(content, meta))
-                label = "documents/#{qualified_doctype}/#{id}.yml"
-                unless accumulator.add?(BatchBudget.document_bytes(document), label)
-                  full = true
-                  next
-                end
-                rows << document
+          params = [domain_segment, doctype_segment] of ::DB::Any
+          rows = [] of Archive::DocumentEntry
+          accumulator = limits.accumulator("portable export")
+
+          db.query(<<-SQL, args: params) do |rs|
+            SELECT id, content, meta FROM projections
+            WHERE domain = $1 AND doc_type = $2
+              AND deleted_at IS NULL
+            ORDER BY id ASC
+          SQL
+            rs.each do
+              id, content, meta = read_row(rs)
+              document = Archive::DocumentEntry.new(id, Archive::Entry.new(content, meta))
+              label = "documents/#{qualified_doctype}/#{id}.yml"
+              amount = BatchBudget.document_bytes(document)
+              unless accumulator.add?(amount, label)
+                yield rows
+                rows = [] of Archive::DocumentEntry
+                accumulator = limits.accumulator("portable export")
+                accumulator.add!(amount, label)
               end
+              rows << document
             end
-            break if rows.empty?
-            rows.each { |document| yield document }
-            last_id = rows.last.id
           end
+          yield rows unless rows.empty?
+        end
+
+        # Reads one positioned row from the cursor SELECT.
+        private def self.read_row(rs)
+          id = rs.read(String)
+          content = rs.read(JSON::Any)
+          meta = rs.read(JSON::Any)
+          {id, content, meta}
         end
 
         # ── Private ──────────────────────────────────────────────────────

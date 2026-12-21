@@ -55,10 +55,6 @@ module Facet
       # Fields that order a reference list, in priority order.
       ORDER_FIELDS = ["sort_order", "position"]
 
-      private record PublishRow,
-        document : Portable::Archive::DocumentEntry,
-        order_value : Int64?
-
       # Reads the selected draft documents into a portable bundle and applies
       # them to `target_domain` inside the caller's transaction. Returns the
       # number of rows created.
@@ -175,7 +171,7 @@ module Facet
       end
 
       # Builds a lazy portable bundle carrying only the selected doctypes'
-      # documents. Bounded keyset batches write a temporary shard tree; the
+      # documents. Bounded cursor batches write a temporary shard tree; the
       # caller closes the bundle after the import and removes that tree.
       private def self.build_bundle(
         db : DB::Connection,
@@ -189,8 +185,10 @@ module Facet
           selected.each do |definition|
             qualified = "#{draft_domain_id}.#{definition.doctype}"
             writer.each_doctype_sink(qualified) do |sink|
-              stream_documents(db, draft_domain_id, definition, limits) do |document|
-                sink.write(document)
+              stream_documents(db, draft_domain_id, definition, limits) do |documents|
+                documents.each do |document|
+                  sink.write(document)
+                end
               end
             end
           end
@@ -213,76 +211,55 @@ module Facet
         end
       end
 
-      # Reads one doctype in keyset batches. Ordered doctypes chain on both
-      # the integer order value and id; the explicit NULLS LAST branch keeps
-      # null-valued rows in their original position across batch boundaries.
+      # Reads one doctype through one ordered SQL cursor. A row that crosses
+      # the row or byte budget starts the next batch. The cursor stays open
+      # across yields, so every source row is decoded once. Ordered doctypes
+      # use the integer order value with NULLS LAST, then id.
       private def self.stream_documents(
         db : DB::Connection,
         draft_domain_id : String,
         definition : Doctype::DoctypeDefinition,
         limits : Portable::BatchBudget::Limits,
-        & : Portable::Archive::DocumentEntry ->
+        & : Array(Portable::Archive::DocumentEntry) ->
       ) : Nil
         order_field = ORDER_FIELDS.find { |name| orderable?(definition, name) }
         order_sql = order_field ? "(content->>'#{order_field}')::bigint ASC NULLS LAST, id ASC" : "id ASC"
-        order_select = order_field ? ", (content->>'#{order_field}')::bigint" : ""
         qualified = "#{draft_domain_id}.#{definition.doctype}"
-        last_id : String? = nil
-        last_order_value : Int64? = nil
+        params = [draft_domain_id, definition.doctype] of ::DB::Any
+        rows = [] of Portable::Archive::DocumentEntry
+        accumulator = limits.accumulator("portable publish")
 
-        loop do
-          params = [draft_domain_id, definition.doctype] of ::DB::Any
-          keyset_sql = ""
-          if order_field
-            if last_id
-              if last_order_value
-                params << last_order_value << last_id
-                keyset_sql = "AND ((content->>'#{order_field}')::bigint > $3 " \
-                             "OR ((content->>'#{order_field}')::bigint = $3 AND id > $4) " \
-                             "OR content->>'#{order_field}' IS NULL)"
-              else
-                params << last_id
-                keyset_sql = "AND content->>'#{order_field}' IS NULL AND id > $3"
-              end
+        db.query(<<-SQL, args: params) do |rs|
+          SELECT id, content, meta
+          FROM projections
+          WHERE domain = $1 AND doc_type = $2 AND deleted_at IS NULL
+          ORDER BY #{order_sql}
+        SQL
+          rs.each do
+            id, content, meta = read_row(rs)
+            document = Portable::Archive::DocumentEntry.new(
+              id, Portable::Archive::Entry.new(content, meta)
+            )
+            label = "documents/#{qualified}/#{id}.yml"
+            amount = Portable::BatchBudget.document_bytes(document)
+            unless accumulator.add?(amount, label)
+              yield rows
+              rows = [] of Portable::Archive::DocumentEntry
+              accumulator = limits.accumulator("portable publish")
+              accumulator.add!(amount, label)
             end
-          else
-            params << (last_id || "")
-            keyset_sql = "AND id > $3"
+            rows << document
           end
-
-          rows = [] of PublishRow
-          accumulator = limits.accumulator("portable publish")
-          full = false
-          db.query(<<-SQL, args: params) do |rs|
-            SELECT id, content, meta#{order_select}
-            FROM projections
-            WHERE domain = $1 AND doc_type = $2 AND deleted_at IS NULL
-            #{keyset_sql}
-            ORDER BY #{order_sql}
-            LIMIT #{limits.rows}
-          SQL
-            rs.each do
-              id = rs.read(String)
-              content = rs.read(JSON::Any)
-              meta = rs.read(JSON::Any)
-              order_value = order_field ? rs.read(Int64?) : nil
-              next if full
-              document = Portable::Archive::DocumentEntry.new(
-                id, Portable::Archive::Entry.new(content, meta)
-              )
-              label = "documents/#{qualified}/#{id}.yml"
-              unless accumulator.add?(Portable::BatchBudget.document_bytes(document), label)
-                full = true
-                next
-              end
-              rows << PublishRow.new(document, order_value)
-            end
-          end
-          break if rows.empty?
-          rows.each { |row| yield row.document }
-          last_id = rows.last.document.id
-          last_order_value = rows.last.order_value
         end
+        yield rows unless rows.empty?
+      end
+
+      # Reads one positioned row from the cursor SELECT.
+      private def self.read_row(rs)
+        id = rs.read(String)
+        content = rs.read(JSON::Any)
+        meta = rs.read(JSON::Any)
+        {id, content, meta}
       end
 
       # True when the doctype declares `name` as an integer field — the only
