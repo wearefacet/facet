@@ -103,6 +103,49 @@ module Facet::RBAC
       end
     end
 
+    it "keeps a deleted empty document visible to a null-field scope before prune" do
+      with_db do |db|
+        doc_id = "empty_#{Facet::Util::ScriptHelpers.ulid.tr("-", "")[0..12]}"
+        Mutation::Client.create(db, "crm", "Project", doc_id: doc_id, content: "{}", actioner_id: "system")
+        Mutation::Client.delete(db, "crm", "Project", doc_id, "system")
+        ctx = tps_reader("empty_global_reader", "acc_empty_global", [rbac_perm("read", "crm.Project", ["$global"])])
+
+        ReadEnforcer.authorized?(db, "crm", "Project", doc_id, ctx, include_deleted: true).should be_true
+      end
+    end
+
+    it "keeps a legacy empty tombstone without the marker hidden from a null-field scope" do
+      with_db do |db|
+        doc_id = "legacy_#{Facet::Util::ScriptHelpers.ulid.tr("-", "")[0..12]}"
+        Mutation::Client.create(db, "crm", "Project", doc_id: doc_id, content: "{}", actioner_id: "system")
+        Mutation::Client.delete(db, "crm", "Project", doc_id, "system")
+        db.exec(
+          "UPDATE projections SET meta = meta - 'payload_pruned' " \
+          "WHERE domain = 'crm' AND doc_type = 'Project' AND id = $1",
+          doc_id,
+        )
+        ctx = tps_reader("legacy_global_reader", "acc_legacy_global", [rbac_perm("read", "crm.Project", ["$global"])])
+
+        ReadEnforcer.authorized?(db, "crm", "Project", doc_id, ctx, include_deleted: true).should be_false
+      end
+    end
+
+    it "keeps a pruned empty tombstone hidden from a null-field scope" do
+      with_db do |db|
+        doc_id = "pruned_empty_#{Facet::Util::ScriptHelpers.ulid.tr("-", "")[0..12]}"
+        Mutation::Client.create(db, "crm", "Project", doc_id: doc_id, content: "{}", actioner_id: "system")
+        Mutation::Client.delete(db, "crm", "Project", doc_id, "system")
+        db.exec(
+          "UPDATE projections SET meta = COALESCE(meta, '{}'::jsonb) || '{\"payload_pruned\": true}'::jsonb " \
+          "WHERE domain = 'crm' AND doc_type = 'Project' AND id = $1",
+          doc_id,
+        )
+        ctx = tps_reader("pruned_empty_global_reader", "acc_pruned_empty_global", [rbac_perm("read", "crm.Project", ["$global"])])
+
+        ReadEnforcer.authorized?(db, "crm", "Project", doc_id, ctx, include_deleted: true).should be_false
+      end
+    end
+
     it "keeps a deleted child hidden when its pruned ancestor fails a content scope" do
       with_db do |db|
         tps_create_child_doctype(db)

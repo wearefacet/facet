@@ -551,7 +551,9 @@ module Facet
           count = pre[qualified].live_documents
           Log.warn { "[dev-sync] doctype '#{qualified}' left the bundle — discarding its #{count} document(s)" }
           db.exec(
-            "UPDATE projections SET deleted_at = now() WHERE domain = $1 AND doc_type = $2 AND deleted_at IS NULL",
+            "UPDATE projections SET deleted_at = now(), " \
+            "meta = COALESCE(meta, '{}'::jsonb) || '{\"payload_pruned\": false}'::jsonb " \
+            "WHERE domain = $1 AND doc_type = $2 AND deleted_at IS NULL",
             domain, doctype,
           )
         end

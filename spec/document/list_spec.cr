@@ -2405,6 +2405,123 @@ describe Facet::Document::List do
     end
   end
 
+  it "withholds a stale-template tombstone label from a restricted trash-list caller" do
+    with_temp_doctype("listtombstale") do |db, domain, doctype|
+      ensure_domain(db, domain)
+      qualified = "#{domain}.#{doctype}"
+      definition = %({
+        "doctype": "#{doctype}", "domain": "#{domain}", "schema_version": 1,
+        "aggregate_root": true, "display_name": "{{ name }} {{ salary }}",
+        "fields": {"name": {"type": "string"}, "salary": {"type": "string", "tags": ["payroll"]}}
+      })
+      Facet::Mutation::Client.create(
+        db, "core", "DocType", doc_id: qualified, content: definition,
+        meta: %({"parent_id": "#{domain}"}), actioner_id: "system:test",
+      )
+      Facet::Doctype::DefinitionStore.invalidate(qualified)
+      created = expect_create_success(Facet::Document::Create.call(
+        db, domain, doctype, %({"name": "Alice", "salary": "SecretSalary42"}),
+        Facet::RBAC::AuthContext.system,
+      ))
+      doc_id = created.projection.id
+      Facet::Document::Delete.call(
+        db, domain, doctype, doc_id, Facet::RBAC::AuthContext.system
+      ).should be_a(Facet::Document::Delete::Result)
+
+      updated = %({
+        "doctype": "#{doctype}", "domain": "#{domain}", "schema_version": 1,
+        "aggregate_root": true, "display_name": "{{ name }}",
+        "fields": {"name": {"type": "string"}, "salary": {"type": "string", "tags": ["payroll"]}}
+      })
+      db.exec(
+        "UPDATE projections SET content = $1::jsonb WHERE domain = 'core' AND doc_type = 'DocType' AND id = $2",
+        updated, qualified,
+      )
+      Facet::Doctype::DefinitionStore.invalidate(qualified)
+
+      role = Facet::RBAC::ActiveRole.new(
+        role_id: "list_tomb_label_limited",
+        visible_tags: Set{"default"},
+        permissions: [Facet::RBAC::Permission.new(action: "read", domain: domain, path: [doctype])],
+      )
+      auth = Facet::RBAC::AuthContext.authenticated("alice", role)
+      result = Facet::Document::List.call(db, domain, doctype, auth_context: auth, include_deleted: true)
+      result.should be_a(Facet::Document::List::Result)
+      item = result.as(Facet::Document::List::Result).items.first
+      item.id.should eq(doc_id)
+      item.display_name.should be_nil
+    end
+  end
+
+  it "keeps a verified tombstone label in the trash list for a restricted caller" do
+    with_temp_doctype("listtombok") do |db, domain, doctype|
+      ensure_domain(db, domain)
+      definition = %({
+        "doctype": "#{doctype}", "domain": "#{domain}", "schema_version": 1,
+        "aggregate_root": true, "display_name": "{{ name }}",
+        "fields": {"name": {"type": "string"}, "salary": {"type": "string", "tags": ["payroll"]}}
+      })
+      expect_create_success(Facet::Document::Create.call(
+        db, "core", "DocType", definition, Facet::RBAC::AuthContext.system,
+      ))
+      created = expect_create_success(Facet::Document::Create.call(
+        db, domain, doctype, %({"name": "Alice", "salary": "SecretSalary42"}),
+        Facet::RBAC::AuthContext.system,
+      ))
+      doc_id = created.projection.id
+      Facet::Document::Delete.call(
+        db, domain, doctype, doc_id, Facet::RBAC::AuthContext.system
+      ).should be_a(Facet::Document::Delete::Result)
+
+      role = Facet::RBAC::ActiveRole.new(
+        role_id: "list_tomb_label_verified",
+        visible_tags: Set{"default"},
+        permissions: [Facet::RBAC::Permission.new(action: "read", domain: domain, path: [doctype])],
+      )
+      auth = Facet::RBAC::AuthContext.authenticated("alice", role)
+      result = Facet::Document::List.call(db, domain, doctype, auth_context: auth, include_deleted: true)
+      result.should be_a(Facet::Document::List::Result)
+      result.as(Facet::Document::List::Result).items.first.display_name.should eq("Alice")
+    end
+  end
+
+  it "withholds a pruned tombstone label from a restricted trash-list caller" do
+    with_temp_doctype("listtombpruned") do |db, domain, doctype|
+      ensure_domain(db, domain)
+      definition = %({
+        "doctype": "#{doctype}", "domain": "#{domain}", "schema_version": 1,
+        "aggregate_root": true, "display_name": "{{ name }}",
+        "fields": {"name": {"type": "string"}}
+      })
+      expect_create_success(Facet::Document::Create.call(
+        db, "core", "DocType", definition, Facet::RBAC::AuthContext.system,
+      ))
+      created = expect_create_success(Facet::Document::Create.call(
+        db, domain, doctype, %({"name": "Alice"}), Facet::RBAC::AuthContext.system,
+      ))
+      doc_id = created.projection.id
+      Facet::Document::Delete.call(
+        db, domain, doctype, doc_id, Facet::RBAC::AuthContext.system
+      ).should be_a(Facet::Document::Delete::Result)
+      db.exec(
+        "UPDATE projections SET content = '{}'::jsonb, links = '[]'::jsonb, search = NULL, " \
+        "meta = COALESCE(meta, '{}'::jsonb) || '{\"payload_pruned\": true}'::jsonb " \
+        "WHERE domain = $1 AND doc_type = $2 AND id = $3",
+        domain, doctype, doc_id,
+      )
+
+      role = Facet::RBAC::ActiveRole.new(
+        role_id: "list_tomb_label_pruned",
+        visible_tags: Set{"default"},
+        permissions: [Facet::RBAC::Permission.new(action: "read", domain: domain, path: [doctype])],
+      )
+      auth = Facet::RBAC::AuthContext.authenticated("alice", role)
+      result = Facet::Document::List.call(db, domain, doctype, auth_context: auth, include_deleted: true)
+      result.should be_a(Facet::Document::List::Result)
+      result.as(Facet::Document::List::Result).items.first.display_name.should be_nil
+    end
+  end
+
   it "include_deleted honours the deleted_at timestamp filter with UTC normalization" do
     with_temp_doctype("deletedts") do |db, domain, doctype|
       ensure_domain(db, domain)

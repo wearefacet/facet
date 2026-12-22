@@ -144,6 +144,47 @@ describe Facet::Cron::TombstoneContentPrune do
     end
   end
 
+  it "prunes only the matching composite key and leaves a same-id row alone" do
+    doc_id = Facet::Util::ScriptHelpers.ulid
+    with_db do |db|
+      Facet::Mutation::Client.create(
+        db, "prunetest", "Widget",
+        doc_id: doc_id,
+        content: %({"name": "tombstone"}),
+        actioner_id: "system:prune-spec",
+      )
+      Facet::Mutation::Client.delete(db, "prunetest", "Widget", doc_id, "system:prune-spec")
+      Facet::Mutation::Client.create(
+        db, "prunetest", "OtherWidget",
+        doc_id: doc_id,
+        content: %({"name": "live-twin"}),
+        actioner_id: "system:prune-spec",
+      )
+      db.exec(
+        "UPDATE projections SET deleted_at = now() - make_interval(days => 31) " \
+        "WHERE domain = 'prunetest' AND doc_type = 'Widget' AND id = $1",
+        doc_id,
+      )
+
+      cleared = Facet::Cron::TombstoneContentPrune.prune(db, retention_days: 30)
+      cleared.should eq(1)
+
+      tombstone = db.query_one(
+        "SELECT content, meta->>'payload_pruned' FROM projections " \
+        "WHERE domain = 'prunetest' AND doc_type = 'Widget' AND id = $1",
+        doc_id, as: {JSON::Any, String?})
+      tombstone[0].should eq(JSON.parse("{}"))
+      tombstone[1].should eq("true")
+
+      live = db.query_one(
+        "SELECT content, meta->>'payload_pruned' FROM projections " \
+        "WHERE domain = 'prunetest' AND doc_type = 'OtherWidget' AND id = $1",
+        doc_id, as: {JSON::Any, String?})
+      live[0].should eq(JSON.parse(%({"name": "live-twin"})))
+      live[1].should be_nil
+    end
+  end
+
   it "keeps the payload on tombstones inside the retention window" do
     doc_id = seed_prune_tombstone("prunetest", "Widget", "fresh")
 

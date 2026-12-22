@@ -779,6 +779,18 @@ describe "Document root-first write locking" do
     end
   end
 
+  it "keeps a live-row lock-order index matching the keyset lock order" do
+    with_db do |db|
+      definition = db.query_one?(
+        "SELECT indexdef FROM pg_indexes WHERE schemaname = 'public' " \
+        "AND tablename = 'projections' AND indexname = 'idx_projections_live_lock_order'",
+        as: String?,
+      )
+      definition.to_s.should contain("COLLATE \"C\"")
+      definition.to_s.should contain("deleted_at IS NULL")
+    end
+  end
+
   it "rejects a nested update when the parent link changes while it waits" do
     with_temp_doctype("lock") do |db, domain, root|
       fixture = write_lock_setup_fixture(db, domain, root)

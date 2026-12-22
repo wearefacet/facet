@@ -1077,6 +1077,22 @@ module Facet::Domain
         end
       end
 
+      it "marks swept tombstones with the unpruned payload marker" do
+        with_db do |db|
+          draft = create_draft_domain(db)
+          create_doctype_in_domain(db, draft, "Widget", %({"name": {"type": "string"}}))
+          doc_id = create_doc(db, draft, "Widget", %({"name": "w"}))
+
+          Scratch.dispose!(db, draft)
+
+          marker = db.query_one(
+            "SELECT meta->>'payload_pruned' FROM projections " \
+            "WHERE domain = $1 AND doc_type = 'Widget' AND id = $2",
+            draft, doc_id, as: String?)
+          marker.should eq("false")
+        end
+      end
+
       it "locks the data rows before it tombstones the definitions" do
         with_db do |db|
           draft = create_draft_domain(db)

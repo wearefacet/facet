@@ -249,9 +249,12 @@ module Facet
           when "dispose"
             print "  Dropping #{r.index_name} (domain disposal)... "
             begin
-              execute_dispose(db, r)
-              puts "done"
-              disposed += 1
+              if execute_dispose(db, r)
+                puts "done"
+                disposed += 1
+              else
+                puts "skipped (state changed)"
+              end
             rescue ex
               puts "FAILED (#{ex.class}: #{ex.message})"
               failed += 1
@@ -318,11 +321,14 @@ module Facet
         rows.each do |row_id, domain, doc_type, field_name, index_type, index_name, _status, _error_message, disposal_pending|
           doctype_id = "#{domain}.#{doc_type}"
 
-          defn = begin
-            Doctype::DefinitionStore.fetch_uncached(db, doctype_id)
-          rescue
-            nil
+          lookup = Doctype::DefinitionStore.lookup_uncached(db, doctype_id)
+          if lookup.unreadable?
+            # A failed read is not proof that the definition is gone. Report
+            # it as skipped and run no DDL.
+            add_result(results, "skip", row_id, domain, doc_type, field_name, index_type, index_name)
+            next
           end
+          defn = lookup.definition
 
           if disposal_pending
             if defn.nil?
@@ -488,22 +494,42 @@ module Facet
         db : DB::Connection,
         target : TrackingTarget,
       ) : Set(DesiredIndex)?
-        defn = begin
-          Doctype::DefinitionStore.fetch_uncached(db, "#{target.domain}.#{target.doc_type}")
-        rescue
+        lookup = Doctype::DefinitionStore.lookup_uncached(db, "#{target.domain}.#{target.doc_type}")
+        if defn = lookup.definition
+          Planner.compute_desired(defn)
+        else
           nil
         end
-        return nil unless defn
-        Planner.compute_desired(defn)
       end
 
       # Finishes a pending domain disposal: drops the physical index under
-      # the DDL gate and removes its tracking row. Raises on failure so the
-      # retry reports it; a revived row is left alone.
-      private def self.execute_dispose(db : DB::Connection, r : RecheckResult) : Nil
-        row = Manager::DisposalRow.new(r.row_id, r.domain, r.doc_type, r.field_name, r.index_type, r.index_name)
-        if failure = Manager.dispose_pending_row(db, row)
-          raise failure
+      # the DDL gate and removes its tracking row. Re-checks the definition
+      # under the gate first, so a definition re-created after the re-check
+      # keeps its index. Raises on failure so the retry reports it; a revived
+      # row is left alone.
+      private def self.execute_dispose(db : DB::Connection, r : RecheckResult) : Bool
+        Manager.with_ddl_gate(db) do
+          target = read_tracking_target(db, r.row_id)
+          next false unless target
+          next false unless target.disposal_pending
+
+          lookup = Doctype::DefinitionStore.lookup_uncached(db, "#{target.domain}.#{target.doc_type}")
+          if lookup.unreadable?
+            raise Manager::DefinitionUnreadable.new(
+              "doctype definition unreadable for #{target.domain}.#{target.doc_type}: #{lookup.error || "unknown error"}"
+            )
+          end
+          if defn = lookup.definition
+            desired = Planner.compute_desired(defn)
+            wanted = DesiredIndex.new(target.domain, target.doc_type, target.field_name, target.index_type)
+            next false if desired.includes?(wanted)
+          end
+
+          row = Manager::DisposalRow.new(r.row_id, r.domain, r.doc_type, r.field_name, r.index_type, r.index_name)
+          if failure = Manager.dispose_pending_row(db, row)
+            raise failure
+          end
+          true
         end
       end
     end

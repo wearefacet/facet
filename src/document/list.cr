@@ -17,6 +17,7 @@ require "../doctype/validation"
 require "../rbac"
 require "../mutation/client"
 require "./migrate"
+require "./tombstone_label"
 require "./filter_compiler"
 require "./collection_version"
 require "./list/aggregate"
@@ -285,7 +286,7 @@ module Facet
             return Facet::ServiceError.new(409, "Document list changed while migrating — retry the request")
           end
 
-          masked_items = present_list_items(items, auth_context, defn)
+          masked_items = present_list_items(db, items, auth_context, defn)
 
           span["total"] = total
           # The count window reads up to `COUNT_CAP + 1` rows past the page
@@ -1153,6 +1154,7 @@ module Facet
       # display_name derived from a hidden tagged field. The label column is
       # shared across roles, so field visibility alone cannot protect it.
       private def self.apply_read_mask(
+        db : DB::Connection,
         items : Array(Mutation::Client::Projection),
         auth_context : RBAC::AuthContext,
         definition : Doctype::DoctypeDefinition,
@@ -1161,12 +1163,20 @@ module Facet
         items.map do |item|
           masked_content = RBAC::ReadEnforcer.mask_content(item.content, auth_context, definition)
           presented = item.with_content(masked_content)
-          leaks[:display_name] ? redact_display_name(presented) : presented
+          if item.deleted_at.nil?
+            leaks[:display_name] ? with_display_name(presented, nil) : presented
+          else
+            label = TombstoneLabel.for_projection(db, item, definition, auth_context)
+            presented.display_name == label ? presented : with_display_name(presented, label)
+          end
         end
       end
 
-      # Returns a copy of the projection with its shared label removed.
-      private def self.redact_display_name(item : Mutation::Client::Projection) : Mutation::Client::Projection
+      # Returns a copy of the projection with the given shared label.
+      private def self.with_display_name(
+        item : Mutation::Client::Projection,
+        label : String?,
+      ) : Mutation::Client::Projection
         Mutation::Client::Projection.new(
           domain: item.domain,
           doc_type: item.doc_type,
@@ -1176,7 +1186,7 @@ module Facet
           links: item.links,
           meta: item.meta,
           state: item.state,
-          display_name: nil,
+          display_name: label,
           deleted_at: item.deleted_at,
           updated_at: item.updated_at,
           created_at: item.created_at,
@@ -1197,11 +1207,12 @@ module Facet
       # Applies the field-level read mask to each item. Extracted so `call`
       # stays inside ameba's complexity budget.
       private def self.present_list_items(
+        db : DB::Connection,
         items : Array(Mutation::Client::Projection),
         auth_context : RBAC::AuthContext,
         definition : Doctype::DoctypeDefinition,
       ) : Array(Mutation::Client::Projection)
-        apply_read_mask(items, auth_context, definition)
+        apply_read_mask(db, items, auth_context, definition)
       end
     end
   end

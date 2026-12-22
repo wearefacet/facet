@@ -113,7 +113,9 @@ module Facet
           # the `deleted_at IS NULL` guard leaves them alone.
           txn.exec(
             <<-SQL,
-              UPDATE projections SET deleted_at = now()
+              UPDATE projections
+              SET deleted_at = now(),
+                  meta = COALESCE(meta, '{}'::jsonb) || '{"payload_pruned": false}'::jsonb
               WHERE domain = 'core' AND doc_type = 'CollectionView'
                 AND deleted_at IS NULL
                 AND split_part(meta->>'parent_id', '.', 1) = $1
@@ -126,7 +128,9 @@ module Facet
           # doctypes). The mutation log is left intact — the history stays
           # in the append-only log for audit.
           txn.exec(
-            "UPDATE projections SET deleted_at = now() WHERE domain = $1 AND deleted_at IS NULL",
+            "UPDATE projections SET deleted_at = now(), " \
+            "meta = COALESCE(meta, '{}'::jsonb) || '{\"payload_pruned\": false}'::jsonb " \
+            "WHERE domain = $1 AND deleted_at IS NULL",
             domain,
           )
 
@@ -245,7 +249,9 @@ module Facet
         #    scope.
         db.exec(
           <<-SQL,
-            UPDATE projections SET deleted_at = now()
+            UPDATE projections
+            SET deleted_at = now(),
+                meta = COALESCE(meta, '{}'::jsonb) || '{"payload_pruned": false}'::jsonb
             WHERE domain = 'core'
               AND doc_type IN ('DocumentView', 'CollectionView')
               AND deleted_at IS NULL
@@ -265,7 +271,9 @@ module Facet
         #    field).
         db.exec(
           <<-SQL,
-            UPDATE projections SET deleted_at = now()
+            UPDATE projections
+            SET deleted_at = now(),
+                meta = COALESCE(meta, '{}'::jsonb) || '{"payload_pruned": false}'::jsonb
             WHERE domain = 'core' AND doc_type = 'DocType'
               AND content->>'domain' = $1
               AND deleted_at IS NULL
@@ -276,7 +284,9 @@ module Facet
         # 4. Soft-delete the `core.Domain` document itself.
         db.exec(
           <<-SQL,
-            UPDATE projections SET deleted_at = now()
+            UPDATE projections
+            SET deleted_at = now(),
+                meta = COALESCE(meta, '{}'::jsonb) || '{"payload_pruned": false}'::jsonb
             WHERE domain = 'core' AND doc_type = 'Domain' AND id = $1
               AND deleted_at IS NULL
           SQL
@@ -292,7 +302,9 @@ module Facet
         #    not reach them.
         db.exec(
           <<-SQL,
-            UPDATE projections SET deleted_at = now()
+            UPDATE projections
+            SET deleted_at = now(),
+                meta = COALESCE(meta, '{}'::jsonb) || '{"payload_pruned": false}'::jsonb
             WHERE domain = 'core' AND doc_type = 'DomainEditor'
               AND content->>'domain' = $1
               AND deleted_at IS NULL

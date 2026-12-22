@@ -69,6 +69,21 @@ module Facet
         index_type : String,
         index_name : String
 
+      # Raised when a deferred disposal cannot read the committed doctype
+      # definition. The index is kept and the tracking row stays pending for a
+      # later retry.
+      class DefinitionUnreadable < ::Exception
+      end
+
+      # Whether the committed doctype definition still requires one managed
+      # index. `Unreadable` fails closed: callers keep the index and row.
+      enum StoredIndexNeed
+        Needed
+        NotNeeded
+        Missing
+        Unreadable
+      end
+
       # One claim on a `doctype_indexes` row. A background job carries it and
       # verifies it under the DDL gate before it runs index DDL or updates
       # the row. A domain teardown or a newer sync changes the row and makes
@@ -338,8 +353,14 @@ module Facet
           span["synchronous"] = synchronous?.to_s
 
           unless to_remove.empty?
-            run_batch(BatchKind::Remove, definition.domain, definition.doctype, to_remove,
-              concurrent: !synchronous?, async: !synchronous?, remaining: desired)
+            # The removal becomes visible on another connection only after the
+            # caller commits. Defer the drop until then, and let the drop
+            # re-check the committed definition under the DDL gate.
+            concurrent = !synchronous?
+            Database.after_commit(db) do
+              run_batch(BatchKind::Remove, definition.domain, definition.doctype, to_remove,
+                concurrent: concurrent, async: concurrent, remaining: desired)
+            end
           end
 
           unless to_add.empty?
@@ -448,6 +469,20 @@ module Facet
                 # A different row (re-created by sync) or a revived row owns
                 # this index. Keep it and keep the tracking row.
                 next false unless current_id == row.id && pending
+              end
+
+              need, _desired = stored_index_need(db, row.domain, row.doc_type, row.field_name, row.index_type)
+              case need
+              when StoredIndexNeed::Needed
+                Log.info do
+                  "Skipping index disposal for #{row.domain}.#{row.doc_type}.#{row.field_name} " \
+                  "(#{row.index_type}): current definition requires it"
+                end
+                next false
+              when StoredIndexNeed::Unreadable
+                raise DefinitionUnreadable.new(
+                  "doctype definition unreadable for #{row.domain}.#{row.doc_type}"
+                )
               end
 
               exec_ddl_with_deadlock_retry(db, drop_sql, lift_timeout: false)
@@ -780,7 +815,18 @@ module Facet
               next
             end
 
-            desired = retry_desired_indexes(ddb, domain, doc_type)
+            lookup = Doctype::DefinitionStore.lookup_uncached(ddb, "#{domain}.#{doc_type}")
+            if lookup.unreadable?
+              error_message = "doctype definition unreadable for #{domain}.#{doc_type}: #{lookup.error || "unknown error"}"
+              Log.error { "Enqueued index retry skipped for #{domain}.#{doc_type}.#{field_name}: #{error_message}" }
+              mark_retry_read_failure(ddb, claim, error_message)
+              next
+            end
+            desired = if defn = lookup.definition
+                        Planner.compute_desired(defn)
+                      else
+                        Set(DesiredIndex).new
+                      end
             if retry_index_desired?(desired, domain, doc_type, field_name, index_type)
               rebuild_retry_index(ddb, domain, doc_type, field_name, index_type, index_name, claim)
             else
@@ -790,18 +836,45 @@ module Facet
         end
       end
 
-      private def self.retry_desired_indexes(
+      # Marks a claimed retry as failed when the stored definition cannot be
+      # read. The row stays retryable (`error`, not `dropped` or `active`) and
+      # no index DDL runs.
+      private def self.mark_retry_read_failure(
+        db : DB::Connection,
+        claim : TrackingClaim,
+        error_message : String,
+      ) : Nil
+        db.exec(
+          "UPDATE doctype_indexes SET status = 'error', error_message = $1, updated_at = now() " \
+          "WHERE id = $2 AND updated_at = $3 AND status = 'pending' AND NOT disposal_pending",
+          error_message, claim.id, claim.updated_at,
+        )
+      end
+
+      # Checks the committed doctype definition for one managed index under
+      # the caller's DDL gate. A parse or read error fails closed as
+      # `Unreadable`; a missing definition confirms the index is no longer
+      # needed.
+      private def self.stored_index_need(
         db : DB::Connection,
         domain : String,
         doc_type : String,
-      ) : Set(DesiredIndex)
-        definition = begin
-          Doctype::DefinitionStore.fetch_uncached(db, "#{domain}.#{doc_type}")
-        rescue
-          nil
+        field_name : String,
+        index_type : String,
+      ) : {StoredIndexNeed, Set(DesiredIndex)}
+        lookup = Doctype::DefinitionStore.lookup_uncached(db, "#{domain}.#{doc_type}")
+        return {StoredIndexNeed::Unreadable, Set(DesiredIndex).new} if lookup.unreadable?
+        return {StoredIndexNeed::Missing, Set(DesiredIndex).new} if lookup.missing?
+
+        if defn = lookup.definition
+          desired = Planner.compute_desired(defn)
+          wanted = desired.any? do |idx|
+            idx.field_name == field_name && idx.index_type == index_type
+          end
+          {wanted ? StoredIndexNeed::Needed : StoredIndexNeed::NotNeeded, desired}
+        else
+          {StoredIndexNeed::Unreadable, Set(DesiredIndex).new}
         end
-        return Set(DesiredIndex).new if definition.nil?
-        Planner.compute_desired(definition)
       end
 
       private def self.retry_index_desired?(
@@ -1317,6 +1390,22 @@ module Facet
 
         begin
           with_ddl_gate(db, concurrent: concurrent) do
+            need, stored_desired = stored_index_need(db, idx.domain, idx.doc_type, idx.field_name, idx.index_type)
+            case need
+            when StoredIndexNeed::Needed
+              Log.info do
+                "Skipping index removal for #{idx.domain}.#{idx.doc_type}.#{idx.field_name} " \
+                "(#{idx.index_type}): current definition requires it"
+              end
+              next
+            when StoredIndexNeed::Unreadable
+              Log.warn do
+                "Skipping index removal for #{idx.domain}.#{idx.doc_type}.#{idx.field_name} " \
+                "(#{idx.index_type}): current definition is unreadable"
+              end
+              next
+            end
+            remaining_for_stats = need == StoredIndexNeed::NotNeeded ? stored_desired : remaining
             begin
               # A failed unit inside an ambient transaction (inline mode,
               # `concurrent: false`) would abort that transaction, and the
@@ -1325,7 +1414,7 @@ module Facet
               # records. See `with_disposal_savepoint`.
               with_disposal_savepoint(db, concurrent: concurrent) do
                 exec_ddl_with_deadlock_retry(db, sql)
-                drop_field_statistics(db, idx, remaining)
+                drop_field_statistics(db, idx, remaining_for_stats)
                 db.exec(
                   "UPDATE doctype_indexes SET status = 'dropped', updated_at = now() WHERE index_name = $1",
                   index_name

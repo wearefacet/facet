@@ -560,11 +560,14 @@ module Facet
       # content-based scope predicate can then match an absent field (for
       # example `$null`) that did not match before the prune, which would
       # widen visibility. This guard fails every scoped check closed on a
-      # pruned tombstone. It uses literals only, so it adds no bind parameter.
-      # `alias_name` qualifies the columns inside an ancestor subquery.
+      # pruned tombstone. Only an explicit `payload_pruned: false` marker
+      # proves the payload is still present: legacy empty tombstones without
+      # the marker stay fail-closed. It uses literals only, so it adds no bind
+      # parameter. `alias_name` qualifies the columns inside an ancestor
+      # subquery.
       def self.pruned_tombstone_guard(alias_name : String? = nil) : String
         prefix = alias_name ? "#{alias_name}." : ""
-        "NOT (#{prefix}deleted_at IS NOT NULL AND #{prefix}content = '{}'::jsonb AND #{prefix}meta->>'payload_pruned' = 'true')"
+        "NOT (#{prefix}deleted_at IS NOT NULL AND #{prefix}content = '{}'::jsonb AND #{prefix}meta->>'payload_pruned' IS DISTINCT FROM 'false')"
       end
 
       # Joins one scope clause group and AND-s the given guard when present.
