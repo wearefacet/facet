@@ -11,6 +11,7 @@ require "../document/sidecar_handler"
 require "../rbac"
 require "../rbac/read_enforcer"
 require "../document/create"
+require "../document/row_access"
 require "../document/read"
 require "../document/update"
 require "../document/delete"
@@ -92,6 +93,10 @@ module Facet
           resolve_immediate_parent(domain, root_doctype, root_id, segments)
         if parent_err
           Helpers.write_json_error(env, parent_err[:status], parent_err[:message])
+          return
+        end
+
+        if reject_wrong_domain_doctype?(env, domain, root_doctype, root_id, segments)
           return
         end
 
@@ -808,6 +813,29 @@ module Facet
         case result
         in NestedPathResolver::Resolved then {result.target.domain, result.target.doc_type, result.target.doc_id, nil}
         in Facet::ServiceError          then {nil, nil, nil, {status: result.status, message: result.message}}
+        end
+      end
+
+      # A nested Domain -> DocType URL must name the DocType's stored
+      # Domain parent. Checked before the metadata exception and before any
+      # ETag validator, so a wrong Domain answers 404 without a 304.
+      private def self.reject_wrong_domain_doctype?(env, domain, root_doctype, root_id, segments) : Bool
+        return false unless domain == "core" && root_doctype == "Domain"
+        return false unless segments[0]? == "doctypes" && segments.size >= 2
+
+        doctype_id = segments[1]?
+        return false if doctype_id && domain_doctype_matches?(doctype_id, root_id)
+
+        Helpers.write_json_error(env, 404, "Not found")
+        true
+      end
+
+      # True when the stored Domain parent of `doctype_id` is `domain_id`.
+      # The row access helper applies the legacy qualified-id fallback.
+      private def self.domain_doctype_matches?(doctype_id : String, domain_id : String) : Bool
+        Database.with_db(:read_only) do |db|
+          canonical_id = Facet::Document::RowAccess.canonical_doc_id(db, "core", "DocType", doctype_id)
+          Facet::Document::RowAccess.stored_parent_id(db, "core", "DocType", canonical_id) == domain_id
         end
       end
 

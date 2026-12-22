@@ -603,6 +603,33 @@ describe "Document root-first write locking" do
     end
   end
 
+  it "locks multiple chains in one root-first lock set" do
+    with_temp_doctype("lock") do |db, domain, root|
+      fixture = write_lock_setup_fixture(db, domain, root)
+      child_one = composition_create_child(db, domain, fixture.child, fixture.root_id)
+      child_two = composition_create_child(db, domain, fixture.child, fixture.root_id)
+      grand_id = composition_create_grand_id(db, domain, fixture.grand, fixture.child_id)
+
+      Facet::Database.with_transaction(db) do |txn|
+        keys = [
+          {domain, fixture.child, child_one},
+          {domain, fixture.child, child_two},
+          {domain, fixture.grand, grand_id},
+          {domain, fixture.root, fixture.root_id},
+        ]
+        locked = Facet::Document::RowAccess.lock_chains(txn, keys)
+        locked.should be_a(Array(Facet::Document::RowAccess::Chain))
+        chains = locked.as(Array(Facet::Document::RowAccess::Chain))
+        chains.size.should eq(4)
+        chains.all?(&.complete).should be_true
+        chains[0].ancestors.map(&.id).should eq([fixture.root_id])
+        chains[1].ancestors.map(&.id).should eq([fixture.root_id])
+        chains[2].ancestors.map(&.id).should eq([fixture.root_id, fixture.child_id])
+        chains[3].target.try(&.id).should eq(fixture.root_id)
+      end
+    end
+  end
+
   it "does not deadlock a grandchild create against a child writer that recomputes the root" do
     with_temp_doctype("lock") do |db, domain, root|
       fixture = write_lock_setup_fixture(db, domain, root)

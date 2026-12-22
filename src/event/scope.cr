@@ -30,6 +30,9 @@ module Facet
         property lsn_mutation_count : Int32 = 0
         # The WAL position of this frame's outermost commit.
         property commit_lsn : Facet::LSN?
+        # True after the outermost transaction on this connection commits.
+        # Separate from `commit_lsn`: a commit without a replica still commits.
+        property? committed_flag : Bool = false
         getter after_commit_callbacks : Array(Proc(Nil))
         getter after_finish_callbacks : Array(Proc(Nil))
 
@@ -56,6 +59,16 @@ module Facet
             scope = enclosing
           end
           scope
+        end
+
+        # True when the outermost frame that contains this scope committed.
+        def committed? : Bool
+          root.committed_flag?
+        end
+
+        # Marks the outermost frame as committed. Called after COMMIT succeeds.
+        def mark_committed! : Nil
+          root.committed_flag = true
         end
 
         # The commit position of the outermost frame that contains this scope.

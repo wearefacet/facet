@@ -506,6 +506,97 @@ describe Facet::Document::List do
     end
   end
 
+  it "queries the primary on a retry when a read connection cannot see the migration" do
+    domain = "listmigreplica"
+    dt = "T#{unique_suffix}"
+    doc_id = ""
+    with_db do |db|
+      ensure_domain(db, domain)
+      script = <<-LUA
+      local export = {}
+      function export.create(ctx) end
+      function export.migrate_from_1(ctx)
+        ctx.root.priority = 'low'
+      end
+      return export
+      LUA
+      fields_json = %({"title": {"type": "string", "required": true}, "priority": {"type": "string", "filters": ["equality"]}})
+      body = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 1, "fields": #{fields_json}, "script": #{script.to_json}})
+      defn = Facet::Doctype::DoctypeDefinition.from_json(body)
+      Facet::Doctype::Create.call(db, "core", "DocType", defn.to_json, Facet::RBAC::AuthContext.system).should be_a(Facet::Doctype::Create::Result)
+      created = Facet::Document::Create.call(db, domain, dt, %({"title": "my doc", "priority": "high"}), Facet::RBAC::AuthContext.system)
+      doc_id = created.as(Facet::Document::Create::Result).projection.id
+      v2_schema = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 2, "fields": #{fields_json}, "migrations": {"1": "migrate_from_1"}, "script": #{script.to_json}})
+      Facet::Doctype::Update.call(db, "#{domain}.#{dt}", v2_schema, Facet::RBAC::AuthContext.system).should be_a(Facet::Doctype::Update::Result)
+    end
+
+    Facet::Database.with_db(:read_only) do |ro|
+      ro.exec("BEGIN ISOLATION LEVEL REPEATABLE READ")
+      ro.query_one("SELECT 1", as: Int32)
+      begin
+        result = Facet::Document::List.call(
+          ro, domain, dt,
+          filters: {"priority__eq" => JSON::Any.new("high")},
+          auth_context: Facet::RBAC::AuthContext.system,
+        )
+        result.should be_a(Facet::Document::List::Result)
+        result.as(Facet::Document::List::Result).items.should be_empty
+      ensure
+        ro.exec("ROLLBACK")
+      end
+    end
+
+    with_db do |db|
+      stored = Facet::Mutation::Client.fetch_projection(db, domain, dt, doc_id)
+      stored.meta["schema_version"].as_i.should eq(2)
+      stored.content["priority"].should eq(JSON.parse(%("low")))
+    end
+  end
+
+  it "returns each row once when a migration changes the sort order between pages" do
+    with_temp_doctype("listmigsort") do |db, domain, dt|
+      ensure_domain(db, domain)
+      script = <<-LUA
+      local export = {}
+      function export.create(ctx) end
+      function export.migrate_from_1(ctx)
+        if ctx.root.priority == 'a' then
+          ctx.root.priority = 'z'
+        else
+          ctx.root.priority = 'a'
+        end
+      end
+      return export
+      LUA
+      fields_json = %({"title": {"type": "string", "required": true}, "priority": {"type": "string"}})
+      body = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 1, "fields": #{fields_json}, "script": #{script.to_json}})
+      defn = Facet::Doctype::DoctypeDefinition.from_json(body)
+      Facet::Doctype::Create.call(db, "core", "DocType", defn.to_json, Facet::RBAC::AuthContext.system).should be_a(Facet::Doctype::Create::Result)
+      doc_a = Facet::Document::Create.call(db, domain, dt, %({"title": "A", "priority": "a"}), Facet::RBAC::AuthContext.system)
+        .as(Facet::Document::Create::Result).projection.id
+      doc_b = Facet::Document::Create.call(db, domain, dt, %({"title": "B", "priority": "b"}), Facet::RBAC::AuthContext.system)
+        .as(Facet::Document::Create::Result).projection.id
+      v2_schema = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 2, "fields": #{fields_json}, "migrations": {"1": "migrate_from_1"}, "script": #{script.to_json}})
+      Facet::Doctype::Update.call(db, "#{domain}.#{dt}", v2_schema, Facet::RBAC::AuthContext.system).should be_a(Facet::Doctype::Update::Result)
+
+      page1 = Facet::Document::List.call(
+        db, domain, dt,
+        sort: ["priority"], page: 1, items_per_page: 1,
+        auth_context: Facet::RBAC::AuthContext.system,
+      ).as(Facet::Document::List::Result)
+      page2 = Facet::Document::List.call(
+        db, domain, dt,
+        sort: ["priority"], page: 2, items_per_page: 1,
+        auth_context: Facet::RBAC::AuthContext.system,
+      ).as(Facet::Document::List::Result)
+
+      page1.items[0].id.should eq(doc_b)
+      ids = page1.items.map(&.id) + page2.items.map(&.id)
+      ids.size.should eq(2)
+      ids.to_set.should eq(Set{doc_a, doc_b})
+    end
+  end
+
   it "does not migrate a document that is already at the current schema version" do
     with_temp_doctype("listmig2") do |db, domain, dt|
       ensure_domain(db, domain)

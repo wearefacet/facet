@@ -553,10 +553,16 @@ module Facet
       private def self.class_gate_error(db : DB::Connection, ctx : Registry::Context, cmd : BatchOp) : Facet::ServiceError?
         case cmd.kind
         when "create"
-          Facet::Document::Create.class_gate_error(
-            db, cmd.domain, cmd.doctype, ctx.auth_context,
-            meta_overrides: cmd.meta_overrides, expected_parents: cmd.expected_parents,
-          )
+          if error = Facet::Document::Create.class_gate_error(
+               db, cmd.domain, cmd.doctype, ctx.auth_context,
+               meta_overrides: cmd.meta_overrides, expected_parents: cmd.expected_parents,
+             )
+            return error
+          end
+          if {cmd.domain, cmd.doctype} == {"core", "DocType"}
+            return Facet::Doctype::Create.expected_parent_error(db, cmd.body, cmd.expected_parents)
+          end
+          nil
         when "update"
           Facet::Document::Access.class_error(db, "update", cmd.domain, cmd.doctype, ctx.auth_context, nil, false)
         when "delete"

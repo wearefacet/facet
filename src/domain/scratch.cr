@@ -102,14 +102,14 @@ module Facet
       # No guard lives here — the caller owns the policy. `drop` enforces
       # the draft-only rule for publish; the dev domain watcher enforces
       # the dev-mode rule for managed domains.
-      def self.dispose!(db : DB::Connection, domain : String) : Nil
+      def self.dispose!(db : DB::Connection, domain : String, *, locked : Bool = false) : Nil
         Database.with_transaction(db, ignore_if_set: true) do |txn|
-          dispose_definitions!(txn, domain)
-          lock_disposal_targets(txn, domain)
+          lock_disposal_surface!(txn, domain, full: true) unless locked
+          tombstone_definitions(txn, domain)
 
           # Personal (owner-bound) CollectionView rows are user data — kept
           # by the definitions scope, disposed only in the full scope. The
-          # general views were already tombstoned by `dispose_definitions!`;
+          # general views were already tombstoned by `tombstone_definitions`;
           # the `deleted_at IS NULL` guard leaves them alone.
           txn.exec(
             <<-SQL,
@@ -142,24 +142,61 @@ module Facet
         end
       end
 
-      # Locks every row the bulk updates below will tombstone, root-first,
-      # so teardown follows the same lock order as a document write.
-      private def self.lock_disposal_targets(db : DB::Connection, domain : String) : Nil
-        keys = [] of Tuple(String, String, String)
-        db.query_all(
-          "SELECT domain, doc_type, id FROM projections " \
-          "WHERE domain = 'core' AND doc_type = 'CollectionView' AND deleted_at IS NULL " \
-          "AND split_part(meta->>'parent_id', '.', 1) = $1",
-          domain, as: {String, String, String}
-        ).each { |row| keys << {row[0], row[1], row[2]} }
-        db.query_all(
-          "SELECT domain, doc_type, id FROM projections WHERE domain = $1 AND deleted_at IS NULL",
-          domain, as: {String, String, String}
-        ).each { |row| keys << {row[0], row[1], row[2]} }
-        return if keys.empty?
+      # Locks every row teardown will write in one root-first order. Runs
+      # while definitions are still live, so every chain can be read and
+      # locked before any tombstone changes the surface. `full` adds the
+      # domain data rows and personal collection views.
+      def self.lock_disposal_surface!(db : DB::Connection, domain : String, *, full : Bool) : Nil
+        keys = Set(Tuple(String, String, String)).new
+        keys << {"core", "Domain", domain}
 
-        locked = Document::RowAccess.lock_chains(db, keys)
+        db.query_all(
+          "SELECT id FROM projections WHERE domain = 'core' AND doc_type = 'DocType' " \
+          "AND content->>'domain' = $1",
+          domain, as: String
+        ).each { |id| keys << {"core", "DocType", id} }
+
+        view_scope = if full
+                       ""
+                     else
+                       " AND (doc_type = 'DocumentView' OR content->>'owner_id' IS NULL " \
+                       "OR content->>'owner_id' = '' OR content->>'owner_id' = 'null')"
+                     end
+        add_projection_keys(
+          db, keys,
+          "SELECT domain, doc_type, id FROM projections " \
+          "WHERE domain = 'core' AND doc_type IN ('DocumentView', 'CollectionView') " \
+          "AND deleted_at IS NULL AND split_part(meta->>'parent_id', '.', 1) = $1#{view_scope}",
+          domain,
+        )
+        add_projection_keys(
+          db, keys,
+          "SELECT domain, doc_type, id FROM projections " \
+          "WHERE domain = 'core' AND doc_type = 'DomainEditor' " \
+          "AND content->>'domain' = $1 AND deleted_at IS NULL",
+          domain,
+        )
+        if full
+          add_projection_keys(
+            db, keys,
+            "SELECT domain, doc_type, id FROM projections WHERE domain = $1 AND deleted_at IS NULL",
+            domain,
+          )
+        end
+
+        locked = Document::RowAccess.lock_chains(db, keys.to_a)
         raise Error.new(locked.message) if locked.is_a?(Facet::ServiceError)
+      end
+
+      private def self.add_projection_keys(
+        db : DB::Connection,
+        keys : Set(Tuple(String, String, String)),
+        sql : String,
+        domain : String,
+      ) : Nil
+        db.query_all(sql, domain, as: {String, String, String}).each do |row|
+          keys << {row[0], row[1], row[2]}
+        end
       end
 
       # Definitions-only disposal: the definition surface of `domain`,
@@ -167,30 +204,14 @@ module Facet
       # views, and artifact provenance survive.
       def self.dispose_definitions!(db : DB::Connection, domain : String) : Nil
         Database.with_transaction(db, ignore_if_set: true) do |txn|
-          dispose_definitions_in_transaction(txn, domain)
+          lock_disposal_surface!(txn, domain, full: false)
+          tombstone_definitions(txn, domain)
         end
       end
 
-      private def self.dispose_definitions_in_transaction(db : DB::Connection, domain : String) : Nil
-        # Lock the core.Domain row first, then every core.DocType row of the
-        # domain, in the shared root-first order. View PATCH and DELETE lock
-        # the definition before the view row, so teardown must hold the
-        # definitions before it updates their views. The Domain lock also
-        # blocks a concurrent DocType create for this domain.
-        domain_lock = Document::RowAccess.lock_chain(db, "core", "Domain", domain)
-        raise Error.new(domain_lock.message) if domain_lock.is_a?(Facet::ServiceError)
-
-        doc_type_ids = db.query_all(
-          "SELECT id FROM projections WHERE domain = 'core' AND doc_type = 'DocType' " \
-          "AND content->>'domain' = $1",
-          domain, as: String)
-        unless doc_type_ids.empty?
-          keys = doc_type_ids.map { |id| {"core", "DocType", id} }
-          keys << {"core", "Domain", domain}
-          locked = Document::RowAccess.lock_chains(db, keys)
-          raise Error.new(locked.message) if locked.is_a?(Facet::ServiceError)
-        end
-
+      # Writes the definition-surface tombstones after the caller has locked
+      # the domain, its DocType rows, its views, and its DomainEditor rows.
+      private def self.tombstone_definitions(db : DB::Connection, domain : String) : Nil
         # 1. Claim the domain's index tracking rows and defer the physical
         #    DDL until after commit. The managed indexes are partial indexes
         #    on the shared `projections` table, so the tracking rows alone
@@ -258,7 +279,7 @@ module Facet
         # 5. Soft-delete the domain-editor rows pointing at the domain, so
         #    no grant ever references a dead slug. Covers publish-drop, draft
         #    discard, and `Domain::Drop` of a live domain — all three
-        #    funnel through `dispose!` → `dispose_definitions!`. The rows
+        #    funnel through `dispose!` → `tombstone_definitions`. The rows
         #    live under domain 'core' keyed by their content domain field,
         #    like the DocType definitions above — the data-row sweep does
         #    not reach them.

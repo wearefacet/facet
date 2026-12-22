@@ -244,28 +244,33 @@ module Facet
 
       # ── Flush ──────────────────────────────────────────────────────────────
 
-      # Publish all pending events for the current fiber to the manager, then
-      # clear the queue.
+      # Publishes committed and unscoped pending events for the current
+      # fiber, then removes only those events from the queue. Events tagged
+      # with an open transaction scope stay queued until that transaction
+      # commits or rolls back.
       #
       # Raises if `manager` is nil. For tests, set
       # `Publisher.manager = InProcessManager.new`.
       #
       # A failed flush is counted on `Event::Loss` (once per failure, plus
-      # the queue size at failure) — losses are counted, not silent.
+      # the number of publishable events at failure) — losses are counted,
+      # not silent.
       def self.flush : Nil
         mgr = @@manager
-        queue = Fiber.current.event_publish_queue
         raise "Event::Publisher.manager is not set. " \
               "Call Event::Publisher.manager= at startup " \
               "(or use InProcessManager in tests)." if mgr.nil?
 
+        snapshot = queue_snapshot
+        return if snapshot.nil? || snapshot[:events].empty?
+
         begin
-          publish_pending(mgr.as(Manager | InProcessManager))
+          publish_pending(mgr.as(Manager | InProcessManager), snapshot[:events])
         rescue e : Exception
           Log.error { "Event publish flush failed: #{e.message}" }
-          Loss.record_flush_failure(queue.try(&.size) || 0)
+          Loss.record_flush_failure(snapshot[:events].size)
         ensure
-          Fiber.current.event_publish_queue = nil
+          consume_snapshot(snapshot)
         end
       end
 
@@ -274,26 +279,61 @@ module Facet
       # CLI process dies immediately, so a counted loss would be invisible:
       # the operator would see a success exit code over a mutation no
       # consumer ever saw. This variant re-raises instead, so the caller
-      # can turn the failure into a non-zero exit. The queue is still
-      # discarded (a failed publish drops the events — at-most-once).
+      # can turn the failure into a non-zero exit. The publishable events are
+      # still discarded on failure (at-most-once); open-scope events remain.
       def self.flush! : Nil
         mgr = @@manager
         raise "Event::Publisher.manager is not set. " \
               "Call Event::Publisher.manager= at startup " \
               "(or use InProcessManager in tests)." if mgr.nil?
 
-        publish_pending(mgr.as(Manager | InProcessManager))
-      ensure
-        Fiber.current.event_publish_queue = nil
+        snapshot = queue_snapshot
+        return if snapshot.nil? || snapshot[:events].empty?
+
+        begin
+          publish_pending(mgr.as(Manager | InProcessManager), snapshot[:events])
+        ensure
+          consume_snapshot(snapshot)
+        end
+      end
+
+      # Captures the queue head that can publish now: unscoped events and
+      # events whose transaction scope has committed. Events enqueued while
+      # publishing are outside the snapshot and stay queued.
+      private def self.queue_snapshot : {size: Int32, flags: Array(Bool), events: Array(PendingEvent)}?
+        queue = Fiber.current.event_publish_queue
+        return nil if queue.nil? || queue.empty?
+
+        size = queue.size
+        flags = Array(Bool).new(size) do |index|
+          scope = queue[index].scope
+          scope.nil? || scope.committed?
+        end
+        events = [] of PendingEvent
+        flags.each_with_index { |flag, index| events << queue[index] if flag }
+        {size: size, flags: flags, events: events}
+      end
+
+      # Removes the snapshot's publishable events from the live queue.
+      private def self.consume_snapshot(snapshot : {size: Int32, flags: Array(Bool), events: Array(PendingEvent)}) : Nil
+        queue = Fiber.current.event_publish_queue
+        return unless queue
+
+        remaining = [] of PendingEvent
+        queue.each_with_index do |pe, index|
+          drop = index < snapshot[:size] && snapshot[:flags][index]
+          remaining << pe unless drop
+        end
+        Fiber.current.event_publish_queue = remaining.empty? ? nil : remaining
       end
 
       # The shared publish loop. Raises on the first publish failure —
       # `flush` turns that into a counted loss, `flush!` surfaces it.
-      private def self.publish_pending(mgr : Manager | InProcessManager) : Nil
-        queue = Fiber.current.event_publish_queue
-        return if queue.nil? || queue.empty?
-
-        queue.each do |pe|
+      private def self.publish_pending(
+        mgr : Manager | InProcessManager,
+        events : Array(PendingEvent),
+      ) : Nil
+        events.each do |pe|
           headers = {
             "actioner_id" => ::JSON::Any.new(pe.actioner_id),
             "domain"      => ::JSON::Any.new(pe.domain),

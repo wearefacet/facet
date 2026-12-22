@@ -273,6 +273,56 @@ describe "AgentTools::Batch" do
     end
   end
 
+  it "rejects a mismatched core.DocType create before locking the unrelated Domain" do
+    with_db do |db|
+      Facet::Doctype::Seed.ensure_doctype_definition(db, "core", "DocType")
+      ensure_domain(db, "mcpdoctype")
+      ensure_domain(db, "mcpother")
+      ctx = build_context_with_permissions(db, [
+        {"action" => "create", "on" => "*.*"},
+        {"action" => "read", "on" => "*.*"},
+      ])
+      doctype = "Mismatch#{unique_suffix}"
+      content = %({"doctype": "#{doctype}", "domain": "mcpdoctype", "schema_version": 1, "search": "{{ display_name }}", "fields": {"name": {"type": "string"}}})
+
+      blocker_pool = db_open
+      blocker = blocker_pool.checkout
+      done = Channel(String).new(1)
+      begin
+        blocker.exec("BEGIN")
+        blocker.query_one(
+          "SELECT 1 FROM projections WHERE domain = 'core' AND doc_type = 'Domain' AND id = 'mcpother' FOR UPDATE",
+          as: Int32).should eq(1)
+
+        spawn do
+          outcome = begin
+            Facet::Database.with_db(:read_write) do |_conn|
+              call_tool(ctx, "batch", %({"ops": [{"op": "create", "domain": "core", "doctype": "DocType", "parent_id": "mcpother", "content": #{content}}]}))
+            end
+            "ok"
+          rescue ex : Facet::AgentTools::InvalidParams
+            "invalid #{ex.data.try(&.as_h["op_index"]?.try(&.as_i64?))}"
+          rescue ex
+            "error #{ex.class}: #{ex.message}"
+          end
+          done.send(outcome)
+        end
+
+        received = select
+        when value = done.receive
+          value
+        when timeout 2.seconds
+          "timeout"
+        end
+        received.should eq("invalid 0")
+      ensure
+        (blocker.exec("ROLLBACK") rescue nil)
+        blocker.close
+        blocker_pool.close
+      end
+    end
+  end
+
   it "runs class gates before taking the combined lock set" do
     with_db do |db|
       domain, doctype = build_simple_doctype(db, "mcpbatch", with_promote: false)

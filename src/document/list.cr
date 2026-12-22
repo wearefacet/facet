@@ -229,18 +229,28 @@ module Facet
         return Util::Pagination.error if offset.nil?
 
         attempt = 0
+        use_primary = false
         loop do
           attempt += 1
-          items, total, has_next_page = run_queries(db, where_sql, order_sql, all_params, offset, items_per_page)
+          items, total, has_next_page, recheck = if use_primary
+                                                   Database.with_db(:read_write) do |primary_db|
+                                                     fetch_and_migrate_page(
+                                                       primary_db, where_sql, order_sql, all_params, offset, items_per_page,
+                                                       defn, auth_context, skip_authorization, authorize_path, authorize_root_id,
+                                                     )
+                                                   end
+                                                 else
+                                                   fetch_and_migrate_page(
+                                                     db, where_sql, order_sql, all_params, offset, items_per_page,
+                                                     defn, auth_context, skip_authorization, authorize_path, authorize_root_id,
+                                                   )
+                                                 end
 
-          # 4. Lazy-migrate stale documents before applying read mask
-          migrated_items, omitted = migrate_stale_items(
-            db, items, defn, auth_context, skip_authorization, where_sql, all_params,
-            authorize_path, authorize_root_id
-          )
-
-          if omitted > 0
+          if recheck
             if attempt < MAX_MIGRATION_RECHECK_ATTEMPTS
+              # Migrations commit on the primary. Rerun the page and count
+              # there so they see the state the recheck used.
+              use_primary = true
               next
             end
 
@@ -249,7 +259,7 @@ module Facet
             return Facet::ServiceError.new(409, "Document list changed while migrating — retry the request")
           end
 
-          masked_items = present_list_items(migrated_items, auth_context, defn)
+          masked_items = present_list_items(items, auth_context, defn)
 
           span["total"] = total
           # The count window reads up to `COUNT_CAP + 1` rows past the page
@@ -257,6 +267,30 @@ module Facet
           # signal.
           return Result.new(items: masked_items, total: total, more: total > COUNT_CAP, has_next_page: has_next_page)
         end
+      end
+
+      # Reads one page, then lazily migrates stale rows. `recheck` is true
+      # when a migration ran (or another process migrated a row after this
+      # read), because the page membership or sort order may now differ.
+      private def self.fetch_and_migrate_page(
+        db : DB::Connection,
+        where_sql : String,
+        order_sql : String,
+        all_params : Array(::DB::Any),
+        offset : Int32,
+        items_per_page : Int32,
+        defn : Doctype::DoctypeDefinition,
+        auth_context : RBAC::AuthContext,
+        skip_authorization : Bool,
+        authorize_path : Array(String)?,
+        authorize_root_id : String?,
+      ) : {Array(Mutation::Client::Projection), Int64, Bool, Bool}
+        items, total, has_next_page = run_queries(db, where_sql, order_sql, all_params, offset, items_per_page)
+        migrated_items, _omitted, recheck = migrate_stale_items(
+          db, items, defn, auth_context, skip_authorization, where_sql, all_params,
+          authorize_path, authorize_root_id,
+        )
+        {migrated_items, total, has_next_page, recheck}
       end
 
       # Validates the call-level page size and aggregate before any database
@@ -944,8 +978,8 @@ module Facet
       # pre-pass is an in-memory comparison, so a current document checks
       # out no second connection.
       #
-      # Returns the migrated items and the number of rows omitted by the
-      # post-lock recheck.
+      # Returns the migrated items, the number of rows omitted by the
+      # post-lock recheck, and whether the page must be queried again.
       private def self.migrate_stale_items(
         db : DB::Connection,
         items : Array(Mutation::Client::Projection),
@@ -956,16 +990,17 @@ module Facet
         all_params : Array(::DB::Any),
         authorize_path : Array(String)? = nil,
         authorize_root_id : String? = nil,
-      ) : {Array(Mutation::Client::Projection), Int32}
+      ) : {Array(Mutation::Client::Projection), Int32, Bool}
         needs_migration = items.any? do |item|
           item.deleted_at.nil? &&
             Document::Migrate.migration_needed?(item, definition) &&
             !Document::Migrate.migration_blocked?(item)
         end
         unless needs_migration
-          return {items, 0}
+          return {items, 0, false}
         end
 
+        recheck = false
         migrated = Database.with_db(:read_write) do |rw_db|
           items.compact_map do |item|
             unless Document::Migrate.migration_needed?(item, definition)
@@ -979,6 +1014,7 @@ module Facet
 
             next item if item.deleted_at
 
+            recheck = true
             Database.with_transaction(rw_db, ignore_if_set: true) do |txn|
               migrate_locked_item(
                 txn, item, definition, auth_context, skip_authorization, where_sql, all_params,
@@ -987,7 +1023,7 @@ module Facet
             end
           end
         end
-        {migrated, items.size - migrated.size}
+        {migrated, items.size - migrated.size, recheck}
       end
 
       # Migrates one stale item under a row lock. Returns the current row, or

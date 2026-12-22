@@ -408,28 +408,33 @@ module Facet
         *,
         concurrent : Bool = true,
       ) : Exception?
-        current = db.query_one?(
-          "SELECT id, disposal_pending FROM doctype_indexes " \
-          "WHERE domain = $1 AND doc_type = $2 AND field_name = $3 AND index_type = $4",
-          row.domain, row.doc_type, row.field_name, row.index_type,
-          as: {String, Bool},
-        )
-        if current
-          current_id, pending = current
-          # A different row (re-created by sync) or a revived row owns this
-          # index. Keep it and keep the tracking row.
-          return nil unless current_id == row.id && pending
-        end
-
         drop_sql = Naming.drop_index_sql(row.domain, row.doc_type, row.field_name, row.index_type, concurrent: concurrent)
         begin
           with_disposal_savepoint(db, concurrent: concurrent) do
             with_ddl_gate(db, concurrent: concurrent) do
+              # Re-check ownership inside the gate. A revived definition can
+              # create its index only under the same gate, so holding it
+              # through the drop, statistics cleanup, and row removal keeps
+              # the tracking row and the physical index in step.
+              current = db.query_one?(
+                "SELECT id, disposal_pending FROM doctype_indexes " \
+                "WHERE domain = $1 AND doc_type = $2 AND field_name = $3 AND index_type = $4",
+                row.domain, row.doc_type, row.field_name, row.index_type,
+                as: {String, Bool},
+              )
+              if current
+                current_id, pending = current
+                # A different row (re-created by sync) or a revived row owns
+                # this index. Keep it and keep the tracking row.
+                next false unless current_id == row.id && pending
+              end
+
               exec_ddl_with_deadlock_retry(db, drop_sql, lift_timeout: false)
+              drop_disposal_statistics(db, row)
+              db.exec("DELETE FROM doctype_indexes WHERE id = $1 AND disposal_pending = true", row.id) if current
+              true
             end
           end
-          drop_disposal_statistics(db, row, concurrent: concurrent)
-          db.exec("DELETE FROM doctype_indexes WHERE id = $1 AND disposal_pending = true", row.id) if current
           nil
         rescue ex
           Log.warn(exception: ex) do
@@ -441,29 +446,28 @@ module Facet
         end
       end
 
-      # Drops the field statistics object once no other tracking row for the
-      # field still needs it. A failure runs through the caller's disposal
-      # failure path, so the pending row keeps the cleanup retryable.
-      private def self.drop_disposal_statistics(db : DB::Connection, row : DisposalRow, *, concurrent : Bool) : Nil
-        return if Naming.create_statistics_sql(row.domain, row.doc_type, row.field_name, row.index_type).nil?
+      # Drops the field statistics object once no other tracking row that
+      # shares the object still needs it. Runs under the disposal DDL gate.
+      # A failure runs through the caller's disposal failure path, so the
+      # pending row keeps the cleanup retryable.
+      private def self.drop_disposal_statistics(db : DB::Connection, row : DisposalRow) : Nil
+        return unless Naming.statistics_index_type?(row.index_type)
         sibling = db.query_one?(
           "SELECT 1 FROM doctype_indexes " \
           "WHERE domain = $1 AND doc_type = $2 AND field_name = $3 " \
-          "AND id <> $4 AND (status <> 'dropped' OR disposal_pending) LIMIT 1",
+          "AND id <> $4 AND index_type = ANY($5) " \
+          "AND (status <> 'dropped' OR disposal_pending) LIMIT 1",
           row.domain, row.doc_type, row.field_name, row.id,
+          Naming::STATISTICS_INDEX_TYPES,
           as: Int32,
         )
         return if sibling
 
-        with_disposal_savepoint(db, concurrent: concurrent) do
-          with_ddl_gate(db, concurrent: concurrent) do
-            exec_ddl_with_deadlock_retry(
-              db,
-              Naming.drop_statistics_sql(row.domain, row.doc_type, row.field_name),
-              lift_timeout: false,
-            )
-          end
-        end
+        exec_ddl_with_deadlock_retry(
+          db,
+          Naming.drop_statistics_sql(row.domain, row.doc_type, row.field_name),
+          lift_timeout: false,
+        )
       end
 
       # Records a failed deferred drop. The tracking row stays in the table
@@ -925,6 +929,9 @@ module Facet
         begin
           with_ddl_gate(db, concurrent: concurrent) do
             begin
+              if physical_index_invalid?(db, index_name)
+                exec_ddl_with_deadlock_retry(db, drop_sql)
+              end
               exec_ddl_with_deadlock_retry(db, sql, drop_sql)
               create_field_statistics(db, idx)
               db.exec(
@@ -956,6 +963,18 @@ module Facet
           # stale row later.
           record_create_failure(db, idx, index_name, sql, ex, stage: "gate acquisition")
         end
+      end
+
+      # True when an index with this name exists but is invalid (for example
+      # a leftover from a failed `DROP INDEX CONCURRENTLY`). `CREATE INDEX IF
+      # NOT EXISTS` skips such an index, so the create path must rebuild it
+      # before marking the tracking row active.
+      private def self.physical_index_invalid?(db : DB::Connection, index_name : String) : Bool
+        db.query_one?(
+          "SELECT NOT i.indisvalid FROM pg_index i WHERE i.indexrelid = to_regclass($1)",
+          index_name,
+          as: Bool,
+        ) == true
       end
 
       # Persists a failed create attempt: logs a class-qualified message

@@ -79,6 +79,23 @@ module Facet
         end
       end
 
+      # Validates an expected Domain parent against the parsed body
+      # definition without locking a parent row. Batch uses this pass so a
+      # mismatched command never waits on an unrelated Domain row.
+      def self.expected_parent_error(
+        db : DB::Connection,
+        body : String,
+        expected_parents : Array(Document::RowAccess::ParentRef)?,
+      ) : Facet::ServiceError?
+        return nil unless expected_parents
+
+        definition = parse_definition(body)
+        return definition if definition.is_a?(Facet::ServiceError)
+
+        canonical_expected = canonicalize_expected_parents(db, expected_parents)
+        expected_parent_failure(definition, canonical_expected)
+      end
+
       # ── Private ──────────────────────────────────────────────────────────
 
       # Returns `Error` if the domain does not exist in the core.Domain projections.

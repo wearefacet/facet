@@ -1076,6 +1076,114 @@ module Facet::Domain
           db.query_one("SELECT COUNT(*) FROM artifacts WHERE id = $1", artifact_id, as: Int64).should eq(1)
         end
       end
+
+      it "locks the data rows before it tombstones the definitions" do
+        with_db do |db|
+          draft = create_draft_domain(db)
+          create_doctype_in_domain(db, draft, "Widget", %({"name": {"type": "string"}}))
+          doc_id = create_doc(db, draft, "Widget", %({"name": "w"}))
+          doctype_id = "#{draft}.Widget"
+
+          blocker_pool = db_open
+          blocker = blocker_pool.checkout
+          probe_pool = db_open
+          probe = probe_pool.checkout
+          done = Channel(String).new(1)
+          app_name = "draft-dispose-data-#{unique_suffix(6)}"
+          begin
+            blocker.exec("BEGIN")
+            blocker.query_one(
+              "SELECT 1 FROM projections WHERE id = $1 FOR UPDATE",
+              doc_id, as: Int32).should eq(1)
+
+            spawn do
+              outcome = begin
+                Facet::Database.with_db(:read_write) do |conn|
+                  conn.exec("SELECT set_config('application_name', $1, false)", app_name)
+                  Facet::Domain::Scratch.dispose!(conn, draft)
+                end
+                "ok"
+              rescue ex
+                "error #{ex.class}: #{ex.message}"
+              end
+              done.send(outcome)
+            end
+            draft_dispose_lock_wait(db, app_name, done, "the data lock wait")
+
+            # Definitions are still live and free: the disposal lock set has
+            # not reached them while the data row is held.
+            probe.exec("BEGIN")
+            doctype_locked = begin
+              probe.query_one(
+                "SELECT 1 FROM projections WHERE domain = 'core' AND doc_type = 'DocType' AND id = $1 FOR UPDATE NOWAIT",
+                doctype_id, as: Int32)
+              false
+            rescue PQ::PQError
+              true
+            end
+            probe.exec("ROLLBACK")
+            doctype_locked.should be_false
+            db.query_one(
+              "SELECT deleted_at IS NOT NULL FROM projections WHERE domain = 'core' AND doc_type = 'DocType' AND id = $1",
+              doctype_id, as: Bool).should be_false
+
+            blocker.exec("COMMIT")
+            draft_dispose_lock_receive(done, "the full disposal result").should eq("ok")
+            db.query_one("SELECT deleted_at IS NOT NULL FROM projections WHERE id = $1", doc_id, as: Bool).should be_true
+            db.query_one(
+              "SELECT deleted_at IS NOT NULL FROM projections WHERE domain = 'core' AND doc_type = 'DocType' AND id = $1",
+              doctype_id, as: Bool).should be_true
+          ensure
+            (blocker.exec("ROLLBACK") rescue nil)
+            blocker.close
+            blocker_pool.close
+            (probe.exec("ROLLBACK") rescue nil)
+            probe.close
+            probe_pool.close
+          end
+        end
+      end
+
+      it "locks and tombstones many documents in one disposal set" do
+        with_db do |db|
+          draft = create_draft_domain(db)
+          create_doctype_in_domain(db, draft, "Widget", %({"name": {"type": "string"}}))
+          create_doctype_in_domain(
+            db, draft, "WidgetItem", %({"name": {"type": "string"}}),
+            %("aggregate_root": false, "member_of": "Widget"),
+          )
+          root_ids = [] of String
+          25.times do |i|
+            root_ids << create_doc(db, draft, "Widget", %({"name": "root-#{i}"}))
+          end
+          10.times do |i|
+            parent_id = root_ids[i % root_ids.size]
+            doc_id = Facet::Util::ScriptHelpers.ulid
+            Facet::Mutation::Client.create(
+              db, draft, "WidgetItem",
+              doc_id: doc_id,
+              content: %({"name": "child-#{i}"}),
+              meta: %({"parent_id": #{parent_id.to_json}}),
+              actioner_id: "system:test",
+            )
+          end
+          create_document_view(db, "#{draft}.Widget")
+
+          Scratch.dispose!(db, draft)
+
+          db.query_one(
+            "SELECT COUNT(*) FROM projections WHERE domain = $1 AND deleted_at IS NULL",
+            draft, as: Int64).should eq(0)
+          db.query_one(
+            "SELECT COUNT(*) FROM projections WHERE domain = 'core' AND doc_type = 'DocType' " \
+            "AND content->>'domain' = $1 AND deleted_at IS NULL",
+            draft, as: Int64).should eq(0)
+          db.query_one(
+            "SELECT COUNT(*) FROM projections WHERE domain = 'core' AND doc_type = 'DocumentView' " \
+            "AND meta->>'parent_id' = $1 AND deleted_at IS NULL",
+            "#{draft}.Widget", as: Int64).should eq(0)
+        end
+      end
     end
   end
 

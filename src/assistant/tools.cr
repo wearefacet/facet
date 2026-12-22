@@ -100,7 +100,7 @@ module Facet
           result = {{service}}
           case result
           in {{result_type}}
-            ::Facet::Event::Publisher.flush
+            ::Facet::Database.after_commit(txn) { ::Facet::Event::Publisher.flush }
             {{block.body}}
           in ::Facet::ServiceError
             ::Facet::Assistant::Tools.error(result.message, result.details)

@@ -16,6 +16,8 @@ module Facet
       # Maximum ancestors. The target row is counted separately.
       MAX_CHAIN_DEPTH   = 8
       MAX_LOCK_ATTEMPTS = 3
+      # Rows per set-based read or lock query.
+      LOCK_BATCH_SIZE = 1000
 
       # One expected parent row, ordered root-first in a URL or create request.
       record ParentRef, doc_type : String, id : String
@@ -104,8 +106,9 @@ module Facet
       end
 
       # Locks the deduplicated rows of several chains in one root-first order.
-      # Every chain is read again under the locks. Changed links retry in a
-      # fresh savepoint, leaving no stale locks. Retry exhaustion answers 409.
+      # Chains are read and locked in batches, then rebuilt from the locked
+      # rows. A changed link retries in a fresh savepoint, leaving no stale
+      # locks. Retry exhaustion answers 409.
       def lock_chains(
         db : DB::Connection,
         keys : Array(Tuple(String, String, String)),
@@ -115,22 +118,18 @@ module Facet
           attempt += 1
           begin
             chains = Database.with_transaction(db) do |txn|
-              before = keys.map { |key| read_chain(txn, key[0], key[1], key[2]) }
+              parents = Hash(Tuple(String, String), {String?, Bool}).new
+              before = read_chains(txn, keys, parents)
               rows = Set(Tuple(String, String, String)).new
               before.each_with_index do |chain, index|
                 domain = keys[index][0]
                 chain.rows.each { |row| rows << {domain, row.doc_type, row.id} }
               end
 
-              depths = Hash(Tuple(String, String), Int32).new
-              lock_order = rows.to_a.sort_by! do |key|
-                {composition_depth(txn, key[0], key[1], depths), key[0], key[1], key[2]}
+              locked_rows = lock_rows(txn, rows.to_a)
+              after = keys.map do |key|
+                chain_from_rows(txn, key[0], key[1], key[2], locked_rows, parents)
               end
-              lock_order.each do |key|
-                fetch_row(txn, key[0], key[1], key[2], lock: true)
-              end
-
-              after = keys.map { |key| read_chain(txn, key[0], key[1], key[2]) }
               raise ChainChanged.new unless before == after
               after
             end
@@ -139,6 +138,19 @@ module Facet
             return Facet::ServiceError.new(409, "Document chain changed while locking — retry the request") if attempt >= MAX_LOCK_ATTEMPTS
           end
         end
+      end
+
+      # The stored parent id of one row, including the legacy DocType
+      # fallback. Read-only: callers that need a lock use `lock_chain`.
+      def stored_parent_id(
+        db : DB::Connection,
+        domain : String,
+        doc_type : String,
+        doc_id : String,
+      ) : String?
+        row = fetch_row(db, domain, doc_type, doc_id)
+        return nil unless row
+        resolved_parent_id(domain, doc_type, doc_id, row.parent_id)
       end
 
       # Composition depth gives every caller one root-first order. Unknown or
@@ -161,17 +173,10 @@ module Facet
           visited << current
           break if domain == "core" && current == "Domain"
 
-          if domain == "core" && current == "DocType"
-            current = "Domain"
-            depth += 1
-            next
-          end
-
-          definition = Doctype::DefinitionStore.fetch(db, "#{domain}.#{current}")
-          break if definition.nil?
-          parent = definition.member_of
-          break if parent.nil?
-          current = parent
+          parent_type, known = parent_doctype(db, domain, current)
+          break unless known
+          break if parent_type.nil?
+          current = parent_type
           depth += 1
         end
         depths[key] = depth
@@ -206,28 +211,107 @@ module Facet
         Doctype::DefinitionStore.fetch(db, doctype_id)
       end
 
-      private def read_chain(
+      # Reads several chains with batched row queries, one level at a time.
+      private def read_chains(
         db : DB::Connection,
-        domain : String,
-        doc_type : String,
-        doc_id : String,
-      ) : Chain
-        target_to_root, complete = walk_chain(db, domain, doc_type, doc_id)
-        ordered = target_to_root.reverse
-        return Chain.new(target: nil, ancestors: [] of Row, complete: false) if ordered.empty?
+        keys : Array(Tuple(String, String, String)),
+        parents : Hash(Tuple(String, String), {String?, Bool}),
+      ) : Array(Chain)
+        count = keys.size
+        return [] of Chain if count == 0
 
-        target = ordered[-1]
-        ancestors = ordered[0...(ordered.size - 1)]
-        Chain.new(target: target, ancestors: ancestors, complete: complete)
+        target_to_root = Array.new(count) { [] of Row }
+        complete = Array.new(count, true)
+        visited = Array.new(count) { Set(Tuple(String, String)).new }
+        current_type = keys.map { |key| key[1] }
+        current_id = keys.map { |key| key[2] }
+        finished = Array.new(count, false)
+
+        (MAX_CHAIN_DEPTH + 1).times do |depth|
+          pending = [] of Int32
+          refs = [] of Tuple(String, String, String)
+          count.times do |index|
+            next if finished[index]
+            pending << index
+            refs << {keys[index][0], current_type[index], current_id[index]}
+          end
+          break if pending.empty?
+
+          rows = fetch_rows(db, refs)
+          pending.each do |index|
+            walk_step(
+              db, keys[index][0], current_type, current_id, index, depth,
+              visited, rows, parents, target_to_root, complete, finished,
+            )
+          end
+        end
+
+        Array(Chain).new(count) do |index|
+          build_chain(target_to_root[index], complete[index])
+        end
       end
 
-      # Walks the stored parent links from target to root without locking.
-      private def walk_chain(
+      # Advances one chain by one stored parent link.
+      private def walk_step(
+        db : DB::Connection,
+        domain : String,
+        current_type : Array(String),
+        current_id : Array(String),
+        index : Int32,
+        depth : Int32,
+        visited : Array(Set(Tuple(String, String))),
+        rows : Hash(Tuple(String, String, String), Row),
+        parents : Hash(Tuple(String, String), {String?, Bool}),
+        target_to_root : Array(Array(Row)),
+        complete : Array(Bool),
+        finished : Array(Bool),
+      ) : Nil
+        key = {current_type[index], current_id[index]}
+        if visited[index].includes?(key)
+          complete[index] = false
+          finished[index] = true
+          return
+        end
+        visited[index] << key
+
+        row = rows[{domain, current_type[index], current_id[index]}]?
+        unless row
+          complete[index] = false
+          finished[index] = true
+          return
+        end
+        target_to_root[index] << row
+
+        parent_type, known_definition = parent_doctype_cached(db, domain, current_type[index], parents)
+        unless known_definition
+          complete[index] = false
+          finished[index] = true
+          return
+        end
+        if parent_type.nil?
+          finished[index] = true
+          return
+        end
+
+        parent_id = resolved_parent_id(domain, current_type[index], current_id[index], row.parent_id)
+        if parent_id.nil? || parent_id.empty? || depth >= MAX_CHAIN_DEPTH
+          complete[index] = false
+          finished[index] = true
+          return
+        end
+        current_type[index] = parent_type
+        current_id[index] = parent_id
+      end
+
+      # Rebuilds one chain from rows already locked in this attempt.
+      private def chain_from_rows(
         db : DB::Connection,
         domain : String,
         doc_type : String,
         doc_id : String,
-      ) : {Array(Row), Bool}
+        rows : Hash(Tuple(String, String, String), Row),
+        parents : Hash(Tuple(String, String), {String?, Bool}),
+      ) : Chain
         target_to_root = [] of Row
         visited = Set(Tuple(String, String)).new
         current_type = doc_type
@@ -242,14 +326,14 @@ module Facet
           end
           visited << key
 
-          row = fetch_row(db, domain, current_type, current_id)
+          row = rows[{domain, current_type, current_id}]?
           unless row
             complete = false
             break
           end
           target_to_root << row
 
-          parent_type, known_definition = parent_doctype(db, domain, current_type)
+          parent_type, known_definition = parent_doctype_cached(db, domain, current_type, parents)
           unless known_definition
             complete = false
             break
@@ -264,8 +348,114 @@ module Facet
           current_type = parent_type
           current_id = parent_id
         end
+        build_chain(target_to_root, complete)
+      end
 
-        {target_to_root, complete}
+      private def build_chain(target_to_root : Array(Row), complete : Bool) : Chain
+        ordered = target_to_root.reverse
+        return Chain.new(target: nil, ancestors: [] of Row, complete: false) if ordered.empty?
+
+        target = ordered[-1]
+        ancestors = ordered[0...(ordered.size - 1)]
+        Chain.new(target: target, ancestors: ancestors, complete: complete)
+      end
+
+      # Locks every requested row in the shared root-first order. Rows are
+      # grouped by composition depth, then chunked inside each depth group so
+      # a single query never reorders two depths.
+      private def lock_rows(
+        db : DB::Connection,
+        keys : Array(Tuple(String, String, String)),
+      ) : Hash(Tuple(String, String, String), Row)
+        locked = Hash(Tuple(String, String, String), Row).new
+        return locked if keys.empty?
+
+        depths = Hash(Tuple(String, String), Int32).new
+        ordered = keys.map do |key|
+          {depth: composition_depth(db, key[0], key[1], depths), key: key}
+        end
+        ordered.sort_by! { |item| {item[:depth], item[:key][0], item[:key][1], item[:key][2]} }
+
+        groups = Hash(Int32, Array(Tuple(String, String, String))).new
+        ordered.each do |item|
+          (groups[item[:depth]] ||= [] of Tuple(String, String, String)) << item[:key]
+        end
+        groups.keys.sort!.each do |depth|
+          groups[depth].each_slice(LOCK_BATCH_SIZE) do |slice|
+            lock_row_batch(db, slice, locked)
+          end
+        end
+        locked
+      end
+
+      private def lock_row_batch(
+        db : DB::Connection,
+        keys : Array(Tuple(String, String, String)),
+        locked : Hash(Tuple(String, String, String), Row),
+      ) : Nil
+        domains = keys.map { |key| key[0] }
+        doc_types = keys.map { |key| key[1] }
+        ids = keys.map { |key| key[2] }
+        db.query(
+          "SELECT domain, doc_type, id, meta->>'parent_id', deleted_at IS NOT NULL " \
+          "FROM projections " \
+          "WHERE (domain, doc_type, id) IN " \
+          "(SELECT * FROM unnest($1::text[], $2::text[], $3::text[])) " \
+          "ORDER BY domain, doc_type, id FOR UPDATE",
+          domains, doc_types, ids,
+        ) do |rs|
+          read_rows(rs) { |domain, row| locked[{domain, row.doc_type, row.id}] = row }
+        end
+      end
+
+      # Reads rows by key in batches without locking.
+      private def fetch_rows(
+        db : DB::Connection,
+        refs : Array(Tuple(String, String, String)),
+      ) : Hash(Tuple(String, String, String), Row)
+        rows = Hash(Tuple(String, String, String), Row).new
+        refs.uniq.each_slice(LOCK_BATCH_SIZE) do |slice|
+          domains = slice.map { |ref| ref[0] }
+          doc_types = slice.map { |ref| ref[1] }
+          ids = slice.map { |ref| ref[2] }
+          db.query(
+            "SELECT domain, doc_type, id, meta->>'parent_id', deleted_at IS NOT NULL " \
+            "FROM projections " \
+            "WHERE (domain, doc_type, id) IN " \
+            "(SELECT * FROM unnest($1::text[], $2::text[], $3::text[]))",
+            domains, doc_types, ids,
+          ) do |rs|
+            read_rows(rs) { |domain, row| rows[{domain, row.doc_type, row.id}] = row }
+          end
+        end
+        rows
+      end
+
+      # Reads the selected columns into one row and yields it with its domain.
+      private def read_rows(rs, & : String, Row ->) : Nil
+        rs.each do
+          domain = rs.read(String)
+          doc_type = rs.read(String)
+          id = rs.read(String)
+          parent_id = rs.read(String?)
+          deleted = rs.read(Bool)
+          yield domain, Row.new(doc_type: doc_type, id: id, parent_id: parent_id, deleted: deleted)
+        end
+      end
+
+      private def parent_doctype_cached(
+        db : DB::Connection,
+        domain : String,
+        doc_type : String,
+        parents : Hash(Tuple(String, String), {String?, Bool}),
+      ) : {String?, Bool}
+        cache_key = {domain, doc_type}
+        if cached = parents[cache_key]?
+          return cached
+        end
+        value = parent_doctype(db, domain, doc_type)
+        parents[cache_key] = value
+        value
       end
 
       # Legacy or raw core.DocType rows can miss `meta.parent_id`. The
@@ -292,6 +482,8 @@ module Facet
       ) : {String?, Bool}
         return {nil, true} if domain == "core" && doc_type == "Domain"
         return {"Domain", true} if domain == "core" && doc_type == "DocType"
+        return {"DocType", true} if domain == "core" &&
+                                    (doc_type == "DocumentView" || doc_type == "CollectionView")
 
         definition = Doctype::DefinitionStore.fetch(db, "#{domain}.#{doc_type}")
         return {nil, false} if definition.nil?

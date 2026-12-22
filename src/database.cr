@@ -1139,6 +1139,7 @@ module Facet
       set_txn_depth(db, depth - 1)
       scope = Event::Publisher.pop_scope(db)
       if depth == 1
+        scope.try(&.mark_committed!)
         settle_write_limiter(scope)
         capture_commit_lsn(db, scope)
         run_commit_callbacks(scope)

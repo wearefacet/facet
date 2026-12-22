@@ -51,6 +51,7 @@ describe "Event::Publisher LSN stamping" do
     with_db do |db|
       scope = Facet::Event::Publisher.push_scope(db)
       scope.commit_lsn = Facet::LSN.parse?("16/AAAA")
+      scope.mark_committed!
       Fiber.current.commit_lsn = Facet::LSN.parse?("16/BBBB")
       Facet::Event::Publisher.enqueue(
         "hr", "Employee", "scoped-1", "created", connection: db)

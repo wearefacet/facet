@@ -302,6 +302,162 @@ describe Facet::Index::Manager do
         active.should contain("btree_money_currency")
       end
     end
+
+    it "rebuilds an invalid physical index before marking a revived row active" do
+      with_db do |db|
+        domain = "test"
+        doctype = "InvalidIndexDoc"
+        field = "code"
+        defn = Facet::Doctype::DoctypeDefinition.new(
+          doctype: doctype, domain: domain,
+          fields: {field => make_field("string", ["eq"])}
+        )
+        index_name = Facet::Index::Naming.index_name(domain, doctype, field, "btree")
+
+        %w[doc-1 doc-2].each do |doc_id|
+          db.exec(
+            "INSERT INTO projections (domain, doc_type, id, content, state, updated_at, created_at) " \
+            "VALUES ($1, $2, $3, $4, $5, now(), now())",
+            domain, doctype, doc_id, %({"code":"dup"}), "state",
+          )
+        end
+
+        # A failed concurrent build leaves an INVALID index with the managed
+        # name; CREATE INDEX IF NOT EXISTS would skip it.
+        expect_raises(PQ::PQError) do
+          db.exec(
+            "CREATE UNIQUE INDEX CONCURRENTLY #{index_name} ON projections ((content->>'code')) " \
+            "WHERE #{Facet::Index::Naming.where_clause(domain, doctype)}",
+          )
+        end
+        db.query_one(
+          "SELECT i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname = $1",
+          index_name, as: Bool).should be_false
+
+        db.exec(
+          "INSERT INTO doctype_indexes (domain, doc_type, field_name, index_type, index_name, status, disposal_pending) " \
+          "VALUES ($1, $2, $3, $4, $5, 'dropped', true)",
+          domain, doctype, field, "btree", index_name,
+        )
+
+        Facet::Index::Manager.sync(db, defn)
+
+        db.query_one(
+          "SELECT i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname = $1",
+          index_name, as: Bool).should be_true
+        row = db.query_one(
+          "SELECT status, disposal_pending FROM doctype_indexes WHERE index_name = $1",
+          index_name, as: {String, Bool})
+        row.should eq({"active", false})
+      end
+    end
+  end
+
+  describe ".dispose_pending_row" do
+    it "drops the statistics object when only a non-statistics sibling remains" do
+      with_db do |db|
+        defn = Facet::Doctype::DoctypeDefinition.new(
+          doctype: "StatsSiblingDoc", domain: "test",
+          fields: {"code" => make_field("string", ["eq", "match"])}
+        )
+        Facet::Index::Manager.sync(db, defn)
+
+        rows = db.query_all(
+          "SELECT id, field_name, index_type, index_name FROM doctype_indexes " \
+          "WHERE domain = 'test' AND doc_type = 'StatsSiblingDoc'",
+          as: {String, String, String, String},
+        )
+        rows.size.should eq(2)
+        btree = rows.find! { |row| row[2] == "btree" }
+        gin = rows.find! { |row| row[2] == "gin_trgm" }
+        stats_name = Facet::Index::Naming.statistics_name("test", "StatsSiblingDoc", "code")
+        db.exec(
+          "UPDATE doctype_indexes SET status = 'dropped', disposal_pending = true " \
+          "WHERE domain = 'test' AND doc_type = 'StatsSiblingDoc'",
+        )
+
+        btree_row = Facet::Index::Manager::DisposalRow.new(
+          btree[0], "test", "StatsSiblingDoc", btree[1], btree[2], btree[3])
+        Facet::Index::Manager.dispose_pending_row(db, btree_row, concurrent: false).should be_nil
+        db.query_one?("SELECT 1 FROM pg_statistic_ext WHERE stxname = $1", stats_name, as: Int32).should be_nil
+
+        gin_row = Facet::Index::Manager::DisposalRow.new(
+          gin[0], "test", "StatsSiblingDoc", gin[1], gin[2], gin[3])
+        Facet::Index::Manager.dispose_pending_row(db, gin_row, concurrent: false).should be_nil
+        db.query_one?("SELECT 1 FROM pg_statistic_ext WHERE stxname = $1", stats_name, as: Int32).should be_nil
+        db.query_one(
+          "SELECT COUNT(*) FROM doctype_indexes WHERE domain = 'test' AND doc_type = 'StatsSiblingDoc'",
+          as: Int64,
+        ).should eq(0)
+      end
+    end
+
+    it "keeps a revived index when ownership changes before the gate is released" do
+      with_db do |db|
+        domain = "spec_dispose_race"
+        doctype = "RaceDoc"
+        field = "email"
+        index_name = Facet::Index::Naming.index_name(domain, doctype, field, "btree")
+        db.exec(Facet::Index::Naming.create_index_sql(domain, doctype, field, "btree", concurrent: false))
+        row_id = db.query_one(
+          "INSERT INTO doctype_indexes (domain, doc_type, field_name, index_type, index_name, status, disposal_pending) " \
+          "VALUES ($1, $2, $3, $4, $5, 'dropped', true) RETURNING id",
+          domain, doctype, field, "btree", index_name, as: String)
+        row = Facet::Index::Manager::DisposalRow.new(row_id, domain, doctype, field, "btree", index_name)
+
+        gate_pool = db_open
+        gate = gate_pool.checkout
+        done = Channel(Exception?).new(1)
+        begin
+          gate.exec("SELECT pg_advisory_lock($1)", Facet::Index::Manager::DDL_LOCK_KEY)
+          refusals_before = Facet::Index::Manager.gate_refusals
+
+          spawn do
+            outcome = begin
+              Facet::Database.with_db(:read_write) do |conn|
+                Facet::Index::Manager.dispose_pending_row(conn, row)
+              end
+              nil
+            rescue ex
+              ex
+            end
+            done.send(outcome)
+          end
+
+          deadline = Time.utc + 10.seconds
+          while Facet::Index::Manager.gate_refusals <= refusals_before
+            raise "Timed out waiting for the disposal gate poll" if Time.utc >= deadline
+            sleep 10.milliseconds
+          end
+
+          # A re-created definition owns the key and built its index while
+          # the retry was waiting for the gate.
+          db.exec(
+            "UPDATE doctype_indexes SET status = 'active', disposal_pending = false, updated_at = now() WHERE id = $1",
+            row_id,
+          )
+
+          gate.exec("SELECT pg_advisory_unlock($1)", Facet::Index::Manager::DDL_LOCK_KEY)
+          outcome = select
+          when value = done.receive
+            value
+          when timeout 20.seconds
+            raise "Timed out waiting for the disposal result"
+          end
+          outcome.should be_nil
+
+          db.query_one("SELECT to_regclass($1) IS NOT NULL", index_name, as: Bool).should be_true
+          row_state = db.query_one(
+            "SELECT status, disposal_pending FROM doctype_indexes WHERE id = $1",
+            row_id, as: {String, Bool})
+          row_state.should eq({"active", false})
+        ensure
+          (gate.exec("SELECT pg_advisory_unlock($1)", Facet::Index::Manager::DDL_LOCK_KEY) rescue nil)
+          gate.close
+          gate_pool.close
+        end
+      end
+    end
   end
 
   # Exercises the production concurrent path (`synchronous? = false` →

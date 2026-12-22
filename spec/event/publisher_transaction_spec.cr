@@ -292,4 +292,58 @@ describe "Event::Publisher transaction scopes" do
       end
     end
   end
+
+  it "keeps open-scope events queued when flush runs before commit" do
+    with_db do |db|
+      Facet::Database.with_transaction(db) do
+        Facet::Event::Publisher.enqueue("core", "DocType", "before-commit", "created")
+        Facet::Event::Publisher.flush
+        Facet::Event::Publisher.pending_count.should eq(1)
+        event_manager.events_for("fanout:core.DocType:before-commit").should be_empty
+      end
+
+      Facet::Event::Publisher.pending_count.should eq(1)
+      Facet::Event::Publisher.flush
+      Facet::Event::Publisher.pending_count.should eq(0)
+      event_manager.events_for("fanout:core.DocType:before-commit").size.should eq(1)
+    end
+  end
+
+  it "discards events flushed early when the transaction rolls back" do
+    with_db do |db|
+      result = Facet::Database.with_transaction(db) do
+        Facet::Event::Publisher.enqueue("core", "DocType", "rolled-back", "created")
+        Facet::Event::Publisher.flush
+        Facet::ServiceError.new(422, "refused")
+      end
+
+      result.should be_a(Facet::ServiceError)
+      Facet::Event::Publisher.pending_count.should eq(0)
+      Facet::Event::Publisher.flush
+      event_manager.events_for("fanout:core.DocType:rolled-back").should be_empty
+    end
+  end
+
+  it "publishes committed events while an open scope stays queued" do
+    Facet::Database.with_db(:read_only) do |first|
+      with_db do |second|
+        Facet::Database.with_transaction(first) do |first_txn|
+          Facet::Event::Publisher.enqueue("core", "DocType", "open-scope", "created", connection: first_txn)
+
+          Facet::Database.with_transaction(second) do |second_txn|
+            Facet::Event::Publisher.enqueue("core", "DocType", "closed-scope", "created", connection: second_txn)
+          end
+
+          Facet::Event::Publisher.flush
+          event_manager.events_for("fanout:core.DocType:closed-scope").size.should eq(1)
+          event_manager.events_for("fanout:core.DocType:open-scope").should be_empty
+          Facet::Event::Publisher.pending_count.should eq(1)
+        end
+
+        Facet::Event::Publisher.flush
+        event_manager.events_for("fanout:core.DocType:open-scope").size.should eq(1)
+        Facet::Event::Publisher.pending_count.should eq(0)
+      end
+    end
+  end
 end

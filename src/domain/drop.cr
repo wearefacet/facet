@@ -115,6 +115,10 @@ module Facet
           # links/search/display-name GUCs (see `ProjectionGucs.clear_all`).
           Document::ProjectionGucs.clear_all(txn)
 
+          # Lock the complete disposal surface while the definitions are
+          # still live, before the delete mutation writes the Domain row.
+          Scratch.lock_disposal_surface!(txn, domain_id, full: true)
+
           # Audit record first: the trigger tombstones the Domain row through
           # the normal delete path, so the tombstone carries the actor.
           this_mut_id = Mutation::Client.delete(
@@ -127,7 +131,7 @@ module Facet
 
           # Then the wholesale teardown. Its own Domain tombstone is a
           # no-op (the row is already deleted); everything else is cleaned.
-          Scratch.dispose!(txn, domain_id)
+          Scratch.dispose!(txn, domain_id, locked: true)
 
           Event::Publisher.enqueue(
             domain: "core", doc_type: "Domain", doc_id: domain_id,
