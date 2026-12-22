@@ -345,8 +345,14 @@ module Facet
           unless to_add.empty?
             claims = insert_pending(db, to_add)
             unless claims.empty?
-              run_batch(BatchKind::Create, definition.domain, definition.doctype, claims.keys.to_set,
-                concurrent: !synchronous?, async: !synchronous?, claims: claims)
+              # The claim rows become visible to the worker on another
+              # connection only after the caller commits. Defer the build
+              # until then so claim verification cannot skip it.
+              concurrent = !synchronous?
+              Database.after_commit(db) do
+                run_batch(BatchKind::Create, definition.domain, definition.doctype, claims.keys.to_set,
+                  concurrent: concurrent, async: concurrent, claims: claims)
+              end
             end
           end
         end
@@ -657,7 +663,7 @@ module Facet
         row = fetch_tracking_row(db, row_id)
         return RetryRequest.new(RetryOutcome::NotFound) unless row
 
-        _id, domain, doc_type, field_name, index_type, _index_name, status, retryable = row
+        _id, domain, doc_type, _field_name, _index_type, _index_name, status, retryable = row
 
         # Cheap status gate before the definition fetch: an `active` or
         # `dropped` row, and a `pending` row fresh enough to belong to a
@@ -675,20 +681,13 @@ module Facet
         end
         return RetryRequest.new(RetryOutcome::DoctypeUnreadable) if defn.nil?
 
-        desired = Planner.compute_desired(defn)
-        still_desired = desired.any? { |d| d.field_name == field_name && d.index_type == index_type }
-
         claim = claim_retry(db, row_id)
         unless claim
           current = db.query_one("SELECT status FROM doctype_indexes WHERE id = $1", row_id, as: String)
           return RetryRequest.new(RetryOutcome::NotRetryable, current)
         end
 
-        if still_desired
-          track_fiber { run_retry_rebuild(row[0..5], claim) }
-        else
-          track_fiber { run_retry_remove(row[0..5], desired, claim) }
-        end
+        track_fiber { run_retry(row[0..5], claim) }
 
         RetryRequest.new(RetryOutcome::Enqueued, "pending")
       end
@@ -764,12 +763,10 @@ module Facet
         row ? TrackingClaim.new(row[0], row[1]) : nil
       end
 
-      # The background body of a claimed rebuild: the DDL on a fresh pooled
-      # connection, then the status settles to `active` or back to `error`
-      # with the message stored. A connection-level failure (pool closed,
-      # checkout timeout) leaves the row `pending` — the stale-pending
-      # rule of a later `enqueue_retry` or `index:retry` run recovers it.
-      private def self.run_retry_rebuild(
+      # The background body of one claimed retry. The uncached definition is
+      # re-read under the DDL gate and decides rebuild or removal, so a schema
+      # edit that changed the answer while the job waited is respected.
+      private def self.run_retry(
         row : {String, String, String, String, String, String},
         claim : TrackingClaim,
       ) : Nil
@@ -783,64 +780,101 @@ module Facet
               next
             end
 
-            begin
-              rebuild_index(ddb, domain, doc_type, field_name, index_type)
-              ddb.exec(
-                "UPDATE doctype_indexes SET status = 'active', disposal_pending = false, updated_at = now() " \
-                "WHERE id = $1 AND updated_at = $2 AND status = 'pending' AND NOT disposal_pending",
-                claim.id, claim.updated_at,
-              )
-            rescue ex
-              error_message = "#{ex.class}: #{ex.message || "(no message)"}"
-              Log.error(exception: ex) do
-                "Enqueued index retry failed for #{domain}.#{doc_type}.#{field_name} " \
-                "(#{index_type}, index_name=#{index_name}): #{error_message}"
-              end
-              ddb.exec(
-                "UPDATE doctype_indexes SET status = 'error', error_message = $1, disposal_pending = false, " \
-                "updated_at = now() WHERE id = $2 AND updated_at = $3 AND status = 'pending' AND NOT disposal_pending",
-                error_message, claim.id, claim.updated_at,
-              )
+            desired = retry_desired_indexes(ddb, domain, doc_type)
+            if retry_index_desired?(desired, domain, doc_type, field_name, index_type)
+              rebuild_retry_index(ddb, domain, doc_type, field_name, index_type, index_name, claim)
+            else
+              remove_retry_index(ddb, row, desired, claim)
             end
           end
         end
       end
 
-      # The background body of a claimed removal (the field left the
-      # doctype definition): the drop runs best-effort — a leftover index
+      private def self.retry_desired_indexes(
+        db : DB::Connection,
+        domain : String,
+        doc_type : String,
+      ) : Set(DesiredIndex)
+        definition = begin
+          Doctype::DefinitionStore.fetch_uncached(db, "#{domain}.#{doc_type}")
+        rescue
+          nil
+        end
+        return Set(DesiredIndex).new if definition.nil?
+        Planner.compute_desired(definition)
+      end
+
+      private def self.retry_index_desired?(
+        desired : Set(DesiredIndex),
+        domain : String,
+        doc_type : String,
+        field_name : String,
+        index_type : String,
+      ) : Bool
+        desired.any? do |idx|
+          idx.domain == domain && idx.doc_type == doc_type &&
+            idx.field_name == field_name && idx.index_type == index_type
+        end
+      end
+
+      # Runs one claimed rebuild: the DDL on a fresh pooled connection, then
+      # the status settles to `active` or back to `error` with the message
+      # stored. A connection-level failure leaves the row `pending` — the
+      # stale-pending rule of a later retry run recovers it.
+      private def self.rebuild_retry_index(
+        ddb : DB::Connection,
+        domain : String,
+        doc_type : String,
+        field_name : String,
+        index_type : String,
+        index_name : String,
+        claim : TrackingClaim,
+      ) : Nil
+        begin
+          rebuild_index(ddb, domain, doc_type, field_name, index_type)
+          ddb.exec(
+            "UPDATE doctype_indexes SET status = 'active', disposal_pending = false, updated_at = now() " \
+            "WHERE id = $1 AND updated_at = $2 AND status = 'pending' AND NOT disposal_pending",
+            claim.id, claim.updated_at,
+          )
+        rescue ex
+          error_message = "#{ex.class}: #{ex.message || "(no message)"}"
+          Log.error(exception: ex) do
+            "Enqueued index retry failed for #{domain}.#{doc_type}.#{field_name} " \
+            "(#{index_type}, index_name=#{index_name}): #{error_message}"
+          end
+          ddb.exec(
+            "UPDATE doctype_indexes SET status = 'error', error_message = $1, disposal_pending = false, " \
+            "updated_at = now() WHERE id = $2 AND updated_at = $3 AND status = 'pending' AND NOT disposal_pending",
+            error_message, claim.id, claim.updated_at,
+          )
+        end
+      end
+
+      # Runs one claimed removal: the drop is best-effort — a leftover index
       # is a performance problem, never a correctness one — and the row
       # always settles to `dropped` so future syncs stay unblocked.
-      private def self.run_retry_remove(
+      private def self.remove_retry_index(
+        ddb : DB::Connection,
         row : {String, String, String, String, String, String},
         desired : Set(DesiredIndex),
         claim : TrackingClaim,
       ) : Nil
         _id, domain, doc_type, field_name, index_type, _index_name = row
-        Database.with_db(:read_write) do |ddb|
-          with_ddl_gate(ddb) do
-            unless claim.valid?(ddb)
-              Log.info do
-                "Skipping enqueued index removal for #{domain}.#{doc_type}.#{field_name}: claim changed"
-              end
-              next
-            end
-
-            begin
-              remove_index(ddb, domain, doc_type, field_name, index_type, desired)
-            rescue ex
-              Log.warn(exception: ex) do
-                "Enqueued index retry DROP failed for #{domain}.#{doc_type}.#{field_name}: " \
-                "#{ex.class}: #{ex.message || "(no message)"}"
-              end
-            end
-
-            ddb.exec(
-              "UPDATE doctype_indexes SET status = 'dropped', disposal_pending = false, updated_at = now() " \
-              "WHERE id = $1 AND updated_at = $2 AND status = 'pending' AND NOT disposal_pending",
-              claim.id, claim.updated_at,
-            )
+        begin
+          remove_index(ddb, domain, doc_type, field_name, index_type, desired)
+        rescue ex
+          Log.warn(exception: ex) do
+            "Enqueued index retry DROP failed for #{domain}.#{doc_type}.#{field_name}: " \
+            "#{ex.class}: #{ex.message || "(no message)"}"
           end
         end
+
+        ddb.exec(
+          "UPDATE doctype_indexes SET status = 'dropped', disposal_pending = false, updated_at = now() " \
+          "WHERE id = $1 AND updated_at = $2 AND status = 'pending' AND NOT disposal_pending",
+          claim.id, claim.updated_at,
+        )
       end
 
       # ── Current state queries ──────────────────────────────────────────

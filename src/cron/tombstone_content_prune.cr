@@ -25,14 +25,18 @@ module Facet
     #    whose payload is not already cleared (`content <> '{}'` OR
     #    `links <> '[]'` OR `search IS NOT NULL`).
     # 2. Clear `content`/`links`/`search` on those ids in one UPDATE per
-    #    batch. Each batch is its own implicit transaction, so a failure
-    #    does not roll back earlier batches and a rerun resumes from where
-    #    the failed run left off.
+    #    batch and stamp `meta.payload_pruned = true`. Each batch is its own
+    #    implicit transaction, so a failure does not roll back earlier batches
+    #    and a rerun resumes from where the failed run left off.
     # 3. Repeat until a batch returns fewer ids than the batch size.
     #
     # `display_name` is never cleared — audit views label tombstoned rows
     # with it. Already-cleared tombstones do not match the payload
     # predicate, so repeated passes are no-ops (idempotent).
+    #
+    # `meta.payload_pruned` tells the RBAC scope gates that the content is
+    # gone, so a content-based scope that matches an absent field fails
+    # closed on the tombstone and on any ancestor.
     class TombstoneContentPrune
       Log = ::Log.for("facet.cron.tombstone_content_prune")
 
@@ -79,7 +83,8 @@ module Facet
               SET
                   content = '{}'::jsonb,
                   links   = '[]'::jsonb,
-                  search  = NULL
+                  search  = NULL,
+                  meta    = COALESCE(meta, '{}'::jsonb) || '{"payload_pruned": true}'::jsonb
               WHERE id = ANY($1)
             SQL
             ids,

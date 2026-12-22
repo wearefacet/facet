@@ -134,6 +134,13 @@ describe Facet::Cron::TombstoneContentPrune do
       # The tombstone marker itself survives the prune — the row stays
       # deleted, only the payload is dropped.
       deleted_at.should_not be_nil
+
+      # The prune records that the payload is gone so scope checks can fail
+      # closed against an absent field.
+      pruned = db.query_one(
+        "SELECT meta->>'payload_pruned' FROM projections WHERE id = $1",
+        doc_id, as: String?)
+      pruned.should eq("true")
     end
   end
 

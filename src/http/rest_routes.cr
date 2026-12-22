@@ -96,10 +96,6 @@ module Facet
           return
         end
 
-        if reject_wrong_domain_doctype?(env, domain, root_doctype, root_id, segments)
-          return
-        end
-
         auth_ctx = Helpers.auth_context(env)
 
         # RBAC parent gate. Runs before ANY response — including an ETag 304 —
@@ -115,6 +111,9 @@ module Facet
         # defensively).
         if Facet::RBAC::ReadEnforcer.read_denied?(domain, parent_defn.as(Facet::Doctype::DoctypeDefinition).doctype, auth_ctx)
           Helpers.write_json_error(env, 403, "Forbidden")
+          return
+        end
+        if reject_wrong_domain_doctype?(env, domain, root_doctype, root_id, segments)
           return
         end
         parent_authorized = Database.with_db(:read_only) do |db|

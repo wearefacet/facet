@@ -140,6 +140,18 @@ module Facet
         end
       end
 
+      # Reads the stored chain without locking. True when the target and every
+      # ancestor exist and are live, and the chain is complete.
+      def chain_live?(
+        db : DB::Connection,
+        domain : String,
+        doc_type : String,
+        doc_id : String,
+      ) : Bool
+        parents = Hash(Tuple(String, String), {String?, Bool}).new
+        read_chains(db, [{domain, doc_type, doc_id}], parents).first.live?
+      end
+
       # The stored parent id of one row, including the legacy DocType
       # fallback. Read-only: callers that need a lock use `lock_chain`.
       def stored_parent_id(
@@ -360,9 +372,48 @@ module Facet
         Chain.new(target: target, ancestors: ancestors, complete: complete)
       end
 
+      # Locks the definition surface and every live data row of one domain
+      # in the shared root-first order without materializing the whole set.
+      # Data rows stream through keyset batches, one composition depth at a
+      # time; `core.Domain` rows keep their own first group.
+      def lock_disposal_rows(
+        db : DB::Connection,
+        domain : String,
+        keys : Array(Tuple(String, String, String)),
+      ) : Nil
+        depths = Hash(Tuple(String, String), Int32).new
+        explicit = Hash(Int32, Array(Tuple(String, String, String))).new
+        keys.uniq.each do |key|
+          group = lock_group(db, key, depths)
+          (explicit[group] ||= [] of Tuple(String, String, String)) << key
+        end
+
+        data = Hash(Int32, Array(String)).new
+        db.query_all(
+          "SELECT DISTINCT doc_type FROM projections WHERE domain = $1 AND deleted_at IS NULL",
+          domain, as: String
+        ).each do |doc_type|
+          group = composition_depth(db, domain, doc_type, depths)
+          (data[group] ||= [] of String) << doc_type
+        end
+
+        data_first = domain < "core"
+        groups = (explicit.keys + data.keys).uniq.sort!
+        groups.each do |group|
+          if data_first
+            lock_domain_data_group(db, domain, data[group]?)
+            lock_explicit_group(db, explicit[group]?)
+          else
+            lock_explicit_group(db, explicit[group]?)
+            lock_domain_data_group(db, domain, data[group]?)
+          end
+        end
+      end
+
       # Locks every requested row in the shared root-first order. Rows are
       # grouped by composition depth, then chunked inside each depth group so
-      # a single query never reorders two depths.
+      # a single query never reorders two depths. `core.Domain` rows lead so
+      # a draft's data rows never lock before their owning Domain row.
       private def lock_rows(
         db : DB::Connection,
         keys : Array(Tuple(String, String, String)),
@@ -372,20 +423,117 @@ module Facet
 
         depths = Hash(Tuple(String, String), Int32).new
         ordered = keys.map do |key|
-          {depth: composition_depth(db, key[0], key[1], depths), key: key}
+          {group: lock_group(db, key, depths), key: key}
         end
-        ordered.sort_by! { |item| {item[:depth], item[:key][0], item[:key][1], item[:key][2]} }
+        ordered.sort_by! { |item| {item[:group], item[:key][0], item[:key][1], item[:key][2]} }
 
         groups = Hash(Int32, Array(Tuple(String, String, String))).new
         ordered.each do |item|
-          (groups[item[:depth]] ||= [] of Tuple(String, String, String)) << item[:key]
+          (groups[item[:group]] ||= [] of Tuple(String, String, String)) << item[:key]
         end
-        groups.keys.sort!.each do |depth|
-          groups[depth].each_slice(LOCK_BATCH_SIZE) do |slice|
+        groups.keys.sort!.each do |group|
+          groups[group].each_slice(LOCK_BATCH_SIZE) do |slice|
             lock_row_batch(db, slice, locked)
           end
         end
         locked
+      end
+
+      # The lock order group of one key: `core.Domain` rows lead, every other
+      # row follows its composition depth.
+      private def lock_group(
+        db : DB::Connection,
+        key : Tuple(String, String, String),
+        depths : Hash(Tuple(String, String), Int32),
+      ) : Int32
+        return -1 if key[0] == "core" && key[1] == "Domain"
+        composition_depth(db, key[0], key[1], depths)
+      end
+
+      private def lock_explicit_group(
+        db : DB::Connection,
+        keys : Array(Tuple(String, String, String))?,
+      ) : Nil
+        return unless keys
+        keys.sort_by { |key| {key[0], key[1], key[2]} }.each_slice(LOCK_BATCH_SIZE) do |slice|
+          lock_key_batch(db, slice)
+        end
+      end
+
+      private def lock_domain_data_group(
+        db : DB::Connection,
+        domain : String,
+        doc_types : Array(String)?,
+      ) : Nil
+        types = doc_types
+        return if types.nil? || types.empty?
+
+        last_type : String? = nil
+        last_id : String? = nil
+        loop do
+          page = lock_domain_data_page(db, domain, types, last_type, last_id)
+          return if page.empty?
+          last_type = page.last[0]
+          last_id = page.last[1]
+          return if page.size < LOCK_BATCH_SIZE
+        end
+      end
+
+      # Locks one keyset page of live data rows in byte order. The caller
+      # advances the cursor with the last returned key.
+      private def lock_domain_data_page(
+        db : DB::Connection,
+        domain : String,
+        types : Array(String),
+        last_type : String?,
+        last_id : String?,
+      ) : Array({String, String})
+        page = [] of {String, String}
+        if (lt = last_type) && (lid = last_id)
+          db.query(
+            "SELECT doc_type, id FROM projections " \
+            "WHERE domain = $1 AND deleted_at IS NULL AND doc_type = ANY($2::text[]) " \
+            "AND (doc_type COLLATE \"C\", id COLLATE \"C\") > ($3 COLLATE \"C\", $4 COLLATE \"C\") " \
+            "ORDER BY doc_type COLLATE \"C\", id COLLATE \"C\" " \
+            "LIMIT #{LOCK_BATCH_SIZE} FOR UPDATE",
+            domain, types, lt, lid,
+          ) { |rs| read_lock_keys(rs, page) }
+        else
+          db.query(
+            "SELECT doc_type, id FROM projections " \
+            "WHERE domain = $1 AND deleted_at IS NULL AND doc_type = ANY($2::text[]) " \
+            "ORDER BY doc_type COLLATE \"C\", id COLLATE \"C\" " \
+            "LIMIT #{LOCK_BATCH_SIZE} FOR UPDATE",
+            domain, types,
+          ) { |rs| read_lock_keys(rs, page) }
+        end
+        page
+      end
+
+      private def read_lock_keys(rs, page : Array({String, String})) : Nil
+        rs.each do
+          page << {rs.read(String), rs.read(String)}
+        end
+      end
+
+      # Locks a batch of explicit keys and discards the rows. Used by the
+      # bounded disposal pass, which only needs the locks.
+      private def lock_key_batch(
+        db : DB::Connection,
+        keys : Array(Tuple(String, String, String)),
+      ) : Nil
+        domains = keys.map { |key| key[0] }
+        doc_types = keys.map { |key| key[1] }
+        ids = keys.map { |key| key[2] }
+        db.query(
+          "SELECT 1 FROM projections " \
+          "WHERE (domain, doc_type, id) IN " \
+          "(SELECT * FROM unnest($1::text[], $2::text[], $3::text[])) " \
+          "ORDER BY domain COLLATE \"C\", doc_type COLLATE \"C\", id COLLATE \"C\" FOR UPDATE",
+          domains, doc_types, ids,
+        ) do |rs|
+          rs.each { rs.read(Int32) }
+        end
       end
 
       private def lock_row_batch(

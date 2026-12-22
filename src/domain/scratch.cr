@@ -145,8 +145,24 @@ module Facet
       # Locks every row teardown will write in one root-first order. Runs
       # while definitions are still live, so every chain can be read and
       # locked before any tombstone changes the surface. `full` adds the
-      # domain data rows and personal collection views.
+      # domain data rows and personal collection views through the bounded
+      # data-row pass, so a large draft never materializes all keys.
       def self.lock_disposal_surface!(db : DB::Connection, domain : String, *, full : Bool) : Nil
+        keys = definition_surface_keys(db, domain, full: full)
+        if full
+          Document::RowAccess.lock_disposal_rows(db, domain, keys.to_a)
+        else
+          locked = Document::RowAccess.lock_chains(db, keys.to_a)
+          raise Error.new(locked.message) if locked.is_a?(Facet::ServiceError)
+        end
+      end
+
+      private def self.definition_surface_keys(
+        db : DB::Connection,
+        domain : String,
+        *,
+        full : Bool,
+      ) : Set(Tuple(String, String, String))
         keys = Set(Tuple(String, String, String)).new
         keys << {"core", "Domain", domain}
 
@@ -176,16 +192,7 @@ module Facet
           "AND content->>'domain' = $1 AND deleted_at IS NULL",
           domain,
         )
-        if full
-          add_projection_keys(
-            db, keys,
-            "SELECT domain, doc_type, id FROM projections WHERE domain = $1 AND deleted_at IS NULL",
-            domain,
-          )
-        end
-
-        locked = Document::RowAccess.lock_chains(db, keys.to_a)
-        raise Error.new(locked.message) if locked.is_a?(Facet::ServiceError)
+        keys
       end
 
       private def self.add_projection_keys(

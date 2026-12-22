@@ -543,7 +543,9 @@ module Facet
         where_parts = ["domain = $1", "doc_type = $2", "id = $3"]
         where_parts << state_clause if state_clause
         where_parts << "deleted_at IS NULL" unless include_deleted
-        where_parts << "(#{scope_clauses.join(" OR ")})" unless scope_clauses.empty?
+        unless scope_clauses.empty?
+          where_parts << guarded_scope_group(scope_clauses, include_deleted ? pruned_tombstone_guard : nil)
+        end
         where_parts.concat(chain_clauses)
 
         exists = db.query_one?(
@@ -552,6 +554,25 @@ module Facet
           as: Int32
         )
         !exists.nil?
+      end
+
+      # A pruned tombstone has lost its payload (`content = '{}'`). A
+      # content-based scope predicate can then match an absent field (for
+      # example `$null`) that did not match before the prune, which would
+      # widen visibility. This guard fails every scoped check closed on a
+      # pruned tombstone. It uses literals only, so it adds no bind parameter.
+      # `alias_name` qualifies the columns inside an ancestor subquery.
+      def self.pruned_tombstone_guard(alias_name : String? = nil) : String
+        prefix = alias_name ? "#{alias_name}." : ""
+        "NOT (#{prefix}deleted_at IS NOT NULL AND #{prefix}content = '{}'::jsonb AND #{prefix}meta->>'payload_pruned' = 'true')"
+      end
+
+      # Joins one scope clause group and AND-s the given guard when present.
+      # An already unsatisfiable group (`1=0`) keeps its plain form.
+      def self.guarded_scope_group(clauses : Array(String), guard : String?) : String
+        group = "(#{clauses.join(" OR ")})"
+        return group if guard.nil? || clauses == ["1=0"]
+        "(#{group} AND #{guard})"
       end
 
       # Appends the expected projection state to the base bind parameters and
@@ -739,8 +760,12 @@ module Facet
             # The permission clauses are OR-ed across permissions (the same
             # grouping `row_authorized?` applies). Concatenating them would
             # AND the alternatives, so an ancestor with two scoped read lines
-            # would have to satisfy both.
-            sub_clauses << "(#{scope_sql.join(" OR ")})" unless scope_sql.empty?
+            # would have to satisfy both. A pruned tombstone fails the
+            # content-based scope closed.
+            unless scope_sql.empty?
+              guard = include_deleted ? pruned_tombstone_guard(alias_name) : nil
+              sub_clauses << guarded_scope_group(scope_sql, guard)
+            end
             params.concat(scope_params)
             level_idx += scope_params.size
           end

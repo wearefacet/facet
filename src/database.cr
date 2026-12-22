@@ -92,6 +92,12 @@ module Facet
   # Call `Database.init` once at startup to open the pools; call
   # `Database.close` on shutdown to close every pool.
   module Database
+    # Raised when PostgreSQL answers the outermost `COMMIT` with `ROLLBACK`:
+    # the transaction is already aborted, so the block's value describes
+    # writes that did not land.
+    class TransactionNotCommitted < ::Exception
+    end
+
     enum Mode
       ReadOnly
       ReadWrite
@@ -1141,14 +1147,14 @@ module Facet
       set_txn_depth(db, depth - 1)
       scope = Event::Publisher.pop_scope(db)
       if depth == 1
-        if committed
-          scope.try(&.mark_committed!)
-          settle_write_limiter(scope)
-          capture_commit_lsn(db, scope)
-          run_commit_callbacks(scope)
-        else
+        unless committed
           discard_failed_commit_scope(scope)
+          raise TransactionNotCommitted.new("PostgreSQL answered COMMIT with ROLLBACK; the transaction did not commit")
         end
+        scope.try(&.mark_committed!)
+        settle_write_limiter(scope)
+        capture_commit_lsn(db, scope)
+        run_commit_callbacks(scope)
       elsif scope && (parent = scope.parent)
         scope.merge_into(parent)
       end

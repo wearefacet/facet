@@ -316,7 +316,7 @@ On delete, `projection_from_delete` tombstones the row but **keeps** the pre-del
 |---|---|---|
 | `content`, `links`, `search` | Yes, until pruned | Per-emit RBAC scope evaluation of `deleted` events; cleared after the retention window by `Cron::TombstoneContentPrune` |
 | `deleted_at`, `state`, `updated_at` | Yes | Tombstone marker, last mutation pointer, audit timestamps |
-| `meta` | Yes | RBAC scoped reads of tombstones (e.g. `iam.Roles` permission lookups) and child-cascade `parent_id` resolution both rely on `meta` |
+| `meta` | Yes | RBAC scoped reads of tombstones (e.g. `iam.Roles` permission lookups) and child-cascade `parent_id` resolution both rely on `meta`. The prune adds `payload_pruned: true` |
 | `version` | Yes | `projection_from_snapshot` uses `GREATEST(projections.version, …)` on resurrection |
 | `display_name` | Yes | Human label preserved so audit views can identify the deleted row by label rather than raw ULID |
 | `domain`, `doc_type`, `id` | Yes | Primary key |
@@ -325,6 +325,8 @@ On delete, `projection_from_delete` tombstones the row but **keeps** the pre-del
 The retention contract is safe because `Audit::Rollback` replays the mutation log, not the projection row — rolling back past a delete still restores the original content from `mutations.arguments`. Every list and search filter targets `deleted_at IS NULL`, the trigram search index is partial on the same predicate, and the `periodic_snapshot` trigger skips tombstoned rows — retained tombstone payloads never leak into lists, search results, or snapshots.
 
 `Cron::TombstoneContentPrune` (registered in `main.cr` from the `tombstone` config section) clears `content`/`links`/`search` on tombstones whose `projections.deleted_at` is older than `content_retention_days` in bounded batches. `display_name` is never cleared. Already-cleared tombstones do not match the prune's payload predicate, so repeated passes are no-ops. A window of `0` keeps every payload forever — the pass skips (and logs the disable). The window is a hot key: `call` resolves it through `core.SystemSettings` at the top of every pass, so a pin on the settings page applies from the next daily run (see [`system-settings.md`](system-settings.md) → Testing the retention passes).
+
+The prune stamps `meta.payload_pruned = true` on each cleared row. A deleted row with this marker makes content-based RBAC scope checks fail closed, for the row itself and for its ancestors: after the payload is cleared, an absent field (for example a `$null` predicate) cannot match. An unscoped permission still sees the tombstone and answers `410`.
 
 ---
 

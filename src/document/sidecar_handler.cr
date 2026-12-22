@@ -5,7 +5,6 @@ require "json"
 require "pg"
 require "../database"
 require "../http/helpers"
-require "../util/projections"
 require "../util/qualified_ref"
 require "../rbac"
 require "../rbac/read_enforcer"
@@ -322,7 +321,7 @@ module Facet
           return Facet::ServiceError.new(403, "Forbidden")
         end
         host_id = RowAccess.canonical_doc_id(db, host_domain, host_doctype, host_id)
-        return Facet::ServiceError.new(404, "Not found") unless Util::Projections.exists?(db, host_domain, host_doctype, host_id)
+        return Facet::ServiceError.new(404, "Not found") unless RowAccess.chain_live?(db, host_domain, host_doctype, host_id)
         return Facet::ServiceError.new(404, "Not found") unless RBAC::ReadEnforcer.authorized?(db, host_domain, host_doctype, host_id, auth_ctx)
         host_id
       end

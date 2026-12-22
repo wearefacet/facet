@@ -133,6 +133,51 @@ describe Facet::Index::Manager do
       end
     end
 
+    it "builds a claimed index only after the caller transaction commits" do
+      with_db do |db|
+        doctype = "CommitSync#{unique_suffix(6)}"
+        defn = Facet::Doctype::DoctypeDefinition.new(
+          doctype: doctype, domain: "test",
+          fields: {"email" => make_field("string", ["eq"])},
+        )
+        index_name = Facet::Index::Naming.index_name("test", doctype, "email", "btree")
+
+        Facet::Database.with_transaction(db) do |txn|
+          Facet::Index::Manager.sync(txn, defn)
+          db.query_one("SELECT to_regclass($1) IS NULL", index_name, as: Bool).should be_true
+          db.query_one(
+            "SELECT status FROM doctype_indexes WHERE domain = 'test' AND doc_type = $1",
+            doctype, as: String).should eq("pending")
+        end
+
+        db.query_one("SELECT to_regclass($1) IS NOT NULL", index_name, as: Bool).should be_true
+        db.query_one(
+          "SELECT status FROM doctype_indexes WHERE domain = 'test' AND doc_type = $1",
+          doctype, as: String).should eq("active")
+      end
+    end
+
+    it "does not build an index when the caller transaction rolls back" do
+      with_db do |db|
+        doctype = "RollbackSync#{unique_suffix(6)}"
+        defn = Facet::Doctype::DoctypeDefinition.new(
+          doctype: doctype, domain: "test",
+          fields: {"email" => make_field("string", ["eq"])},
+        )
+        index_name = Facet::Index::Naming.index_name("test", doctype, "email", "btree")
+
+        result = Facet::Database.with_transaction(db) do |txn|
+          Facet::Index::Manager.sync(txn, defn)
+          Facet::ServiceError.new(422, "roll back")
+        end
+        result.should be_a(Facet::ServiceError)
+        db.query_one("SELECT to_regclass($1) IS NULL", index_name, as: Bool).should be_true
+        db.query_one(
+          "SELECT COUNT(*) FROM doctype_indexes WHERE domain = 'test' AND doc_type = $1",
+          doctype, as: Int64).should eq(0)
+      end
+    end
+
     it "creates the field's extended statistics object with the btree index" do
       with_db do |db|
         defn = Facet::Doctype::DoctypeDefinition.new(
@@ -432,6 +477,64 @@ describe Facet::Index::Manager do
   end
 
   describe "concurrent build claim" do
+    it "rebuilds when the definition starts requiring the index before the gate" do
+      with_db do |db|
+        domain = "spec_retry_recheck"
+        doctype = "RecheckDoc#{unique_suffix(6)}"
+        field = "email"
+        definition = Facet::Doctype::DoctypeDefinition.new(
+          doctype: doctype, domain: domain,
+          fields: {field => Facet::Doctype::FieldDefinition.new(type: Facet::Doctype::FieldType.parse("string"))},
+        )
+        Facet::Database.with_transaction(db) do |txn|
+          Facet::Mutation::Client.create(
+            txn, "core", "DocType",
+            doc_id: "#{domain}.#{doctype}",
+            content: definition.to_json,
+            actioner_id: "spec",
+          )
+        end
+        Facet::Doctype::DefinitionStore.invalidate("#{domain}.#{doctype}")
+
+        index_name = Facet::Index::Naming.index_name(domain, doctype, field, "btree")
+        db.exec(Facet::Index::Naming.create_index_sql(domain, doctype, field, "btree", concurrent: false))
+        row_id = db.query_one(
+          "INSERT INTO doctype_indexes (domain, doc_type, field_name, index_type, index_name, status) " \
+          "VALUES ($1, $2, $3, $4, $5, 'error') RETURNING id",
+          domain, doctype, field, "btree", index_name, as: String)
+
+        gate_pool = db_open
+        gate = gate_pool.checkout
+        begin
+          gate.exec("SELECT pg_advisory_lock($1)", Facet::Index::Manager::DDL_LOCK_KEY)
+          request = Facet::Index::Manager.enqueue_retry(db, row_id)
+          request.outcome.should eq(Facet::Index::Manager::RetryOutcome::Enqueued)
+
+          wanted = Facet::Doctype::DoctypeDefinition.new(
+            doctype: doctype, domain: domain,
+            fields: {field => make_field("string", ["eq"])},
+          )
+          db.exec(
+            "UPDATE projections SET content = $1::jsonb " \
+            "WHERE domain = 'core' AND doc_type = 'DocType' AND id = $2",
+            wanted.to_json, "#{domain}.#{doctype}",
+          )
+          Facet::Doctype::DefinitionStore.invalidate("#{domain}.#{doctype}")
+
+          gate.exec("SELECT pg_advisory_unlock($1)", Facet::Index::Manager::DDL_LOCK_KEY)
+          Facet::Index::Manager.wait_for_pending_fibers(timeout: 30.seconds).should be_true
+
+          db.query_one("SELECT to_regclass($1) IS NOT NULL", index_name, as: Bool).should be_true
+          db.query_one(
+            "SELECT status FROM doctype_indexes WHERE id = $1",
+            row_id, as: String).should eq("active")
+        ensure
+          (gate.exec("SELECT pg_advisory_unlock($1)", Facet::Index::Manager::DDL_LOCK_KEY) rescue nil)
+          (gate.close rescue nil)
+          (gate_pool.close rescue nil)
+        end
+      end
+    end
     it "skips a queued build whose tracking row changed before the gate" do
       previous = Facet::Index::Manager.synchronous?
       Facet::Index::Manager.synchronous = false

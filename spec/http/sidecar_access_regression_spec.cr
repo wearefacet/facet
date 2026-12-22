@@ -171,6 +171,30 @@ describe "Sidecar access regression" do
     revalidated.body.should_not contain("cached")
   end
 
+  it "returns 404 when the host is live but its parent is deleted" do
+    regression_create_child_host_doctype_with_comments_sidecar!("hr", "Department", "Employee")
+    root_id = create_doc_id_http("hr", "Department", %({"name": "Root"}))
+    host_id = create_child_doc_id_http("hr", "Department", root_id, "employees", %({"name": "Child"}))
+    comment_id = create_child_doc_id_http("hr", "Employee", host_id, "comments", %({"body": "orphan under deleted root"}))
+
+    deleted = delete_document_http("hr", "Department", root_id)
+    assert_http_status(deleted, 204)
+
+    Fiber.current.auth_context = with_db { |db| regression_role_ctx(db, "iam.Roles.viewer", "01REGRESSIONANCESTOR") }
+    single = call_api(HTTP::Request.new("GET", "/Api/hr/Employee/#{host_id}/comments/#{comment_id}"))
+    assert_http_status(single, 404)
+    single.body.should_not contain("orphan under deleted root")
+    list = call_api(HTTP::Request.new("GET", "/Api/hr/Employee/#{host_id}/comments"))
+    assert_http_status(list, 404)
+    list.body.should_not contain("orphan under deleted root")
+
+    Fiber.current.auth_context = Facet::RBAC::AuthContext.system
+    system_single = call_api(HTTP::Request.new("GET", "/Api/hr/Employee/#{host_id}/comments/#{comment_id}"))
+    assert_http_status(system_single, 404)
+    system_list = call_api(HTTP::Request.new("GET", "/Api/hr/Employee/#{host_id}/comments"))
+    assert_http_status(system_list, 404)
+  end
+
   it "returns 404 instead of 304 when an ancestor host leaves the caller's scope" do
     regression_create_child_host_doctype_with_comments_sidecar!("hr", "Department", "Employee")
     root_id = create_doc_id_http("hr", "Department", %({"name": "Root", "owner_id": "alice"}))

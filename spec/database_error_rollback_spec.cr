@@ -138,7 +138,7 @@ describe "Database.with_transaction error rollback" do
     end
   end
 
-  it "treats a COMMIT answered with ROLLBACK as a rollback" do
+  it "raises after cleanup when COMMIT is answered with ROLLBACK" do
     Facet::Event::Publisher.discard
     Fiber.current.event_scope_stack = nil
 
@@ -150,18 +150,20 @@ describe "Database.with_transaction error rollback" do
       committed = false
       finished = false
       begin
-        result = Facet::Database.with_transaction(db) do |txn|
-          Facet::Event::Publisher.enqueue("core", "DocType", "aborted-commit", "created")
-          Facet::Event::Publisher.add_after_commit(txn) { committed = true }
-          Facet::Event::Publisher.add_after_finish(txn) { finished = true }
-          begin
-            txn.exec("INSERT INTO #{table} VALUES (1)")
-          rescue PQ::PQError
+        error = expect_raises(Facet::Database::TransactionNotCommitted) do
+          Facet::Database.with_transaction(db) do |txn|
+            Facet::Event::Publisher.enqueue("core", "DocType", "aborted-commit", "created")
+            Facet::Event::Publisher.add_after_commit(txn) { committed = true }
+            Facet::Event::Publisher.add_after_finish(txn) { finished = true }
+            begin
+              txn.exec("INSERT INTO #{table} VALUES (1)")
+            rescue PQ::PQError
+            end
+            :ok
           end
-          :ok
         end
 
-        result.should eq(:ok)
+        (error.message || "").should contain("ROLLBACK")
         committed.should be_false
         finished.should be_true
         Facet::Event::Publisher.pending_count.should eq(0)

@@ -367,6 +367,13 @@ module Facet
         clauses, params =
           EnforcerSupport.build_permission_scope_clauses(gate.permissions, scope_context, context_results, definition, start_idx: start_idx)
 
+        # A list can include tombstones (the trash listing). A pruned
+        # tombstone has lost its payload, so a content-based scope must fail
+        # closed: an absent field would otherwise satisfy a predicate that
+        # did not match before the prune.
+        guard = EnforcerSupport.pruned_tombstone_guard
+        scoped_group = clauses.empty? ? nil : EnforcerSupport.guarded_scope_group(clauses, guard)
+
         # Monotonic union (B-123): a scoped read line on the metadata
         # doctype must never remove a row the metadata gate reaches. OR the
         # scope clause with the metadata clause (flat gate only).
@@ -376,7 +383,7 @@ module Facet
           # The metadata gate reaches every row — no restriction.
           return {[] of String, [] of ::DB::Any} if meta_clauses.empty?
           unless meta_clauses == ["1=0"]
-            scoped_sql = clauses.empty? ? "1=0" : "(#{clauses.join(" OR ")})"
+            scoped_sql = scoped_group || "1=0"
             return {["(#{scoped_sql} OR #{meta_clauses.first})"], params + meta_params}
           end
         end
@@ -391,7 +398,7 @@ module Facet
           db, domain, doc_type, auth_context, start_idx + params.size, preload: preload
         )
         where = [] of String
-        where << "(#{clauses.join(" OR ")})" unless clauses.empty?
+        where << scoped_group if scoped_group
         where.concat(chain_clauses)
 
         # Neither a leaf scope nor a chain clause: unrestricted.

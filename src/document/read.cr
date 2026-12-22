@@ -11,6 +11,7 @@ require "../doctype/derived_operators"
 require "../mutation/client"
 require "../iam/helpers"
 require "./migrate"
+require "./display_name"
 require "../rbac"
 
 module Facet
@@ -100,7 +101,7 @@ module Facet
           # 3. Check if document is deleted
           if deleted_at = proj.deleted_at
             return Telemetry.record_error(span, tombstone_error(
-              doc_id, deleted_at, proj.display_name, definition.as(Doctype::DoctypeDefinition), auth_context
+              db, doc_id, deleted_at, proj, definition.as(Doctype::DoctypeDefinition), auth_context
             ))
           end
 
@@ -164,7 +165,7 @@ module Facet
           end
         end
         if deleted_at = proj.deleted_at
-          return tombstone_error(doc_id, deleted_at, proj.display_name, definition, auth_context)
+          return tombstone_error(db, doc_id, deleted_at, proj, definition, auth_context)
         end
         proj
       end
@@ -386,13 +387,14 @@ module Facet
       # the QuickView drawer) can render a "this has been deleted" state
       # without the content. Content is never included.
       private def self.tombstone_error(
+        db : DB::Connection,
         doc_id : String,
         deleted_at : Time,
-        display_name : String?,
+        projection : Mutation::Client::Projection,
         definition : Doctype::DoctypeDefinition,
         auth_context : RBAC::AuthContext,
       ) : Facet::ServiceError
-        display_name = nil if display_name_leaks?(definition, auth_context)
+        display_name = tombstone_label(db, projection, definition, auth_context)
         meta = {"deleted_at" => deleted_at.to_rfc3339} of String => String
         if (label = display_name) && !label.empty?
           meta["display_name"] = label
@@ -400,13 +402,40 @@ module Facet
         Facet::ServiceError.new(410, "Document #{doc_id} was deleted", nil, meta)
       end
 
-      # Apply the same shared-label visibility rule as Document::List.
-      private def self.display_name_leaks?(
+      # The stored label is shown only when the current definition does not
+      # hide its inputs AND those inputs can be verified from retained
+      # content. A label computed under an older template, or kept after the
+      # payload was pruned, is withheld from callers with restricted field
+      # visibility.
+      private def self.tombstone_label(
+        db : DB::Connection,
+        projection : Mutation::Client::Projection,
         definition : Doctype::DoctypeDefinition,
         auth_context : RBAC::AuthContext,
-      ) : Bool
+      ) : String?
+        label = projection.display_name
+        return nil if label.nil? || label.empty?
+
         visible_tags = RBAC::FieldVisibility.visible_tags_for(auth_context, definition)
-        Doctype::Validation.shared_column_leaks(definition, visible_tags)[:display_name]
+        return label if visible_tags.nil? || visible_tags.includes?(RBAC::VisibleTags::WILDCARD_TAG)
+        return nil if Doctype::Validation.shared_column_leaks(definition, visible_tags)[:display_name]
+        return nil unless label_matches_content?(db, definition, projection.content, label)
+        label
+      end
+
+      # True when the stored label is exactly what the current template renders
+      # from the retained content. A pruned payload or a changed template fails
+      # the check and hides the label.
+      private def self.label_matches_content?(
+        db : DB::Connection,
+        definition : Doctype::DoctypeDefinition,
+        content : JSON::Any,
+        label : String,
+      ) : Bool
+        resolver = DisplayName::DatabaseReferenceResolver.new(db)
+        DisplayName.compute(definition, content, resolver) == label
+      rescue
+        false
       end
     end
   end

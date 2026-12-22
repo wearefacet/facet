@@ -335,6 +335,14 @@ module Facet
             return lock_error
           end
         end
+        # A target doctype can be registered after the early validation and
+        # before the Domain lock is held. Recheck under the lock before any
+        # copy or import.
+        if selection_error = validate_documents_selection(
+             db, draft_domain_id, target_name, draft_definitions, documents, target_exists
+           )
+          return selection_error
+        end
         if auth_error = target_authorization_error(db, target_exists, target_name, auth_context)
           return auth_error
         end

@@ -117,6 +117,31 @@ describe "nested core.Domain -> core.DocType access" do
     end
   end
 
+  it "answers 403 before checking the Domain-DocType link for a denied caller" do
+    with_db do |db|
+      restore_seeded_baseline(db)
+      ensure_domain(db, "nestedaccess")
+      ensure_domain(db, "nestedother")
+      resp = create_doctype_http(%({
+        "doctype": "NestedWidget", "domain": "nestedaccess", "schema_version": 1,
+        "aggregate_root": true, "search": "{{ display_name }}",
+        "fields": {"name": {"type": "string"}}
+      }))
+      assert_http_status(resp, 201)
+      doctype_id = JSON.parse(resp.body)["meta"]["id"].as_s
+
+      role = rbac_role([rbac_perm("approve", "nestedaccess.NestedWidget")])
+      ctx = Facet::RBAC::AuthContext.authenticated("acc_denied_metadata", role)
+      [
+        "/Api/core/Domain/nestedaccess/doctypes/#{doctype_id}/collection_view",
+        "/Api/core/Domain/nestedaccess/doctypes/missing_dt/collection_view",
+        "/Api/core/Domain/nestedother/doctypes/#{doctype_id}/collection_view",
+      ].each do |path|
+        assert_http_status(call_api_as(HTTP::Request.new("GET", path), ctx), 403)
+      end
+    end
+  end
+
   it "rejects a view read or list under the wrong Domain URL" do
     with_db do |db|
       restore_seeded_baseline(db)

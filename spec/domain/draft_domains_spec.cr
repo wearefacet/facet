@@ -1144,6 +1144,142 @@ module Facet::Domain
         end
       end
 
+      it "locks a draft root before its child during full disposal" do
+        with_db do |db|
+          draft = create_draft_domain(db)
+          create_doctype_in_domain(db, draft, "Widget", %({"name": {"type": "string"}}))
+          create_doctype_in_domain(
+            db, draft, "WidgetItem", %({"name": {"type": "string"}}),
+            %("aggregate_root": false, "member_of": "Widget"),
+          )
+          root_id = create_doc(db, draft, "Widget", %({"name": "root"}))
+          child_id = Facet::Util::ScriptHelpers.ulid
+          Facet::Mutation::Client.create(
+            db, draft, "WidgetItem",
+            doc_id: child_id,
+            content: %({"name": "child"}),
+            meta: %({"parent_id": #{root_id.to_json}}),
+            actioner_id: "system:test",
+          )
+
+          blocker_pool = db_open
+          blocker = blocker_pool.checkout
+          probe_pool = db_open
+          probe = probe_pool.checkout
+          done = Channel(String).new(1)
+          app_name = "draft-dispose-order-#{unique_suffix(6)}"
+          begin
+            blocker.exec("BEGIN")
+            blocker.query_one(
+              "SELECT 1 FROM projections WHERE domain = $1 AND doc_type = 'Widget' AND id = $2 FOR UPDATE",
+              draft, root_id, as: Int32).should eq(1)
+
+            spawn do
+              outcome = begin
+                Facet::Database.with_db(:read_write) do |conn|
+                  conn.exec("SELECT set_config('application_name', $1, false)", app_name)
+                  Facet::Domain::Scratch.dispose!(conn, draft)
+                end
+                "ok"
+              rescue ex
+                "error #{ex.class}: #{ex.message}"
+              end
+              done.send(outcome)
+            end
+            draft_dispose_lock_wait(db, app_name, done, "the root lock wait")
+
+            # Root-first order: the child row stays free while the root is held.
+            probe.exec("BEGIN")
+            child_locked = begin
+              probe.query_one(
+                "SELECT 1 FROM projections WHERE id = $1 FOR UPDATE NOWAIT",
+                child_id, as: Int32)
+              false
+            rescue PQ::PQError
+              true
+            end
+            probe.exec("ROLLBACK")
+            child_locked.should be_false
+
+            blocker.exec("COMMIT")
+            draft_dispose_lock_receive(done, "the full disposal result").should eq("ok")
+            db.query_one(
+              "SELECT deleted_at IS NOT NULL FROM projections WHERE id = $1",
+              child_id, as: Bool).should be_true
+          ensure
+            (blocker.exec("ROLLBACK") rescue nil)
+            blocker.close
+            blocker_pool.close
+            (probe.exec("ROLLBACK") rescue nil)
+            probe.close
+            probe_pool.close
+          end
+        end
+      end
+
+      it "locks core.Domain rows before draft data rows in one lock set" do
+        with_db do |db|
+          draft = create_draft_domain(db)
+          create_doctype_in_domain(db, draft, "Widget", %({"name": {"type": "string"}}))
+          doc_id = create_doc(db, draft, "Widget", %({"name": "w"}))
+          ensure_domain(db, "orders")
+
+          holder_pool = db_open
+          holder = holder_pool.checkout
+          probe_pool = db_open
+          probe = probe_pool.checkout
+          done = Channel(String).new(1)
+          app_name = "draft-domain-order-#{unique_suffix(6)}"
+          begin
+            holder.exec("BEGIN")
+            holder.query_one(
+              "SELECT 1 FROM projections WHERE domain = 'core' AND doc_type = 'Domain' AND id = 'orders' FOR UPDATE",
+              as: Int32).should eq(1)
+
+            spawn do
+              outcome = begin
+                Facet::Database.with_db(:read_write) do |conn|
+                  conn.exec("SELECT set_config('application_name', $1, false)", app_name)
+                  result = Facet::Document::RowAccess.lock_chains(conn, [
+                    {draft, "Widget", doc_id},
+                    {"core", "Domain", "orders"},
+                  ])
+                  result.is_a?(Facet::ServiceError) ? "error: #{result.message}" : "ok"
+                end
+              rescue ex
+                "error #{ex.class}: #{ex.message}"
+              end
+              done.send(outcome)
+            end
+            draft_dispose_lock_wait(db, app_name, done, "the Domain lock wait")
+
+            # The Domain row leads: the draft data row stays free while the
+            # batch waits for its Domain row.
+            probe.exec("BEGIN")
+            data_locked = begin
+              probe.query_one(
+                "SELECT 1 FROM projections WHERE domain = $1 AND doc_type = 'Widget' AND id = $2 FOR UPDATE NOWAIT",
+                draft, doc_id, as: Int32)
+              false
+            rescue PQ::PQError
+              true
+            end
+            probe.exec("ROLLBACK")
+            data_locked.should be_false
+
+            holder.exec("COMMIT")
+            draft_dispose_lock_receive(done, "the Domain-first lock result").should eq("ok")
+          ensure
+            (holder.exec("ROLLBACK") rescue nil)
+            holder.close
+            holder_pool.close
+            (probe.exec("ROLLBACK") rescue nil)
+            probe.close
+            probe_pool.close
+          end
+        end
+      end
+
       it "locks and tombstones many documents in one disposal set" do
         with_db do |db|
           draft = create_draft_domain(db)
@@ -2034,6 +2170,66 @@ module Facet::Domain
             (probe.exec("ROLLBACK") rescue nil)
             (probe.close rescue nil)
             (probe_pool.close rescue nil)
+          end
+        end
+      end
+
+      it "rechecks the document selection after it takes the target Domain lock" do
+        with_db do |db|
+          restore_seeded_baseline(db)
+          Facet::Doctype::DefinitionStore.cache.clear
+
+          ensure_domain(db, "orders")
+          create_doctype_in_domain(db, "orders", "Widget", %({"name": {"type": "string"}}))
+
+          draft = create_draft_domain(db)
+          create_doctype_in_domain(db, draft, "Status", %({"name": {"type": "string"}}))
+          create_doc(db, draft, "Status", %({"name": "open"}))
+          selection = Facet::Domain::PublishDocuments::Selection.new(["Status"])
+
+          blocker_pool = db_open
+          blocker = blocker_pool.checkout
+          done = Channel(String).new(1)
+          app_name = "publish-selection-#{unique_suffix(6)}"
+          begin
+            blocker.exec("BEGIN")
+            blocker.query_one(
+              "SELECT 1 FROM projections WHERE domain = 'core' AND doc_type = 'Domain' AND id = 'orders' FOR UPDATE",
+              as: Int32).should eq(1)
+
+            spawn do
+              outcome = begin
+                Facet::Database.with_db(:read_write) do |conn|
+                  conn.exec("SELECT set_config('application_name', $1, false)", app_name)
+                  result = Facet::Database.with_transaction(conn) do |txn|
+                    Publish.call(
+                      txn, draft, "orders",
+                      actioner_id: "user-1", overwrite: true, documents: selection,
+                    )
+                  end
+                  result.is_a?(Facet::ServiceError) ? "error: #{result.message}" : "ok"
+                end
+              rescue ex
+                "exception: #{ex.class}: #{ex.message}"
+              end
+              done.send(outcome)
+            end
+            draft_dispose_lock_wait(db, app_name, done, "the publish domain lock wait")
+
+            # The target gains the selected doctype while publish waits.
+            create_doctype_in_domain(db, "orders", "Status", %({"name": {"type": "string"}}))
+
+            blocker.exec("COMMIT")
+            outcome = draft_dispose_lock_receive(done, "the publish result")
+            outcome.starts_with?("error:").should be_true
+            outcome.should contain("already exists on the target domain")
+            db.query_one(
+              "SELECT COUNT(*) FROM projections WHERE domain = 'orders' AND doc_type = 'Status' AND deleted_at IS NULL",
+              as: Int64).should eq(0)
+          ensure
+            (blocker.exec("ROLLBACK") rescue nil)
+            blocker.close
+            blocker_pool.close
           end
         end
       end

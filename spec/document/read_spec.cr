@@ -250,6 +250,128 @@ describe Facet::Document::Read do
     end
   end
 
+  it "omits a stored tombstone label computed under an older template" do
+    with_temp_doctype("readlabel") do |db, domain, doctype|
+      ensure_domain(db, domain)
+      qualified = "#{domain}.#{doctype}"
+      definition = %({
+        "doctype": "#{doctype}", "domain": "#{domain}", "schema_version": 1,
+        "aggregate_root": true, "display_name": "{{ name }} {{ salary }}",
+        "fields": {
+          "name": {"type": "string"},
+          "salary": {"type": "string", "tags": ["payroll"]}
+        }
+      })
+      Facet::Mutation::Client.create(
+        db, "core", "DocType", doc_id: qualified, content: definition,
+        meta: %({"parent_id": "#{domain}"}), actioner_id: "system:test",
+      )
+      Facet::Doctype::DefinitionStore.invalidate(qualified)
+      created = expect_create_success(Facet::Document::Create.call(
+        db, domain, doctype, %({"name": "Alice", "salary": "SecretSalary42"}),
+        Facet::RBAC::AuthContext.system,
+      ))
+      doc_id = created.projection.id
+      Facet::Document::Delete.call(
+        db, domain, doctype, doc_id, Facet::RBAC::AuthContext.system
+      ).should be_a(Facet::Document::Delete::Result)
+
+      # The current template no longer references the hidden field, but the
+      # stored label was computed under the old one.
+      updated = %({
+        "doctype": "#{doctype}", "domain": "#{domain}", "schema_version": 1,
+        "aggregate_root": true, "display_name": "{{ name }}",
+        "fields": {
+          "name": {"type": "string"},
+          "salary": {"type": "string", "tags": ["payroll"]}
+        }
+      })
+      db.exec(
+        "UPDATE projections SET content = $1::jsonb WHERE domain = 'core' AND doc_type = 'DocType' AND id = $2",
+        updated, qualified,
+      )
+      Facet::Doctype::DefinitionStore.invalidate(qualified)
+
+      auth = Facet::RBAC::AuthContext.authenticated("alice", rbac_role([
+        rbac_perm("read", "#{domain}.#{doctype}"),
+      ]))
+      result = Facet::Document::Read.call(db, domain, doctype, doc_id, auth)
+
+      result.should be_a(Facet::ServiceError)
+      error = result.as(Facet::ServiceError)
+      error.status.should eq(410)
+      error.meta.not_nil!.has_key?("display_name").should be_false
+    end
+  end
+
+  it "keeps a verified tombstone label for a restricted caller" do
+    with_temp_doctype("readlabel") do |db, domain, doctype|
+      ensure_domain(db, domain)
+      definition = %({
+        "doctype": "#{doctype}", "domain": "#{domain}", "schema_version": 1,
+        "aggregate_root": true, "display_name": "{{ name }}",
+        "fields": {"name": {"type": "string"}, "salary": {"type": "string", "tags": ["payroll"]}}
+      })
+      expect_create_success(Facet::Document::Create.call(
+        db, "core", "DocType", definition, Facet::RBAC::AuthContext.system,
+      ))
+      created = expect_create_success(Facet::Document::Create.call(
+        db, domain, doctype, %({"name": "Alice", "salary": "SecretSalary42"}),
+        Facet::RBAC::AuthContext.system,
+      ))
+      doc_id = created.projection.id
+      Facet::Document::Delete.call(
+        db, domain, doctype, doc_id, Facet::RBAC::AuthContext.system
+      ).should be_a(Facet::Document::Delete::Result)
+
+      auth = Facet::RBAC::AuthContext.authenticated("alice", rbac_role([
+        rbac_perm("read", "#{domain}.#{doctype}"),
+      ]))
+      result = Facet::Document::Read.call(db, domain, doctype, doc_id, auth)
+
+      result.should be_a(Facet::ServiceError)
+      error = result.as(Facet::ServiceError)
+      error.status.should eq(410)
+      error.meta.not_nil!["display_name"].should eq("Alice")
+    end
+  end
+
+  it "omits a tombstone label once the payload is pruned" do
+    with_temp_doctype("readlabel") do |db, domain, doctype|
+      ensure_domain(db, domain)
+      definition = %({
+        "doctype": "#{doctype}", "domain": "#{domain}", "schema_version": 1,
+        "aggregate_root": true, "display_name": "{{ name }}",
+        "fields": {"name": {"type": "string"}}
+      })
+      expect_create_success(Facet::Document::Create.call(
+        db, "core", "DocType", definition, Facet::RBAC::AuthContext.system,
+      ))
+      created = expect_create_success(Facet::Document::Create.call(
+        db, domain, doctype, %({"name": "Alice"}), Facet::RBAC::AuthContext.system,
+      ))
+      doc_id = created.projection.id
+      Facet::Document::Delete.call(
+        db, domain, doctype, doc_id, Facet::RBAC::AuthContext.system
+      ).should be_a(Facet::Document::Delete::Result)
+      db.exec(
+        "UPDATE projections SET content = '{}'::jsonb, links = '[]'::jsonb, search = NULL " \
+        "WHERE domain = $1 AND doc_type = $2 AND id = $3",
+        domain, doctype, doc_id,
+      )
+
+      auth = Facet::RBAC::AuthContext.authenticated("alice", rbac_role([
+        rbac_perm("read", "#{domain}.#{doctype}"),
+      ]))
+      result = Facet::Document::Read.call(db, domain, doctype, doc_id, auth)
+
+      result.should be_a(Facet::ServiceError)
+      error = result.as(Facet::ServiceError)
+      error.status.should eq(410)
+      error.meta.not_nil!.has_key?("display_name").should be_false
+    end
+  end
+
   it "returns the definition row's state as the ETag's second component" do
     with_temp_doctype("readdefstate") do |db, domain, doctype|
       ensure_domain(db, domain)
