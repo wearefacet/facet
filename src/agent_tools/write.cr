@@ -353,6 +353,8 @@ module Facet
 
         results = [] of JSON::Any
         Database.with_transaction do |db|
+          lock_error = prelock_batch(db, commands)
+          raise AgentTools.service_error(lock_error, context: "batch") if lock_error
           commands.each_with_index do |cmd, i|
             results << run_batch_op(db, batch_ctx, cmd, i)
           end
@@ -367,6 +369,32 @@ module Facet
             "trace" => JSON::Any.new(trace_id),
           } of String => JSON::Any),
         })
+      end
+
+      # Acquires the combined lock set of every known batch target and
+      # create parent in one root-first order. Runs inside the batch
+      # transaction before the first op, so two batches touching the same
+      # aggregates in opposite op order follow the same lock order.
+      private def self.prelock_batch(db : DB::Connection, commands : Array(BatchOp)) : Facet::ServiceError?
+        keys = [] of Tuple(String, String, String)
+        commands.each do |cmd|
+          if cmd.kind == "create"
+            parent_id = cmd.meta_overrides.try(&.["parent_id"]?).try(&.as_s?)
+            next unless parent_id
+            definition = Facet::Doctype::DefinitionStore.fetch(db, "#{cmd.domain}.#{cmd.doctype}")
+            parent_type = definition.try(&.member_of)
+            next unless parent_type
+            canonical = Facet::Document::RowAccess.canonical_doc_id(db, cmd.domain, parent_type, parent_id)
+            keys << {cmd.domain, parent_type, canonical}
+          else
+            canonical = Facet::Document::RowAccess.canonical_doc_id(db, cmd.domain, cmd.doctype, cmd.doc_id)
+            keys << {cmd.domain, cmd.doctype, canonical}
+          end
+        end
+        return nil if keys.empty?
+
+        locked = Facet::Document::RowAccess.lock_chains(db, keys)
+        locked.is_a?(Facet::ServiceError) ? locked : nil
       end
 
       # Parses and validates one batch op — shape only, before any

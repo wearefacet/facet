@@ -234,17 +234,19 @@ module Facet
           items, total, has_next_page = run_queries(db, where_sql, order_sql, all_params, offset, items_per_page)
 
           # 4. Lazy-migrate stale documents before applying read mask
-          migrated_items, omitted = migrate_stale_items(db, items, defn, auth_context, skip_authorization, authorize_path, authorize_root_id)
+          migrated_items, omitted = migrate_stale_items(
+            db, items, defn, auth_context, skip_authorization, where_sql, all_params,
+            authorize_path, authorize_root_id
+          )
 
           if omitted > 0
             if attempt < MAX_MIGRATION_RECHECK_ATTEMPTS
               next
             end
 
-            # Final attempt: keep the metadata aligned with the rows that
-            # survived the post-lock recheck.
-            total = Math.max(0_i64, total - omitted.to_i64)
-            has_next_page = total > migrated_items.size.to_i64
+            # Rows changed on every attempt. Ask the caller to retry
+            # instead of returning page metadata for a moving result set.
+            return Facet::ServiceError.new(409, "Document list changed while migrating — retry the request")
           end
 
           masked_items = present_list_items(migrated_items, auth_context, defn)
@@ -950,6 +952,8 @@ module Facet
         definition : Doctype::DoctypeDefinition,
         auth_context : RBAC::AuthContext,
         skip_authorization : Bool,
+        where_sql : String,
+        all_params : Array(::DB::Any),
         authorize_path : Array(String)? = nil,
         authorize_root_id : String? = nil,
       ) : {Array(Mutation::Client::Projection), Int32}
@@ -976,7 +980,10 @@ module Facet
             next item if item.deleted_at
 
             Database.with_transaction(rw_db, ignore_if_set: true) do |txn|
-              migrate_locked_item(txn, item, definition, auth_context, skip_authorization, authorize_path, authorize_root_id)
+              migrate_locked_item(
+                txn, item, definition, auth_context, skip_authorization, where_sql, all_params,
+                authorize_path, authorize_root_id
+              )
             end
           end
         end
@@ -984,14 +991,17 @@ module Facet
       end
 
       # Migrates one stale item under a row lock. Returns the current row, or
-      # `nil` when the row was deleted while waiting for the lock or is no
-      # longer authorized for the caller (F18).
+      # `nil` when the row was deleted while waiting for the lock, no longer
+      # satisfies the list predicate, or is no longer authorized for the
+      # caller (F18).
       private def self.migrate_locked_item(
         txn : DB::Connection,
         item : Mutation::Client::Projection,
         definition : Doctype::DoctypeDefinition,
         auth_context : RBAC::AuthContext,
         skip_authorization : Bool,
+        where_sql : String,
+        all_params : Array(::DB::Any),
         authorize_path : Array(String)? = nil,
         authorize_root_id : String? = nil,
       ) : Mutation::Client::Projection?
@@ -1005,6 +1015,18 @@ module Facet
 
         # Re-fetch after lock (another process may have migrated it)
         cur = Mutation::Client.fetch_projection(txn, item.domain, item.doc_type, item.id)
+
+        # Re-check the full list predicate on the current row. A row that
+        # no longer matches the filter, parent, host target, or scope
+        # condition is omitted instead of returned.
+        recheck_params = all_params.dup
+        recheck_params << cur.id
+        matched = txn.query_one?(
+          "SELECT 1 FROM projections WHERE (#{where_sql}) AND id = $#{all_params.size + 1} LIMIT 1",
+          args: recheck_params,
+          as: Int32
+        )
+        return nil if matched.nil?
 
         # Re-check row authorization on the current row (F18), bound to the
         # fetched row state.

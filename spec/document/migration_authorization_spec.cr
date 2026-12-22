@@ -22,14 +22,26 @@ private def migration_auth_script : String
   LUA
 end
 
-private def migration_auth_define_doctype(db, doctype : String, version : Int32) : Nil
+private def migration_auth_escape_script : String
+  <<-LUA
+    local export = {}
+    function export.create(ctx) end
+    function export.migrate_from_1(ctx)
+      ctx.root.migrated = true
+      ctx.root.owner_id = "bob"
+    end
+    return export
+  LUA
+end
+
+private def migration_auth_define_doctype(db, doctype : String, version : Int32, script : String = migration_auth_script) : Nil
   fields = if version > 1
-             %({"title": {"type": "string"}, "owner_id": {"type": "string"}, "migrated": {"type": "boolean"}})
+             %({"title": {"type": "string", "filters": ["equality"]}, "owner_id": {"type": "string"}, "migrated": {"type": "boolean"}})
            else
-             %({"title": {"type": "string"}, "owner_id": {"type": "string"}})
+             %({"title": {"type": "string", "filters": ["equality"]}, "owner_id": {"type": "string"}})
            end
   migrations = version > 1 ? %("migrations": {"1": "migrate_from_1"},) : ""
-  body = %({"doctype": "#{doctype}", "domain": "#{MIGRATION_AUTH_DOMAIN}", "schema_version": #{version}, #{migrations} "fields": #{fields}, "scopes": {"mine": {"where": {"owner_id": "$self"}}}, "script": #{migration_auth_script.to_json}})
+  body = %({"doctype": "#{doctype}", "domain": "#{MIGRATION_AUTH_DOMAIN}", "schema_version": #{version}, #{migrations} "fields": #{fields}, "scopes": {"mine": {"where": {"owner_id": "$self"}}}, "script": #{script.to_json}})
   system = Facet::RBAC::AuthContext.system
   if version == 1
     ensure_domain(db, MIGRATION_AUTH_DOMAIN)
@@ -39,14 +51,14 @@ private def migration_auth_define_doctype(db, doctype : String, version : Int32)
   end
 end
 
-private def migration_auth_stale_doc : {String, String}
+private def migration_auth_stale_doc(script : String = migration_auth_script) : {String, String}
   doctype = "P#{unique_suffix}"
   with_db do |db|
-    migration_auth_define_doctype(db, doctype, 1)
+    migration_auth_define_doctype(db, doctype, 1, script)
     created = expect_create_success(
       Facet::Document::Create.call(db, MIGRATION_AUTH_DOMAIN, doctype, %({"title": "secret", "owner_id": "alice"}), Facet::RBAC::AuthContext.system)
     )
-    migration_auth_define_doctype(db, doctype, 2)
+    migration_auth_define_doctype(db, doctype, 2, script)
     {doctype, created.projection.id}
   end
 end
@@ -117,7 +129,23 @@ private def migration_auth_during_row_lock(id : String, lock_sql : String, &bloc
       end
       channel.send(outcome)
     end
-    with_db { |db| wait_for_document_lock(db, "the migration lock wait") }
+    lock_wait = Channel(Exception?).new(1)
+    spawn do
+      error = begin
+        with_db { |db| wait_for_document_lock(db, "the migration lock wait") }
+        nil
+      rescue ex
+        ex
+      end
+      lock_wait.send(error)
+    end
+    select
+    when worker_outcome = channel.receive
+      locker.exec("ROLLBACK")
+      raise "migration worker finished before the lock wait: #{worker_outcome.inspect}"
+    when lock_error = lock_wait.receive
+      raise lock_error if lock_error
+    end
     locker.exec("COMMIT")
     outcome = select
     when value = channel.receive
@@ -359,6 +387,22 @@ describe "Migration authorization after row locking" do
     stored.content["migrated"]?.should be_nil
   end
 
+  it "returns 404 and keeps the migration when the migrated row leaves scope" do
+    doctype, id = migration_auth_stale_doc(migration_auth_escape_script)
+    ctx = migration_auth_alice_ctx(doctype)
+
+    result = with_db do |db|
+      Facet::Document::Read.call(db, MIGRATION_AUTH_DOMAIN, doctype, id, ctx)
+    end
+
+    result.should be_a(Facet::ServiceError)
+    result.as(Facet::ServiceError).status.should eq(404)
+
+    stored = migration_auth_stored(doctype, id)
+    stored.content["migrated"].as_bool.should be_true
+    stored.content["owner_id"].as_s.should eq("bob")
+  end
+
   it "keeps skip_authorization semantics for read" do
     doctype, id = migration_auth_stale_doc
     with_db do |db|
@@ -397,5 +441,38 @@ describe "Migration authorization after row locking" do
     items = result.as(Facet::Document::List::Result).items
     items.size.should eq(1)
     items.first.content["migrated"].as_bool.should be_true
+  end
+
+  it "omits a stale list row that leaves the filter while waiting for the migration lock when authorization is skipped" do
+    doctype, id = migration_auth_stale_doc
+    ctx = migration_auth_alice_ctx(doctype)
+
+    result = migration_auth_during_row_lock(
+      id,
+      %(UPDATE projections SET content = jsonb_set(content, '{title}', '"changed"'::jsonb) WHERE id = $1),
+    ) do
+      with_db do |db|
+        Facet::Document::List.call(
+          db, MIGRATION_AUTH_DOMAIN, doctype,
+          filters: {"title" => JSON::Any.new("secret")},
+          sort: ["id"],
+          page: 1,
+          items_per_page: 100,
+          auth_context: ctx,
+          skip_authorization: true,
+        )
+      end
+    end
+
+    result.should be_a(Facet::Document::List::Result)
+    list = result.as(Facet::Document::List::Result)
+    list.items.should be_empty
+    list.total.should eq(0_i64)
+    list.more.should be_false
+    list.has_next_page.should be_false
+
+    stored = migration_auth_stored(doctype, id)
+    stored.content["title"].as_s.should eq("changed")
+    stored.content["migrated"]?.should be_nil
   end
 end

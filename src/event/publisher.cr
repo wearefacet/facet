@@ -3,6 +3,7 @@
 
 require "../event"
 require "../doctype/definition_store"
+require "./scope"
 
 module Facet
   module Event
@@ -54,33 +55,6 @@ module Facet
       # `JSON::Any` tree per row until the single post-commit flush — the
       # struct is a handful of small string refs, serialized once per event
       # in `publish_pending`. At most one of the two is set.
-      # One active transaction frame on one connection.
-      #
-      # `Database.with_transaction` pushes a scope when it issues BEGIN or
-      # SAVEPOINT and pops it when that frame commits or rolls back. A nested
-      # scope records its parent on the same connection, so an event enqueued
-      # in a released savepoint stays attributed to its enclosing frame. A
-      # rollback discards every event tagged with the popped scope or with a
-      # descendant.
-      class Scope
-        getter parent : Scope?
-        getter connection : DB::Connection
-
-        def initialize(@parent : Scope?, @connection : DB::Connection)
-        end
-
-        # True when this scope is `ancestor` or is nested inside it.
-        def within?(ancestor : Scope) : Bool
-          return false unless connection.same?(ancestor.connection)
-          scope : Scope? = self
-          while scope
-            return true if scope.same?(ancestor)
-            scope = scope.parent
-          end
-          false
-        end
-      end
-
       record PendingEvent,
         domain : String,
         doc_type : String,
@@ -172,6 +146,59 @@ module Facet
           return candidate if candidate.connection.same?(connection)
         end
         nil
+      end
+
+      # Counts one mutation on the writing connection's active scope. Falls
+      # back to the fiber counters when no scope exists (a bare statement
+      # outside `Database.with_transaction`).
+      def self.note_mutation(db : DB::Connection, *, limiter : Bool) : Nil
+        if scope = current_scope(db)
+          scope.note_mutation(limiter: limiter)
+        else
+          Fiber.current.mutation_count += 1 if limiter
+          Fiber.current.lsn_mutation_count += 1
+        end
+      end
+
+      # Registers a callback that runs after the outermost commit of the
+      # current transaction on `db`. A savepoint rollback discards it. Runs
+      # immediately when no transaction is active on `db`.
+      def self.add_after_commit(db : DB::Connection, &block : -> Nil) : Nil
+        if scope = current_scope(db)
+          scope.add_after_commit { block.call }
+        else
+          block.call
+        end
+      end
+
+      # Registers a callback that runs when the outermost transaction on `db`
+      # ends, after COMMIT or after ROLLBACK. Runs immediately when no
+      # transaction is active on `db`.
+      def self.add_after_finish(db : DB::Connection, &block : -> Nil) : Nil
+        if scope = current_scope(db)
+          scope.root.add_after_finish { block.call }
+        else
+          block.call
+        end
+      end
+
+      # Runs the committed frame's after-commit callbacks in registration
+      # order. A failing callback is logged and never fails the commit.
+      def self.run_after_commit(scope : Scope) : Nil
+        scope.after_commit_callbacks.each { |callback| run_scope_callback(callback) }
+      end
+
+      # Runs the frame's end-of-transaction callbacks after COMMIT or rollback.
+      def self.run_after_finish(scope : Scope) : Nil
+        scope.after_finish_callbacks.each { |callback| run_scope_callback(callback) }
+      end
+
+      private def self.run_scope_callback(callback : Proc(Nil)) : Nil
+        callback.call
+      rescue ex
+        Log.error(exception: ex) do
+          "Transaction callback failed: #{ex.class}: #{ex.message || "(no message)"}"
+        end
       end
 
       # Pushes a transaction scope for `db`. The parent is the active scope
@@ -284,9 +311,13 @@ module Facet
             headers["reentrant"] = ::JSON::Any.new(true)
           end
           # Carry the commit WAL position so a consumer can read on a replica
-          # only once it has replayed this commit. Absent when the read
-          # replica is not configured or the transaction wrote nothing.
-          if lsn = Fiber.current.commit_lsn
+          # only once it has replayed this commit. Each event uses the commit
+          # position of its own transaction scope. Unscoped events fall back
+          # to the fiber token. Absent when the read replica is not configured
+          # or the transaction wrote nothing.
+          event_scope = pe.scope
+          lsn = event_scope ? event_scope.committed_lsn : Fiber.current.commit_lsn
+          if lsn
             headers["lsn"] = ::JSON::Any.new(lsn.to_s)
           end
 

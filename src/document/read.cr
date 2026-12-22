@@ -35,6 +35,12 @@ module Facet
         # GET of the doctype.
         definition_state : String?
 
+      # Tag returned from inside the migration transaction when the migrated
+      # row fails the authorization check. The tag commits the migration. The
+      # caller writes the denial audit and returns 404 after the transaction
+      # closes.
+      private record ReadDenied
+
       # Reads a document, applying lazy migration if needed.
       #
       # Requires an `auth_context` for RBAC authorization. On denied access
@@ -111,8 +117,16 @@ module Facet
               migrated = Database.with_transaction(rw_db, ignore_if_set: true) do |txn|
                 migrate_read(txn, span, domain, doc_type, doc_id, definition, proj, auth_context, definition_state, skip_authorization, authorize_path, authorize_root_id)
               end
-              Telemetry.record_error(span, migrated) if migrated.is_a?(Facet::ServiceError)
-              migrated
+              if migrated.is_a?(ReadDenied)
+                # The transaction has committed the migration. Write the denial
+                # audit on the pinned connection so the commit stays intact.
+                err = read_denial(rw_db, domain, doc_type, doc_id, auth_context)
+                Telemetry.record_error(span, err)
+              elsif migrated.is_a?(Facet::ServiceError)
+                Telemetry.record_error(span, migrated)
+              else
+                migrated
+              end
             end
             result
           else
@@ -171,7 +185,7 @@ module Facet
         skip_authorization : Bool,
         authorize_path : Array(String)? = nil,
         authorize_root_id : String? = nil,
-      ) : Result | Facet::ServiceError
+      ) : Result | Facet::ServiceError | ReadDenied
         if Document::Migrate.migration_blocked?(proj)
           span["migration_blocked"] = true
         else
@@ -189,7 +203,18 @@ module Facet
         migrate_result = Document::Migrate.call(db, definition, proj)
         case migrate_result
         in Document::Migrate::Result
-          result = build_read_result(migrate_result.projection, definition, auth_context, !migrate_result.migration_ids.empty?, definition_state)
+          migrated = migrate_result.projection
+          unless skip_authorization
+            unless authorized_row?(
+                     db, domain, doc_type, doc_id, auth_context, authorize_path, authorize_root_id,
+                     include_deleted: !migrated.deleted_at.nil?, expected_state: migrated.state
+                   )
+              # Return the tag so the transaction commits the migration. The
+              # caller answers 404 after the commit.
+              return ReadDenied.new
+            end
+          end
+          result = build_read_result(migrated, definition, auth_context, !migrate_result.migration_ids.empty?, definition_state)
           span["migrated"] = result.migrated
           result
         in Facet::ServiceError

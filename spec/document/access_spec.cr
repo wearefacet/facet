@@ -224,6 +224,64 @@ describe "Document write access order" do
       end
     end
   end
+  it "checks Nested Domain -> DocType and view parents under the lock" do
+    with_temp_doctype("accessnesteddomain") do |db, domain, doctype|
+      restore_seeded_baseline(db)
+      ensure_domain(db, domain)
+      definition = %({
+        "doctype": "#{doctype}", "domain": "#{domain}",
+        "search": "{{ name }}", "fields": {"name": {"type": "string"}}
+      })
+      domain_parent = [Facet::Document::RowAccess::ParentRef.new("Domain", domain)]
+      created = expect_create_success(Facet::Document::Create.call(
+        db, "core", "DocType", definition, composition_system,
+        authorize_path: ["Domain", "DocType"], expected_parents: domain_parent,
+      ))
+      doctype_id = created.projection.id
+      path = ["Domain", "DocType"]
+
+      Facet::Document::Update.call(
+        db, "core", "DocType", doctype_id, %({"description": "nested"}), composition_system,
+        authorize_path: path, expected_parents: domain_parent,
+      ).should be_a(Facet::Document::Update::Result)
+      access_spec_error(Facet::Document::Update.call(
+        db, "core", "DocType", doctype_id, %({"description": "wrong"}), composition_system,
+        authorize_path: path,
+        expected_parents: [Facet::Document::RowAccess::ParentRef.new("Domain", "other")],
+      ), 404)
+
+      view_path = ["Domain", "DocType", "DocumentView"]
+      view_parents = [
+        Facet::Document::RowAccess::ParentRef.new("Domain", domain),
+        Facet::Document::RowAccess::ParentRef.new("DocType", doctype_id),
+      ]
+      view = expect_create_success(Facet::Document::Create.call(
+        db, "core", "DocumentView",
+        %({"parent_doctype": "#{doctype_id}", "kind": "view"}), composition_system,
+        meta_overrides: {"parent_id" => JSON::Any.new(doctype_id)},
+        authorize_path: view_path, expected_parents: view_parents,
+      ))
+      view_id = view.projection.id
+
+      Facet::Document::Update.call(
+        db, "core", "DocumentView", view_id, "{}", composition_system,
+        authorize_path: view_path, expected_parents: view_parents,
+      ).should be_a(Facet::Document::Update::Result)
+      access_spec_error(Facet::Document::Update.call(
+        db, "core", "DocumentView", view_id, "{}", composition_system,
+        authorize_path: view_path,
+        expected_parents: [
+          Facet::Document::RowAccess::ParentRef.new("Domain", "other"),
+          Facet::Document::RowAccess::ParentRef.new("DocType", doctype_id),
+        ],
+      ), 404)
+      Facet::Document::Delete.call(
+        db, "core", "DocumentView", view_id, composition_system,
+        authorize_path: view_path, expected_parents: view_parents,
+      ).should be_a(Facet::Document::Delete::Result)
+    end
+  end
+
   it "requires live ancestors for a live target" do
     with_temp_doctype("accessliveparent") do |db, domain, root|
       fixture = access_spec_setup(db, domain, root)

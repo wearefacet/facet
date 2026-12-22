@@ -144,8 +144,10 @@ module Facet
           app: app_id)
       end
 
-      # Writes the denial outside the caller's transaction when one is open,
-      # so the refused operation's rollback does not remove the audit row.
+      # Writes the denial after the caller's transaction ends when one is
+      # open, so the refused operation's rollback does not remove the audit
+      # row. The write reuses the caller's connection after COMMIT or
+      # ROLLBACK releases its locks, so a one-connection pool never blocks.
       def self.write_layer1_denial_independent(
         db : DB::Connection,
         auth_context : RBAC::AuthContext,
@@ -154,12 +156,12 @@ module Facet
         doctype_path : Array(String),
       ) : Nil
         # An ordinary browser denial has no app binding and writes no event.
-        # Return before the checkout so this path takes no second connection.
+        # Return before the transaction callback so this path writes nothing.
         app_id = auth_context.app_id
         return if app_id.nil? || app_id.empty?
         if Database.transaction_open?(db)
-          Database.with_independent_connection(resource: "iam") do |audit_db|
-            write_layer1_denial(audit_db, auth_context, action, domain, doctype_path)
+          Database.after_transaction(db) do
+            write_layer1_denial(db, auth_context, action, domain, doctype_path)
           end
         else
           write_layer1_denial(db, auth_context, action, domain, doctype_path)
@@ -193,12 +195,12 @@ module Facet
           subject_resolved: !account_id.empty? && account_id != "anonymous")
       end
 
-      # Writes the field-write denial event on a connection independent of
-      # the caller's transaction, so the event survives the rollback the
-      # denial triggers. The HTTP action route and the agent tool both wrap
-      # the action in a transaction that rolls back on the `403`; a write
-      # joined to that transaction is lost. Fail-silent: an audit write
-      # never breaks the refused request.
+      # Writes the field-write denial event after the caller's transaction
+      # ends, so the event survives the rollback the denial triggers. The HTTP
+      # action route and the agent tool both wrap the action in a transaction
+      # that rolls back on the `403`. The write reuses the caller's connection
+      # after the transaction releases its locks, so a saturated pool never
+      # blocks. Fail-silent: an audit write never breaks the refused request.
       def self.write_field_write_denial_independent(
         db : DB::Connection,
         auth_context : RBAC::AuthContext,
@@ -208,8 +210,8 @@ module Facet
         denial : Facet::ServiceError,
       ) : Nil
         if Database.transaction_open?(db)
-          Database.with_independent_connection(resource: "iam") do |audit_db|
-            write_field_write_denial(audit_db, auth_context, action, domain, doctype_path, denial)
+          Database.after_transaction(db) do
+            write_field_write_denial(db, auth_context, action, domain, doctype_path, denial)
           end
         else
           write_field_write_denial(db, auth_context, action, domain, doctype_path, denial)

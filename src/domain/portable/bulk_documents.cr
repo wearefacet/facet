@@ -498,7 +498,7 @@ module Facet
             resolver = MapResolver.new(prefetch_display_names(txn, tokens))
 
             insert_prepared_chunk(txn, prepared, resolver, limits)
-            prepared.each { |_| count_mutation }
+            prepared.each { |_| count_mutation(txn) }
           end
           elapsed = Time.instant - started
           # One line per committed chunk — the transaction duration is
@@ -754,10 +754,10 @@ module Facet
 
         # The write-limiter and commit-LSN counters `Mutation::Client`
         # maintains for every inserted mutation — the bulk path writes
-        # its rows directly, so it carries the same bookkeeping.
-        private def self.count_mutation : Nil
-          Fiber.current.mutation_count += 1 if Facet::WriteLimiter.enabled?
-          Fiber.current.lsn_mutation_count += 1
+        # its rows directly, so it carries the same bookkeeping on the
+        # chunk transaction's scope.
+        private def self.count_mutation(txn : DB::Connection) : Nil
+          Facet::Event::Publisher.note_mutation(txn, limiter: Facet::WriteLimiter.enabled?)
         end
 
         # Maps a database failure inside a chunk to the CLI-facing

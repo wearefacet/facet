@@ -96,29 +96,29 @@ module Facet
             txn, auth_context, merged, defn, domain, doc_type, doc_id, actioner_id,
           )
 
+          Event::Publisher.enqueue(
+            domain: domain, doc_type: doc_type, doc_id: doc_id,
+            event: "updated", mutation_id: this_mut_id, actioner_id: actioner_id,
+            cause_struct: (cause || Mutation::Cause.root(Mutation::CauseKind::Request)).resolve(this_mut_id),
+            reentrant: reentrant,
+            connection: txn,
+          )
+
+          # Aggregate push: an update on a child (meta.parent_id rides the
+          # projection row) also emits one `child_changed` frame keyed to
+          # the parent.
+          if parent_id = this_proj.meta["parent_id"]?.try(&.as_s?)
+            Event::Publisher.enqueue_child_changed(
+              txn, domain, doc_type, doc_id,
+              parent_doc_id: parent_id, action: "updated",
+              mutation_id: this_mut_id, actioner_id: actioner_id,
+              cause: cause, reentrant: reentrant,
+            )
+          end
+
           {this_mut_id, this_proj}
         end
         span["mutation_id"] = mut_id
-
-        Event::Publisher.enqueue(
-          domain: domain, doc_type: doc_type, doc_id: doc_id,
-          event: "updated", mutation_id: mut_id, actioner_id: actioner_id,
-          cause_struct: (cause || Mutation::Cause.root(Mutation::CauseKind::Request)).resolve(mut_id),
-          reentrant: reentrant,
-          connection: db,
-        )
-
-        # Aggregate push: an update on a child (meta.parent_id rides the
-        # projection row) also emits one `child_changed` frame keyed to
-        # the parent.
-        if parent_id = updated_proj.meta["parent_id"]?.try(&.as_s?)
-          Event::Publisher.enqueue_child_changed(
-            db, domain, doc_type, doc_id,
-            parent_doc_id: parent_id, action: "updated",
-            mutation_id: mut_id, actioner_id: actioner_id,
-            cause: cause, reentrant: reentrant,
-          )
-        end
 
         Update::Result.new(projection: updated_proj, mutation_id: mut_id)
       end

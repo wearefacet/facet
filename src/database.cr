@@ -1085,6 +1085,20 @@ module Facet
       txn_depth(db) > 0
     end
 
+    # Registers a callback that runs after the outermost commit on `db`.
+    # A savepoint rollback discards the callback. Runs immediately when no
+    # transaction is active on `db`.
+    def self.after_commit(db : DB::Connection, &block : -> Nil) : Nil
+      Event::Publisher.add_after_commit(db, &block)
+    end
+
+    # Registers a callback that runs when the outermost transaction on `db`
+    # ends, after COMMIT or after ROLLBACK. Runs immediately when no
+    # transaction is active on `db`.
+    def self.after_transaction(db : DB::Connection, &block : -> Nil) : Nil
+      Event::Publisher.add_after_finish(db, &block)
+    end
+
     # Enters a transaction: either BEGIN (optionally with an isolation
     # clause — see `with_transaction`) or SAVEPOINT. Pushes the matching
     # event scope frame after the SQL succeeds, so a failed BEGIN leaves no
@@ -1103,13 +1117,15 @@ module Facet
     # Leaves a transaction: either COMMIT or RELEASE SAVEPOINT. After the
     # outermost COMMIT, settles the write limiter with the mutations this
     # transaction wrote (`mutation_count - 1` extra tokens; the entry fee
-    # covered the first). Savepoint frames never settle.
+    # covered the first). Savepoint frames merge their counters and callbacks
+    # into the parent frame; they never settle.
     #
     # The outermost COMMIT of a transaction that recorded at least one
     # mutation on an entry with a read replica also captures the commit WAL
     # position (`pg_current_wal_lsn()`) — the read-after-write token. It runs
     # after COMMIT returns, on the same primary connection, and only when
-    # the feature is active for this entry.
+    # the feature is active for this entry. The position is stored on the
+    # committed scope and on the fiber for the response header.
     private def self.leave_transaction(db : DB::Connection) : Nil
       depth = txn_depth(db)
       if depth <= 0
@@ -1121,22 +1137,37 @@ module Facet
         db.exec("RELEASE SAVEPOINT facet_txn_#{depth - 1}")
       end
       set_txn_depth(db, depth - 1)
-      Event::Publisher.pop_scope(db)
+      scope = Event::Publisher.pop_scope(db)
       if depth == 1
-        settle_write_limiter
-        capture_commit_lsn(db)
+        settle_write_limiter(scope)
+        capture_commit_lsn(db, scope)
+        run_commit_callbacks(scope)
+      elsif scope && (parent = scope.parent)
+        scope.merge_into(parent)
       end
     end
 
-    # Captures the WAL position of a just-committed transaction onto the
-    # fiber. No-op when the entry has no read replica or the transaction
-    # wrote nothing. The position is cluster-wide, so reading it on the same
-    # primary connection right after COMMIT is exact and PgBouncer-safe.
-    private def self.capture_commit_lsn(db : DB::Connection) : Nil
+    # Runs end-of-transaction callbacks after a commit. The fiber response
+    # token stays the business commit's token, even when a callback writes a
+    # bookkeeping mutation.
+    private def self.run_commit_callbacks(scope : Event::Publisher::Scope?) : Nil
+      return unless scope
+      previous = Fiber.current.commit_lsn
+      Event::Publisher.run_after_commit(scope)
+      Event::Publisher.run_after_finish(scope)
+      Fiber.current.commit_lsn = previous
+    end
+
+    # Captures the WAL position of a just-committed transaction onto its
+    # scope and the fiber. No-op when the entry has no read replica or the
+    # transaction wrote nothing. The position is cluster-wide, so reading it
+    # on the same primary connection right after COMMIT is exact and
+    # PgBouncer-safe.
+    private def self.capture_commit_lsn(db : DB::Connection, scope : Event::Publisher::Scope?) : Nil
       fiber = Fiber.current
       return if fiber.nil?
 
-      written = fiber.lsn_mutation_count
+      written = (scope ? scope.lsn_mutation_count : 0) + fiber.lsn_mutation_count
       fiber.lsn_mutation_count = 0
       return if written <= 0
 
@@ -1144,12 +1175,15 @@ module Facet
       return unless entry.try(&.watermark)
 
       raw = db.query_one("SELECT pg_current_wal_lsn()::text", as: String)
-      fiber.commit_lsn = LSN.parse?(raw)
+      lsn = LSN.parse?(raw)
+      scope.commit_lsn = lsn if scope
+      fiber.commit_lsn = lsn
     rescue ex
       # A failed LSN read must never fail a committed write — the data is
       # already durable. The client simply gets no token and reads on the
       # primary by default.
       Log.warn(exception: ex) { "failed to capture commit LSN" }
+      scope.commit_lsn = nil if scope
       if fiber = Fiber.current
         fiber.commit_lsn = nil
       end
@@ -1167,10 +1201,11 @@ module Facet
     # already covered one mutation, so the rest are charged now, without
     # blocking. A rolled-back transaction charges nothing extra (see
     # `rollback_transaction`). No-op when the limiter is disabled.
-    private def self.settle_write_limiter : Nil
+    private def self.settle_write_limiter(scope : Event::Publisher::Scope?) : Nil
       return unless Facet::WriteLimiter.enabled?
       fiber = Fiber.current
-      written = fiber.mutation_count
+      written = (scope ? scope.mutation_count : 0) + fiber.mutation_count
+      fiber.mutation_count = 0
       return if written <= 1
       write_class = fiber.write_class
       Metrics.inc("facet_write_mutations_total", {"class" => write_class.label}, by: written)
@@ -1181,7 +1216,9 @@ module Facet
 
     # Rolls back a transaction: either ROLLBACK or ROLLBACK TO SAVEPOINT.
     # The frame stays registered until the SQL succeeds. Event cleanup uses
-    # the popped scope. Top-level rollback also clears unscoped events.
+    # the popped scope. Top-level rollback also clears unscoped events. A
+    # rollback on one connection never erases another connection's committed
+    # event position or response token.
     private def self.rollback_transaction(db : DB::Connection) : Nil
       depth = txn_depth(db)
       if depth <= 0
@@ -1193,14 +1230,14 @@ module Facet
         db.exec("ROLLBACK TO SAVEPOINT facet_txn_#{depth - 1}")
       end
       set_txn_depth(db, depth - 1)
-      if depth == 1
-        # Nothing committed: no commit token, and the mutation count must not
-        # leak into the next transaction on this fiber.
-        Fiber.current.lsn_mutation_count = 0
-        Fiber.current.commit_lsn = nil
-      end
+      Fiber.current.lsn_mutation_count = 0 if depth == 1
       if rolled = Event::Publisher.pop_scope(db)
         Event::Publisher.discard_scope(rolled, include_unscoped: depth == 1)
+        if depth == 1
+          previous = Fiber.current.commit_lsn
+          Event::Publisher.run_after_finish(rolled)
+          Fiber.current.commit_lsn = previous
+        end
       end
     end
 
@@ -1215,11 +1252,13 @@ module Facet
           set_txn_depth(db, depth - 1)
           if rolled = Event::Publisher.pop_scope(db)
             Event::Publisher.discard_scope(rolled, include_unscoped: depth == 1)
+            if depth == 1
+              previous = Fiber.current.commit_lsn
+              Event::Publisher.run_after_finish(rolled)
+              Fiber.current.commit_lsn = previous
+            end
           end
-          if depth == 1
-            Fiber.current.lsn_mutation_count = 0
-            Fiber.current.commit_lsn = nil
-          end
+          Fiber.current.lsn_mutation_count = 0 if depth == 1
           Log.warn(exception: ex) { "Transaction cleanup failed after an error" }
         end
       end

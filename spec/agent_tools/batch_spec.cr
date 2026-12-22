@@ -169,6 +169,83 @@ describe "AgentTools::Batch" do
     end
   end
 
+  # Two batches touch the same two targets in opposite op order. Both take
+  # the combined lock set root-first before the first op, so they serialize
+  # instead of deadlocking on each other's first target.
+  it "serializes opposite-order batches on the same documents" do
+    with_db do |db|
+      domain, doctype = build_simple_doctype(db, "mcpbatchlock", with_promote: false)
+      ctx = build_context(db, "iam.Roles.editor")
+      first = create_doc_via_service(db, domain, doctype, %({"name": "One"}))
+      second = create_doc_via_service(db, domain, doctype, %({"name": "Two"}))
+      doc_low, doc_high = [first, second].sort
+
+      blocker_pool = db_open
+      blocker = blocker_pool.checkout
+      b_done = Channel(String).new(1)
+      a_done = Channel(String).new(1)
+      b_app = "batch-b-#{unique_suffix(6)}"
+      a_app = "batch-a-#{unique_suffix(6)}"
+      begin
+        blocker.exec("BEGIN")
+        blocker.query_one(
+          "SELECT 1 FROM projections WHERE id = $1 FOR UPDATE",
+          doc_high, as: Int32).should eq(1)
+
+        spawn do
+          outcome = begin
+            Facet::Database.with_db(:read_write) do |conn|
+              conn.exec("SELECT set_config('application_name', $1, false)", b_app)
+              call_tool(ctx, "batch", %({
+                "ops": [
+                  {"op": "update", "domain": "#{domain}", "doctype": "#{doctype}", "doc_id": "#{doc_high}", "patch": {"name": "B-high"}},
+                  {"op": "update", "domain": "#{domain}", "doctype": "#{doctype}", "doc_id": "#{doc_low}", "patch": {"name": "B-low"}}
+                ]
+              }))
+            end
+            "ok"
+          rescue ex
+            "error #{ex.class}: #{ex.message}"
+          end
+          b_done.send(outcome)
+        end
+        batch_lock_wait(db, b_app, b_done, "the first batch lock wait")
+
+        spawn do
+          outcome = begin
+            Facet::Database.with_db(:read_write) do |conn|
+              conn.exec("SELECT set_config('application_name', $1, false)", a_app)
+              call_tool(ctx, "batch", %({
+                "ops": [
+                  {"op": "update", "domain": "#{domain}", "doctype": "#{doctype}", "doc_id": "#{doc_low}", "patch": {"name": "A-low"}},
+                  {"op": "update", "domain": "#{domain}", "doctype": "#{doctype}", "doc_id": "#{doc_high}", "patch": {"name": "A-high"}}
+                ]
+              }))
+            end
+            "ok"
+          rescue ex
+            "error #{ex.class}: #{ex.message}"
+          end
+          a_done.send(outcome)
+        end
+        batch_lock_wait(db, a_app, a_done, "the second batch lock wait")
+
+        blocker.exec("COMMIT")
+        batch_lock_receive(b_done, "the first batch result").should eq("ok")
+        batch_lock_receive(a_done, "the second batch result").should eq("ok")
+
+        names = db.query_all(
+          "SELECT content->>'name' FROM projections WHERE id IN ($1, $2)",
+          doc_low, doc_high, as: String).sort
+        names.should eq(["A-high", "A-low"])
+      ensure
+        (blocker.exec("ROLLBACK") rescue nil)
+        blocker.close
+        blocker_pool.close
+      end
+    end
+  end
+
   describe "child chains" do
     it "creates a child when every level is allowed" do
       with_db do |db|
@@ -249,6 +326,40 @@ describe "AgentTools::Batch" do
         batch_child_count(db, domain, grand).should eq(0)
       end
     end
+  end
+end
+
+private def batch_lock_waiting?(db : DB::Connection, app_name : String) : Bool
+  db.query_one(
+    "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() " \
+    "AND application_name = $1 AND wait_event_type = 'Lock'",
+    app_name, as: Int64) > 0
+end
+
+private def batch_lock_wait(
+  db : DB::Connection,
+  app_name : String,
+  done : Channel(String),
+  description : String,
+) : Nil
+  deadline = Time.utc + 10.seconds
+  loop do
+    return if batch_lock_waiting?(db, app_name)
+    select
+    when outcome = done.receive
+      raise "#{description}: worker finished before its lock wait: #{outcome}"
+    when timeout 10.milliseconds
+    end
+    raise "Timed out waiting for #{description}" if Time.utc >= deadline
+  end
+end
+
+private def batch_lock_receive(done : Channel(String), description : String) : String
+  select
+  when outcome = done.receive
+    outcome
+  when timeout 20.seconds
+    raise "Timed out waiting for #{description}"
   end
 end
 

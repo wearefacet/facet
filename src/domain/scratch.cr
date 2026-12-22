@@ -5,6 +5,8 @@ require "pg"
 require "json"
 require "../util/projections"
 require "../index"
+require "../database"
+require "../document/row_access"
 
 module Facet
   module Domain
@@ -101,70 +103,86 @@ module Facet
       # the draft-only rule for publish; the dev domain watcher enforces
       # the dev-mode rule for managed domains.
       def self.dispose!(db : DB::Connection, domain : String) : Nil
-        dispose_definitions!(db, domain)
+        Database.with_transaction(db, ignore_if_set: true) do |txn|
+          dispose_definitions!(txn, domain)
 
-        # Personal (owner-bound) CollectionView rows are user data — kept
-        # by the definitions scope, disposed only in the full scope. The
-        # general views were already tombstoned by `dispose_definitions!`;
-        # the `deleted_at IS NULL` guard leaves them alone.
-        db.exec(
-          <<-SQL,
-            UPDATE projections SET deleted_at = now()
-            WHERE domain = 'core' AND doc_type = 'CollectionView'
-              AND deleted_at IS NULL
-              AND split_part(meta->>'parent_id', '.', 1) = $1
-          SQL
-          domain,
-        )
+          # Personal (owner-bound) CollectionView rows are user data — kept
+          # by the definitions scope, disposed only in the full scope. The
+          # general views were already tombstoned by `dispose_definitions!`;
+          # the `deleted_at IS NULL` guard leaves them alone.
+          txn.exec(
+            <<-SQL,
+              UPDATE projections SET deleted_at = now()
+              WHERE domain = 'core' AND doc_type = 'CollectionView'
+                AND deleted_at IS NULL
+                AND split_part(meta->>'parent_id', '.', 1) = $1
+            SQL
+            domain,
+          )
 
-        # Soft-delete the domain's own document data: any projection under
-        # the domain string itself (e.g. documents of the domain's own
-        # doctypes). The mutation log is left intact — the history stays
-        # in the append-only log for audit.
-        db.exec(
-          "UPDATE projections SET deleted_at = now() WHERE domain = $1 AND deleted_at IS NULL",
-          domain,
-        )
+          # Soft-delete the domain's own document data: any projection under
+          # the domain string itself (e.g. documents of the domain's own
+          # doctypes). The mutation log is left intact — the history stays
+          # in the append-only log for audit.
+          txn.exec(
+            "UPDATE projections SET deleted_at = now() WHERE domain = $1 AND deleted_at IS NULL",
+            domain,
+          )
 
-        # Clean artifact provenance for the domain. `artifact_owners` rows
-        # are domain-scoped; deleting them cascades to `artifact_grants`
-        # (FK `owner_id → artifact_owners` ON DELETE CASCADE).
-        # `artifact_references` rows are domain-scoped too. The `artifacts`
-        # rows themselves are left untouched — they fall out on the next
-        # prune, whose eligibility is join-derived (see
-        # `doc/backend/artifact.md` → Prune).
-        db.exec("DELETE FROM artifact_owners WHERE domain = $1", domain)
-        db.exec("DELETE FROM artifact_references WHERE domain = $1", domain)
+          # Clean artifact provenance for the domain. `artifact_owners` rows
+          # are domain-scoped; deleting them cascades to `artifact_grants`
+          # (FK `owner_id → artifact_owners` ON DELETE CASCADE).
+          # `artifact_references` rows are domain-scoped too. The `artifacts`
+          # rows themselves are left untouched — they fall out on the next
+          # prune, whose eligibility is join-derived (see
+          # `doc/backend/artifact.md` → Prune).
+          txn.exec("DELETE FROM artifact_owners WHERE domain = $1", domain)
+          txn.exec("DELETE FROM artifact_references WHERE domain = $1", domain)
+        end
       end
 
       # Definitions-only disposal: the definition surface of `domain`,
       # with no data touched. Data rows, personal (owner-bound) collection
       # views, and artifact provenance survive.
       def self.dispose_definitions!(db : DB::Connection, domain : String) : Nil
-        # Lock the core.Domain row first, before any core.DocType row write.
-        # This keeps the shared Domain -> DocType lock order with
-        # Doctype::Update and Domain::Publish. A missing row adds no lock.
-        db.query_one?(
-          "SELECT 1 FROM projections " \
-          "WHERE domain = 'core' AND doc_type = 'Domain' AND id = $1 FOR UPDATE",
-          domain, as: Int32)
+        Database.with_transaction(db, ignore_if_set: true) do |txn|
+          dispose_definitions_in_transaction(txn, domain)
+        end
+      end
 
-        # 1. Drop the domain's physical indexes and field statistics
-        #    objects, then hard-delete the tracking rows. The managed
-        #    indexes are partial indexes on the shared `projections` table
-        #    (scoped by `domain = '<d>'`), so deleting the tracking rows
-        #    alone would leave the real indexes behind — every later write
-        #    and query plan would keep paying for a domain that no longer
-        #    exists. The drop is non-concurrent: `dispose!` runs inside the
-        #    caller's transaction, and `DROP INDEX CONCURRENTLY` cannot run
-        #    in a transaction block. Failures are logged, not raised — a
-        #    leftover index is a performance problem, never a correctness
-        #    one, and must not abort the disposal.
-        Index::Manager.dispose_domain_indexes(db, domain, concurrent: false)
-        db.exec(
-          "DELETE FROM doctype_indexes WHERE domain = $1",
-          domain,
-        )
+      private def self.dispose_definitions_in_transaction(db : DB::Connection, domain : String) : Nil
+        # Lock the core.Domain row first, then every core.DocType row of the
+        # domain, in the shared root-first order. View PATCH and DELETE lock
+        # the definition before the view row, so teardown must hold the
+        # definitions before it updates their views. The Domain lock also
+        # blocks a concurrent DocType create for this domain.
+        domain_lock = Document::RowAccess.lock_chain(db, "core", "Domain", domain)
+        raise Error.new(domain_lock.message) if domain_lock.is_a?(Facet::ServiceError)
+
+        doc_type_ids = db.query_all(
+          "SELECT id FROM projections WHERE domain = 'core' AND doc_type = 'DocType' " \
+          "AND content->>'domain' = $1",
+          domain, as: String)
+        unless doc_type_ids.empty?
+          keys = doc_type_ids.map { |id| {"core", "DocType", id} }
+          keys << {"core", "Domain", domain}
+          locked = Document::RowAccess.lock_chains(db, keys)
+          raise Error.new(locked.message) if locked.is_a?(Facet::ServiceError)
+        end
+
+        # 1. Claim the domain's index tracking rows and defer the physical
+        #    DDL until after commit. The managed indexes are partial indexes
+        #    on the shared `projections` table, so the tracking rows alone
+        #    are not enough. The drops wait for commit so the Domain and
+        #    DocType locks are released before `DROP INDEX` takes its lock
+        #    on `projections`. A failed drop keeps its tracking row in error
+        #    status for a later retry.
+        claimed = Index::Manager.claim_domain_disposal(db, domain)
+        unless claimed.empty?
+          Database.after_commit(db) do
+            Index::Manager.dispose_claimed_indexes(db, claimed, concurrent: false)
+          end
+        end
 
         # 2. Soft-delete the domain's view rows: `core.DocumentView` and
         #    **general** `core.CollectionView` (owner_id absent) whose

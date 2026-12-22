@@ -59,6 +59,16 @@ module Facet
       # same rule — `RetryCLI::PENDING_STALE_MINUTES` aliases this constant.
       PENDING_STALE_MINUTES = 10
 
+      # One `doctype_indexes` tracking row claimed by a domain disposal. The
+      # physical drops run after the disposal transaction commits.
+      record DisposalRow,
+        id : String,
+        domain : String,
+        doc_type : String,
+        field_name : String,
+        index_type : String,
+        index_name : String
+
       # Backoff bounds for the DDL gate poll loop (see `with_ddl_gate`).
       # The first retry waits `GATE_POLL_MIN`; each failed attempt doubles
       # the wait up to `GATE_POLL_MAX` (2^5 × 25 ms). The poll never
@@ -329,83 +339,104 @@ module Facet
 
       # ── Domain disposal ────────────────────────────────────────────────
 
-      # Drops every physical index (and its field statistics object) that
-      # `doctype_indexes` tracks for `domain`, then leaves the tracking rows
-      # to the caller. Used by `Domain::Scratch.dispose_definitions!` when a
-      # draft or dropped domain goes away: the managed indexes live on the
-      # shared `projections` table (they are partial indexes scoped by
+      # Marks every tracking row of `domain` as dropped and returns the
+      # claimed rows. Used by `Domain::Scratch.dispose_definitions!` inside
+      # its transaction, so a re-created definition can revive the tracking
+      # row while the physical drops wait for the commit. The managed indexes
+      # live on the shared `projections` table (partial indexes scoped by
       # `domain = '<d>'`), so deleting the tracking rows alone leaves the
       # real indexes behind. Nothing would ever drop them again — every
-      # write and every query plan would keep paying for a domain that no
-      # longer exists.
+      # write and query plan would keep paying for a domain that no longer
+      # exists.
       #
-      # Runs each `DROP INDEX` through `exec_ddl_with_deadlock_retry` under
-      # the DDL gate, the same path `sync` uses for a removal. Failures log
-      # and continue: a leftover index is a performance problem, never a
-      # correctness one, and must not abort the domain disposal.
-      #
-      # `concurrent` defaults to `true` (production). The spec suite runs in
-      # synchronous mode and passes `concurrent: false` so the drop can run
-      # on the caller's transaction/stack.
-      #
-      # Non-concurrent disposal runs inside the caller's transaction. A
-      # failed DDL statement aborts that transaction, and every later
-      # statement on the connection then fails with `25P02` (in failed
-      # transaction state) — so "log and continue" without a savepoint
-      # turns one failure into a cascade of meaningless warnings. Each unit
-      # therefore runs in its own savepoint when the connection is already
-      # inside a transaction: a failure rolls back to the savepoint and the
-      # remaining units still run. Outside a transaction, the statement is
-      # its own unit and the failure leaves the connection usable.
-      #
-      # The caller's transaction opener must hold the DDL gate across the
-      # whole transaction (`Index::Manager.with_ddl_gate_session`, acquired
-      # before the transaction opens): the plain `DROP INDEX` here takes
-      # AccessExclusive on the shared `projections` table, and a background
-      # `CREATE INDEX CONCURRENTLY` fiber mid-build holds
-      # ShareUpdateExclusive while waiting for transactions whose snapshot
-      # predates its build — the overlap is a 40P01 cycle PostgreSQL
-      # resolves by killing the DROP. The dev domain watcher, the publish
-      # and drop routes, and `Package::Uninstall.call` hold it.
-      def self.dispose_domain_indexes(
+      # The caller's transaction opener holds the DDL gate across the whole
+      # cycle (`Index::Manager.with_ddl_gate_session`, acquired before the
+      # transaction opens): the plain `DROP INDEX` takes AccessExclusive on
+      # the shared `projections` table, and a background `CREATE INDEX
+      # CONCURRENTLY` fiber mid-build holds ShareUpdateExclusive while waiting
+      # for transactions whose snapshot predates its build — the overlap is a
+      # 40P01 cycle PostgreSQL resolves by killing the DROP. The dev domain
+      # watcher, the publish and drop routes, and `Package::Uninstall.call`
+      # hold it.
+      def self.claim_domain_disposal(db : DB::Connection, domain : String) : Array(DisposalRow)
+        rows = db.query_all(
+          "SELECT id, domain, doc_type, field_name, index_type, index_name FROM doctype_indexes WHERE domain = $1",
+          domain,
+          as: {String, String, String, String, String, String},
+        ).map do |row|
+          DisposalRow.new(row[0], row[1], row[2], row[3], row[4], row[5])
+        end
+        return rows if rows.empty?
+
+        db.exec(
+          "UPDATE doctype_indexes SET status = 'dropped', error_message = NULL, updated_at = now() WHERE domain = $1",
+          domain,
+        )
+        rows
+      end
+
+      # Runs the physical drops for rows claimed by `claim_domain_disposal`.
+      # Runs after the caller's transaction commits, so no document row lock
+      # is held while `DROP INDEX` waits for `projections`. A row whose key
+      # was re-created by a later sync is left alone: the new definition owns
+      # that physical index. A failed drop keeps a tracking row in `error`
+      # status so the cleanup can be retried. A failed DDL unit does not abort
+      # the caller: each runs in its own savepoint when a transaction is open
+      # (`25P02` protection).
+      def self.dispose_claimed_indexes(
         db : DB::Connection,
-        domain : String,
+        rows : Array(DisposalRow),
         *,
         concurrent : Bool = true,
       ) : Nil
-        rows = db.query_all(
-          "SELECT doc_type, field_name, index_type FROM doctype_indexes WHERE domain = $1",
-          domain,
-          as: {String, String, String},
-        )
         return if rows.empty?
 
-        # One statistics object per (domain, doctype, field) — a field's
-        # btree variants share it. Collect the distinct fields so the object
-        # is dropped once, not once per variant.
-        statistics_fields = Set({String, String}).new
+        statistics_fields = Set({String, String, String}).new
+        rows.each do |row|
+          current = db.query_one?(
+            "SELECT id, status FROM doctype_indexes " \
+            "WHERE domain = $1 AND doc_type = $2 AND field_name = $3 AND index_type = $4",
+            row.domain, row.doc_type, row.field_name, row.index_type,
+            as: {String, String},
+          )
+          if current
+            current_id, status = current
+            # A different row (re-created by sync) or a reactivated row owns
+            # this index. Keep it and keep the tracking row.
+            next unless current_id == row.id && status == "dropped"
+          end
 
-        rows.each do |doc_type, field_name, index_type|
-          drop_sql = Naming.drop_index_sql(domain, doc_type, field_name, index_type, concurrent: concurrent)
+          drop_sql = Naming.drop_index_sql(row.domain, row.doc_type, row.field_name, row.index_type, concurrent: concurrent)
           begin
             with_disposal_savepoint(db, concurrent: concurrent) do
               with_ddl_gate(db, concurrent: concurrent) do
                 exec_ddl_with_deadlock_retry(db, drop_sql)
               end
             end
+            db.exec("DELETE FROM doctype_indexes WHERE id = $1 AND status = 'dropped'", row.id) if current
           rescue ex
             Log.warn(exception: ex) do
-              "Domain index disposal failed for #{domain}.#{doc_type}.#{field_name} " \
-              "(#{index_type}): #{ex.class}: #{ex.message || "(no message)"}"
+              "Domain index disposal failed for #{row.domain}.#{row.doc_type}.#{row.field_name} " \
+              "(#{row.index_type}): #{ex.class}: #{ex.message || "(no message)"}"
             end
+            persist_disposal_failure(db, row, ex)
+            next
           end
 
-          unless Naming.create_statistics_sql(domain, doc_type, field_name, index_type).nil?
-            statistics_fields << {doc_type, field_name}
+          unless Naming.create_statistics_sql(row.domain, row.doc_type, row.field_name, row.index_type).nil?
+            statistics_fields << {row.domain, row.doc_type, row.field_name}
           end
         end
 
-        statistics_fields.each do |doc_type, field_name|
+        statistics_fields.each do |domain, doc_type, field_name|
+          active = db.query_one?(
+            "SELECT 1 FROM doctype_indexes " \
+            "WHERE domain = $1 AND doc_type = $2 AND field_name = $3 AND status <> 'dropped' LIMIT 1",
+            domain, doc_type, field_name,
+            as: Int32,
+          )
+          next if active
+
           begin
             with_disposal_savepoint(db, concurrent: concurrent) do
               with_ddl_gate(db, concurrent: concurrent) do
@@ -418,6 +449,28 @@ module Facet
               "#{ex.class}: #{ex.message || "(no message)"}"
             end
           end
+        end
+      end
+
+      # Records a failed deferred drop. The tracking row stays in the table
+      # in `error` status with the error message, so a later retry still finds
+      # the index to clean up. A row that a re-created definition already
+      # revived (`pending` or `active`) keeps its state: that definition owns
+      # the physical index.
+      private def self.persist_disposal_failure(db : DB::Connection, row : DisposalRow, ex : Exception) : Nil
+        error_message = "#{ex.class}: #{ex.message || "(no message)"}"
+        db.exec(
+          "INSERT INTO doctype_indexes (domain, doc_type, field_name, index_type, index_name, status, error_message) " \
+          "VALUES ($1, $2, $3, $4, $5, 'error', $6) " \
+          "ON CONFLICT (domain, doc_type, field_name, index_type) " \
+          "DO UPDATE SET status = 'error', error_message = EXCLUDED.error_message, updated_at = now() " \
+          "WHERE doctype_indexes.status IN ('dropped', 'error')",
+          row.domain, row.doc_type, row.field_name, row.index_type, row.index_name, error_message,
+        )
+      rescue err
+        Log.error(exception: err) do
+          "Failed to keep index disposal tracking row for #{row.domain}.#{row.doc_type}.#{row.field_name}: " \
+          "#{err.class}: #{err.message || "(no message)"}"
         end
       end
 
@@ -723,8 +776,11 @@ module Facet
         result
       end
 
-      # Inserts pending rows for new desired indexes.
-      # Uses ON CONFLICT DO NOTHING to handle race conditions.
+      # Inserts pending rows for new desired indexes. A row left `dropped`
+      # by a domain disposal or index removal is revived to `pending` when the
+      # definition comes back: the key owns one physical index, and the new
+      # definition must be able to track it. Any other status wins — another
+      # sync already owns the row.
       private def self.insert_pending(
         db : DB::Connection,
         to_add : Set(DesiredIndex),
@@ -735,7 +791,10 @@ module Facet
             <<-SQL,
               INSERT INTO doctype_indexes (domain, doc_type, field_name, index_type, index_name, status)
               VALUES ($1, $2, $3, $4, $5, 'pending')
-              ON CONFLICT (domain, doc_type, field_name, index_type) DO NOTHING
+              ON CONFLICT (domain, doc_type, field_name, index_type) DO UPDATE
+              SET index_name = EXCLUDED.index_name, status = 'pending',
+                  error_message = NULL, updated_at = now()
+              WHERE doctype_indexes.status = 'dropped'
             SQL
             idx.domain, idx.doc_type, idx.field_name, idx.index_type, index_name
           )

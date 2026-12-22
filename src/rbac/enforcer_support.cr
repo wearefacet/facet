@@ -83,7 +83,7 @@ module Facet
         sidecar_path : Bool = false,
       ) : GateResult
         return GateResult.new(Gate::Allowed) if auth_context.system?
-        path = doctype_path || [doc_type]
+        path = MetadataGate.permission_path(domain, doctype_path || [doc_type])
         return GateResult.new(Gate::Denied) unless auth_context.app_grant_permits?(action, domain, path)
 
         # Sidecar grants are host-derived (no nested config line), so the

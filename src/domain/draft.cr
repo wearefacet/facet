@@ -116,14 +116,13 @@ module Facet
           # The creator of a draft becomes its domain editor. Same
           # transaction — the grant dies with the draft if it fails.
           Editors.grant(txn, draft_name, actioner_id, actioner_id)
+          Event::Publisher.enqueue(
+            domain: "core", doc_type: "Domain", doc_id: draft_name,
+            event: "created", mutation_id: this_mut_id, actioner_id: actioner_id,
+            connection: txn,
+          )
           {this_mut_id, this_proj}
         end
-
-        Event::Publisher.enqueue(
-          domain: "core", doc_type: "Domain", doc_id: draft_name,
-          event: "created", mutation_id: mut_id, actioner_id: actioner_id,
-          connection: db,
-        )
 
         Result.new(projection: projection, mutation_id: mut_id)
       end

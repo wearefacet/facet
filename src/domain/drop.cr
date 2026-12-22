@@ -110,7 +110,7 @@ module Facet
         #    the drop route and `Package::Uninstall.call` do; without the
         #    gate, a background CREATE INDEX CONCURRENTLY fiber mid-build
         #    on `projections` turns every unit into a 40P01 deadlock.
-        mut_id = Database.with_transaction(db, ignore_if_set: true) do |txn|
+        Database.with_transaction(db, ignore_if_set: true) do |txn|
           # `core.Domain` has no doctype definition here — stage empty
           # links/search/display-name GUCs (see `ProjectionGucs.clear_all`).
           Document::ProjectionGucs.clear_all(txn)
@@ -129,14 +129,14 @@ module Facet
           # no-op (the row is already deleted); everything else is cleaned.
           Scratch.dispose!(txn, domain_id)
 
+          Event::Publisher.enqueue(
+            domain: "core", doc_type: "Domain", doc_id: domain_id,
+            event: "deleted", mutation_id: this_mut_id, actioner_id: actioner_id,
+            connection: txn,
+          )
+
           this_mut_id
         end
-
-        Event::Publisher.enqueue(
-          domain: "core", doc_type: "Domain", doc_id: domain_id,
-          event: "deleted", mutation_id: mut_id, actioner_id: actioner_id,
-          connection: db,
-        )
 
         Result.new(domain: domain_id)
       end

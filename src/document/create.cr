@@ -101,13 +101,17 @@ module Facet
           result = case {domain, doc_type}
                    when {"core", "DocType"}
                      # Delegate to Doctype::Create for core.DocType registration
-                     # and wrap the result into our own return type.
-                     inner = Doctype::Create.call(db, domain, doc_type, body, auth_context)
+                     # and wrap the result into our own return type. The expected
+                     # Domain parent and cause follow the delegation.
+                     inner = Doctype::Create.call(
+                       db, domain, doc_type, body, auth_context,
+                       cause: cause, expected_parents: expected_parents,
+                     )
                      case inner
                      in Doctype::Create::Result
                        Result.new(projection: inner.projection, mutation_id: inner.mutation_id)
                      in Facet::ServiceError
-                       Facet::ServiceError.new(status: inner.status, message: inner.message, details: inner.details)
+                       inner
                      end
                    when {"core", "Domain"}
                      # RBAC gate: the generic domain-create path used to skip
@@ -150,7 +154,7 @@ module Facet
         return locked if locked.is_a?(Facet::ServiceError)
         chain = locked.as(RowAccess::Chain)
         return RelationResolver.parent_unavailable(domain, doc_type, doc_id) unless chain.live?
-        return nil if metadata_carveout_path?(domain, chain.path)
+        return nil if metadata_carveout_path?(domain, chain.permission_path(domain))
 
         authorize_read_rows(db, domain, chain.rows, auth_context)
       end
@@ -502,7 +506,7 @@ module Facet
           )
           return resolved if resolved.is_a?(Facet::ServiceError)
           chain = resolved.as(RowAccess::Chain)
-          composition_path = chain.path + [doc_type]
+          composition_path = chain.permission_path(domain) + [doc_type]
 
           unless skip_authorization || metadata_carveout_path?(domain, composition_path)
             if read_error = authorize_read_rows(db, domain, chain.rows, auth_context)
@@ -1192,6 +1196,25 @@ module Facet
               txn, auth_context, final_document, definition, domain, doc_type, this_doc_id, actioner_id,
             )
 
+            Event::Publisher.enqueue(
+              domain: domain, doc_type: doc_type, doc_id: this_doc_id,
+              event: "created", mutation_id: this_mut_id, actioner_id: actioner_id,
+              cause_struct: (cause || Mutation::Cause.root(Mutation::CauseKind::Request)).resolve(this_mut_id),
+              reentrant: reentrant,
+              connection: txn,
+            )
+
+            # Aggregate push: a child create (nested route, compound create)
+            # also emits one `child_changed` frame keyed to the parent.
+            if parent_id = meta_overrides.try(&.["parent_id"]?).try(&.as_s?)
+              Event::Publisher.enqueue_child_changed(
+                txn, domain, doc_type, this_doc_id,
+                parent_doc_id: parent_id, action: "created",
+                mutation_id: this_mut_id, actioner_id: actioner_id,
+                cause: cause, reentrant: reentrant,
+              )
+            end
+
             {this_doc_id, this_mut_id, this_proj}
           end
         rescue e : Secrets::Adoption::AdoptionError
@@ -1203,26 +1226,7 @@ module Facet
           return Facet::ServiceError.new(e.status, e.message.to_s)
         end
         return txn_result if txn_result.is_a?(Facet::ServiceError)
-        doc_id, mut_id, projection = txn_result
-
-        Event::Publisher.enqueue(
-          domain: domain, doc_type: doc_type, doc_id: doc_id,
-          event: "created", mutation_id: mut_id, actioner_id: actioner_id,
-          cause_struct: (cause || Mutation::Cause.root(Mutation::CauseKind::Request)).resolve(mut_id),
-          reentrant: reentrant,
-          connection: db,
-        )
-
-        # Aggregate push: a child create (nested route, compound create)
-        # also emits one `child_changed` frame keyed to the parent.
-        if parent_id = meta_overrides.try(&.["parent_id"]?).try(&.as_s?)
-          Event::Publisher.enqueue_child_changed(
-            db, domain, doc_type, doc_id,
-            parent_doc_id: parent_id, action: "created",
-            mutation_id: mut_id, actioner_id: actioner_id,
-            cause: cause, reentrant: reentrant,
-          )
-        end
+        _doc_id, mut_id, projection = txn_result
 
         Result.new(projection: projection, mutation_id: mut_id)
       end
@@ -1320,15 +1324,14 @@ module Facet
           # every creation path. Skipped for non-account actioners inside
           # `Editors.grant` (system, specs, internal callers).
           Domain::Editors.grant(txn, domain_name, actioner_id, actioner_id)
+          Event::Publisher.enqueue(
+            domain: "core", doc_type: "Domain", doc_id: domain_name,
+            event: "created", mutation_id: this_mut_id, actioner_id: actioner_id,
+            cause: (cause || Mutation::Cause.root(Mutation::CauseKind::Request)).resolve(this_mut_id).to_json_any,
+            connection: txn,
+          )
           {this_mut_id, this_proj}
         end
-
-        Event::Publisher.enqueue(
-          domain: "core", doc_type: "Domain", doc_id: domain_name,
-          event: "created", mutation_id: mut_id, actioner_id: actioner_id,
-          cause: (cause || Mutation::Cause.root(Mutation::CauseKind::Request)).resolve(mut_id).to_json_any,
-          connection: db,
-        )
 
         Result.new(projection: projection, mutation_id: mut_id)
       end

@@ -549,28 +549,25 @@ describe "Document write locking" do
 
       locker_db = db_open
       locker = locker_db.checkout
-      outcome_ch = Channel(Facet::Document::Create::Result | Facet::ServiceError).new(1)
+      done = Channel(WriteLockOutcome).new(1)
       begin
         locker.exec("BEGIN")
         locker.exec("SELECT 1 FROM projections WHERE id = $1 FOR UPDATE", child_id)
 
-        spawn do
-          outcome = with_db do |conn|
-            composition_create_grand(conn, domain, grand, child_id)
-          end
-          outcome_ch.send(outcome)
+        write_lock_spawn("write-lock-create", done) do |conn|
+          composition_create_grand(conn, domain, grand, child_id)
         end
 
         with_db do |conn|
-          wait_for_document_lock(conn, "the create lock wait")
+          write_lock_wait_for_waiter(conn, "write-lock-create", done, "the create lock wait")
           expect_raises(PQ::PQError) do
             conn.query_one("SELECT 1 FROM projections WHERE id = $1 FOR UPDATE NOWAIT", root_id, as: Int32)
           end
         end
 
         locker.exec("COMMIT")
-        outcome = outcome_ch.receive
-        expect_create_success(outcome)
+        outcome = write_lock_receive(done, "the create lock wait")
+        outcome.should be_a(Facet::Document::Create::Result)
       ensure
         (locker.exec("ROLLBACK") rescue nil)
         locker.close

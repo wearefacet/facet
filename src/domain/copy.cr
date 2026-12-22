@@ -108,25 +108,25 @@ module Facet
         #    one — see Copy.structure's atomicity contract) per the rule that
         #    any mutation must be transactional.
         target_content = merge_domain_content(source_domain_content.as_h, to, draft, extra_content)
-        domain_mut_id = Database.with_transaction(db, ignore_if_set: true) do |txn|
+        Database.with_transaction(db, ignore_if_set: true) do |txn|
           # core.Domain has no parseable definition — stage the empty GUC
           # set, the same branch Document::Create uses for domain creates.
           Document::ProjectionGucs.clear_all(txn)
 
-          Mutation::Client.create(
+          this_mut_id = Mutation::Client.create(
             txn,
             "core", "Domain",
             doc_id: to,
             content: target_content.to_json,
             actioner_id: actioner_id,
           )
+          Event::Publisher.enqueue(
+            domain: "core", doc_type: "Domain", doc_id: to,
+            event: "created", mutation_id: this_mut_id, actioner_id: actioner_id,
+            connection: txn,
+          )
+          this_mut_id
         end
-
-        Event::Publisher.enqueue(
-          domain: "core", doc_type: "Domain", doc_id: to,
-          event: "created", mutation_id: domain_mut_id, actioner_id: actioner_id,
-          connection: db,
-        )
 
         # 3. Copy each doctype definition under the source domain, then copy
         #    each doctype's owned children (core.DocumentView, etc.) so the
@@ -254,50 +254,50 @@ module Facet
         # (the new core.Domain document's id).
         meta = %({"parent_id": #{to.to_json}})
         existing = Util::Projections.exists?(db, "core", "DocType", doc_id)
-        mut_id = Database.with_transaction(db, ignore_if_set: true) do |txn|
+        Database.with_transaction(db, ignore_if_set: true) do |txn|
           core_doctype_defn = Doctype::DefinitionStore.fetch(txn, "core.DocType")
           if core_doctype_defn
             Document::ProjectionGucs.set_all(txn, core_doctype_defn, parsed_content)
           else
             Document::ProjectionGucs.clear_all(txn)
           end
-          if existing
-            # Full-replace the stored definition. `compute_diff` yields a
-            # `Mutation::JsonDiff` with set/unset entries — the same diff
-            # shape `Doctype::Update` persists. An OVERWRITE publish of an
-            # untouched copy (identical structure — the gate lets it
-            # through on purpose) diffs to empty, and `Mutation::Client
-            # .update` raises on an empty diff: skip the no-op mutation and
-            # its `updated` event instead of 500ing.
-            current_content = Mutation::Client.fetch_content(txn, "core", "DocType", doc_id)
-            diff = Mutation::JsonDiff.diff(current_content, rewritten)
-            if diff.empty?
-              nil
-            else
-              Mutation::Client.update(
-                txn, "core", "DocType", doc_id,
-                diff_json: diff.to_json,
-                actioner_id: actioner_id,
-              )
-            end
-          else
-            Mutation::Client.create(
-              txn,
-              "core", "DocType",
-              doc_id: doc_id,
-              content: rewritten.to_json,
-              meta: meta,
-              actioner_id: actioner_id,
+          this_mut_id = if existing
+                          # Full-replace the stored definition. `compute_diff` yields a
+                          # `Mutation::JsonDiff` with set/unset entries — the same diff
+                          # shape `Doctype::Update` persists. An OVERWRITE publish of an
+                          # untouched copy (identical structure — the gate lets it
+                          # through on purpose) diffs to empty, and `Mutation::Client
+                          # .update` raises on an empty diff: skip the no-op mutation and
+                          # its `updated` event instead of 500ing.
+                          current_content = Mutation::Client.fetch_content(txn, "core", "DocType", doc_id)
+                          diff = Mutation::JsonDiff.diff(current_content, rewritten)
+                          if diff.empty?
+                            nil
+                          else
+                            Mutation::Client.update(
+                              txn, "core", "DocType", doc_id,
+                              diff_json: diff.to_json,
+                              actioner_id: actioner_id,
+                            )
+                          end
+                        else
+                          Mutation::Client.create(
+                            txn,
+                            "core", "DocType",
+                            doc_id: doc_id,
+                            content: rewritten.to_json,
+                            meta: meta,
+                            actioner_id: actioner_id,
+                          )
+                        end
+          if id = this_mut_id
+            Event::Publisher.enqueue(
+              domain: "core", doc_type: "DocType", doc_id: doc_id,
+              event: event, mutation_id: id, actioner_id: actioner_id,
+              connection: txn,
             )
           end
-        end
-
-        if mut_id
-          Event::Publisher.enqueue(
-            domain: "core", doc_type: "DocType", doc_id: doc_id,
-            event: event, mutation_id: mut_id, actioner_id: actioner_id,
-            connection: db,
-          )
+          this_mut_id
         end
 
         # Trigger index sync for the target domain's doctype so reference

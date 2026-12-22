@@ -50,6 +50,17 @@ module Facet
         def path : Array(String)
           rows.map(&.doc_type)
         end
+
+        # Permission path for definition-plane rows. The structural Domain
+        # ancestor is a lock dependency and a URL parent, not a separate
+        # permission level: views keep their `DocType` parent rule.
+        def permission_path(domain : String) : Array(String)
+          path = self.path
+          return path unless domain == "core"
+          return path unless path.size >= 2 && path[0] == "Domain" && path[1] == "DocType"
+
+          path[1..]
+        end
       end
 
       private class ChainChanged < ::Exception
@@ -148,7 +159,13 @@ module Facet
         visited = Set(String).new
         while depth < MAX_CHAIN_DEPTH && !visited.includes?(current)
           visited << current
-          break if domain == "core" && (current == "DocType" || current == "Domain")
+          break if domain == "core" && current == "Domain"
+
+          if domain == "core" && current == "DocType"
+            current = "Domain"
+            depth += 1
+            next
+          end
 
           definition = Doctype::DefinitionStore.fetch(db, "#{domain}.#{current}")
           break if definition.nil?
@@ -195,6 +212,22 @@ module Facet
         doc_type : String,
         doc_id : String,
       ) : Chain
+        target_to_root, complete = walk_chain(db, domain, doc_type, doc_id)
+        ordered = target_to_root.reverse
+        return Chain.new(target: nil, ancestors: [] of Row, complete: false) if ordered.empty?
+
+        target = ordered[-1]
+        ancestors = ordered[0...(ordered.size - 1)]
+        Chain.new(target: target, ancestors: ancestors, complete: complete)
+      end
+
+      # Walks the stored parent links from target to root without locking.
+      private def walk_chain(
+        db : DB::Connection,
+        domain : String,
+        doc_type : String,
+        doc_id : String,
+      ) : {Array(Row), Bool}
         target_to_root = [] of Row
         visited = Set(Tuple(String, String)).new
         current_type = doc_type
@@ -223,7 +256,7 @@ module Facet
           end
           break if parent_type.nil?
 
-          parent_id = row.parent_id
+          parent_id = resolved_parent_id(domain, current_type, current_id, row.parent_id)
           if parent_id.nil? || parent_id.empty? || depth >= MAX_CHAIN_DEPTH
             complete = false
             break
@@ -232,12 +265,22 @@ module Facet
           current_id = parent_id
         end
 
-        ordered = target_to_root.reverse
-        return Chain.new(target: nil, ancestors: [] of Row, complete: false) if ordered.empty?
+        {target_to_root, complete}
+      end
 
-        target = ordered[-1]
-        ancestors = ordered[0...(ordered.size - 1)]
-        Chain.new(target: target, ancestors: ancestors, complete: complete)
+      # Legacy or raw core.DocType rows can miss `meta.parent_id`. The
+      # qualified id still names the owning Domain (`domain.doctype`).
+      private def resolved_parent_id(
+        domain : String,
+        doc_type : String,
+        doc_id : String,
+        parent_id : String?,
+      ) : String?
+        return parent_id unless domain == "core" && doc_type == "DocType"
+        return parent_id unless parent_id.nil? || parent_id.empty?
+
+        derived = doc_id.split('.', 2).first?
+        derived if derived && !derived.empty? && doc_id.includes?('.')
       end
 
       # Returns the parent doctype and whether the definition is known.
@@ -247,7 +290,8 @@ module Facet
         domain : String,
         doc_type : String,
       ) : {String?, Bool}
-        return {nil, true} if domain == "core" && (doc_type == "DocType" || doc_type == "Domain")
+        return {nil, true} if domain == "core" && doc_type == "Domain"
+        return {"Domain", true} if domain == "core" && doc_type == "DocType"
 
         definition = Doctype::DefinitionStore.fetch(db, "#{domain}.#{doc_type}")
         return {nil, false} if definition.nil?

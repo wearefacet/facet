@@ -437,9 +437,9 @@ module Facet
         return nil if diff.set.empty? && diff.unset.empty?
 
         parsed_content = JSON.parse(content)
-        mut_id = Database.with_transaction(db, ignore_if_set: true) do |txn|
+        Database.with_transaction(db, ignore_if_set: true) do |txn|
           stage_projection_gucs(txn, "core.DocType", parsed_content, nil)
-          Mutation::Client.update(
+          this_mut_id = Mutation::Client.update(
             txn,
             "core",
             "DocType",
@@ -448,23 +448,22 @@ module Facet
             actioner_id: "system",
             cause: Mutation::Cause.root(Mutation::CauseKind::Seed),
           )
+          Event::Publisher.enqueue(
+            domain: "core",
+            doc_type: "DocType",
+            doc_id: doctype_id,
+            event: "updated",
+            mutation_id: this_mut_id,
+            actioner_id: "system",
+            connection: txn,
+          )
+          this_mut_id
         end
 
         # The raw write bypasses the document pipeline — drop any cached
-        # definition, sync indexes when the content parses as one, and
-        # fan the `updated` event out (cache subscribers, replication and
-        # hooks registries react to it).
+        # definition and sync indexes when the content parses as one.
         DefinitionStore.invalidate(doctype_id)
         sync_seed_indexes(db, content)
-        Event::Publisher.enqueue(
-          domain: "core",
-          doc_type: "DocType",
-          doc_id: doctype_id,
-          event: "updated",
-          mutation_id: mut_id,
-          actioner_id: "system",
-          connection: db,
-        )
 
         doctype_id
       end
@@ -511,11 +510,11 @@ module Facet
       # not only the doctypes the definition pass just created, so seed
       # documents added in a release reach already-seeded databases too.
       # Directories whose documents are reference targets of other seeds
-      # run first — roles are the common reference target of seed
-      # documents, so `iam.Roles` runs ahead of the alphabetical order and
-      # a seed document's role reference resolves no matter which other
-      # seed gains one.
-      DOCUMENT_SEED_HOIST = ["iam.Roles"]
+      # run first. `core.Domain` creates the owning Domain rows every
+      # `core.DocType` row locks first, and `iam.Roles` is the common role
+      # reference target of seed documents. The listed order wins over the
+      # alphabetical order.
+      DOCUMENT_SEED_HOIST = ["core.Domain", "iam.Roles"]
 
       private def self.seed_document_directories(
         db : DB::Connection,
@@ -524,7 +523,7 @@ module Facet
         dirs.select do |dir|
           !documents_file(dir).nil?
         end.sort_by! do |dir|
-          {DOCUMENT_SEED_HOIST.includes?(dir) ? 0 : 1, dir}
+          {DOCUMENT_SEED_HOIST.index(dir) || DOCUMENT_SEED_HOIST.size, dir}
         end.reject do |dir|
           document_exclusions.includes?(dir)
         end.each do |dir|

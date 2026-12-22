@@ -221,6 +221,7 @@ module Facet
 
       # True for structural metadata and DocType view paths.
       private def self.metadata_exception_path?(domain : String, path : Array(String)) : Bool
+        path = RBAC::MetadataGate.permission_path(domain, path)
         RBAC::MetadataGate.metadata_doctype?(domain, path.last) ||
           (domain == "core" && RBAC::MetadataGate.definition_child_path?(path))
       end

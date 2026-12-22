@@ -59,7 +59,7 @@ module Facet
         # Definition-plane children of a readable doctype (B-86 on the nested
         # route): the configuration belongs to the doctype, so reading the
         # doctype reads every row of it.
-        return true if definition_child_readable?(auth_context, authorize_path, authorize_root_id)
+        return true if definition_child_readable?(domain, auth_context, authorize_path, authorize_root_id)
 
         # Structural metadata (B-86, B-123): the metadata gate is a union
         # with the generic gate, so a scoped read line on the metadata
@@ -286,7 +286,7 @@ module Facet
         # route): the configuration belongs to the doctype, so a reader of the
         # doctype reads all of it — no scope clause narrows the answer. Checked
         # first so it short-circuits ahead of the system/preview branches.
-        return {[] of String, [] of ::DB::Any} if definition_child_readable?(auth_context, authorize_path, authorize_root_id)
+        return {[] of String, [] of ::DB::Any} if definition_child_readable?(domain, auth_context, authorize_path, authorize_root_id)
 
         # System bypass — no restriction
         return {[] of String, [] of ::DB::Any} if auth_context.system?
@@ -421,7 +421,7 @@ module Facet
       ) : Bool
         return false if auth_context.system? || auth_context.preview?
         return false if authorize_path.nil? && MetadataGate.metadata_doctype?(domain, doc_type)
-        return false if definition_child_readable?(auth_context, authorize_path, authorize_root_id)
+        return false if definition_child_readable?(domain, auth_context, authorize_path, authorize_root_id)
 
         EnforcerSupport.dispatch_action("read", domain, doc_type, auth_context, authorize_path).denied?
       end
@@ -461,7 +461,7 @@ module Facet
         end
 
         # Definition-plane children of a readable doctype — see `list_denied?`.
-        return false if definition_child_readable?(auth_context, authorize_path, authorize_root_id)
+        return false if definition_child_readable?(domain, auth_context, authorize_path, authorize_root_id)
 
         EnforcerSupport.dispatch_action("read", domain, doc_type, auth_context, authorize_path).denied?
       end
@@ -629,6 +629,7 @@ module Facet
       # the doctype the path descends from. `authorize_root_id` carries that
       # doctype's row id — absent on flat routes and on every other path.
       private def self.definition_child_readable?(
+        domain : String,
         auth_context : AuthContext,
         authorize_path : Array(String)?,
         authorize_root_id : String?,
@@ -637,7 +638,9 @@ module Facet
         root_id = authorize_root_id
         return false if path.nil? || root_id.nil?
 
-        MetadataGate.definition_child_readable?(path, root_id, auth_context)
+        MetadataGate.definition_child_readable?(
+          MetadataGate.permission_path(domain, path), root_id, auth_context
+        )
       end
     end
   end

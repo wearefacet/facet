@@ -70,9 +70,9 @@ module Facet
         end
       end
 
-      # Locks the core.Domain row first, then the core.DocType row, and runs
-      # the update. This is the shared Domain -> DocType order used by PUT,
-      # PATCH, and publish teardown. A missing Domain row adds no lock.
+      # Locks the owning core.Domain row first, then the core.DocType row, and
+      # runs the update. The shared chain lock includes the Domain ancestor,
+      # so PUT, PATCH, and publish teardown keep the Domain -> DocType order.
       private def self.locked_update(
         db : DB::Connection,
         doctype_id : String,
@@ -80,10 +80,6 @@ module Facet
         auth_context : RBAC::AuthContext,
         cause : Mutation::Cause?,
       ) : Result | Facet::ServiceError
-        domain = doctype_id.split('.', 2).first
-        domain_lock = Document::RowAccess.lock_chain(db, "core", "Domain", domain)
-        return domain_lock if domain_lock.is_a?(Facet::ServiceError)
-
         locked = Document::RowAccess.lock_chain(db, "core", "DocType", doctype_id)
         return locked if locked.is_a?(Facet::ServiceError)
 
@@ -194,12 +190,20 @@ module Facet
               Document::ProjectionGucs.clear_all(txn)
             end
 
-            Mutation::Client.update(
+            this_mut_id = Mutation::Client.update(
               txn, "core", "DocType", doctype_id,
               diff_json: diff.to_json, actioner_id: actioner_id,
               provenance: Mutation::Provenance.from(auth_context),
               cause: cause,
             )
+            Event::Publisher.enqueue(
+              domain: "core", doc_type: "DocType",
+              doc_id: doctype_id,
+              event: "updated", mutation_id: this_mut_id,
+              actioner_id: actioner_id,
+              connection: txn,
+            )
+            this_mut_id
           end
 
           # Invalidate cache so subsequent reads see the new definition
@@ -208,14 +212,6 @@ module Facet
           # Trigger index sync asynchronously — dropped/added fields are
           # reconciled in a background fiber.
           Index::Manager.sync(db, definition)
-
-          Event::Publisher.enqueue(
-            domain: "core", doc_type: "DocType",
-            doc_id: doctype_id,
-            event: "updated", mutation_id: mut_id,
-            actioner_id: actioner_id,
-            connection: db,
-          )
 
           # The replication registry is NOT eagerly refreshed here. The
           # enqueued `updated` event is delivered post-commit by the HTTP

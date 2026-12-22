@@ -512,12 +512,11 @@ describe Facet::Index::Manager do
     end
 
     # A deadlock aborts the transaction it happens in. Inside an ambient
-    # transaction — the inline disposal path (`dispose_domain_indexes` with
-    # `concurrent: false`), which runs in the dev watcher's sync transaction
-    # — the retry ran in the aborted transaction and failed with `25P02`
-    # instead of retrying the DDL. The per-attempt savepoint rolls the abort
-    # back, so the retry is meaningful and the caller's transaction stays
-    # usable.
+    # transaction — the non-concurrent disposal path, which runs in the dev
+    # watcher's sync transaction — the retry ran in the aborted transaction
+    # and failed with `25P02` instead of retrying the DDL. The per-attempt
+    # savepoint rolls the abort back, so the retry is meaningful and the
+    # caller's transaction stays usable.
     it "retries a deadlock inside a transaction and keeps it usable" do
       ready = Channel(Nil).new(1)
       lock_now = Channel(Nil).new(1)

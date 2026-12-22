@@ -264,17 +264,9 @@ module Facet
             next gate_error
           end
 
-          # Lock the core.Domain row first, then let Access.update lock
-          # the core.DocType row. Doctype::Update uses the same
-          # Domain -> DocType order, so PATCH, PUT, and publish teardown
-          # share one order.
-          canonical_id = RowAccess.canonical_doc_id(txn, domain, doc_type, doc_id)
-          definition_domain = canonical_id.split('.', 2).first
-          domain_lock = RowAccess.lock_chain(txn, "core", "Domain", definition_domain)
-          if domain_lock.is_a?(Facet::ServiceError)
-            next domain_lock
-          end
-
+          # Access.update locks the full chain. For core.DocType the chain
+          # includes the owning core.Domain as its root, so PATCH, PUT, and
+          # publish teardown share the Domain -> DocType order.
           access = Access.update(
             txn, domain, doc_type, doc_id, auth_context,
             authorize_path, expected_parents, skip_authorization,
