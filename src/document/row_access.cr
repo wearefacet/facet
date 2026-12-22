@@ -401,7 +401,7 @@ module Facet
           "FROM projections " \
           "WHERE (domain, doc_type, id) IN " \
           "(SELECT * FROM unnest($1::text[], $2::text[], $3::text[])) " \
-          "ORDER BY domain, doc_type, id FOR UPDATE",
+          "ORDER BY domain COLLATE \"C\", doc_type COLLATE \"C\", id COLLATE \"C\" FOR UPDATE",
           domains, doc_types, ids,
         ) do |rs|
           read_rows(rs) { |domain, row| locked[{domain, row.doc_type, row.id}] = row }

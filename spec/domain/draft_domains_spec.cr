@@ -1960,6 +1960,84 @@ module Facet::Domain
         end
       end
 
+      it "locks the target Domain before overwriting definitions and reconciling views" do
+        with_db do |db|
+          restore_seeded_baseline(db)
+          Facet::Doctype::DefinitionStore.cache.clear
+
+          ensure_domain(db, "orders")
+          create_doctype_in_domain(db, "orders", "Widget", %({"name": {"type": "string"}}))
+          Facet::Mutation::Client.create(
+            db, "core", "DocumentView",
+            content: %({"parent_doctype": "orders.Widget", "kind": "quickView", "template": {"type": "section", "label": "A", "children": []}}),
+            meta: %({"parent_id": "orders.Widget"}),
+            actioner_id: "system:test",
+          )
+
+          draft = create_draft_domain(db)
+          create_doctype_in_domain(db, draft, "Widget", %({"name": {"type": "string"}}))
+          Facet::Mutation::Client.create(
+            db, "core", "DocumentView",
+            content: %({"parent_doctype": "#{draft}.Widget", "kind": "quickView", "template": {"type": "section", "label": "B", "children": []}}),
+            meta: %({"parent_id": "#{draft}.Widget"}),
+            actioner_id: "system:test",
+          )
+
+          blocker_pool = db_open
+          blocker = blocker_pool.checkout
+          probe_pool = db_open
+          probe = probe_pool.checkout
+          done = Channel(String).new(1)
+          app_name = "publish-lock-#{unique_suffix(6)}"
+          begin
+            blocker.exec("BEGIN")
+            blocker.query_one(
+              "SELECT 1 FROM projections WHERE domain = 'core' AND doc_type = 'Domain' AND id = 'orders' FOR UPDATE",
+              as: Int32).should eq(1)
+
+            spawn do
+              outcome = begin
+                Facet::Database.with_db(:read_write) do |conn|
+                  conn.exec("SELECT set_config('application_name', $1, false)", app_name)
+                  result = Facet::Database.with_transaction(conn) do |txn|
+                    Publish.call(txn, draft, "orders", actioner_id: "user-1", overwrite: true)
+                  end
+                  result.is_a?(Facet::ServiceError) ? "error: #{result.message}" : "ok"
+                end
+              rescue ex
+                "exception: #{ex.class}: #{ex.message}"
+              end
+              done.send(outcome)
+            end
+            draft_dispose_lock_wait(db, app_name, done, "the publish domain lock wait")
+
+            # The DocType row is still free: publish did not write definitions
+            # before it owned the target Domain lock.
+            probe.exec("BEGIN")
+            doc_type_locked = begin
+              probe.query_one(
+                "SELECT 1 FROM projections WHERE domain = 'core' AND doc_type = 'DocType' AND id = 'orders.Widget' FOR UPDATE NOWAIT",
+                as: Int32)
+              false
+            rescue PQ::PQError
+              true
+            end
+            probe.exec("ROLLBACK")
+            doc_type_locked.should be_false
+
+            blocker.exec("COMMIT")
+            draft_dispose_lock_receive(done, "the publish result").should eq("ok")
+          ensure
+            (blocker.exec("ROLLBACK") rescue nil)
+            (blocker.close rescue nil)
+            (blocker_pool.close rescue nil)
+            (probe.exec("ROLLBACK") rescue nil)
+            (probe.close rescue nil)
+            (probe_pool.close rescue nil)
+          end
+        end
+      end
+
       it "keeps CollectionViews untouched on overwrite" do
         with_db do |db|
           restore_seeded_baseline(db)

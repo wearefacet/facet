@@ -697,6 +697,88 @@ describe "Document root-first write locking" do
     write_lock_check_direct_lock_order("action")
   end
 
+  it "locks rows in byte order regardless of the database collation" do
+    with_temp_doctype("lock") do |db, domain, doctype|
+      %w[a B].each do |doc_id|
+        db.exec(
+          "INSERT INTO projections (domain, doc_type, id, content, state, updated_at, created_at) " \
+          "VALUES ($1, $2, $3, '{}', 'state', now(), now())",
+          domain, doctype, doc_id,
+        )
+      end
+
+      holder_pool = db_open
+      holder = holder_pool.checkout
+      worker_pool = db_open
+      worker = worker_pool.checkout
+      probe_pool = db_open
+      probe = probe_pool.checkout
+      done = Channel(String).new(1)
+      app_name = "write-lock-collation-#{unique_suffix(6)}"
+      begin
+        holder.exec("BEGIN")
+        holder.query_one(
+          "SELECT 1 FROM projections WHERE domain = $1 AND doc_type = $2 AND id = 'a' FOR UPDATE",
+          domain, doctype, as: Int32)
+
+        spawn do
+          outcome = begin
+            worker.exec("SELECT set_config('application_name', $1, false)", app_name)
+            result = Facet::Document::RowAccess.lock_chains(worker, [
+              {domain, doctype, "a"},
+              {domain, doctype, "B"},
+            ])
+            result.is_a?(Facet::ServiceError) ? "error: #{result.message}" : "ok"
+          rescue ex
+            "exception: #{ex.class}: #{ex.message}"
+          end
+          done.send(outcome)
+        end
+
+        deadline = Time.utc + WRITE_LOCK_WAIT_TIMEOUT
+        loop do
+          break if write_lock_waiting?(db, app_name)
+          select
+          when outcome = done.receive
+            raise "the byte-order lock worker finished before its lock wait: #{outcome}"
+          when timeout 10.milliseconds
+          end
+          raise "Timed out waiting for the byte-order lock wait" if Time.utc >= deadline
+        end
+
+        probe.exec("BEGIN")
+        b_locked = begin
+          probe.query_one(
+            "SELECT 1 FROM projections WHERE domain = $1 AND doc_type = $2 AND id = 'B' FOR UPDATE NOWAIT",
+            domain, doctype, as: Int32)
+          false
+        rescue PQ::PQError
+          true
+        end
+        probe.exec("ROLLBACK")
+        b_locked.should be_true
+
+        holder.exec("COMMIT")
+        outcome = select
+        when value = done.receive
+          value
+        when timeout 20.seconds
+          raise "Timed out waiting for the byte-order lock worker"
+        end
+        outcome.should eq("ok")
+      ensure
+        (holder.exec("ROLLBACK") rescue nil)
+        (holder.close rescue nil)
+        (holder_pool.close rescue nil)
+        (worker.close rescue nil)
+        (worker_pool.close rescue nil)
+        (probe.exec("ROLLBACK") rescue nil)
+        probe.close
+        probe_pool.close
+      end
+    end
+  end
+
   it "rejects a nested update when the parent link changes while it waits" do
     with_temp_doctype("lock") do |db, domain, root|
       fixture = write_lock_setup_fixture(db, domain, root)

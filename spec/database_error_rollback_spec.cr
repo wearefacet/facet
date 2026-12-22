@@ -138,6 +138,43 @@ describe "Database.with_transaction error rollback" do
     end
   end
 
+  it "treats a COMMIT answered with ROLLBACK as a rollback" do
+    Facet::Event::Publisher.discard
+    Fiber.current.event_scope_stack = nil
+
+    with_db do |db|
+      table = "probe_aborted_commit_#{unique_suffix(6).downcase}"
+      db.exec("CREATE TEMPORARY TABLE #{table} (id integer PRIMARY KEY)")
+      db.exec("INSERT INTO #{table} VALUES (1)")
+
+      committed = false
+      finished = false
+      begin
+        result = Facet::Database.with_transaction(db) do |txn|
+          Facet::Event::Publisher.enqueue("core", "DocType", "aborted-commit", "created")
+          Facet::Event::Publisher.add_after_commit(txn) { committed = true }
+          Facet::Event::Publisher.add_after_finish(txn) { finished = true }
+          begin
+            txn.exec("INSERT INTO #{table} VALUES (1)")
+          rescue PQ::PQError
+          end
+          :ok
+        end
+
+        result.should eq(:ok)
+        committed.should be_false
+        finished.should be_true
+        Facet::Event::Publisher.pending_count.should eq(0)
+        Facet::Database.transaction_open?(db).should be_false
+        db.query_one("SELECT COUNT(*) FROM #{table}", as: Int64).should eq(1)
+      ensure
+        Facet::Event::Publisher.discard
+        Fiber.current.event_scope_stack = nil
+        Fiber.current.txn_depths.try(&.delete(db))
+      end
+    end
+  end
+
   it "preserves a RELEASE SAVEPOINT error when rollback cleanup also fails" do
     Facet::Event::Publisher.discard
     Fiber.current.event_scope_stack = nil

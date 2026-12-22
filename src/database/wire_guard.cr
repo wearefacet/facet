@@ -53,6 +53,11 @@ module PQ
     # not been read yet. Zero at release means the wire is idle.
     getter pending_ready : Int32 = 0
 
+    # The command tag of the last `CommandComplete` frame (for example
+    # `COMMIT`, `ROLLBACK`, `SELECT 1`). PostgreSQL reports an aborted
+    # transaction's `COMMIT` with the `ROLLBACK` tag.
+    getter last_command : String? = nil
+
     def send_sync_message
       previous_def
       @pending_ready += 1
@@ -66,6 +71,7 @@ module PQ
     private def read_one_frame(frame_type)
       frame = previous_def
       @pending_ready -= 1 if @established && frame.is_a?(Frame::ReadyForQuery)
+      @last_command = frame.command if frame.is_a?(Frame::CommandComplete)
       frame
     end
   end
@@ -90,6 +96,11 @@ module PG
     # production code goes through `DB::Connection` and `exec_all`.
     def wire_connection : PQ::Connection
       connection
+    end
+
+    # The command tag of the last completed statement on this connection.
+    def last_command : String?
+      connection.last_command
     end
 
     # Returns a clean connection to the pool and discards a desynced one.

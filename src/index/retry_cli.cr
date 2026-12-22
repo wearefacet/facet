@@ -49,6 +49,18 @@ module Facet
         # the same field still needs the shared statistics object.
         desired : Set(DesiredIndex) = Set(DesiredIndex).new
 
+      # The tracking-row fields re-read under the DDL gate before a retry
+      # executes.
+      record TrackingTarget,
+        row_id : String,
+        domain : String,
+        doc_type : String,
+        field_name : String,
+        index_type : String,
+        index_name : String,
+        disposal_pending : Bool,
+        updated_at : Time
+
       # Public entry point for in-process callers (e.g. `Migrate.db_reset`)
       # that want to retry every errored index without going through the CLI
       # argument parser. Equivalent to `RetryCLI.run([])` but takes the
@@ -211,9 +223,12 @@ module Facet
           when "retry"
             print "  Creating #{r.index_name}... "
             begin
-              execute_retry(db, r.domain, r.doc_type, r.field_name, r.index_type, r.index_name)
-              puts "done"
-              retried += 1
+              if execute_retry(db, r)
+                puts "done"
+                retried += 1
+              else
+                puts "skipped (state changed)"
+              end
             rescue ex
               puts "FAILED (#{ex.class}: #{ex.message})"
               failed += 1
@@ -221,9 +236,12 @@ module Facet
           when "missing"
             print "  Dropping #{r.index_name} (field removed)... "
             begin
-              execute_drop(db, r.domain, r.doc_type, r.field_name, r.index_type, r.index_name, r.desired)
-              puts "done"
-              dropped += 1
+              if execute_drop(db, r)
+                puts "done"
+                dropped += 1
+              else
+                puts "skipped (state changed)"
+              end
             rescue ex
               puts "FAILED (#{ex.class}: #{ex.message})"
               failed += 1
@@ -301,7 +319,7 @@ module Facet
           doctype_id = "#{domain}.#{doc_type}"
 
           defn = begin
-            Doctype::DefinitionStore.fetch(db, doctype_id)
+            Doctype::DefinitionStore.fetch_uncached(db, doctype_id)
           rescue
             nil
           end
@@ -360,82 +378,123 @@ module Facet
         )
       end
 
-      # Executes a retry: reset to pending, run CREATE INDEX CONCURRENTLY,
-      # then update to active or error.
-      private def self.execute_retry(
-        db : DB::Connection,
-        domain : String,
-        doc_type : String,
-        field_name : String,
-        index_type : String,
-        index_name : String,
-      ) : Nil
-        # Reset to pending first
-        db.exec(
-          "UPDATE doctype_indexes SET status = 'pending', error_message = NULL, disposal_pending = false, updated_at = now() WHERE index_name = $1",
-          index_name
-        )
+      # Executes a retry under the DDL gate: re-read the tracking row and the
+      # uncached definition, claim the row conditionally, rebuild the index,
+      # then settle the row against the claim. A changed row or definition
+      # skips the action without touching the index or a newer claim.
+      private def self.execute_retry(db : DB::Connection, r : RecheckResult) : Bool
+        Manager.with_ddl_gate(db) do
+          target = read_tracking_target(db, r.row_id)
+          next false unless target
 
-        begin
-          sql = Naming.create_index_sql(domain, doc_type, field_name, index_type)
+          desired = desired_for_definition(db, target)
+          next false if desired.nil?
+          wanted = DesiredIndex.new(target.domain, target.doc_type, target.field_name, target.index_type)
+          next false unless desired.includes?(wanted)
 
-          # The gate, the leftover removal, the deadlock-retried CREATE and
-          # the statistics object live in `Manager.rebuild_index` — the
-          # same code the server's HTTP retry endpoint runs.
-          Manager.rebuild_index(db, domain, doc_type, field_name, index_type)
+          claim = Manager.claim_verified_row(
+            db, r.row_id, target.updated_at, disposal_pending: target.disposal_pending)
+          next false unless claim
 
-          db.exec(
-            "UPDATE doctype_indexes SET status = 'active', disposal_pending = false, updated_at = now() WHERE index_name = $1",
-            index_name
-          )
-        rescue ex
-          error_message = "#{ex.class}: #{ex.message || "(no message)"}"
+          sql = Naming.create_index_sql(target.domain, target.doc_type, target.field_name, target.index_type)
+          begin
+            # The gate, the leftover removal, the deadlock-retried CREATE and
+            # the statistics object live in `Manager.rebuild_index` — the
+            # same code the server's HTTP retry endpoint runs.
+            Manager.rebuild_index(db, target.domain, target.doc_type, target.field_name, target.index_type)
 
-          Manager::Log.error(exception: ex) do
-            "Index retry failed for #{domain}.#{doc_type}.#{field_name} " \
-            "(#{index_type}, index_name=#{index_name}): #{error_message} | SQL: #{sql}"
+            db.exec(
+              "UPDATE doctype_indexes SET status = 'active', disposal_pending = false, updated_at = now() " \
+              "WHERE id = $1 AND updated_at = $2 AND status = 'pending' AND NOT disposal_pending",
+              claim.id, claim.updated_at,
+            )
+            true
+          rescue ex
+            error_message = "#{ex.class}: #{ex.message || "(no message)"}"
+
+            Manager::Log.error(exception: ex) do
+              "Index retry failed for #{target.domain}.#{target.doc_type}.#{target.field_name} " \
+              "(#{target.index_type}, index_name=#{target.index_name}): #{error_message} | SQL: #{sql}"
+            end
+
+            db.exec(
+              "UPDATE doctype_indexes SET status = 'error', error_message = $1, disposal_pending = false, " \
+              "updated_at = now() WHERE id = $2 AND updated_at = $3 AND status = 'pending' AND NOT disposal_pending",
+              error_message, claim.id, claim.updated_at,
+            )
+            raise ex
           end
-
-          db.exec(
-            "UPDATE doctype_indexes SET status = 'error', error_message = $1, disposal_pending = false, updated_at = now() WHERE index_name = $2",
-            error_message,
-            index_name
-          )
-          raise ex
         end
       end
 
-      # Drops an index and marks it as dropped. The field's statistics
-      # object goes with the last btree variant of the field: the recheck
-      # already knows whether a sibling btree variant of the same field is
-      # still desired (`desired`), and only a field with no remaining
-      # btree index loses its statistics.
-      private def self.execute_drop(
-        db : DB::Connection,
-        domain : String,
-        doc_type : String,
-        field_name : String,
-        index_type : String,
-        index_name : String,
-        desired : Set(DesiredIndex) = Set(DesiredIndex).new,
-      ) : Nil
-        begin
-          # The DDL runs under the DDL gate (`Manager.remove_index`), so it
-          # cannot deadlock against the server's index DDL. The field's
-          # statistics object goes with the last btree variant of the
-          # field: the recheck already knows whether a sibling btree index
-          # of the same field is still desired (`desired`).
-          Manager.remove_index(db, domain, doc_type, field_name, index_type, desired)
-        rescue ex
-          Manager::Log.warn(exception: ex) do
-            "Index retry DROP failed for #{domain}.#{doc_type}.#{field_name}: #{ex.class}: #{ex.message}"
-          end
-        end
+      # Drops an index under the DDL gate after re-reading the tracking row
+      # and uncached definition. The claim and status update are conditional
+      # so a newer disposal claim is never overwritten.
+      private def self.execute_drop(db : DB::Connection, r : RecheckResult) : Bool
+        Manager.with_ddl_gate(db) do
+          target = read_tracking_target(db, r.row_id)
+          next false unless target
+          next false if target.disposal_pending
 
-        db.exec(
-          "UPDATE doctype_indexes SET status = 'dropped', updated_at = now() WHERE index_name = $1",
-          index_name
+          desired = desired_for_definition(db, target)
+          next false if desired.nil?
+          wanted = DesiredIndex.new(target.domain, target.doc_type, target.field_name, target.index_type)
+          next false if desired.includes?(wanted)
+
+          claim = Manager.claim_verified_row(
+            db, r.row_id, target.updated_at, disposal_pending: false)
+          next false unless claim
+
+          begin
+            # The DDL runs under the DDL gate (`Manager.remove_index`), so it
+            # cannot deadlock against the server's index DDL. The field's
+            # statistics object goes with the last btree variant of the
+            # field: `desired` carries the current definition's remaining set.
+            Manager.remove_index(db, target.domain, target.doc_type, target.field_name, target.index_type, desired)
+          rescue ex
+            Manager::Log.warn(exception: ex) do
+              "Index retry DROP failed for #{target.domain}.#{target.doc_type}.#{target.field_name}: #{ex.class}: #{ex.message}"
+            end
+          end
+
+          db.exec(
+            "UPDATE doctype_indexes SET status = 'dropped', disposal_pending = false, updated_at = now() " \
+            "WHERE id = $1 AND updated_at = $2 AND status = 'pending' AND NOT disposal_pending",
+            claim.id, claim.updated_at,
+          )
+          true
+        end
+      end
+
+      # Reads one tracking row under the DDL gate, including a pending
+      # disposal so a revived definition can take the row over.
+      private def self.read_tracking_target(db : DB::Connection, row_id : String) : TrackingTarget?
+        row = db.query_one?(
+          <<-SQL,
+            SELECT domain, doc_type, field_name, index_type, index_name,
+                   disposal_pending, updated_at
+            FROM doctype_indexes WHERE id = $1
+          SQL
+          row_id,
+          as: {String, String, String, String, String, Bool, Time},
         )
+        return nil unless row
+        TrackingTarget.new(row_id, row[0], row[1], row[2], row[3], row[4], row[5], row[6])
+      end
+
+      # Computes the current desired indexes from the uncached definition.
+      # Returns nil when the definition is missing or unreadable.
+      private def self.desired_for_definition(
+        db : DB::Connection,
+        target : TrackingTarget,
+      ) : Set(DesiredIndex)?
+        defn = begin
+          Doctype::DefinitionStore.fetch_uncached(db, "#{target.domain}.#{target.doc_type}")
+        rescue
+          nil
+        end
+        return nil unless defn
+        Planner.compute_desired(defn)
       end
 
       # Finishes a pending domain disposal: drops the physical index under

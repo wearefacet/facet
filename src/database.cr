@@ -1131,21 +1131,49 @@ module Facet
       if depth <= 0
         raise "Transaction depth underflow — mismatched BEGIN/COMMIT"
       end
+      committed = true
       if depth == 1
         db.exec("COMMIT")
+        committed = commit_succeeded?(db)
       else
         db.exec("RELEASE SAVEPOINT facet_txn_#{depth - 1}")
       end
       set_txn_depth(db, depth - 1)
       scope = Event::Publisher.pop_scope(db)
       if depth == 1
-        scope.try(&.mark_committed!)
-        settle_write_limiter(scope)
-        capture_commit_lsn(db, scope)
-        run_commit_callbacks(scope)
+        if committed
+          scope.try(&.mark_committed!)
+          settle_write_limiter(scope)
+          capture_commit_lsn(db, scope)
+          run_commit_callbacks(scope)
+        else
+          discard_failed_commit_scope(scope)
+        end
       elsif scope && (parent = scope.parent)
         scope.merge_into(parent)
       end
+    end
+
+    # True when the outermost COMMIT actually committed. PostgreSQL answers
+    # `COMMIT` with a `ROLLBACK` command tag when the transaction is already
+    # aborted — for example a caller caught a statement error and returned
+    # normally. Treat that as a rollback: the writes did not land, so the
+    # scope must not be marked committed and its events must be discarded.
+    private def self.commit_succeeded?(db : DB::Connection) : Bool
+      return true unless db.is_a?(PG::Connection)
+      db.last_command != "ROLLBACK"
+    end
+
+    # Runs the end-of-transaction cleanup for a COMMIT that PostgreSQL
+    # answered with ROLLBACK: discards the scope's events, runs only the
+    # finish callbacks, and leaves the previous fiber commit token intact.
+    private def self.discard_failed_commit_scope(scope : Event::Publisher::Scope?) : Nil
+      Fiber.current.lsn_mutation_count = 0
+      return unless scope
+      Event::Publisher.discard_scope(scope, include_unscoped: true)
+      previous = Fiber.current.commit_lsn
+      Event::Publisher.run_after_finish(scope)
+      Fiber.current.commit_lsn = previous
     end
 
     # Runs end-of-transaction callbacks after a commit. The fiber response

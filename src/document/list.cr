@@ -203,7 +203,13 @@ module Facet
             return result
           end
 
-          list_page(db, where_sql, order_sql, all_params, defn, page, items_per_page, auth_context, span, skip_authorization, authorize_path, authorize_root_id)
+          list_page(db, where_sql, order_sql, all_params, defn, page, items_per_page, auth_context, span, skip_authorization, authorize_path, authorize_root_id) do |conn|
+            compile_where(conn, domain, doc_type, defn, filters, auth_context, parent_id,
+              skip_authorization: skip_authorization, include_deleted: include_deleted,
+              named_scope: named_scope, authorize_path: authorize_path,
+              authorize_root_id: authorize_root_id,
+              skip_filter_capability_check: skip_filter_capability_check)
+          end
         end
       end
 
@@ -224,32 +230,52 @@ module Facet
         skip_authorization : Bool,
         authorize_path : Array(String)? = nil,
         authorize_root_id : String? = nil,
+        &compile : DB::Connection -> ({String, Array(::DB::Any)} | Facet::ServiceError)
       ) : Result | Facet::ServiceError
         offset = Util::Pagination.offset(page, items_per_page)
         return Util::Pagination.error if offset.nil?
 
         attempt = 0
         use_primary = false
+        effective_where = where_sql
+        effective_params = all_params
+        previous_ids : Array(String)? = nil
         loop do
           attempt += 1
           items, total, has_next_page, recheck = if use_primary
                                                    Database.with_db(:read_write) do |primary_db|
+                                                     # Recompile filters and access predicates on
+                                                     # the primary: a scope or context-set change
+                                                     # committed with the migration must not reuse
+                                                     # values resolved from the read connection.
+                                                     compiled = compile.call(primary_db)
+                                                     return compiled if compiled.is_a?(Facet::ServiceError)
+                                                     effective_where, effective_params = compiled
                                                      fetch_and_migrate_page(
-                                                       primary_db, where_sql, order_sql, all_params, offset, items_per_page,
+                                                       primary_db, effective_where, order_sql, effective_params, offset, items_per_page,
                                                        defn, auth_context, skip_authorization, authorize_path, authorize_root_id,
                                                      )
                                                    end
                                                  else
                                                    fetch_and_migrate_page(
-                                                     db, where_sql, order_sql, all_params, offset, items_per_page,
+                                                     db, effective_where, order_sql, effective_params, offset, items_per_page,
                                                      defn, auth_context, skip_authorization, authorize_path, authorize_root_id,
                                                    )
                                                  end
+
+          current_ids = items.map(&.id)
+          if offset > 0 && (previous = previous_ids) && previous != current_ids
+            # A migration moved a row across the page boundary. Reusing the
+            # offset would repeat a row already served on an earlier page and
+            # skip the migrated row; the caller must restart at page one.
+            return Facet::ServiceError.new(409, "Document list changed while migrating — restart from the first page")
+          end
 
           if recheck
             if attempt < MAX_MIGRATION_RECHECK_ATTEMPTS
               # Migrations commit on the primary. Rerun the page and count
               # there so they see the state the recheck used.
+              previous_ids = current_ids
               use_primary = true
               next
             end
