@@ -85,5 +85,31 @@ module Facet::Document::DisplayNameResolver
         resolver.resolve("Company", "any-id").should be_nil
       end
     end
+
+    it "memoises a resolved reference within one resolver instance" do
+      Facet::Mutations.with_db do |mut_db|
+        doc_id = Facet::Util::ScriptHelpers.ulid
+        seed_projection(mut_db, "test", "Company", doc_id, "Acme Inc.")
+
+        with_db do |db|
+          resolver = Facet::Document::DisplayName::DatabaseReferenceResolver.new(db)
+          resolver.resolve("test.Company", doc_id).should eq("Acme Inc.")
+
+          # A later change to the referenced row is not seen by the same
+          # resolver — the value is cached for the resolver's lifetime, which
+          # is one mutation or one list request.
+          db.exec(
+            "UPDATE projections SET display_name = 'Renamed Inc.' " \
+            "WHERE domain = 'test' AND doc_type = 'Company' AND id = $1",
+            doc_id,
+          )
+          resolver.resolve("test.Company", doc_id).should eq("Acme Inc.")
+
+          # A fresh resolver sees the new value.
+          Facet::Document::DisplayName::DatabaseReferenceResolver.new(db)
+            .resolve("test.Company", doc_id).should eq("Renamed Inc.")
+        end
+      end
+    end
   end
 end

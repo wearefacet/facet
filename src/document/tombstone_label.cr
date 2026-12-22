@@ -19,11 +19,15 @@ module Facet
       # current definition. Returns nil when the label may expose a hidden
       # field, was computed under an older template, or its payload was
       # pruned.
+      #
+      # `resolver` lets a caller that checks many rows (the trash list) share
+      # one memoising reference resolver instead of building one per row.
       def self.for_projection(
         db : DB::Connection,
         projection : Mutation::Client::Projection,
         definition : Doctype::DoctypeDefinition,
         auth_context : RBAC::AuthContext,
+        resolver : DisplayName::ReferenceResolver? = nil,
       ) : String?
         label = projection.display_name
         return nil if label.nil? || label.empty?
@@ -31,7 +35,10 @@ module Facet
         visible_tags = RBAC::FieldVisibility.visible_tags_for(auth_context, definition)
         return label if visible_tags.nil? || visible_tags.includes?(RBAC::VisibleTags::WILDCARD_TAG)
         return nil if Doctype::Validation.shared_column_leaks(definition, visible_tags)[:display_name]
-        return nil unless label_matches_content?(db, definition, projection.content, label)
+        return nil unless label_matches_content?(
+                            definition, projection.content, label,
+                            resolver || DisplayName::DatabaseReferenceResolver.new(db),
+                          )
         label
       end
 
@@ -39,12 +46,11 @@ module Facet
       # from the retained content. A pruned payload or a changed template fails
       # the check and hides the label.
       private def self.label_matches_content?(
-        db : DB::Connection,
         definition : Doctype::DoctypeDefinition,
         content : JSON::Any,
         label : String,
+        resolver : DisplayName::ReferenceResolver,
       ) : Bool
-        resolver = DisplayName::DatabaseReferenceResolver.new(db)
         DisplayName.compute(definition, content, resolver) == label
       rescue
         false

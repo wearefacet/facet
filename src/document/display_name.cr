@@ -45,6 +45,7 @@ module Facet
       # after the target is deleted.
       class DatabaseReferenceResolver < ReferenceResolver
         def initialize(@db : DB::Database | DB::Connection)
+          @cache = Hash(Tuple(String, String, String), String?).new
         end
 
         # `doc_id` is the stored reference value: a fully qualified
@@ -75,7 +76,14 @@ module Facet
         end
 
         private def query_display_name(domain : String, doctype : String, id : String) : String?
-          @db.query_one?(
+          # Memoise per resolver instance. A resolver is created per mutation
+          # (`set_guc`) or per list request (the tombstone-label check), and the
+          # referenced rows do not change within that scope — so a repeated
+          # reference resolves once instead of once per row.
+          key = {domain, doctype, id}
+          return @cache[key] if @cache.has_key?(key)
+
+          @cache[key] = @db.query_one?(
             <<-SQL,
               SELECT display_name
               FROM projections

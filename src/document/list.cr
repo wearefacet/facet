@@ -17,6 +17,7 @@ require "../doctype/validation"
 require "../rbac"
 require "../mutation/client"
 require "./migrate"
+require "./display_name"
 require "./tombstone_label"
 require "./filter_compiler"
 require "./collection_version"
@@ -243,26 +244,26 @@ module Facet
         previous_ids : Array(String)? = nil
         loop do
           attempt += 1
-          items, total, has_next_page, recheck = if use_primary
-                                                   Database.with_db(:read_write) do |primary_db|
-                                                     # Recompile filters and access predicates on
-                                                     # the primary: a scope or context-set change
-                                                     # committed with the migration must not reuse
-                                                     # values resolved from the read connection.
-                                                     compiled = compile.call(primary_db)
-                                                     return compiled if compiled.is_a?(Facet::ServiceError)
-                                                     effective_where, effective_params = compiled
-                                                     fetch_and_migrate_page(
-                                                       primary_db, effective_where, order_sql, effective_params, offset, items_per_page,
-                                                       defn, auth_context, skip_authorization, authorize_path, authorize_root_id,
-                                                     )
-                                                   end
-                                                 else
-                                                   fetch_and_migrate_page(
-                                                     db, effective_where, order_sql, effective_params, offset, items_per_page,
-                                                     defn, auth_context, skip_authorization, authorize_path, authorize_root_id,
-                                                   )
-                                                 end
+          items, total, has_next_page, recheck, masked_items = if use_primary
+                                                                 Database.with_db(:read_write) do |primary_db|
+                                                                   # Recompile filters and access predicates on
+                                                                   # the primary: a scope or context-set change
+                                                                   # committed with the migration must not reuse
+                                                                   # values resolved from the read connection.
+                                                                   compiled = compile.call(primary_db)
+                                                                   return compiled if compiled.is_a?(Facet::ServiceError)
+                                                                   effective_where, effective_params = compiled
+                                                                   fetch_mask_page(
+                                                                     primary_db, effective_where, order_sql, effective_params, offset, items_per_page,
+                                                                     defn, auth_context, skip_authorization, authorize_path, authorize_root_id,
+                                                                   )
+                                                                 end
+                                                               else
+                                                                 fetch_mask_page(
+                                                                   db, effective_where, order_sql, effective_params, offset, items_per_page,
+                                                                   defn, auth_context, skip_authorization, authorize_path, authorize_root_id,
+                                                                 )
+                                                               end
 
           current_ids = items.map(&.id)
           if offset > 0 && (previous = previous_ids) && previous != current_ids
@@ -286,14 +287,38 @@ module Facet
             return Facet::ServiceError.new(409, "Document list changed while migrating — retry the request")
           end
 
-          masked_items = present_list_items(db, items, auth_context, defn)
-
           span["total"] = total
           # The count window reads up to `COUNT_CAP + 1` rows past the page
           # offset, so `total > COUNT_CAP` is the "counting was truncated"
           # signal.
           return Result.new(items: masked_items, total: total, more: total > COUNT_CAP, has_next_page: has_next_page)
         end
+      end
+
+      # Reads one page on `conn`, lazily migrates stale rows, and applies the
+      # field-level read mask on the same connection — so the tombstone-label
+      # check resolves references against the connection the rows came from
+      # (the primary after a migration recheck, the read connection otherwise).
+      # A page flagged for recheck is not masked: the caller discards it.
+      private def self.fetch_mask_page(
+        conn : DB::Connection,
+        where_sql : String,
+        order_sql : String,
+        all_params : Array(::DB::Any),
+        offset : Int32,
+        items_per_page : Int32,
+        defn : Doctype::DoctypeDefinition,
+        auth_context : RBAC::AuthContext,
+        skip_authorization : Bool,
+        authorize_path : Array(String)?,
+        authorize_root_id : String?,
+      ) : {Array(Mutation::Client::Projection), Int64, Bool, Bool, Array(Mutation::Client::Projection)}
+        items, total, has_next_page, recheck = fetch_and_migrate_page(
+          conn, where_sql, order_sql, all_params, offset, items_per_page,
+          defn, auth_context, skip_authorization, authorize_path, authorize_root_id,
+        )
+        masked = recheck ? items : present_list_items(conn, items, auth_context, defn)
+        {items, total, has_next_page, recheck, masked}
       end
 
       # Reads one page, then lazily migrates stale rows. `recheck` is true
@@ -1153,6 +1178,10 @@ module Facet
       # Applies the field-level read mask to each item, and redacts a
       # display_name derived from a hidden tagged field. The label column is
       # shared across roles, so field visibility alone cannot protect it.
+      #
+      # One memoising reference resolver is shared across the rows, so a
+      # tombstone-label check that resolves references does not pay one query
+      # per row for the same target.
       private def self.apply_read_mask(
         db : DB::Connection,
         items : Array(Mutation::Client::Projection),
@@ -1160,13 +1189,14 @@ module Facet
         definition : Doctype::DoctypeDefinition,
       ) : Array(Mutation::Client::Projection)
         leaks = shared_column_leaks(definition, auth_context)
+        resolver = DisplayName::DatabaseReferenceResolver.new(db)
         items.map do |item|
           masked_content = RBAC::ReadEnforcer.mask_content(item.content, auth_context, definition)
           presented = item.with_content(masked_content)
           if item.deleted_at.nil?
             leaks[:display_name] ? with_display_name(presented, nil) : presented
           else
-            label = TombstoneLabel.for_projection(db, item, definition, auth_context)
+            label = TombstoneLabel.for_projection(db, item, definition, auth_context, resolver)
             presented.display_name == label ? presented : with_display_name(presented, label)
           end
         end

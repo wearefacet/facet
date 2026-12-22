@@ -185,6 +185,18 @@ describe Facet::Cron::TombstoneContentPrune do
     end
   end
 
+  it "keeps a tombstone lock-order index matching the prune keyset order" do
+    with_db do |db|
+      definition = db.query_one?(
+        "SELECT indexdef FROM pg_indexes WHERE schemaname = 'public' " \
+        "AND tablename = 'projections' AND indexname = 'idx_projections_tombstone_prune_order'",
+        as: String?,
+      )
+      definition.to_s.should contain("COLLATE \"C\"")
+      definition.to_s.should contain("deleted_at IS NOT NULL")
+    end
+  end
+
   it "keeps the payload on tombstones inside the retention window" do
     doc_id = seed_prune_tombstone("prunetest", "Widget", "fresh")
 

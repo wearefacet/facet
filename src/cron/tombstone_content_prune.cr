@@ -24,7 +24,9 @@ module Facet
     # 1. Lock a batch of tombstones older than `tombstone.content_retention_days`
     #    whose payload is not already cleared (`content <> '{}'` OR
     #    `links <> '[]'` OR `search IS NOT NULL`). Rows are matched by their
-    #    full composite key `(domain, doc_type, id)`.
+    #    full composite key `(domain, doc_type, id)`, locked in the shared
+    #    byte order (`COLLATE "C"`) every row-lock path uses, so a concurrent
+    #    write or rollback cannot lock the same rows in the opposite order.
     # 2. Clear `content`/`links`/`search` on those rows in the same UPDATE and
     #    stamp `meta.payload_pruned = true`. Each batch is its own implicit
     #    transaction, so a failure does not roll back earlier batches and a
@@ -104,7 +106,7 @@ module Facet
                   OR links   <> '[]'::jsonb
                   OR search IS NOT NULL
                 )
-              ORDER BY domain, doc_type, id
+              ORDER BY domain COLLATE "C", doc_type COLLATE "C", id COLLATE "C"
               LIMIT #{BATCH_SIZE}
               FOR UPDATE
             )
