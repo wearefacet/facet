@@ -141,6 +141,28 @@ module Facet
         end
       end
 
+      # Runs the class-level create gates without locking a row. Batch uses
+      # this pass so a refused command never takes the combined lock set.
+      def self.class_gate_error(
+        db : DB::Connection,
+        domain : String,
+        doc_type : String,
+        auth_context : RBAC::AuthContext,
+        authorize_path : Array(String)? = nil,
+        meta_overrides : Hash(String, JSON::Any)? = nil,
+        expected_parents : Array(RowAccess::ParentRef)? = nil,
+      ) : Facet::ServiceError?
+        parent_id = meta_overrides.try(&.["parent_id"]?).try(&.as_s?)
+        early_flat_gate = parent_id.nil? && expected_parents.nil?
+        if early_flat_gate || {domain, doc_type} == {"core", "DocType"}
+          return authorize_create_gate(db, domain, doc_type, auth_context, false, authorize_path)
+        end
+
+        defn = Doctype::DefinitionStore.fetch!(db, "#{domain}.#{doc_type}")
+        return defn if defn.is_a?(Facet::ServiceError)
+        child_class_gate_error(db, domain, doc_type, defn, auth_context, false, early_flat_gate, expected_parents)
+      end
+
       # Authorizes read on a new compound parent before its children are created.
       # The caller holds the outer transaction for the complete compound write.
       def self.authorize_parent_read(

@@ -1,6 +1,6 @@
 # Index Management
 
-**Files:** `src/index/`, `db/migrations/0002_indexing.sql`
+**Files:** `src/index/`, `db/migrations/0002_indexing.sql`, `db/migrations/0021_index_disposal_pending.sql`
 
 Facet automatically manages PostgreSQL partial indexes on the `projections` table based on doctype field definitions. When a doctype is created or updated, the system computes which indexes are needed, inserts tracking rows in the `doctype_indexes` table, and spawns a background fiber to run `CREATE INDEX CONCURRENTLY` / `DROP INDEX CONCURRENTLY`.
 
@@ -20,6 +20,7 @@ Created by migration `0002_indexing.sql`. Each row tracks one physical PostgreSQ
 | `index_name` | `text` | Generated PG identifier (prefixed `idx_env_`) |
 | `status` | `text` | `"pending"` → `"active"` or `"error"`; removed → `"dropped"` |
 | `error_message` | `text` | Set when `CREATE INDEX CONCURRENTLY` fails |
+| `disposal_pending` | `boolean` | True while a domain disposal still owes the physical index and statistics drops; `index:retry` finishes these rows |
 | `created_at` | `timestamp` | Row creation time |
 | `updated_at` | `timestamp` | Last status change |
 
@@ -32,6 +33,7 @@ pending → active  (index created successfully)
 pending → error   (CREATE INDEX CONCURRENTLY failed)
 active  → dropped (field removed from doctype)
 error   → dropped (index cleaned up)
+dropped + disposal_pending → row removed (physical index and statistics dropped)
 ```
 
 ## Source files
@@ -239,9 +241,10 @@ flowchart LR
 - A failed `CREATE INDEX CONCURRENTLY` leaves the `doctype_indexes` row in `error` status with the error message stored. A failure while **acquiring the DDL gate** (e.g. a dead connection) marks the row `error` the same way — the row never stays `pending` behind a successful caller.
 - A DDL fiber that dies before completing its batch (pool closed, checkout timeout, process kill) leaves its untouched rows `pending`. `index:retry` picks those up once they are stale (see below).
 - `DROP INDEX CONCURRENTLY` failures are also recorded but the row is still marked `dropped` to avoid blocking future syncs.
+- **A failed or interrupted domain disposal stays recoverable.** The disposal transaction claims the domain's tracking rows as `dropped` with `disposal_pending = true`, and the physical drops run after commit. A failed drop leaves the row in `error` status with `disposal_pending = true`; a process crash leaves the `dropped` row with the flag set. `index:retry` selects both shapes, drops the physical index and statistics, and removes the tracking row. A definition re-created for the same key clears the flag and owns the index again.
 - **The HTTP retry endpoint claims its row before the DDL starts.** The claim is one conditional UPDATE — an `error` row, or a `pending` row stale beyond 10 minutes — so a fresh `pending` row (a live DDL fiber owns it) is refused with `409`, and two racing requests serialise on the row lock: the loser re-evaluates the predicate against the winner's committed `updated_at` and exactly one claim wins. A rebuild failure settles the row back to `error` with the message stored (the fiber logs it); a removal failure still settles it to `dropped`, like a failed CLI drop. A connection-level fiber death leaves the row `pending` — the staleness rule of a later retry recovers it.
 - PG deadlock (SQLSTATE 40P01) is retried with exponential backoff before the row fails: up to 3 attempts on the runtime path, 5 in the `index:retry` command and the HTTP retry endpoint. Between CREATE attempts, any half-built index the failed attempt left behind is dropped first — a failed CIC commits its phase-one catalog row, so a bare `IF NOT EXISTS` retry would match the INVALID leftover by name and silently keep an INVALID index. `Index::Manager.rebuild_index` owns that in-gate pre-drop for both retry paths.
-- **Managed DDL runs with the session `statement_timeout` lifted — but only outside a caller's transaction.** The server process installs an interactive budget on every pooled connection (`database.statement_timeout_ms`), but a `CREATE INDEX CONCURRENTLY` can legitimately wait for long concurrent transactions in its snapshot-wait phase, and the budget kills it mid-build with 57014 ("canceling statement due to statement timeout"). `exec_ddl_with_deadlock_retry` lifts the timeout to `0` for the unit and restores the captured value afterwards, so the pooled connection keeps protecting request work — the same protection the CLI entry points get by never installing a timeout. When the unit runs inside a caller's transaction (the inline disposal path), the lift is skipped: the caller's budget governs there, because an unbounded block inside someone else's transaction is unacceptable. A 57014 is never retried: it was a hard failure exactly because of this lift, and it lands the row in `error` like any other failure.
+- **Managed DDL runs with the session `statement_timeout` lifted — but only outside a caller's transaction.** The server process installs an interactive budget on every pooled connection (`database.statement_timeout_ms`), but a `CREATE INDEX CONCURRENTLY` can legitimately wait for long concurrent transactions in its snapshot-wait phase, and the budget kills it mid-build with 57014 ("canceling statement due to statement timeout"). `exec_ddl_with_deadlock_retry` lifts the timeout to `0` for the unit and restores the captured value afterwards, so the pooled connection keeps protecting request work — the same protection the CLI entry points get by never installing a timeout. When the unit runs inside a caller's transaction (the inline disposal path), the lift is skipped: the caller's budget governs there, because an unbounded block inside someone else's transaction is unacceptable. Deferred domain-disposal drops also keep the configured timeout (`lift_timeout: false`): they run on the request or drop connection after commit, where the interactive budget must still bound the wait for `projections`. A 57014 is never retried: it was a hard failure exactly because of this lift, and it lands the row in `error` like any other failure.
 - **A deadlock retry inside a transaction runs each attempt in a savepoint.** The inline path (domain disposal, `concurrent: false`) runs DDL in the caller's transaction, and a deadlock aborts that transaction: the next attempt would answer `25P02` ("current transaction is aborted") instead of retrying, poisoning every later statement in the caller's transaction. `exec_ddl_with_deadlock_retry` therefore bounds each attempt with a savepoint when a transaction is open (`Database.transaction_open?`), so the abort is rolled back before the retry. Outside a transaction the statement is its own unit and the retry needs no savepoint.
 
 ### Concurrency

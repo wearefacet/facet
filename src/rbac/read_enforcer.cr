@@ -636,11 +636,10 @@ module Facet
       ) : Bool
         path = authorize_path
         root_id = authorize_root_id
+        return false unless domain == "core"
         return false if path.nil? || root_id.nil?
 
-        MetadataGate.definition_child_readable?(
-          MetadataGate.permission_path(domain, path), root_id, auth_context
-        )
+        MetadataGate.definition_child_readable?(path, root_id, auth_context)
       end
     end
   end

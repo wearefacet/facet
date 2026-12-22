@@ -292,6 +292,12 @@ module Facet
           parent_failure = lock_domain_parent(txn, definition.domain, canonical_expected)
           next parent_failure if parent_failure
 
+          # Recheck after the Domain lock: a concurrent registration of the
+          # same pair has committed while this request waited for the lock.
+          if Util::Projections.exists?(txn, "core", "DocType", doc_id)
+            next Facet::ServiceError.new(409, "Doctype '#{doc_id}' already exists")
+          end
+
           stage_definition_gucs(txn, content_json)
 
           # The persist + fetch below are wrapped so the mutation is

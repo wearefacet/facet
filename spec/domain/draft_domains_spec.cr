@@ -8,6 +8,7 @@ require "../../src/domain"
 require "../../src/doctype"
 require "../../src/doctype/check"
 require "../../src/document"
+require "../../src/index/retry_cli"
 require "../../src/rbac"
 require "../../src/replication"
 require "../../src/mutation/json_diff"
@@ -931,6 +932,39 @@ module Facet::Domain
 
           inside_present.should eq(1)
           inside_status.should eq("dropped")
+          db.query_one(
+            "SELECT COUNT(*) FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'projections' AND indexname = $1",
+            index_name, as: Int64).should eq(0)
+          db.query_one(
+            "SELECT COUNT(*) FROM doctype_indexes WHERE domain = $1",
+            draft, as: Int64).should eq(0)
+        end
+      end
+
+      # A process crash or a failed deferred drop leaves a tracking row with
+      # `disposal_pending` and the physical index still on disk. The retry
+      # command finishes the drop and removes the tracking row.
+      it "finishes a pending domain disposal through index:retry" do
+        with_db do |db|
+          draft = create_draft_domain(db)
+          defn = Facet::Doctype::DoctypeDefinition.new(
+            doctype: "Widget", domain: draft,
+            fields: {"code" => Facet::Doctype::FieldDefinition.new(
+              type: Facet::Doctype::FieldType.parse("string"),
+              filters: [Facet::Doctype::FilterCapability::Equality],
+            )},
+          )
+          Facet::Index::Manager.sync(db, defn)
+          index_name = Facet::Index::Naming.index_name(draft, "Widget", "code", "btree")
+          db.exec("DELETE FROM projections WHERE domain = 'core' AND doc_type = 'DocType' AND id = $1", "#{draft}.Widget")
+          Facet::Doctype::DefinitionStore.invalidate("#{draft}.Widget")
+          db.exec(
+            "UPDATE doctype_indexes SET status = 'dropped', disposal_pending = true WHERE domain = $1",
+            draft,
+          )
+
+          Facet::Index::RetryCLI.retry_all(db)
+
           db.query_one(
             "SELECT COUNT(*) FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'projections' AND indexname = $1",
             index_name, as: Int64).should eq(0)

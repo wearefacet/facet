@@ -597,5 +597,24 @@ describe Facet::Index::Manager do
         end
       end
     end
+
+    it "keeps the timeout when lift_timeout is false" do
+      with_db do |db|
+        previous = db.query_one("SELECT current_setting('statement_timeout')", as: String)
+        begin
+          db.exec("SET statement_timeout = '100ms'")
+
+          ex = expect_raises(PQ::PQError) do
+            Facet::Index::Manager.exec_ddl_with_deadlock_retry(
+              db, "SELECT pg_sleep(0.3)", lift_timeout: false)
+          end
+          ex.message.not_nil!.should contain("statement timeout")
+
+          db.query_one("SELECT current_setting('statement_timeout')", as: String).should eq("100ms")
+        ensure
+          db.exec("SELECT set_config('statement_timeout', $1, false)", previous)
+        end
+      end
+    end
   end
 end

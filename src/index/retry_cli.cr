@@ -30,7 +30,7 @@ module Facet
       # `doctype_indexes`. A type alias (not a record) because
       # `query_all(as:)` reads it positionally and `recheck_indexes`
       # destructures it.
-      alias RetryableRow = {String, String, String, String, String, String, String?}
+      alias RetryableRow = {String, String, String, String, String, String, String, String?, Bool}
 
       # Outcome of re-checking one errored row against the current doctype
       # definition: `retry` (the index is still desired), `missing` (the
@@ -38,6 +38,7 @@ module Facet
       # found or could not be parsed).
       record RecheckResult,
         status : String,
+        row_id : String,
         domain : String,
         doc_type : String,
         field_name : String,
@@ -126,6 +127,7 @@ module Facet
         status_conditions = [
           "status = 'error'",
           "(status = 'pending' AND updated_at < now() - make_interval(mins => #{PENDING_STALE_MINUTES}))",
+          "disposal_pending = true",
         ]
         where_clause = "(#{status_conditions.join(" OR ")})"
 
@@ -147,7 +149,7 @@ module Facet
         # One query; the empty filter list binds zero params.
         db.query_all(
           <<-SQL,
-            SELECT domain, doc_type, field_name, index_type, index_name, status, error_message
+            SELECT id, domain, doc_type, field_name, index_type, index_name, status, error_message, disposal_pending
             FROM doctype_indexes
             WHERE #{where_clause}
             ORDER BY domain, doc_type
@@ -155,13 +157,13 @@ module Facet
 
 
           args: params,
-          as: {String, String, String, String, String, String, String?},
+          as: {String, String, String, String, String, String, String, String?, Bool},
         )
       end
 
       # Prints the retryable rows before any DDL runs, one block per row.
       private def self.print_error_rows(rows)
-        rows.each do |domain, doc_type, field_name, index_type, index_name, status, error_message|
+        rows.each do |_id, domain, doc_type, field_name, index_type, index_name, status, error_message, _disposal_pending|
           puts "  #{index_name}"
           puts "    domain:    #{domain}"
           puts "    doc_type:  #{doc_type}"
@@ -185,6 +187,8 @@ module Facet
             puts "  Would CREATE INDEX CONCURRENTLY #{r.index_name}"
           when "missing"
             puts "  Would DROP INDEX CONCURRENTLY #{r.index_name} and mark as dropped"
+          when "dispose"
+            puts "  Would DROP INDEX CONCURRENTLY #{r.index_name} and finish domain disposal"
           end
         end
       end
@@ -199,6 +203,7 @@ module Facet
       ) : Int32
         retried = 0
         dropped = 0
+        disposed = 0
         failed = 0
 
         recheck_results.each do |r|
@@ -223,11 +228,21 @@ module Facet
               puts "FAILED (#{ex.class}: #{ex.message})"
               failed += 1
             end
+          when "dispose"
+            print "  Dropping #{r.index_name} (domain disposal)... "
+            begin
+              execute_dispose(db, r)
+              puts "done"
+              disposed += 1
+            rescue ex
+              puts "FAILED (#{ex.class}: #{ex.message})"
+              failed += 1
+            end
           end
         end
 
         skipped_count = recheck_results.count { |r| r.status == "skip" }
-        puts "\nFinished: #{retried} retried, #{dropped} dropped, #{skipped_count} skipped, #{failed} failed."
+        puts "\nFinished: #{retried} retried, #{dropped} dropped, #{disposed} disposed, #{skipped_count} skipped, #{failed} failed."
         failed.zero? ? 0 : 1
       end
 
@@ -256,11 +271,13 @@ module Facet
 
         retry_count = recheck_results.count { |r| r.status == "retry" }
         missing_count = recheck_results.count { |r| r.status == "missing" }
+        dispose_count = recheck_results.count { |r| r.status == "dispose" }
         failed_count = recheck_results.count { |r| r.status == "skip" }
 
         puts "After re-checking against current doctype definitions:"
         puts "  #{retry_count} to retry"
         puts "  #{missing_count} field no longer exists — will mark as dropped"
+        puts "  #{dispose_count} pending domain disposal — will drop the index"
         puts "  #{failed_count} doctype not found or could not be parsed — skipped"
         puts
 
@@ -280,7 +297,7 @@ module Facet
       ) : Array(RecheckResult)
         results = [] of RecheckResult
 
-        rows.each do |domain, doc_type, field_name, index_type, index_name, _status, _error_message|
+        rows.each do |row_id, domain, doc_type, field_name, index_type, index_name, _status, _error_message, disposal_pending|
           doctype_id = "#{domain}.#{doc_type}"
 
           defn = begin
@@ -289,15 +306,28 @@ module Facet
             nil
           end
 
+          if disposal_pending
+            if defn.nil?
+              add_result(results, "dispose", row_id, domain, doc_type, field_name, index_type, index_name)
+              next
+            end
+
+            desired = Planner.compute_desired(defn)
+            still_desired = desired.any? { |d| d.field_name == field_name && d.index_type == index_type }
+            add_result(results, still_desired ? "retry" : "dispose", row_id,
+              domain, doc_type, field_name, index_type, index_name, desired)
+            next
+          end
+
           if defn.nil?
-            add_result(results, "skip", domain, doc_type, field_name, index_type, index_name)
+            add_result(results, "skip", row_id, domain, doc_type, field_name, index_type, index_name)
             next
           end
 
           desired = Planner.compute_desired(defn)
           still_desired = desired.any? { |d| d.field_name == field_name && d.index_type == index_type }
 
-          add_result(results, still_desired ? "retry" : "missing",
+          add_result(results, still_desired ? "retry" : "missing", row_id,
             domain, doc_type, field_name, index_type, index_name, desired)
         end
 
@@ -310,6 +340,7 @@ module Facet
       private def self.add_result(
         results : Array(RecheckResult),
         status : String,
+        row_id : String,
         domain : String,
         doc_type : String,
         field_name : String,
@@ -319,6 +350,7 @@ module Facet
       ) : Nil
         results << RecheckResult.new(
           status: status,
+          row_id: row_id,
           domain: domain,
           doc_type: doc_type,
           field_name: field_name,
@@ -340,7 +372,7 @@ module Facet
       ) : Nil
         # Reset to pending first
         db.exec(
-          "UPDATE doctype_indexes SET status = 'pending', error_message = NULL, updated_at = now() WHERE index_name = $1",
+          "UPDATE doctype_indexes SET status = 'pending', error_message = NULL, disposal_pending = false, updated_at = now() WHERE index_name = $1",
           index_name
         )
 
@@ -353,7 +385,7 @@ module Facet
           Manager.rebuild_index(db, domain, doc_type, field_name, index_type)
 
           db.exec(
-            "UPDATE doctype_indexes SET status = 'active', updated_at = now() WHERE index_name = $1",
+            "UPDATE doctype_indexes SET status = 'active', disposal_pending = false, updated_at = now() WHERE index_name = $1",
             index_name
           )
         rescue ex
@@ -365,7 +397,7 @@ module Facet
           end
 
           db.exec(
-            "UPDATE doctype_indexes SET status = 'error', error_message = $1, updated_at = now() WHERE index_name = $2",
+            "UPDATE doctype_indexes SET status = 'error', error_message = $1, disposal_pending = false, updated_at = now() WHERE index_name = $2",
             error_message,
             index_name
           )
@@ -404,6 +436,16 @@ module Facet
           "UPDATE doctype_indexes SET status = 'dropped', updated_at = now() WHERE index_name = $1",
           index_name
         )
+      end
+
+      # Finishes a pending domain disposal: drops the physical index under
+      # the DDL gate and removes its tracking row. Raises on failure so the
+      # retry reports it; a revived row is left alone.
+      private def self.execute_dispose(db : DB::Connection, r : RecheckResult) : Nil
+        row = Manager::DisposalRow.new(r.row_id, r.domain, r.doc_type, r.field_name, r.index_type, r.index_name)
+        if failure = Manager.dispose_pending_row(db, row)
+          raise failure
+        end
       end
     end
   end

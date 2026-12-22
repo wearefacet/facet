@@ -403,6 +403,33 @@ describe "Migration authorization after row locking" do
     stored.content["owner_id"].as_s.should eq("bob")
   end
 
+  it "omits a list row that the migration itself moves out of scope" do
+    doctype, id = migration_auth_stale_doc(migration_auth_escape_script)
+    ctx = migration_auth_alice_ctx(doctype)
+
+    result = with_db do |db|
+      Facet::Document::List.call(
+        db, MIGRATION_AUTH_DOMAIN, doctype,
+        filters: {} of String => JSON::Any,
+        sort: ["id"],
+        page: 1,
+        items_per_page: 100,
+        auth_context: ctx,
+      )
+    end
+
+    result.should be_a(Facet::Document::List::Result)
+    list = result.as(Facet::Document::List::Result)
+    list.items.should be_empty
+    list.total.should eq(0_i64)
+    list.more.should be_false
+    list.has_next_page.should be_false
+
+    stored = migration_auth_stored(doctype, id)
+    stored.content["migrated"].as_bool.should be_true
+    stored.content["owner_id"].as_s.should eq("bob")
+  end
+
   it "keeps skip_authorization semantics for read" do
     doctype, id = migration_auth_stale_doc
     with_db do |db|

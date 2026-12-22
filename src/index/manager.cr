@@ -369,7 +369,8 @@ module Facet
         return rows if rows.empty?
 
         db.exec(
-          "UPDATE doctype_indexes SET status = 'dropped', error_message = NULL, updated_at = now() WHERE domain = $1",
+          "UPDATE doctype_indexes SET status = 'dropped', error_message = NULL, " \
+          "disposal_pending = true, updated_at = now() WHERE domain = $1",
           domain,
         )
         rows
@@ -379,10 +380,10 @@ module Facet
       # Runs after the caller's transaction commits, so no document row lock
       # is held while `DROP INDEX` waits for `projections`. A row whose key
       # was re-created by a later sync is left alone: the new definition owns
-      # that physical index. A failed drop keeps a tracking row in `error`
-      # status so the cleanup can be retried. A failed DDL unit does not abort
-      # the caller: each runs in its own savepoint when a transaction is open
-      # (`25P02` protection).
+      # that physical index and clears `disposal_pending`. A failed drop keeps
+      # a tracking row with `disposal_pending` so `index:retry` finishes it.
+      # A failed DDL unit does not abort the caller: each runs in its own
+      # savepoint when a transaction is open (`25P02` protection).
       def self.dispose_claimed_indexes(
         db : DB::Connection,
         rows : Array(DisposalRow),
@@ -391,80 +392,94 @@ module Facet
       ) : Nil
         return if rows.empty?
 
-        statistics_fields = Set({String, String, String}).new
         rows.each do |row|
-          current = db.query_one?(
-            "SELECT id, status FROM doctype_indexes " \
-            "WHERE domain = $1 AND doc_type = $2 AND field_name = $3 AND index_type = $4",
-            row.domain, row.doc_type, row.field_name, row.index_type,
-            as: {String, String},
-          )
-          if current
-            current_id, status = current
-            # A different row (re-created by sync) or a reactivated row owns
-            # this index. Keep it and keep the tracking row.
-            next unless current_id == row.id && status == "dropped"
-          end
+          dispose_pending_row(db, row, concurrent: concurrent)
+        end
+      end
 
-          drop_sql = Naming.drop_index_sql(row.domain, row.doc_type, row.field_name, row.index_type, concurrent: concurrent)
-          begin
-            with_disposal_savepoint(db, concurrent: concurrent) do
-              with_ddl_gate(db, concurrent: concurrent) do
-                exec_ddl_with_deadlock_retry(db, drop_sql)
-              end
-            end
-            db.exec("DELETE FROM doctype_indexes WHERE id = $1 AND status = 'dropped'", row.id) if current
-          rescue ex
-            Log.warn(exception: ex) do
-              "Domain index disposal failed for #{row.domain}.#{row.doc_type}.#{row.field_name} " \
-              "(#{row.index_type}): #{ex.class}: #{ex.message || "(no message)"}"
-            end
-            persist_disposal_failure(db, row, ex)
-            next
-          end
-
-          unless Naming.create_statistics_sql(row.domain, row.doc_type, row.field_name, row.index_type).nil?
-            statistics_fields << {row.domain, row.doc_type, row.field_name}
-          end
+      # Drops one tracked index whose definition was disposed. Returns `nil`
+      # on success (including when a new definition revived the row — it owns
+      # the index now), or the failure exception after recording it. The drop
+      # keeps the configured statement timeout: it runs on the publish or
+      # drop request after commit, not in an offline CLI process.
+      def self.dispose_pending_row(
+        db : DB::Connection,
+        row : DisposalRow,
+        *,
+        concurrent : Bool = true,
+      ) : Exception?
+        current = db.query_one?(
+          "SELECT id, disposal_pending FROM doctype_indexes " \
+          "WHERE domain = $1 AND doc_type = $2 AND field_name = $3 AND index_type = $4",
+          row.domain, row.doc_type, row.field_name, row.index_type,
+          as: {String, Bool},
+        )
+        if current
+          current_id, pending = current
+          # A different row (re-created by sync) or a revived row owns this
+          # index. Keep it and keep the tracking row.
+          return nil unless current_id == row.id && pending
         end
 
-        statistics_fields.each do |domain, doc_type, field_name|
-          active = db.query_one?(
-            "SELECT 1 FROM doctype_indexes " \
-            "WHERE domain = $1 AND doc_type = $2 AND field_name = $3 AND status <> 'dropped' LIMIT 1",
-            domain, doc_type, field_name,
-            as: Int32,
-          )
-          next if active
+        drop_sql = Naming.drop_index_sql(row.domain, row.doc_type, row.field_name, row.index_type, concurrent: concurrent)
+        begin
+          with_disposal_savepoint(db, concurrent: concurrent) do
+            with_ddl_gate(db, concurrent: concurrent) do
+              exec_ddl_with_deadlock_retry(db, drop_sql, lift_timeout: false)
+            end
+          end
+          drop_disposal_statistics(db, row, concurrent: concurrent)
+          db.exec("DELETE FROM doctype_indexes WHERE id = $1 AND disposal_pending = true", row.id) if current
+          nil
+        rescue ex
+          Log.warn(exception: ex) do
+            "Domain index disposal failed for #{row.domain}.#{row.doc_type}.#{row.field_name} " \
+            "(#{row.index_type}): #{ex.class}: #{ex.message || "(no message)"}"
+          end
+          persist_disposal_failure(db, row, ex)
+          ex
+        end
+      end
 
-          begin
-            with_disposal_savepoint(db, concurrent: concurrent) do
-              with_ddl_gate(db, concurrent: concurrent) do
-                exec_ddl_with_deadlock_retry(db, Naming.drop_statistics_sql(domain, doc_type, field_name))
-              end
-            end
-          rescue ex
-            Log.warn(exception: ex) do
-              "Domain statistics disposal failed for #{domain}.#{doc_type}.#{field_name}: " \
-              "#{ex.class}: #{ex.message || "(no message)"}"
-            end
+      # Drops the field statistics object once no other tracking row for the
+      # field still needs it. A failure runs through the caller's disposal
+      # failure path, so the pending row keeps the cleanup retryable.
+      private def self.drop_disposal_statistics(db : DB::Connection, row : DisposalRow, *, concurrent : Bool) : Nil
+        return if Naming.create_statistics_sql(row.domain, row.doc_type, row.field_name, row.index_type).nil?
+        sibling = db.query_one?(
+          "SELECT 1 FROM doctype_indexes " \
+          "WHERE domain = $1 AND doc_type = $2 AND field_name = $3 " \
+          "AND id <> $4 AND (status <> 'dropped' OR disposal_pending) LIMIT 1",
+          row.domain, row.doc_type, row.field_name, row.id,
+          as: Int32,
+        )
+        return if sibling
+
+        with_disposal_savepoint(db, concurrent: concurrent) do
+          with_ddl_gate(db, concurrent: concurrent) do
+            exec_ddl_with_deadlock_retry(
+              db,
+              Naming.drop_statistics_sql(row.domain, row.doc_type, row.field_name),
+              lift_timeout: false,
+            )
           end
         end
       end
 
       # Records a failed deferred drop. The tracking row stays in the table
-      # in `error` status with the error message, so a later retry still finds
-      # the index to clean up. A row that a re-created definition already
-      # revived (`pending` or `active`) keeps its state: that definition owns
-      # the physical index.
+      # in `error` status with `disposal_pending`, so `index:retry` still
+      # finds the index to clean up. A row that a re-created definition
+      # already revived (`pending` or `active`, flag cleared) keeps its
+      # state: that definition owns the physical index.
       private def self.persist_disposal_failure(db : DB::Connection, row : DisposalRow, ex : Exception) : Nil
         error_message = "#{ex.class}: #{ex.message || "(no message)"}"
         db.exec(
-          "INSERT INTO doctype_indexes (domain, doc_type, field_name, index_type, index_name, status, error_message) " \
-          "VALUES ($1, $2, $3, $4, $5, 'error', $6) " \
+          "INSERT INTO doctype_indexes (domain, doc_type, field_name, index_type, index_name, status, error_message, disposal_pending) " \
+          "VALUES ($1, $2, $3, $4, $5, 'error', $6, true) " \
           "ON CONFLICT (domain, doc_type, field_name, index_type) " \
-          "DO UPDATE SET status = 'error', error_message = EXCLUDED.error_message, updated_at = now() " \
-          "WHERE doctype_indexes.status IN ('dropped', 'error')",
+          "DO UPDATE SET status = 'error', error_message = EXCLUDED.error_message, " \
+          "disposal_pending = true, updated_at = now() " \
+          "WHERE doctype_indexes.status IN ('dropped', 'error') AND doctype_indexes.disposal_pending",
           row.domain, row.doc_type, row.field_name, row.index_type, row.index_name, error_message,
         )
       rescue err
@@ -683,7 +698,7 @@ module Facet
       private def self.claim_retry(db : DB::Connection, row_id : String) : Bool
         granted = db.query_one?(<<-SQL, row_id, as: Bool)
           UPDATE doctype_indexes
-          SET status = 'pending', error_message = NULL, updated_at = now()
+          SET status = 'pending', error_message = NULL, disposal_pending = false, updated_at = now()
           WHERE id = $1
             AND (
               status = 'error'
@@ -705,7 +720,7 @@ module Facet
           begin
             rebuild_index(ddb, domain, doc_type, field_name, index_type)
             ddb.exec(
-              "UPDATE doctype_indexes SET status = 'active', updated_at = now() WHERE index_name = $1",
+              "UPDATE doctype_indexes SET status = 'active', disposal_pending = false, updated_at = now() WHERE index_name = $1",
               index_name,
             )
           rescue ex
@@ -715,7 +730,7 @@ module Facet
               "(#{index_type}, index_name=#{index_name}): #{error_message}"
             end
             ddb.exec(
-              "UPDATE doctype_indexes SET status = 'error', error_message = $1, updated_at = now() WHERE index_name = $2",
+              "UPDATE doctype_indexes SET status = 'error', error_message = $1, disposal_pending = false, updated_at = now() WHERE index_name = $2",
               error_message,
               index_name,
             )
@@ -743,7 +758,7 @@ module Facet
           end
 
           ddb.exec(
-            "UPDATE doctype_indexes SET status = 'dropped', updated_at = now() WHERE index_name = $1",
+            "UPDATE doctype_indexes SET status = 'dropped', disposal_pending = false, updated_at = now() WHERE index_name = $1",
             index_name,
           )
         end
@@ -764,6 +779,7 @@ module Facet
             SELECT field_name, index_type
             FROM doctype_indexes
             WHERE domain = $1 AND doc_type = $2 AND status IN ('pending', 'active', 'error')
+              AND NOT disposal_pending
           SQL
           domain, doc_type,
           as: {String, String}
@@ -777,10 +793,11 @@ module Facet
       end
 
       # Inserts pending rows for new desired indexes. A row left `dropped`
-      # by a domain disposal or index removal is revived to `pending` when the
-      # definition comes back: the key owns one physical index, and the new
-      # definition must be able to track it. Any other status wins — another
-      # sync already owns the row.
+      # by a domain disposal or index removal, or still marked
+      # `disposal_pending`, is revived to `pending` when the definition comes
+      # back: the key owns one physical index, and the new definition must be
+      # able to track it. Any other status wins — another sync already owns
+      # the row.
       private def self.insert_pending(
         db : DB::Connection,
         to_add : Set(DesiredIndex),
@@ -793,8 +810,8 @@ module Facet
               VALUES ($1, $2, $3, $4, $5, 'pending')
               ON CONFLICT (domain, doc_type, field_name, index_type) DO UPDATE
               SET index_name = EXCLUDED.index_name, status = 'pending',
-                  error_message = NULL, updated_at = now()
-              WHERE doctype_indexes.status = 'dropped'
+                  error_message = NULL, disposal_pending = false, updated_at = now()
+              WHERE doctype_indexes.status = 'dropped' OR doctype_indexes.disposal_pending
             SQL
             idx.domain, idx.doc_type, idx.field_name, idx.index_type, index_name
           )
@@ -1050,15 +1067,19 @@ module Facet
         sql : String,
         drop_sql : String? = nil,
         max_attempts : Int = MAX_DDL_ATTEMPTS,
+        *,
+        lift_timeout : Bool = true,
       ) : Nil
         # Inside a caller's transaction the caller's statement budget
         # governs: lifting it there would turn a contended inline DROP
         # (e.g. a draft-domain disposal racing a live CIC) into an
-        # unbounded block inside someone else's transaction. Only
-        # transaction-free units — the background CIC, the retry fibers
-        # and the CLI — lift the budget.
+        # unbounded block inside someone else's transaction. Deferred
+        # domain-disposal drops opt out with `lift_timeout: false` too:
+        # they run on the request connection after commit. Only
+        # transaction-free managed DDL — the background CIC, the retry
+        # fibers and the CLI — lifts the budget.
         previous_timeout : String? = nil
-        unless Database.transaction_open?(db)
+        if lift_timeout && !Database.transaction_open?(db)
           previous_timeout = lift_statement_timeout(db)
         end
         begin

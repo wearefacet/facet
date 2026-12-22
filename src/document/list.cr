@@ -1019,24 +1019,12 @@ module Facet
         # Re-check the full list predicate on the current row. A row that
         # no longer matches the filter, parent, host target, or scope
         # condition is omitted instead of returned.
-        recheck_params = all_params.dup
-        recheck_params << cur.id
-        matched = txn.query_one?(
-          "SELECT 1 FROM projections WHERE (#{where_sql}) AND id = $#{all_params.size + 1} LIMIT 1",
-          args: recheck_params,
-          as: Int32
-        )
-        return nil if matched.nil?
+        return nil unless list_predicate_matches?(txn, cur, where_sql, all_params)
 
         # Re-check row authorization on the current row (F18), bound to the
         # fetched row state.
-        unless skip_authorization
-          unless RBAC::ReadEnforcer.authorized?(
-                   txn, item.domain, item.doc_type, item.id, auth_context, authorize_path, authorize_root_id,
-                   expected_state: cur.state
-                 )
-            return nil
-          end
+        unless read_authorized?(txn, cur, auth_context, skip_authorization, authorize_path, authorize_root_id, cur.state)
+          return nil
         end
 
         unless Document::Migrate.migration_needed?(cur, definition)
@@ -1051,11 +1039,52 @@ module Facet
         result = Document::Migrate.call(txn, definition, cur)
         case result
         in Document::Migrate::Result
-          result.projection
+          migrated = result.projection
+          return nil unless list_predicate_matches?(txn, migrated, where_sql, all_params)
+          unless read_authorized?(txn, migrated, auth_context, skip_authorization, authorize_path, authorize_root_id, migrated.state)
+            return nil
+          end
+          migrated
         in Facet::ServiceError
           # Mark the document so we don't retry on every list
           Document::Migrate.write_migration_error_marker(txn, definition, cur, result.message, result.details)
         end
+      end
+
+      # Runs the full list predicate against one stored row. A row that no
+      # longer matches the filter, parent, host target, or scope condition
+      # is omitted instead of returned.
+      private def self.list_predicate_matches?(
+        txn : DB::Connection,
+        item : Mutation::Client::Projection,
+        where_sql : String,
+        all_params : Array(::DB::Any),
+      ) : Bool
+        recheck_params = all_params.dup
+        recheck_params << item.id
+        matched = txn.query_one?(
+          "SELECT 1 FROM projections WHERE (#{where_sql}) AND id = $#{all_params.size + 1} LIMIT 1",
+          args: recheck_params,
+          as: Int32
+        )
+        !matched.nil?
+      end
+
+      # Re-checks row authorization bound to one stored row state (F18).
+      private def self.read_authorized?(
+        txn : DB::Connection,
+        item : Mutation::Client::Projection,
+        auth_context : RBAC::AuthContext,
+        skip_authorization : Bool,
+        authorize_path : Array(String)?,
+        authorize_root_id : String?,
+        state : String,
+      ) : Bool
+        return true if skip_authorization
+        RBAC::ReadEnforcer.authorized?(
+          txn, item.domain, item.doc_type, item.id, auth_context, authorize_path, authorize_root_id,
+          expected_state: state,
+        )
       end
 
       # Applies the field-level read mask to each item, and redacts a

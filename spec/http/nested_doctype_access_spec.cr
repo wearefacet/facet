@@ -78,4 +78,42 @@ describe "nested core.Domain -> core.DocType access" do
       assert_http_status(definition_delete, 204)
     end
   end
+
+  it "serves view read and list through the Domain URL for a doctype reader" do
+    with_db do |db|
+      restore_seeded_baseline(db)
+      ensure_domain(db, "nestedaccess")
+      resp = create_doctype_http(%({
+        "doctype": "NestedWidget", "domain": "nestedaccess", "schema_version": 1,
+        "aggregate_root": true, "search": "{{ display_name }}",
+        "fields": {"name": {"type": "string"}}
+      }))
+      assert_http_status(resp, 201)
+      doctype_id = JSON.parse(resp.body)["meta"]["id"].as_s
+
+      view_resp = call_api(HTTP::Request.new(
+        "POST", "/Api/core/Domain/nestedaccess/doctypes/#{doctype_id}/collection_view",
+        headers: HTTP::Headers{"Content-Type" => "application/json"},
+        body: %({"name": "Reader view", "surface": "table"}),
+      ))
+      assert_http_status(view_resp, 201)
+      view_id = JSON.parse(view_resp.body)["meta"]["id"].as_s
+
+      role = rbac_role([rbac_perm("read", "nestedaccess.NestedWidget")])
+      ctx = Facet::RBAC::AuthContext.authenticated("acc_view_reader", role)
+
+      direct_list = call_api_as(HTTP::Request.new("GET", "/Api/core/DocType/#{doctype_id}/collection_view"), ctx)
+      assert_http_status(direct_list, 200)
+      domain_list = call_api_as(HTTP::Request.new("GET", "/Api/core/Domain/nestedaccess/doctypes/#{doctype_id}/collection_view"), ctx)
+      assert_http_status(domain_list, 200)
+      JSON.parse(domain_list.body)["data"].as_a.map(&.["meta"]["id"].as_s).should eq(
+        JSON.parse(direct_list.body)["data"].as_a.map(&.["meta"]["id"].as_s)
+      )
+
+      direct_read = call_api_as(HTTP::Request.new("GET", "/Api/core/DocType/#{doctype_id}/collection_view/#{view_id}"), ctx)
+      assert_http_status(direct_read, 200)
+      domain_read = call_api_as(HTTP::Request.new("GET", "/Api/core/Domain/nestedaccess/doctypes/#{doctype_id}/collection_view/#{view_id}"), ctx)
+      assert_http_status(domain_read, 200)
+    end
+  end
 end

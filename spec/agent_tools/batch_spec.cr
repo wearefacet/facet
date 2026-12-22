@@ -246,6 +246,82 @@ describe "AgentTools::Batch" do
     end
   end
 
+  it "rejects a core.DocType create whose parent_id disagrees with content.domain" do
+    with_db do |db|
+      Facet::Doctype::Seed.ensure_doctype_definition(db, "core", "DocType")
+      ensure_domain(db, "mcpdoctype")
+      ensure_domain(db, "mcpother")
+      ctx = build_context_with_permissions(db, [
+        {"action" => "create", "on" => "*.*"},
+        {"action" => "read", "on" => "*.*"},
+      ])
+      doctype = "Mismatch#{unique_suffix}"
+      doc_id = "mcpdoctype.#{doctype}"
+      content = %({"doctype": "#{doctype}", "domain": "mcpdoctype", "schema_version": 1, "search": "{{ display_name }}", "fields": {"name": {"type": "string"}}})
+
+      ex = expect_raises(Facet::AgentTools::NotFound) do
+        call_tool(ctx, "create_document", %({"domain": "core", "doctype": "DocType", "parent_id": "mcpother", "content": #{content}}))
+      end
+      ex.data.not_nil!.as_h["reason"].as_s.should eq("not_found")
+      db.query_one("SELECT COUNT(*) FROM projections WHERE domain = 'core' AND doc_type = 'DocType' AND id = $1", doc_id, as: Int64).should eq(0)
+
+      batch_ex = expect_raises(Facet::AgentTools::InvalidParams, /op 0/) do
+        call_tool(ctx, "batch", %({"ops": [{"op": "create", "domain": "core", "doctype": "DocType", "parent_id": "mcpother", "content": #{content}}]}))
+      end
+      batch_ex.data.not_nil!.as_h["op_index"].as_i64.should eq(0)
+      db.query_one("SELECT COUNT(*) FROM projections WHERE domain = 'core' AND doc_type = 'DocType' AND id = $1", doc_id, as: Int64).should eq(0)
+    end
+  end
+
+  it "runs class gates before taking the combined lock set" do
+    with_db do |db|
+      domain, doctype = build_simple_doctype(db, "mcpbatch", with_promote: false)
+      doc_id = create_doc_via_service(db, domain, doctype, %({"name": "Locked"}))
+      ctx = Facet::RBAC::AuthContext.authenticated("alice", rbac_role([
+        rbac_perm("read", "#{domain}.#{doctype}"),
+      ], "batch_gate_role"))
+
+      blocker_pool = db_open
+      blocker = blocker_pool.checkout
+      done = Channel(String).new(1)
+      begin
+        blocker.exec("BEGIN")
+        blocker.query_one("SELECT 1 FROM projections WHERE id = $1 FOR UPDATE", doc_id, as: Int32).should eq(1)
+
+        spawn do
+          outcome = begin
+            Facet::Database.with_db(:read_write) do |_conn|
+              call_tool(ctx, "batch", %({
+                "ops": [
+                  {"op": "update", "domain": "#{domain}", "doctype": "#{doctype}", "doc_id": "#{doc_id}", "patch": {"name": "Denied"}}
+                ]
+              }))
+            end
+            "ok"
+          rescue ex : Facet::AgentTools::InvalidParams
+            index = ex.data.try(&.as_h["op_index"]?.try(&.as_i64?))
+            "invalid #{index}"
+          rescue ex
+            "error #{ex.class}: #{ex.message}"
+          end
+          done.send(outcome)
+        end
+
+        received = select
+        when outcome = done.receive
+          outcome
+        when timeout 3.seconds
+          "timeout"
+        end
+        received.should eq("invalid 0")
+      ensure
+        (blocker.exec("ROLLBACK") rescue nil)
+        blocker.close
+        blocker_pool.close
+      end
+    end
+  end
+
   describe "child chains" do
     it "creates a child when every level is allowed" do
       with_db do |db|

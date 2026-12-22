@@ -766,6 +766,22 @@ describe "AuthContext app-grant enforcement" do
       end
     end
 
+    it "does not apply the metadata exception outside core" do
+      with_db do |db|
+        r = rbac_role([rbac_perm("read", "*.*")])
+        grant = effective_scope(
+          %([{"target": "metafake.DocType", "actions": [{"name": "read", "required": true}]}]),
+          r,
+        )
+        ctx = app_ctx("svc_meta", r, grant)
+
+        Facet::RBAC::ReadEnforcer.authorized?(
+          db, "metafake", "CollectionView", "view_1", ctx,
+          authorize_path: ["DocType", "CollectionView"], authorize_root_id: "metafake.DocType",
+        ).should be_false
+      end
+    end
+
     it "serves the definition-plane children of a granted doctype" do
       with_db do |db|
         make_doc(db, "crm", "Contact")

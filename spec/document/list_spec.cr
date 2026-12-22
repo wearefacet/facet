@@ -469,6 +469,43 @@ describe Facet::Document::List do
     end
   end
 
+  it "omits a row whose migration no longer matches the list filter" do
+    with_temp_doctype("listmigfilter") do |db, domain, dt|
+      ensure_domain(db, domain)
+      script = <<-LUA
+      local export = {}
+      function export.create(ctx) end
+      function export.migrate_from_1(ctx)
+        ctx.root.priority = 'low'
+      end
+      return export
+      LUA
+      fields_json = %({"title": {"type": "string", "required": true}, "priority": {"type": "string", "filters": ["equality"]}})
+      body = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 1, "fields": #{fields_json}, "script": #{script.to_json}})
+      defn = Facet::Doctype::DoctypeDefinition.from_json(body)
+      Facet::Doctype::Create.call(db, "core", "DocType", defn.to_json, Facet::RBAC::AuthContext.system).should be_a(Facet::Doctype::Create::Result)
+
+      doc_result = Facet::Document::Create.call(db, domain, dt, %({"title": "my doc", "priority": "high"}), Facet::RBAC::AuthContext.system)
+      proj = doc_result.as(Facet::Document::Create::Result).projection
+
+      doctype_id = "#{domain}.#{dt}"
+      v2_schema = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 2, "fields": #{fields_json}, "migrations": {"1": "migrate_from_1"}, "script": #{script.to_json}})
+      Facet::Doctype::Update.call(db, doctype_id, v2_schema, Facet::RBAC::AuthContext.system).should be_a(Facet::Doctype::Update::Result)
+
+      list_result = Facet::Document::List.call(
+        db, domain, dt,
+        filters: {"priority__eq" => JSON::Any.new("high")},
+        auth_context: Facet::RBAC::AuthContext.system,
+      )
+      list_result.should be_a(Facet::Document::List::Result)
+      list_result.as(Facet::Document::List::Result).items.should be_empty
+
+      stored = Facet::Mutation::Client.fetch_projection(db, domain, dt, proj.id)
+      stored.meta["schema_version"].as_i.should eq(2)
+      stored.content["priority"].should eq(JSON.parse(%("low")))
+    end
+  end
+
   it "does not migrate a document that is already at the current schema version" do
     with_temp_doctype("listmig2") do |db, domain, dt|
       ensure_domain(db, domain)

@@ -105,6 +105,7 @@ module Facet
       def self.dispose!(db : DB::Connection, domain : String) : Nil
         Database.with_transaction(db, ignore_if_set: true) do |txn|
           dispose_definitions!(txn, domain)
+          lock_disposal_targets(txn, domain)
 
           # Personal (owner-bound) CollectionView rows are user data — kept
           # by the definitions scope, disposed only in the full scope. The
@@ -139,6 +140,26 @@ module Facet
           txn.exec("DELETE FROM artifact_owners WHERE domain = $1", domain)
           txn.exec("DELETE FROM artifact_references WHERE domain = $1", domain)
         end
+      end
+
+      # Locks every row the bulk updates below will tombstone, root-first,
+      # so teardown follows the same lock order as a document write.
+      private def self.lock_disposal_targets(db : DB::Connection, domain : String) : Nil
+        keys = [] of Tuple(String, String, String)
+        db.query_all(
+          "SELECT domain, doc_type, id FROM projections " \
+          "WHERE domain = 'core' AND doc_type = 'CollectionView' AND deleted_at IS NULL " \
+          "AND split_part(meta->>'parent_id', '.', 1) = $1",
+          domain, as: {String, String, String}
+        ).each { |row| keys << {row[0], row[1], row[2]} }
+        db.query_all(
+          "SELECT domain, doc_type, id FROM projections WHERE domain = $1 AND deleted_at IS NULL",
+          domain, as: {String, String, String}
+        ).each { |row| keys << {row[0], row[1], row[2]} }
+        return if keys.empty?
+
+        locked = Document::RowAccess.lock_chains(db, keys)
+        raise Error.new(locked.message) if locked.is_a?(Facet::ServiceError)
       end
 
       # Definitions-only disposal: the definition surface of `domain`,

@@ -331,6 +331,79 @@ describe Facet::Index::RetryCLI do
     end
   end
 
+  it "finishes a pending domain disposal whose definition is gone" do
+    with_db do |db|
+      domain = "spec_index_retry"
+      doctype = "DisposedDoc"
+      field = "email"
+      index_name = Facet::Index::Naming.index_name(domain, doctype, field, "btree")
+
+      Facet::Doctype::DefinitionStore.invalidate("#{domain}.#{doctype}")
+      db.exec(Facet::Index::Naming.create_index_sql(domain, doctype, field, "btree", concurrent: false))
+      db.exec(
+        "INSERT INTO doctype_indexes (domain, doc_type, field_name, index_type, index_name, status, disposal_pending) " \
+        "VALUES ($1, $2, $3, $4, $5, 'dropped', true)",
+        domain, doctype, field, "btree", index_name
+      )
+
+      Facet::Index::RetryCLI.retry_all(db)
+
+      db.query_one("SELECT to_regclass($1) IS NOT NULL", index_name, as: Bool).should be_false
+      db.query_one(
+        "SELECT COUNT(*) FROM doctype_indexes WHERE domain = $1 AND doc_type = $2",
+        domain, doctype, as: Int64).should eq(0)
+    end
+  end
+
+  it "finishes a pending domain disposal recorded as an error" do
+    with_db do |db|
+      domain = "spec_index_retry"
+      doctype = "DisposedErrorDoc"
+      field = "email"
+      index_name = Facet::Index::Naming.index_name(domain, doctype, field, "btree")
+
+      Facet::Doctype::DefinitionStore.invalidate("#{domain}.#{doctype}")
+      db.exec(Facet::Index::Naming.create_index_sql(domain, doctype, field, "btree", concurrent: false))
+      db.exec(
+        "INSERT INTO doctype_indexes (domain, doc_type, field_name, index_type, index_name, status, error_message, disposal_pending) " \
+        "VALUES ($1, $2, $3, $4, $5, 'error', 'drop failed', true)",
+        domain, doctype, field, "btree", index_name
+      )
+
+      Facet::Index::RetryCLI.retry_all(db)
+
+      db.query_one("SELECT to_regclass($1) IS NOT NULL", index_name, as: Bool).should be_false
+      db.query_one(
+        "SELECT COUNT(*) FROM doctype_indexes WHERE domain = $1 AND doc_type = $2",
+        domain, doctype, as: Int64).should eq(0)
+    end
+  end
+
+  it "rebuilds a pending domain disposal when the definition is re-created" do
+    with_db do |db|
+      domain = "spec_index_retry"
+      doctype = "RevivedDoc"
+      field = "email"
+      index_name = Facet::Index::Naming.index_name(domain, doctype, field, "btree")
+
+      register_single_field_definition(db, domain, doctype, field)
+      db.exec(
+        "INSERT INTO doctype_indexes (domain, doc_type, field_name, index_type, index_name, status, disposal_pending) " \
+        "VALUES ($1, $2, $3, $4, $5, 'dropped', true)",
+        domain, doctype, field, "btree", index_name
+      )
+
+      Facet::Index::RetryCLI.retry_all(db)
+
+      row = db.query_one(
+        "SELECT status, disposal_pending FROM doctype_indexes WHERE index_name = $1",
+        index_name, as: {String, Bool})
+      row[0].should eq("active")
+      row[1].should be_false
+      db.query_one("SELECT to_regclass($1) IS NOT NULL", index_name, as: Bool).should be_true
+    end
+  end
+
   # F09-02: the shared teardown runs `retry_all` after seeding and
   # transfer commands. With `quiet: true` an empty retryable set must
   # print nothing — the command never touches an index, so an index line

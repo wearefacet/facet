@@ -193,7 +193,8 @@ module Facet
         # Authorize the child list before the ETag short-circuit: `*` matches
         # unconditionally, so an unauthorized caller must never reach a 304.
         authorize_path = composition_path(domain, root_doctype, root_id, segments)
-        return unless authorize_child_list(env, auth_ctx, domain, doctype.as(String), authorize_path, root_id)
+        authorize_root = resolved_authorize_root_id(domain, authorize_path, root_id, segments)
+        return unless authorize_child_list(env, auth_ctx, domain, doctype.as(String), authorize_path, authorize_root)
 
         # ETag short-circuit — after the RBAC parent and child-list gates,
         # before the items query. The version is scoped to THIS parent's
@@ -216,7 +217,7 @@ module Facet
         end
 
         list_result = begin
-          Database.with_db(:read_only) { |db| Facet::Document::List.call(db, domain, doctype.as(String), filters: child_req.filters, sort: child_req.sort, page: child_req.page, items_per_page: child_req.items, auth_context: auth_ctx, parent_id: parent_id, aggregate: child_req.aggregate, field: child_req.field, include_deleted: child_req.include_deleted?, named_scope: child_req.scope, authorize_path: authorize_path, authorize_root_id: root_id) }
+          Database.with_db(:read_only) { |db| Facet::Document::List.call(db, domain, doctype.as(String), filters: child_req.filters, sort: child_req.sort, page: child_req.page, items_per_page: child_req.items, auth_context: auth_ctx, parent_id: parent_id, aggregate: child_req.aggregate, field: child_req.field, include_deleted: child_req.include_deleted?, named_scope: child_req.scope, authorize_path: authorize_path, authorize_root_id: authorize_root) }
         rescue ex : PQ::PQError
           # Same contract as the top-level list route: aggregate requests
           # run uncapped, so a statement_timeout cancellation maps to 503.
@@ -283,7 +284,9 @@ module Facet
           return
         end
 
-        result = Database.with_db(:read_only) { |db| Facet::Document::Read.call(db, t_domain.as(String), t_doctype.as(String), t_id.as(String), auth_ctx, authorize_path: composition_path(domain, root_doctype, root_id, segments), authorize_root_id: root_id) }
+        path = composition_path(domain, root_doctype, root_id, segments)
+        authorize_root = resolved_authorize_root_id(domain, path, root_id, segments)
+        result = Database.with_db(:read_only) { |db| Facet::Document::Read.call(db, t_domain.as(String), t_doctype.as(String), t_id.as(String), auth_ctx, authorize_path: path, authorize_root_id: authorize_root) }
         Helpers.write_result(env, result)
       end
 
@@ -806,6 +809,20 @@ module Facet
         in NestedPathResolver::Resolved then {result.target.domain, result.target.doc_type, result.target.doc_id, nil}
         in Facet::ServiceError          then {nil, nil, nil, {status: result.status, message: result.message}}
         end
+      end
+
+      # Resolves the `core.DocType` row id that definition-child authorization
+      # addresses. A nested Domain -> DocType URL carries the Domain slug as
+      # `root_id`; the metadata gate expects the described doctype row id.
+      private def self.resolved_authorize_root_id(
+        domain : String,
+        authorize_path : Array(String)?,
+        root_id : String,
+        segments : Array(String),
+      ) : String
+        return root_id unless domain == "core"
+        return root_id unless authorize_path.try { |p| p.size >= 2 && p[0] == "Domain" && p[1] == "DocType" }
+        segments[1]? || root_id
       end
 
       # The composition path of a nested child target, from the aggregate
