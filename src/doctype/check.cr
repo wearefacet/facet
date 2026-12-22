@@ -506,7 +506,7 @@ module Facet
       #    declared as a child anywhere in this domain) that does not
       #    declare `aggregate_root: true`. The struct default makes the
       #    omission easy; the runtime then treats the doctype as its own
-      #    aggregate root via the `resolve_aggregate_root` fallback.
+      #    aggregate root via the document-chain fallback.
       # 3. **Reference-vs-children conflict** — a `reference` (or
       #    array-of-reference) field must not target a doctype that is an
       #    owned child of this doctype (matched by `children:` entry or by
@@ -573,7 +573,7 @@ module Facet
       # its domain owns must declare `aggregate_root: true`. The struct
       # default (`aggregate_root: false`) makes the omission easy; the
       # runtime then silently treats the doctype as its own aggregate
-      # root via the `resolve_aggregate_root` fallback.
+      # root via the document-chain fallback.
       private def self.check_root_mislabel(
         db : DB::Connection,
         definition : DoctypeDefinition,

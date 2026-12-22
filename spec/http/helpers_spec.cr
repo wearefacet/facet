@@ -107,118 +107,99 @@ describe Facet::HTTP::Helpers do
     end
   end
 
-  describe ".resolve_aggregate_root" do
-    it "returns self for aggregate root" do
-      defn = Facet::Doctype::DoctypeDefinition.new(
-        doctype: "Employee", domain: "hr", aggregate_root: true
+  describe ".canonical_doc_id" do
+    it "returns a bare id without checking out a primary connection" do
+      cluster = Facet::Database::ClusterConfig.new(
+        databases: [
+          Facet::Database::ClusterDatabase.new(
+            name: "spec_main",
+            url: ENV.fetch("DATABASE_URL"),
+            resources: ["*"],
+            initial_pool_size: 1,
+            max_pool_size: 1,
+            checkout_timeout_s: 0.05,
+          ),
+        ],
       )
-      domain, doc_type, doc_id, is_self = Facet::HTTP::Helpers.resolve_aggregate_root(defn, "hr", "e1")
-      domain.should eq("hr")
-      doc_type.should eq("Employee")
-      doc_id.should eq("e1")
-      is_self.should be_true
-    end
-
-    it "returns parent for member_of" do
-      defn = Facet::Doctype::DoctypeDefinition.new(
-        doctype: "CareerEvent", domain: "hr", member_of: "Employee"
-      )
-      domain, doc_type, doc_id, is_self = Facet::HTTP::Helpers.resolve_aggregate_root(defn, "hr", "ce1")
-      domain.should eq("hr")
-      doc_type.should eq("Employee")
-      doc_id.should eq("ce1")
-      is_self.should be_false
-    end
-
-    describe "lock_parent_for_share" do
-      it "locks only the specific parent document, not any document of the same type" do
-        with_temp_doctype("hr") do |db, domain, parent_dt|
-          child_dt = "C#{unique_suffix(8)}"
-
-          # Ensure the domain exists
-          ensure_domain(db, domain)
-
-          # Register parent doctype (aggregate root)
-          parent_defn_json = %({
-            "doctype": "#{parent_dt}",
-            "domain": "#{domain}",
-            "schema_version": 1,
-            "aggregate_root": true,
-            "search": "{{ display_name }}",
-            "fields": {
-              "name": { "type": "string", "required": true }
-            }
-          })
-          parent_result = Facet::Document::Create.call(db, "core", "DocType", parent_defn_json, Facet::RBAC::AuthContext.system)
-          expect_create_success(parent_result)
-
-          # Register child doctype (member_of the parent)
-          child_defn_json = %({
-            "doctype": "#{child_dt}",
-            "domain": "#{domain}",
-            "schema_version": 1,
-            "aggregate_root": false,
-            "member_of": "#{parent_dt}",
-            "fields": {
-              "label": { "type": "string", "required": true }
-            }
-          })
-          child_result = Facet::Document::Create.call(db, "core", "DocType", child_defn_json, Facet::RBAC::AuthContext.system)
-          expect_create_success(child_result)
-
-          # Create two parent documents — the lock must target the
-          # requested one, not either.
-          parent1 = Facet::Document::Create.call(db, domain, parent_dt, %({"name": "parent-one"}), Facet::RBAC::AuthContext.system)
-          proj1 = expect_create_success(parent1)
-          parent1_id = proj1.projection.id
-
-          parent2 = Facet::Document::Create.call(db, domain, parent_dt, %({"name": "parent-two"}), Facet::RBAC::AuthContext.system)
-          proj2 = expect_create_success(parent2)
-          parent2_id = proj2.projection.id
-
-          defn = Facet::Doctype::DoctypeDefinition.new(
-            doctype: child_dt, domain: domain, member_of: parent_dt
-          )
-
-          # Use a second connection to probe locks.
-          # Connection 1 (db) holds the lock from lock_parent_for_share inside a transaction.
-          # Connection 2 (probe_db) tries FOR UPDATE NOWAIT on both parents —
-          # the one locked by connection 1 will raise, the other won't.
-          probe_db = db_open
-          begin
-            Facet::Database.with_transaction do |txn_db|
-              Facet::HTTP::Helpers.lock_parent_for_share(txn_db, domain, defn, parent1_id)
-
-              # Probe: try FOR UPDATE NOWAIT on both parents from connection 2.
-              # The parent locked by conn1 will raise.
-              locked_ids = [] of String
-              [parent1_id, parent2_id].each do |pid|
-                begin
-                  probe_db.exec("SELECT id FROM projections WHERE domain = $1 AND doc_type = $2 AND id = $3 FOR UPDATE NOWAIT", domain, parent_dt, pid)
-                rescue PQ::PQError
-                  locked_ids << pid
-                end
-              end
-
-              # Exactly parent1 is locked; parent2 stays free.
-              locked_ids.should eq([parent1_id])
-            end
-          ensure
-            probe_db.close
-          end
-        end
+      Facet::Database.init(cluster)
+      primary = nil
+      Facet::Database.each_pool do |_database, role, pool|
+        primary = pool if role == "rw"
+      end
+      held = primary.as(DB::Database).checkout
+      begin
+        raw_id = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+        Facet::HTTP::Helpers.canonical_doc_id("crm", "Contact", raw_id).should eq(raw_id)
+      ensure
+        held.release
+        init_suite_database_pool
       end
     end
+  end
 
-    it "falls back to self when neither root nor member" do
-      defn = Facet::Doctype::DoctypeDefinition.new(
-        doctype: "Person", domain: "identity"
-      )
-      domain, doc_type, doc_id, is_self = Facet::HTTP::Helpers.resolve_aggregate_root(defn, "identity", "p1")
-      domain.should eq("identity")
-      doc_type.should eq("Person")
-      doc_id.should eq("p1")
-      is_self.should be_true
+  describe ".lock_chain" do
+    it "uses the stored parent id and locks the parent and child" do
+      with_temp_doctype("hr") do |db, domain, parent_dt|
+        child_dt = "C#{unique_suffix(8)}"
+        ensure_domain(db, domain)
+
+        parent_defn_json = %({
+          "doctype": "#{parent_dt}",
+          "domain": "#{domain}",
+          "schema_version": 1,
+          "aggregate_root": true,
+          "search": "{{ display_name }}",
+          "fields": {
+            "name": { "type": "string", "required": true }
+          }
+        })
+        parent_result = Facet::Document::Create.call(db, "core", "DocType", parent_defn_json, Facet::RBAC::AuthContext.system)
+        expect_create_success(parent_result)
+
+        child_defn_json = %({
+          "doctype": "#{child_dt}",
+          "domain": "#{domain}",
+          "schema_version": 1,
+          "aggregate_root": false,
+          "member_of": "#{parent_dt}",
+          "fields": {
+            "label": { "type": "string", "required": true }
+          }
+        })
+        child_result = Facet::Document::Create.call(db, "core", "DocType", child_defn_json, Facet::RBAC::AuthContext.system)
+        expect_create_success(child_result)
+
+        parent1 = Facet::Document::Create.call(db, domain, parent_dt, %({"name": "parent-one"}), Facet::RBAC::AuthContext.system)
+        parent1_id = expect_create_success(parent1).projection.id
+        parent2 = Facet::Document::Create.call(db, domain, parent_dt, %({"name": "parent-two"}), Facet::RBAC::AuthContext.system)
+        parent2_id = expect_create_success(parent2).projection.id
+        child = Facet::Document::Create.call(
+          db, domain, child_dt, %({"label": "child"}), Facet::RBAC::AuthContext.system,
+          meta_overrides: {"parent_id" => JSON::Any.new(parent1_id)},
+        )
+        child_id = expect_create_success(child).projection.id
+
+        probe_db = db_open
+        begin
+          Facet::Database.with_transaction do |txn|
+            locked = Facet::Document::RowAccess.lock_chain(txn, domain, child_dt, child_id)
+            locked.should be_a(Facet::Document::RowAccess::Chain)
+            chain = locked.as(Facet::Document::RowAccess::Chain)
+            chain.ancestors.map(&.id).should eq([parent1_id])
+            chain.target.try(&.id).should eq(child_id)
+
+            expect_raises(PQ::PQError) do
+              probe_db.exec("SELECT id FROM projections WHERE domain = $1 AND doc_type = $2 AND id = $3 FOR UPDATE NOWAIT", domain, parent_dt, parent1_id)
+            end
+            expect_raises(PQ::PQError) do
+              probe_db.exec("SELECT id FROM projections WHERE domain = $1 AND doc_type = $2 AND id = $3 FOR UPDATE NOWAIT", domain, child_dt, child_id)
+            end
+            probe_db.exec("SELECT id FROM projections WHERE domain = $1 AND doc_type = $2 AND id = $3 FOR UPDATE NOWAIT", domain, parent_dt, parent2_id)
+          end
+        ensure
+          probe_db.close
+        end
+      end
     end
   end
 

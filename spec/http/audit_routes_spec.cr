@@ -15,7 +15,7 @@ HTTPTest.init
 # - `POST /Api/:domain/:doctype/:id/restore` — resolves the pre-delete
 #   mutation internally and delegates to `Audit::Rollback`.
 # - `GET /Api/:domain/:doctype?deleted=true` — the trash listing.
-def restore_http_create_doctype(db, doctype : String, scopes_json = "{}") : Nil
+private def restore_http_create_doctype(db, doctype : String, scopes_json = "{}") : Nil
   ensure_domain(db, "trash")
   defn_json = %({
     "doctype": "#{doctype}",
@@ -32,7 +32,7 @@ def restore_http_create_doctype(db, doctype : String, scopes_json = "{}") : Nil
   result.should be_a(Facet::Document::Create::Result)
 end
 
-def restore_http_role(db, role_id : String, permissions_json : String) : Facet::RBAC::AuthContext
+private def restore_http_role(db, role_id : String, permissions_json : String) : Facet::RBAC::AuthContext
   content = %({"name": "#{role_id}", "visible_tags": ["default"], "permissions": [#{permissions_json}]})
   Facet::Mutation::Client.create(db, "iam", "Role", doc_id: role_id, content: content, actioner_id: "system")
   role = Facet::RBAC::ActiveRole.from_projection_content(
@@ -41,8 +41,50 @@ def restore_http_role(db, role_id : String, permissions_json : String) : Facet::
   Facet::RBAC::AuthContext.authenticated(role_id, role)
 end
 
-def restore_http_post_restore(domain : String, doctype : String, doc_id : String) : HTTP::Client::Response
-  call_api(HTTP::Request.new("POST", "/Api/#{domain}/#{doctype}/#{doc_id}/restore"))
+private def restore_http_post_restore(
+  domain : String,
+  doctype : String,
+  doc_id : String,
+  auth_context : Facet::RBAC::AuthContext? = nil,
+) : HTTP::Client::Response
+  request = HTTP::Request.new("POST", "/Api/#{domain}/#{doctype}/#{doc_id}/restore")
+  if auth_context
+    call_api_as(request, auth_context)
+  else
+    call_api(request)
+  end
+end
+
+private def restore_http_create_relation_doctypes(db) : Nil
+  restore_seeded_baseline(db)
+  ensure_domain(db, "trash")
+  [
+    %({
+      "doctype": "RestoreParent",
+      "domain": "trash",
+      "schema_version": 1,
+      "aggregate_root": true,
+      "search": "{{ display_name }}",
+      "fields": {
+        "name": {"type": "string"},
+        "department": {"type": "string"}
+      },
+      "children": {"items": {"doctype": "RestoreChild", "collection": true}}
+    }),
+    %({
+      "doctype": "RestoreChild",
+      "domain": "trash",
+      "schema_version": 1,
+      "member_of": "RestoreParent",
+      "fields": {
+        "name": {"type": "string"},
+        "department": {"type": "string"}
+      }
+    }),
+  ].each do |defn|
+    result = Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system)
+    result.should be_a(Facet::Document::Create::Result)
+  end
 end
 
 describe "Document restore HTTP endpoint" do
@@ -97,22 +139,58 @@ describe "Document restore HTTP endpoint" do
   end
 
   it "returns 403 when the caller may not update the document" do
-    auth = nil
-    doc_id = nil
-    with_db do |db|
-      auth = restore_http_role(db, "restore_viewer_role", %({"action": "read", "on": "trash.Task"}))
-
-      doc_id = create_doc_id_http("trash", "Task", %({"name": "owned", "department": "eng"}))
-      delete_document_http("trash", "Task", doc_id)
+    auth = with_db do |db|
+      restore_http_role(db, "restore_viewer_role", %({"action": "read", "on": "trash.Task"}))
     end
+    doc_id = create_doc_id_http("trash", "Task", %({"name": "owned", "department": "eng"}))
+    delete_document_http("trash", "Task", doc_id)
 
-    request = HTTP::Request.new("POST", "/Api/trash/Task/#{doc_id}/restore")
-    resp = call_api_as(request, auth)
+    resp = restore_http_post_restore("trash", "Task", doc_id, auth)
     assert_http_status(resp, 403)
 
     # Still tombstoned — the denial did not resurrect the document.
-    gone = get_document_http("trash", "Task", doc_id.not_nil!)
+    gone = get_document_http("trash", "Task", doc_id)
     assert_http_status(gone, 410)
+  end
+
+  it "canonicalizes a qualified document id before the restore" do
+    doc_id = create_doc_id_http("trash", "Task", %({"name": "doc", "department": "eng"}))
+    delete_document_http("trash", "Task", doc_id)
+
+    resp = restore_http_post_restore("trash", "Task", "trash.Task.#{doc_id}")
+    assert_http_status(resp, 200)
+    JSON.parse(resp.body)["meta"]["id"].as_s.should eq doc_id
+  end
+
+  it "keeps tombstoned child ancestor and wrong-parent denials non-disclosing" do
+    with_db { |db| restore_http_create_relation_doctypes(db) }
+    parent_id = create_doc_id_http("trash", "RestoreParent", %({"name": "P", "department": "eng"}))
+    child_id = create_child_doc_id_http("trash", "RestoreParent", parent_id, "items", %({"name": "C", "department": "eng"}))
+    delete_document_http("trash", "RestoreChild", child_id)
+
+    ancestor_denied = with_db do |db|
+      restore_http_role(db, "restore_child_no_parent", %({"action": "update", "on": "trash.RestoreChild"}))
+    end
+    denied_ancestor = restore_http_post_restore("trash", "RestoreChild", child_id, ancestor_denied)
+    assert_http_status(denied_ancestor, 404)
+
+    with_db do |db|
+      db.exec(
+        "UPDATE projections SET meta = jsonb_set(meta, '{parent_id}', to_jsonb('missing-parent'::text)) WHERE domain = $1 AND doc_type = $2 AND id = $3",
+        "trash", "RestoreChild", child_id,
+      )
+    end
+    parent_reader = with_db do |db|
+      restore_http_role(db, "restore_child_parent_read",
+        %({"action": "update", "on": "trash.RestoreChild"}, {"action": "read", "on": "trash.RestoreParent"}))
+    end
+    wrong_parent = restore_http_post_restore("trash", "RestoreChild", child_id, parent_reader)
+    missing = restore_http_post_restore("trash", "RestoreChild", "01NOSUCHRESTORETARGET001", parent_reader)
+    assert_http_status(wrong_parent, 404)
+    assert_http_status(missing, 404)
+    [denied_ancestor, wrong_parent, missing].map(&.body).uniq!.size.should eq 1
+    Fiber.current.auth_context = nil
+    assert_http_status(get_document_http("trash", "RestoreChild", child_id), 410)
   end
 end
 
@@ -152,9 +230,8 @@ describe "Trash listing (?deleted=true)" do
     delete_document_http("trash", "Project", eng)
     delete_document_http("trash", "Project", mkt)
 
-    auth = nil
-    with_db do |db|
-      auth = restore_http_role(
+    auth = with_db do |db|
+      restore_http_role(
         db, "scoped_reader_role",
         %({"action": "read", "on": "trash.Project", "scope": "$engineering"}),
       )

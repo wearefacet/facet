@@ -17,6 +17,8 @@ require "../doctype/validation"
 require "../rbac"
 require "../mutation/client"
 require "./migrate"
+require "./display_name"
+require "./tombstone_label"
 require "./filter_compiler"
 require "./collection_version"
 require "./list/aggregate"
@@ -39,6 +41,8 @@ module Facet
       # The count window is shared with every other `meta.count` surface.
       COUNT_CAP = HTTP::Responders::COUNT_CAP
       MAX_ITEMS = HTTP::ListRequest::MAX_ITEMS
+      # Bounded reruns when a post-lock recheck omits a row from the page.
+      MAX_MIGRATION_RECHECK_ATTEMPTS = 3
 
       # One list page. `total` is the number of matching rows from the page
       # offset, counted up to `COUNT_CAP`; `more` is true only when the
@@ -201,7 +205,13 @@ module Facet
             return result
           end
 
-          list_page(db, where_sql, order_sql, all_params, defn, page, items_per_page, auth_context, span)
+          list_page(db, where_sql, order_sql, all_params, defn, page, items_per_page, auth_context, span, skip_authorization, authorize_path, authorize_root_id) do |conn|
+            compile_where(conn, domain, doc_type, defn, filters, auth_context, parent_id,
+              skip_authorization: skip_authorization, include_deleted: include_deleted,
+              named_scope: named_scope, authorize_path: authorize_path,
+              authorize_root_id: authorize_root_id,
+              skip_filter_capability_check: skip_filter_capability_check)
+          end
         end
       end
 
@@ -219,20 +229,120 @@ module Facet
         items_per_page : Int32,
         auth_context : RBAC::AuthContext,
         span : OpenTelemetry::API::Span,
+        skip_authorization : Bool,
+        authorize_path : Array(String)? = nil,
+        authorize_root_id : String? = nil,
+        &compile : DB::Connection -> ({String, Array(::DB::Any)} | Facet::ServiceError)
       ) : Result | Facet::ServiceError
         offset = Util::Pagination.offset(page, items_per_page)
         return Util::Pagination.error if offset.nil?
+
+        attempt = 0
+        use_primary = false
+        effective_where = where_sql
+        effective_params = all_params
+        previous_ids : Array(String)? = nil
+        loop do
+          attempt += 1
+          items, total, has_next_page, recheck, masked_items = if use_primary
+                                                                 Database.with_db(:read_write) do |primary_db|
+                                                                   # Recompile filters and access predicates on
+                                                                   # the primary: a scope or context-set change
+                                                                   # committed with the migration must not reuse
+                                                                   # values resolved from the read connection.
+                                                                   compiled = compile.call(primary_db)
+                                                                   return compiled if compiled.is_a?(Facet::ServiceError)
+                                                                   effective_where, effective_params = compiled
+                                                                   fetch_mask_page(
+                                                                     primary_db, effective_where, order_sql, effective_params, offset, items_per_page,
+                                                                     defn, auth_context, skip_authorization, authorize_path, authorize_root_id,
+                                                                   )
+                                                                 end
+                                                               else
+                                                                 fetch_mask_page(
+                                                                   db, effective_where, order_sql, effective_params, offset, items_per_page,
+                                                                   defn, auth_context, skip_authorization, authorize_path, authorize_root_id,
+                                                                 )
+                                                               end
+
+          current_ids = items.map(&.id)
+          if offset > 0 && (previous = previous_ids) && previous != current_ids
+            # A migration moved a row across the page boundary. Reusing the
+            # offset would repeat a row already served on an earlier page and
+            # skip the migrated row; the caller must restart at page one.
+            return Facet::ServiceError.new(409, "Document list changed while migrating — restart from the first page")
+          end
+
+          if recheck
+            if attempt < MAX_MIGRATION_RECHECK_ATTEMPTS
+              # Migrations commit on the primary. Rerun the page and count
+              # there so they see the state the recheck used.
+              previous_ids = current_ids
+              use_primary = true
+              next
+            end
+
+            # Rows changed on every attempt. Ask the caller to retry
+            # instead of returning page metadata for a moving result set.
+            return Facet::ServiceError.new(409, "Document list changed while migrating — retry the request")
+          end
+
+          span["total"] = total
+          # The count window reads up to `COUNT_CAP + 1` rows past the page
+          # offset, so `total > COUNT_CAP` is the "counting was truncated"
+          # signal.
+          return Result.new(items: masked_items, total: total, more: total > COUNT_CAP, has_next_page: has_next_page)
+        end
+      end
+
+      # Reads one page on `conn`, lazily migrates stale rows, and applies the
+      # field-level read mask on the same connection — so the tombstone-label
+      # check resolves references against the connection the rows came from
+      # (the primary after a migration recheck, the read connection otherwise).
+      # A page flagged for recheck is not masked: the caller discards it.
+      private def self.fetch_mask_page(
+        conn : DB::Connection,
+        where_sql : String,
+        order_sql : String,
+        all_params : Array(::DB::Any),
+        offset : Int32,
+        items_per_page : Int32,
+        defn : Doctype::DoctypeDefinition,
+        auth_context : RBAC::AuthContext,
+        skip_authorization : Bool,
+        authorize_path : Array(String)?,
+        authorize_root_id : String?,
+      ) : {Array(Mutation::Client::Projection), Int64, Bool, Bool, Array(Mutation::Client::Projection)}
+        items, total, has_next_page, recheck = fetch_and_migrate_page(
+          conn, where_sql, order_sql, all_params, offset, items_per_page,
+          defn, auth_context, skip_authorization, authorize_path, authorize_root_id,
+        )
+        masked = recheck ? items : present_list_items(conn, items, auth_context, defn)
+        {items, total, has_next_page, recheck, masked}
+      end
+
+      # Reads one page, then lazily migrates stale rows. `recheck` is true
+      # when a migration ran (or another process migrated a row after this
+      # read), because the page membership or sort order may now differ.
+      private def self.fetch_and_migrate_page(
+        db : DB::Connection,
+        where_sql : String,
+        order_sql : String,
+        all_params : Array(::DB::Any),
+        offset : Int32,
+        items_per_page : Int32,
+        defn : Doctype::DoctypeDefinition,
+        auth_context : RBAC::AuthContext,
+        skip_authorization : Bool,
+        authorize_path : Array(String)?,
+        authorize_root_id : String?,
+      ) : {Array(Mutation::Client::Projection), Int64, Bool, Bool}
         items, total, has_next_page = run_queries(db, where_sql, order_sql, all_params, offset, items_per_page)
-
-        # 4. Lazy-migrate stale documents before applying read mask
-        migrated_items = migrate_stale_items(db, items, defn)
-        masked_items = present_list_items(migrated_items, auth_context, defn)
-
-        span["total"] = total
-        # The count window reads up to `COUNT_CAP + 1` rows past the page
-        # offset, so `total > COUNT_CAP` is the "counting was truncated"
-        # signal.
-        Result.new(items: masked_items, total: total, more: total > COUNT_CAP, has_next_page: has_next_page)
+        migrated_items, _omitted, recheck = migrate_stale_items(
+          db, items, defn, auth_context, skip_authorization, where_sql, all_params,
+          authorize_path, authorize_root_id,
+        )
+        {migrated_items, total, has_next_page, recheck}
       end
 
       # Validates the call-level page size and aggregate before any database
@@ -908,9 +1018,10 @@ module Facet
       #
       # For each live item whose meta.schema_version is lower than the doctype
       # definition's current version, acquires a row lock and runs the
-      # migration. Returns the (possibly migrated) items in the same order.
-      # The transaction holds the row lock until the snapshot write commits,
-      # so a concurrent update or delete applies after the migration.
+      # migration. Returns the (possibly migrated) items in the same order,
+      # omitting a row that became deleted or unauthorized while waiting for
+      # the lock. The transaction holds the row lock until the snapshot write
+      # commits, so a concurrent update or delete applies after the migration.
       #
       # The stale loop escalates as ONE rw block per request (§4.6.2): the
       # row locks, the migration writes, and the follow-up re-reads all run
@@ -918,22 +1029,32 @@ module Facet
       # ro pin. A result set with no stale items never escalates — the
       # pre-pass is an in-memory comparison, so a current document checks
       # out no second connection.
+      #
+      # Returns the migrated items, the number of rows omitted by the
+      # post-lock recheck, and whether the page must be queried again.
       private def self.migrate_stale_items(
         db : DB::Connection,
         items : Array(Mutation::Client::Projection),
         definition : Doctype::DoctypeDefinition,
-      ) : Array(Mutation::Client::Projection)
+        auth_context : RBAC::AuthContext,
+        skip_authorization : Bool,
+        where_sql : String,
+        all_params : Array(::DB::Any),
+        authorize_path : Array(String)? = nil,
+        authorize_root_id : String? = nil,
+      ) : {Array(Mutation::Client::Projection), Int32, Bool}
         needs_migration = items.any? do |item|
           item.deleted_at.nil? &&
             Document::Migrate.migration_needed?(item, definition) &&
             !Document::Migrate.migration_blocked?(item)
         end
         unless needs_migration
-          return items
+          return {items, 0, false}
         end
 
-        Database.with_db(:read_write) do |rw_db|
-          items.map do |item|
+        recheck = false
+        migrated = Database.with_db(:read_write) do |rw_db|
+          items.compact_map do |item|
             unless Document::Migrate.migration_needed?(item, definition)
               next item
             end
@@ -945,60 +1066,147 @@ module Facet
 
             next item if item.deleted_at
 
+            recheck = true
             Database.with_transaction(rw_db, ignore_if_set: true) do |txn|
-              # Row lock to prevent concurrent migration
-              locked = txn.query_one?(
-                "SELECT id FROM projections WHERE domain = $1 AND doc_type = $2 AND id = $3 AND deleted_at IS NULL FOR UPDATE",
-                item.domain, item.doc_type, item.id,
-                as: String
+              migrate_locked_item(
+                txn, item, definition, auth_context, skip_authorization, where_sql, all_params,
+                authorize_path, authorize_root_id
               )
-              if locked.nil?
-                next item
-              end
-
-              # Re-fetch after lock (another process may have migrated it)
-              cur = Mutation::Client.fetch_projection(txn, item.domain, item.doc_type, item.id)
-
-              unless Document::Migrate.migration_needed?(cur, definition)
-                next cur
-              end
-
-              # Double-check after re-fetch (another process may have marked it)
-              if Document::Migrate.migration_blocked?(cur)
-                next cur
-              end
-
-              result = Document::Migrate.call(txn, definition, cur)
-              case result
-              in Document::Migrate::Result
-                result.projection
-              in Facet::ServiceError
-                # Mark the document so we don't retry on every list
-                Document::Migrate.write_migration_error_marker(txn, definition, cur, result.message, result.details)
-              end
             end
           end
         end
+        {migrated, items.size - migrated.size, recheck}
+      end
+
+      # Migrates one stale item under a row lock. Returns the current row, or
+      # `nil` when the row was deleted while waiting for the lock, no longer
+      # satisfies the list predicate, or is no longer authorized for the
+      # caller (F18).
+      private def self.migrate_locked_item(
+        txn : DB::Connection,
+        item : Mutation::Client::Projection,
+        definition : Doctype::DoctypeDefinition,
+        auth_context : RBAC::AuthContext,
+        skip_authorization : Bool,
+        where_sql : String,
+        all_params : Array(::DB::Any),
+        authorize_path : Array(String)? = nil,
+        authorize_root_id : String? = nil,
+      ) : Mutation::Client::Projection?
+        # Row lock to prevent concurrent migration
+        locked = txn.query_one?(
+          "SELECT id FROM projections WHERE domain = $1 AND doc_type = $2 AND id = $3 AND deleted_at IS NULL FOR UPDATE",
+          item.domain, item.doc_type, item.id,
+          as: String
+        )
+        return nil if locked.nil?
+
+        # Re-fetch after lock (another process may have migrated it)
+        cur = Mutation::Client.fetch_projection(txn, item.domain, item.doc_type, item.id)
+
+        # Re-check the full list predicate on the current row. A row that
+        # no longer matches the filter, parent, host target, or scope
+        # condition is omitted instead of returned.
+        return nil unless list_predicate_matches?(txn, cur, where_sql, all_params)
+
+        # Re-check row authorization on the current row (F18), bound to the
+        # fetched row state.
+        unless read_authorized?(txn, cur, auth_context, skip_authorization, authorize_path, authorize_root_id, cur.state)
+          return nil
+        end
+
+        unless Document::Migrate.migration_needed?(cur, definition)
+          return cur
+        end
+
+        # Double-check after re-fetch (another process may have marked it)
+        if Document::Migrate.migration_blocked?(cur)
+          return cur
+        end
+
+        result = Document::Migrate.call(txn, definition, cur)
+        case result
+        in Document::Migrate::Result
+          migrated = result.projection
+          return nil unless list_predicate_matches?(txn, migrated, where_sql, all_params)
+          unless read_authorized?(txn, migrated, auth_context, skip_authorization, authorize_path, authorize_root_id, migrated.state)
+            return nil
+          end
+          migrated
+        in Facet::ServiceError
+          # Mark the document so we don't retry on every list
+          Document::Migrate.write_migration_error_marker(txn, definition, cur, result.message, result.details)
+        end
+      end
+
+      # Runs the full list predicate against one stored row. A row that no
+      # longer matches the filter, parent, host target, or scope condition
+      # is omitted instead of returned.
+      private def self.list_predicate_matches?(
+        txn : DB::Connection,
+        item : Mutation::Client::Projection,
+        where_sql : String,
+        all_params : Array(::DB::Any),
+      ) : Bool
+        recheck_params = all_params.dup
+        recheck_params << item.id
+        matched = txn.query_one?(
+          "SELECT 1 FROM projections WHERE (#{where_sql}) AND id = $#{all_params.size + 1} LIMIT 1",
+          args: recheck_params,
+          as: Int32
+        )
+        !matched.nil?
+      end
+
+      # Re-checks row authorization bound to one stored row state (F18).
+      private def self.read_authorized?(
+        txn : DB::Connection,
+        item : Mutation::Client::Projection,
+        auth_context : RBAC::AuthContext,
+        skip_authorization : Bool,
+        authorize_path : Array(String)?,
+        authorize_root_id : String?,
+        state : String,
+      ) : Bool
+        return true if skip_authorization
+        RBAC::ReadEnforcer.authorized?(
+          txn, item.domain, item.doc_type, item.id, auth_context, authorize_path, authorize_root_id,
+          expected_state: state,
+        )
       end
 
       # Applies the field-level read mask to each item, and redacts a
       # display_name derived from a hidden tagged field. The label column is
       # shared across roles, so field visibility alone cannot protect it.
+      #
+      # One memoising reference resolver is shared across the rows, so a
+      # tombstone-label check that resolves references does not pay one query
+      # per row for the same target.
       private def self.apply_read_mask(
+        db : DB::Connection,
         items : Array(Mutation::Client::Projection),
         auth_context : RBAC::AuthContext,
         definition : Doctype::DoctypeDefinition,
       ) : Array(Mutation::Client::Projection)
         leaks = shared_column_leaks(definition, auth_context)
+        resolver = DisplayName::DatabaseReferenceResolver.new(db)
         items.map do |item|
           masked_content = RBAC::ReadEnforcer.mask_content(item.content, auth_context, definition)
           presented = item.with_content(masked_content)
-          leaks[:display_name] ? redact_display_name(presented) : presented
+          if item.deleted_at.nil?
+            leaks[:display_name] ? with_display_name(presented, nil) : presented
+          else
+            label = TombstoneLabel.for_projection(db, item, definition, auth_context, resolver)
+            presented.display_name == label ? presented : with_display_name(presented, label)
+          end
         end
       end
 
-      # Returns a copy of the projection with its shared label removed.
-      private def self.redact_display_name(item : Mutation::Client::Projection) : Mutation::Client::Projection
+      # Returns a copy of the projection with the given shared label.
+      private def self.with_display_name(
+        item : Mutation::Client::Projection,
+        label : String?,
+      ) : Mutation::Client::Projection
         Mutation::Client::Projection.new(
           domain: item.domain,
           doc_type: item.doc_type,
@@ -1008,7 +1216,7 @@ module Facet
           links: item.links,
           meta: item.meta,
           state: item.state,
-          display_name: nil,
+          display_name: label,
           deleted_at: item.deleted_at,
           updated_at: item.updated_at,
           created_at: item.created_at,
@@ -1023,28 +1231,18 @@ module Facet
         definition : Doctype::DoctypeDefinition,
         auth_context : RBAC::AuthContext,
       ) : NamedTuple(display_name: Bool, search: Bool)
-        Doctype::Validation.shared_column_leaks(definition, visible_tags_for(auth_context, definition))
-      end
-
-      # The caller's effective tag set for the doctype, or `nil` for a
-      # bypass principal (System / Preview) that sees every field.
-      private def self.visible_tags_for(
-        auth_context : RBAC::AuthContext,
-        definition : Doctype::DoctypeDefinition,
-      ) : Set(String)?
-        return nil if auth_context.system? || auth_context.preview?
-        principal = auth_context.principal.as(RBAC::Principal::Real)
-        principal.active_role.tags_for(definition.domain, [definition.doctype])
+        Doctype::Validation.shared_column_leaks(definition, RBAC::FieldVisibility.visible_tags_for(auth_context, definition))
       end
 
       # Applies the field-level read mask to each item. Extracted so `call`
       # stays inside ameba's complexity budget.
       private def self.present_list_items(
+        db : DB::Connection,
         items : Array(Mutation::Client::Projection),
         auth_context : RBAC::AuthContext,
         definition : Doctype::DoctypeDefinition,
       ) : Array(Mutation::Client::Projection)
-        apply_read_mask(items, auth_context, definition)
+        apply_read_mask(db, items, auth_context, definition)
       end
     end
   end

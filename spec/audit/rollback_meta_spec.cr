@@ -3,6 +3,7 @@
 
 require "spec"
 require "json"
+require "pg"
 require "../spec_helper"
 require "../../src/audit"
 require "../../src/document"
@@ -68,6 +69,43 @@ def rb_meta_snapshot_count(db, doctype, doc_id)
     "SELECT COUNT(*) FROM mutations WHERE domain = $1 AND doc_type = $2 AND doc_id = $3 AND action = 'snapshot'",
     RB_META_DOMAIN, doctype, doc_id, as: Int64
   )
+end
+
+private def rb_meta_expect_row_lock(probe : DB::Connection, doctype : String, doc_id : String) : Nil
+  expect_raises(PQ::PQError) do
+    probe.query_one(
+      "SELECT 1 FROM projections WHERE domain = $1 AND doc_type = $2 AND id = $3 FOR UPDATE NOWAIT",
+      RB_META_DOMAIN, doctype, doc_id, as: Int32)
+  end
+end
+
+private alias RbMetaLockOutcome = Facet::Audit::Rollback::Result | Facet::Audit::Rollback::ClusterResult | Facet::ServiceError | Exception
+
+private def rb_meta_wait_for_lock(db : DB::Connection, app_name : String, done : Channel(RbMetaLockOutcome)) : Nil
+  deadline = Time.utc + 10.seconds
+  loop do
+    waiting = db.query_one(
+      "SELECT COUNT(*) FROM pg_stat_activity WHERE datname = current_database() " \
+      "AND application_name = $1 AND wait_event_type = 'Lock'",
+      app_name, as: Int64) > 0
+    return if waiting
+
+    select
+    when outcome = done.receive
+      raise "cluster rollback finished before its lock wait: #{outcome.inspect}"
+    when timeout 10.milliseconds
+    end
+    raise "timed out waiting for the cluster rollback lock" if Time.utc >= deadline
+  end
+end
+
+private def rb_meta_receive_lock_outcome(done : Channel(RbMetaLockOutcome)) : RbMetaLockOutcome
+  select
+  when outcome = done.receive
+    outcome
+  when timeout 20.seconds
+    raise "timed out waiting for the cluster rollback result"
+  end
 end
 
 describe Facet::Audit::Rollback do
@@ -392,6 +430,129 @@ describe Facet::Audit::Rollback do
         rb = result.as(Facet::Audit::Rollback::Result)
         rb.projection.deleted_at.should be_nil
         rb.cascade_restored.should be_empty
+      end
+    end
+  end
+
+  describe "row locking" do
+    it "locks the full target chain during restore preflight" do
+      with_db do |db|
+        parent_dt, child_dt, grand_dt = rb_meta_build_trio(db)
+        parent = rb_meta_create(db, parent_dt, %({"name": "P"}))
+        child = rb_meta_create(db, child_dt, %({"label": "C"}), parent.projection.id)
+        grand = rb_meta_create(db, grand_dt, %({"label": "G"}), child.projection.id)
+        rb_meta_delete(db, grand_dt, grand.projection.id)
+
+        probe_pool = db_open
+        probe = probe_pool.checkout
+        begin
+          Facet::Database.with_transaction(db) do |txn|
+            error = Facet::Audit::Restore.preflight(
+              txn, RB_META_DOMAIN, grand_dt, grand.projection.id,
+              Facet::RBAC::AuthContext.system,
+            )
+            error.should be_nil
+
+            rb_meta_expect_row_lock(probe, parent_dt, parent.projection.id)
+            rb_meta_expect_row_lock(probe, child_dt, child.projection.id)
+            rb_meta_expect_row_lock(probe, grand_dt, grand.projection.id)
+          end
+        ensure
+          probe.release
+          probe_pool.close
+        end
+      end
+    end
+
+    it "locks the full target chain during document rollback" do
+      with_db do |db|
+        parent_dt, child_dt, grand_dt = rb_meta_build_trio(db)
+        parent = rb_meta_create(db, parent_dt, %({"name": "P"}))
+        child = rb_meta_create(db, child_dt, %({"label": "C"}), parent.projection.id)
+        grand = rb_meta_create(db, grand_dt, %({"label": "G"}), child.projection.id)
+
+        probe_pool = db_open
+        probe = probe_pool.checkout
+        begin
+          Facet::Database.with_transaction(db) do |txn|
+            result = Facet::Audit::Rollback.call(
+              txn, grand.mutation_id, Facet::RBAC::AuthContext.system,
+            )
+            result.should be_a(Facet::Audit::Rollback::Result)
+
+            rb_meta_expect_row_lock(probe, parent_dt, parent.projection.id)
+            rb_meta_expect_row_lock(probe, child_dt, child.projection.id)
+            rb_meta_expect_row_lock(probe, grand_dt, grand.projection.id)
+          end
+        ensure
+          probe.release
+          probe_pool.close
+        end
+      end
+    end
+
+    it "locks cluster parents before it waits for a child" do
+      with_db do |db|
+        parent_dt, child_dt, grand_dt = rb_meta_build_trio(db)
+        parent = rb_meta_create(db, parent_dt, %({"name": "P"}))
+        child = rb_meta_create(db, child_dt, %({"label": "C"}), parent.projection.id)
+        grand = rb_meta_create(db, grand_dt, %({"label": "G"}), child.projection.id)
+        delete_mutation = rb_meta_delete(db, parent_dt, parent.projection.id)
+
+        locker_pool = db_open
+        locker = locker_pool.checkout
+        done = Channel(RbMetaLockOutcome).new(1)
+        app_name = "rb_meta_cluster_lock"
+        begin
+          locker.exec("BEGIN")
+          locker.query_one(
+            "SELECT 1 FROM projections WHERE domain = $1 AND doc_type = $2 AND id = $3 FOR UPDATE",
+            RB_META_DOMAIN, grand_dt, grand.projection.id, as: Int32)
+
+          spawn do
+            outcome : RbMetaLockOutcome? = nil
+            begin
+              with_db do |conn|
+                conn.exec("SELECT set_config('application_name', $1, false)", app_name)
+                conn.exec("SET lock_timeout = '10s'")
+                conn.exec("SET statement_timeout = '15s'")
+                begin
+                  outcome = Facet::Audit::Rollback.call(
+                    conn, delete_mutation, Facet::RBAC::AuthContext.system,
+                    scope: Facet::Audit::Rollback::Scope::Cluster,
+                  )
+                ensure
+                  conn.exec("RESET application_name")
+                  conn.exec("RESET lock_timeout")
+                  conn.exec("SET statement_timeout = #{Facet::Database.statement_timeout_ms || 0}")
+                end
+              end
+            rescue ex
+              outcome = ex
+            end
+            done.send(outcome.as(RbMetaLockOutcome))
+          end
+
+          rb_meta_wait_for_lock(db, app_name, done)
+          rb_meta_expect_row_lock(db, parent_dt, parent.projection.id)
+          rb_meta_expect_row_lock(db, child_dt, child.projection.id)
+
+          locker.exec("COMMIT")
+          result = rb_meta_receive_lock_outcome(done)
+          result.should be_a(Facet::Audit::Rollback::ClusterResult)
+          cluster = result.as(Facet::Audit::Rollback::ClusterResult)
+          cluster.documents.map(&.doc_id).should eq([
+            parent.projection.id, child.projection.id, grand.projection.id,
+          ])
+        ensure
+          begin
+            locker.exec("ROLLBACK")
+          rescue
+            nil
+          end
+          locker.release
+          locker_pool.close
+        end
       end
     end
   end

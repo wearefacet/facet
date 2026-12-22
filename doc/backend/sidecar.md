@@ -35,8 +35,12 @@ The sidecar contract is:
   host-scoped path (`create hr.Employee.Comment`), whose denial answers
   403.
   The path is prefix-matched, so a host permission implies the nested
-  grant for the same action. Flat grants on the sidecar doctype
-  (`core.Comment`) serve the flat endpoint only and do not participate.
+  grant for the same action. The host check uses the normal single-row
+  enforcer and covers the whole host ancestor chain. Flat grants on the
+  sidecar doctype (`core.Comment`) serve the flat endpoint only and do not
+  participate. A named scope on the nested sidecar target is rejected at
+  authoring time and refused at runtime; the route cannot enforce it
+  unambiguously.
 - **Author-ownership anchor, not composition.** A sidecar record carries
   its own ownership anchor (for `core.Comment`, the `author` field is
   forced by the Lua `create` hook from the caller's identity). The
@@ -206,7 +210,11 @@ capped. `meta.has_next_page` comes from the same independent one-row probe as
 child lists. It is true when another row exists after the current page, and
 false on an exact-full final page. It does not change the `meta.more`
 semantics. The ETag includes the effective page and page size. The `sidecar`
-marker keeps these validators distinct from child-list validators.
+marker keeps these validators distinct from child-list validators. The route
+runs the full host read gate (live host row plus ancestor-chain read
+authorization) and the nested sidecar grant before the ETag short-circuit. A
+matching `If-None-Match` answers `304` only when the host is live and readable;
+a missing, deleted, or out-of-scope host answers `404`.
 
 ### `Document::SidecarHandler`
 
@@ -220,32 +228,55 @@ the sidecar's `target` reference filter from the path, the create sets
 The per-document operations (`read`, `update`, `delete`) also bind the
 sidecar id to the URL's host record: the sidecar's `target` reference must
 equal `{host_domain}.{host_doctype}.{host_id}` (`sidecar_targets_host?`).
-A mismatch, a missing row, or a tombstone answers the same non-disclosing
-`404` as the host read gate, so a caller who can read one host record
-cannot reach a sidecar of another host by id. The collection `list` path
-binds the same way through its `target__eq` integrity filter.
+For `read`, a mismatch, a missing live row, or a tombstone answers the same
+non-disclosing `404` as the host read gate, so a caller who can read one host
+record cannot reach a sidecar of another host by id. For `update` and
+`delete`, the target must match in both live and tombstone states: a mismatch
+or a missing target answers `404`, while a correct-host visible tombstone
+reaches the service and may answer `410`. The collection `list` path binds
+the same way through its `target__eq` integrity filter.
 
 | method     | signature (abridged)                                                                                                                                                                                                                                                                       | returns                                       |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------- |
 | `create`   | `create(db, host_domain, host_doctype, host_id, segment, body : JSON::Any, auth_ctx) : Result \| ServiceError`                                                                                                                                                                            | creates one sidecar record, `404`/`400`/`422`/`403` on failure        |
 | `list`     | `list(db, host_domain, host_doctype, host_id, segment, auth_ctx, page : Int32 = 1, items_per_page : Int32 = 100) : Result \| ServiceError`                                                                                                                                                                                                | lists the host's sidecars, `403`/`404` on failure         |
 | `read`     | `read(db, host_domain, host_doctype, host_id, segment, sidecar_id, auth_ctx) : Document::Read::Result \| ServiceError`                                                                                                                                                                    | reads one sidecar record, `403` on a grant denial, non-disclosing `404` on a missing or invisible host |
-| `update`   | `update(db, host_domain, host_doctype, host_id, segment, sidecar_id, body : String, auth_ctx) : Document::Update::Result \| ServiceError`                                                                                                                                                 | updates one sidecar record, `403` on a grant denial, `404` on a missing or invisible host |
+| `update`   | `update(db, host_domain, host_doctype, host_id, segment, sidecar_id, body : String, auth_ctx) : Document::Update::Result \| ServiceError`                                                                                                                                                 | updates one sidecar record, `403` on a grant denial, `404` on a missing or invisible host, `410` on a visible tombstone |
 | `delete`   | `delete(db, host_domain, host_doctype, host_id, segment, sidecar_id, auth_ctx) : Document::Delete::Result \| ServiceError`                                                                                                                                                                | tombstones one sidecar record, same gates as `update` |
 
-`create` rejects a `target` key supplied in the request body with 400
-(`target` is set by the route); it then sets `target` to
-`{host_domain}.{host_doctype}.{host_id}` and calls
-`Document::Create.call(..., allow_system_writes: true, skip_authorization: true)`.
+`create` rejects the declared reference column (`sidecar_ref.column`, `target`
+for `core.Comment`) supplied in the request body with 400 (the route sets it);
+it then sets that column to `{host_domain}.{host_doctype}.{host_id}` and calls
+`Document::Create.call(..., skip_authorization: true, trusted_write_fields: Set{sidecar_ref.column}, trusted_reference_fields: Set{sidecar_ref.column})`.
+`skip_authorization: true` remains. Only the declared reference column skips
+the caller-write / read-only / replicated gate through `trusted_write_fields`
+(and the reference filter check through `trusted_reference_fields`). Every
+other read-only or replicated sidecar field is still refused.
 
-After the host read gate, `create` locks the host projection row
-`FOR UPDATE` and requires it to be live — it exists and is not
-soft-deleted (`RowAccess.lock_live_projection_for_update`, B-344). A
-missing or tombstoned host answers the non-disclosing 404 for every
-principal: `parent_authorized?` returns true immediately for the system
-bypass, so the handler carries the existence check itself. The row lock
-holds to the end of the transaction, so a concurrent host delete cannot
-commit between the gate and the create.
+After the class read gate, `create` uses `RowAccess.lock_live_host` to lock
+the live host ancestor chain root-first and requires a complete live
+chain. `ReadEnforcer.authorized?` then checks the host row and every
+ancestor scope before the route trusts the `target` reference. A missing,
+tombstoned, or out-of-scope host answers the non-disclosing 404 for every
+principal. The locks hold to the end of the transaction, so a concurrent
+host delete or reparent cannot commit between the gate and the create.
+
+`list` and `read` call the public `SidecarHandler.authorize_host_read`
+helper before sidecar data access. The helper answers `403` on a class read
+denial, canonicalizes the host id, requires a live host row
+(`Util::Projections.exists?`), and then calls `ReadEnforcer.authorized?`
+against the host and its ancestor chain. A missing, tombstoned, or
+out-of-scope host answers `404` for every principal, including System and
+preview. `RestRoutes.render_sidecar_list` calls the same helper before its
+ETag short-circuit.
+
+After the host read class gate and the nested sidecar write gate, `update` and
+`delete` canonicalize the host and sidecar ids, then call
+`RowAccess.lock_chains` once with both chains. The shared root-first order
+prevents a deadlock with cluster rollback when a batch changes a root host
+outside `core` and its `core` sidecar. Under those locks, the handler requires
+the complete live host chain, full host read authorization, and the sidecar
+target bound to the host (including a visible tombstone).
 
 ## Authorization
 
@@ -255,20 +286,24 @@ A nested sidecar create or list runs two authorization gates in order:
 
 1. **Host read gate.** The class check runs first
    (`ReadEnforcer.read_denied?`): a caller that holds no read permission
-   on the host doctype at all answers 403. `ReadEnforcer.parent_authorized?`
-   then checks the caller can read the host record: a missing host, or
-   one a grant holder cannot see, answers the non-disclosing 404 — the
-   handler does NOT distinguish the two. The
-   system bypass answers true with no row check; the handler-level host
-   lock below supplies the existence check for every principal.
+   on the host doctype at all answers 403. Every nested sidecar route then
+   requires a live host row: `create` locks a complete live host chain,
+   `list` and `read` use `SidecarHandler.authorize_host_read`, and
+   `update` and `delete` lock the host and sidecar chains together with
+   `RowAccess.lock_chains`. `ReadEnforcer.authorized?` checks the host
+   record and its full ancestor chain. A missing host, a broken chain, or
+   one a grant holder cannot see answers the non-disclosing 404 — the
+   handler does NOT distinguish these cases. The live-row check and chain
+   lock supply the existence check for every principal, including System
+   and preview.
 2. **Nested sidecar grant gate.** A permission for the action on the
    host-scoped path (`create hr.Employee.Comment` /
    `read hr.Employee.Comment`). The path is prefix-matched, so a host
    permission implies the nested grant for the same action (`read
    hr.Employee` ⇒ `read hr.Employee.Comment`; `create hr.Employee` ⇒
-   `create hr.Employee.Comment`). A scoped nested match authorises the
-   action — the host read gate already restricts to reachable host
-   records.
+   `create hr.Employee.Comment`). A scoped grant that names only the
+   nested sidecar path is refused because the route cannot enforce that
+   scope. Host-prefix grants keep their existing behavior.
 
 Flat grants on the sidecar doctype (`create core.Comment`) do NOT
 authorise the nested routes — they serve the flat endpoint only.
@@ -489,15 +524,17 @@ Content-Type: application/json
    resolves the `SidecarRef` for `"comments"`, and:
    - Gate 1: the host read gate. A caller with no read grant on the host
      doctype returns `403 Forbidden` (`ReadEnforcer.read_denied?`); a
-     missing host, or one a grant holder cannot see, returns
-     `404 Not found` (`ReadEnforcer.parent_authorized?(db, "hr",
-     "Employee", "01HQ...", ctx)`).
+     missing host, broken ancestor chain, or one a grant holder cannot
+     see, returns `404 Not found` (`ReadEnforcer.authorized?(db, "hr",
+     "Employee", "01HQ...", ctx)` after `RowAccess.lock_chain`).
    - Gate 2: `WriteEnforcer.authorize_sidecar_create(db, "hr", "Employee", "core", "Comment", ctx)`.
      A denial returns `403 Forbidden`.
-3. The handler rejects a `target` key in the body (400), sets
-   `target = "hr.Employee.01HQ..."` on the body, and calls
-   `Document::Create.call(db, "core", "Comment", body, ctx, allow_system_writes: true, skip_authorization: true)`.
-   The `core.Comment` Lua `create` hook forces `author = ctx.actor.id`
+3. The handler rejects the declared reference column (`target`) in the body
+   (400), sets `target = "hr.Employee.01HQ..."` on the body, and calls
+   `Document::Create.call(db, "core", "Comment", body, ctx, skip_authorization: true, trusted_write_fields: Set{"target"}, trusted_reference_fields: Set{"target"})`.
+   Only `target` is exempt from the caller-write / read-only / replicated gate;
+   every other read-only or replicated field of `core.Comment` is still
+   refused. The `core.Comment` Lua `create` hook forces `author = ctx.actor.id`
    from the caller's identity.
 4. The created sidecar record events through the normal mutation /
    projection trigger / `Event::Publisher.enqueue` path.
@@ -512,10 +549,12 @@ The per-document operations follow the same gates against the same
 host-scoped path (`GET/PATCH/DELETE /Api/hr/Employee/01HQ.../comments/:comment_id`):
 every operation surfaces a class-level denial — no read grant on the
 host doctype, or no nested grant on the host-scoped path — as `403`, and
-a missing host, or one a grant holder cannot see, as the non-disclosing
-`404` (matching the nested create contract), then delegates to
-`Document::Read` / `Document::Update` / `Document::Delete` with
-`skip_authorization: true`.
+a missing or deleted host, or one a grant holder cannot see, as the
+non-disclosing `404` (matching the nested create contract), then delegates
+to `Document::Read` / `Document::Update` / `Document::Delete` with
+`skip_authorization: true`. A `GET` of a tombstoned sidecar answers `404`.
+An `update` or `delete` of a correct-host visible tombstone reaches the
+service and may answer `410`.
 
 ## Test infrastructure
 
@@ -528,6 +567,7 @@ a missing host, or one a grant holder cannot see, as the non-disclosing
 | `spec/http/server_spec.cr`                    | Flat routes: 422 on `POST /Api/core/Comment`, plus read / update / delete through the flat routes.                                                                             |
 | `spec/agent_tools/sidecar_spec.cr`            | The host-scoped MCP tools — `create_sidecar` / `list_sidecars`: create + list happy paths, segment resolution (unknown segment → `InvalidParams` naming the declared segments), both gates, `core.Attachment` genericity, the flat-create hint on `create_document`. |
 | `spec/http/sidecar_integration_spec.cr`       | Nested routes: create + list happy path, host read 404, no-sidecar-grant 403, flat-grant-only 403, `target`-in-body 400, cross-domain nested grant (no flat `core.Comment`), `$mine` ownership end-to-end. Per-document nested routes: read / update / delete happy paths, unknown sidecar id, non-sidecar segment, host-read 404 denial, nested-grant-only caller works nested and is denied on the flat route, flat moderation still works for admins. Collection pagination covers small pages, the 100-row default, the 1000-row cap, ETag revalidation, and strict query admission. Thread rules: same-host reply create, cross-host reply 422, reply-to-reply 422, reply to deleted 422, `reply_to` change/clear 422; `edited_at` stamped on body change only, unset at create, no stamp on same-body PATCH or value-identical `reply_to` PATCH. |
+| `spec/http/sidecar_access_regression_spec.cr` | Deleted-host single read and list return 404 with an unrestricted read grant and for System; sidecar list with a matching `If-None-Match` returns 404 (not 304) after host deletion or when an ancestor host leaves the caller's scope. |
 | `spec/event/subscriber/sidecar_sweep_spec.cr` | Tombstone on host delete, idempotency on redelivery, no-op on live host, no-op on sidecar-less doctype, malformed-event skip.                                                  |
 | `spec/cron/sidecar_reconcile_spec.cr`         | Hard-delete orphan, live-host untouched, soft-delete host backstop, idempotency, no-sidecar-doctype no-op, dotted-id-split contract.                                           |
 

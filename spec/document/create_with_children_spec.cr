@@ -7,6 +7,7 @@ require "pg"
 require "../../src/doctype"
 require "../../src/document"
 require "../../src/rbac"
+require "../support/composition_helper"
 
 describe Facet::Document::CreateWithChildren do
   it "creates a parent document with children atomically" do
@@ -156,6 +157,138 @@ describe Facet::Document::CreateWithChildren do
       err = result.as(Facet::ServiceError)
       err.status.should eq(422)
       err.message.should contain("Failed to create child")
+    end
+  end
+
+  it "does not require parent read when no child rows are created" do
+    with_temp_doctype("cwcempty") do |db, domain, root|
+      ensure_domain(db, domain)
+      child = "#{root}Item"
+      grand = "#{root}Note"
+      composition_define_trio(db, domain, root, child, grand)
+      ctx = composition_ctx([rbac_perm("create", "#{domain}.#{root}")])
+      bodies = [
+        %({"$content": {"name": "P", "owner_id": "alice"}}),
+        %({"$content": {"name": "P", "owner_id": "alice"}, "$children": {}}),
+        %({"$content": {"name": "P", "owner_id": "alice"}, "$children": {"items": []}}),
+      ]
+
+      bodies.each do |body|
+        result = Facet::Document::CreateWithChildren.call(db, domain, root, body, ctx)
+        result.should be_a(Facet::Document::CreateWithChildren::Result)
+      end
+
+      composition_count(db, domain, root).should eq(3)
+      composition_count(db, domain, child).should eq(0)
+    end
+  end
+
+  describe "compound read authorization" do
+    it "rejects a compound parent with no read grant and rolls back parent and children" do
+      with_temp_doctype("cmpread") do |db, domain, root|
+        ensure_domain(db, domain)
+        child = "#{root}Item"
+        grand = "#{root}Note"
+        composition_define_trio(db, domain, root, child, grand)
+
+        ctx = composition_ctx([
+          rbac_perm("create", "#{domain}.#{root}"),
+          rbac_perm("create", "#{domain}.#{child}"),
+        ])
+        body = %({"$content": {"name": "P", "owner_id": "alice"}, "$children": {"items": [{"label": "C", "owner_id": "alice"}]}})
+        result = Facet::Document::CreateWithChildren.call(db, domain, root, body, ctx)
+        result.should be_a(Facet::ServiceError)
+        result.as(Facet::ServiceError).status.should eq(403)
+        composition_count(db, domain, root).should eq(0)
+        composition_count(db, domain, child).should eq(0)
+      end
+    end
+
+    it "authorizes read on a new parent row scope and rolls back on failure" do
+      with_temp_doctype("cmpscope") do |db, domain, root|
+        ensure_domain(db, domain)
+        child = "#{root}Item"
+        grand = "#{root}Note"
+        composition_define_trio(db, domain, root, child, grand)
+
+        ctx = composition_ctx([
+          rbac_perm("read", "#{domain}.#{root}", ["$mine"]),
+          rbac_perm("create", "#{domain}.#{root}"),
+          rbac_perm("create", "#{domain}.#{child}"),
+        ])
+        body = %({"$content": {"name": "P", "owner_id": "bob"}, "$children": {"items": [{"label": "C", "owner_id": "alice"}]}})
+        result = Facet::Document::CreateWithChildren.call(db, domain, root, body, ctx)
+        result.should be_a(Facet::ServiceError)
+        result.as(Facet::ServiceError).status.should eq(404)
+        composition_count(db, domain, root).should eq(0)
+        composition_count(db, domain, child).should eq(0)
+      end
+    end
+
+    it "creates nested compound rows when every new parent is readable and every level is allowed" do
+      with_temp_doctype("cmpok") do |db, domain, root|
+        ensure_domain(db, domain)
+        child = "#{root}Item"
+        grand = "#{root}Note"
+        composition_define_trio(db, domain, root, child, grand)
+
+        ctx = composition_ctx([
+          rbac_perm("read", "#{domain}.#{root}"),
+          rbac_perm("read", "#{domain}.#{child}"),
+          rbac_perm("create", "#{domain}.#{root}"),
+          rbac_perm("create", "#{domain}.#{child}"),
+          rbac_perm("create", "#{domain}.#{grand}"),
+        ])
+        body = %({
+          "$content": {"name": "P", "owner_id": "alice"},
+          "$children": {
+            "items": [
+              {
+                "$content": {"label": "C", "owner_id": "alice"},
+                "$children": {"notes": [{"body": "N"}]}
+              }
+            ]
+          }
+        })
+        result = Facet::Document::CreateWithChildren.call(db, domain, root, body, ctx)
+        result.should be_a(Facet::Document::CreateWithChildren::Result)
+        composition_count(db, domain, root).should eq(1)
+        composition_count(db, domain, child).should eq(1)
+        composition_count(db, domain, grand).should eq(1)
+      end
+    end
+
+    it "authorizes read on a new nested parent and rolls back the complete operation" do
+      with_temp_doctype("cmpnested") do |db, domain, root|
+        ensure_domain(db, domain)
+        child = "#{root}Item"
+        grand = "#{root}Note"
+        composition_define_trio(db, domain, root, child, grand)
+
+        ctx = composition_ctx([
+          rbac_perm("read", "#{domain}.#{root}"),
+          rbac_perm("create", "#{domain}.#{root}"),
+          rbac_perm("create", "#{domain}.#{child}"),
+          rbac_perm("create", "#{domain}.#{grand}"),
+        ])
+        body = %({
+          "$content": {"name": "P", "owner_id": "alice"},
+          "$children": {
+            "items": [
+              {
+                "$content": {"label": "C", "owner_id": "alice"},
+                "$children": {"notes": [{"body": "N"}]}
+              }
+            ]
+          }
+        })
+        result = Facet::Document::CreateWithChildren.call(db, domain, root, body, ctx)
+        result.should be_a(Facet::ServiceError)
+        result.as(Facet::ServiceError).status.should eq(403)
+        composition_count(db, domain, root).should eq(0)
+        composition_count(db, domain, child).should eq(0)
+        composition_count(db, domain, grand).should eq(0)
+      end
     end
   end
 end

@@ -469,6 +469,227 @@ describe Facet::Document::List do
     end
   end
 
+  it "omits a row whose migration no longer matches the list filter" do
+    with_temp_doctype("listmigfilter") do |db, domain, dt|
+      ensure_domain(db, domain)
+      script = <<-LUA
+      local export = {}
+      function export.create(ctx) end
+      function export.migrate_from_1(ctx)
+        ctx.root.priority = 'low'
+      end
+      return export
+      LUA
+      fields_json = %({"title": {"type": "string", "required": true}, "priority": {"type": "string", "filters": ["equality"]}})
+      body = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 1, "fields": #{fields_json}, "script": #{script.to_json}})
+      defn = Facet::Doctype::DoctypeDefinition.from_json(body)
+      Facet::Doctype::Create.call(db, "core", "DocType", defn.to_json, Facet::RBAC::AuthContext.system).should be_a(Facet::Doctype::Create::Result)
+
+      doc_result = Facet::Document::Create.call(db, domain, dt, %({"title": "my doc", "priority": "high"}), Facet::RBAC::AuthContext.system)
+      proj = doc_result.as(Facet::Document::Create::Result).projection
+
+      doctype_id = "#{domain}.#{dt}"
+      v2_schema = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 2, "fields": #{fields_json}, "migrations": {"1": "migrate_from_1"}, "script": #{script.to_json}})
+      Facet::Doctype::Update.call(db, doctype_id, v2_schema, Facet::RBAC::AuthContext.system).should be_a(Facet::Doctype::Update::Result)
+
+      list_result = Facet::Document::List.call(
+        db, domain, dt,
+        filters: {"priority__eq" => JSON::Any.new("high")},
+        auth_context: Facet::RBAC::AuthContext.system,
+      )
+      list_result.should be_a(Facet::Document::List::Result)
+      list_result.as(Facet::Document::List::Result).items.should be_empty
+
+      stored = Facet::Mutation::Client.fetch_projection(db, domain, dt, proj.id)
+      stored.meta["schema_version"].as_i.should eq(2)
+      stored.content["priority"].should eq(JSON.parse(%("low")))
+    end
+  end
+
+  it "queries the primary on a retry when a read connection cannot see the migration" do
+    domain = "listmigreplica"
+    dt = "T#{unique_suffix}"
+    doc_id = ""
+    with_db do |db|
+      ensure_domain(db, domain)
+      script = <<-LUA
+      local export = {}
+      function export.create(ctx) end
+      function export.migrate_from_1(ctx)
+        ctx.root.priority = 'low'
+      end
+      return export
+      LUA
+      fields_json = %({"title": {"type": "string", "required": true}, "priority": {"type": "string", "filters": ["equality"]}})
+      body = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 1, "fields": #{fields_json}, "script": #{script.to_json}})
+      defn = Facet::Doctype::DoctypeDefinition.from_json(body)
+      Facet::Doctype::Create.call(db, "core", "DocType", defn.to_json, Facet::RBAC::AuthContext.system).should be_a(Facet::Doctype::Create::Result)
+      created = Facet::Document::Create.call(db, domain, dt, %({"title": "my doc", "priority": "high"}), Facet::RBAC::AuthContext.system)
+      doc_id = created.as(Facet::Document::Create::Result).projection.id
+      v2_schema = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 2, "fields": #{fields_json}, "migrations": {"1": "migrate_from_1"}, "script": #{script.to_json}})
+      Facet::Doctype::Update.call(db, "#{domain}.#{dt}", v2_schema, Facet::RBAC::AuthContext.system).should be_a(Facet::Doctype::Update::Result)
+    end
+
+    Facet::Database.with_db(:read_only) do |ro|
+      ro.exec("BEGIN ISOLATION LEVEL REPEATABLE READ")
+      ro.query_one("SELECT 1", as: Int32)
+      begin
+        result = Facet::Document::List.call(
+          ro, domain, dt,
+          filters: {"priority__eq" => JSON::Any.new("high")},
+          auth_context: Facet::RBAC::AuthContext.system,
+        )
+        result.should be_a(Facet::Document::List::Result)
+        result.as(Facet::Document::List::Result).items.should be_empty
+      ensure
+        ro.exec("ROLLBACK")
+      end
+    end
+
+    with_db do |db|
+      stored = Facet::Mutation::Client.fetch_projection(db, domain, dt, doc_id)
+      stored.meta["schema_version"].as_i.should eq(2)
+      stored.content["priority"].should eq(JSON.parse(%("low")))
+    end
+  end
+
+  it "returns each row once when a migration changes the sort order between pages" do
+    with_temp_doctype("listmigsort") do |db, domain, dt|
+      ensure_domain(db, domain)
+      script = <<-LUA
+      local export = {}
+      function export.create(ctx) end
+      function export.migrate_from_1(ctx)
+        if ctx.root.priority == 'a' then
+          ctx.root.priority = 'z'
+        else
+          ctx.root.priority = 'a'
+        end
+      end
+      return export
+      LUA
+      fields_json = %({"title": {"type": "string", "required": true}, "priority": {"type": "string"}})
+      body = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 1, "fields": #{fields_json}, "script": #{script.to_json}})
+      defn = Facet::Doctype::DoctypeDefinition.from_json(body)
+      Facet::Doctype::Create.call(db, "core", "DocType", defn.to_json, Facet::RBAC::AuthContext.system).should be_a(Facet::Doctype::Create::Result)
+      doc_a = Facet::Document::Create.call(db, domain, dt, %({"title": "A", "priority": "a"}), Facet::RBAC::AuthContext.system)
+        .as(Facet::Document::Create::Result).projection.id
+      doc_b = Facet::Document::Create.call(db, domain, dt, %({"title": "B", "priority": "b"}), Facet::RBAC::AuthContext.system)
+        .as(Facet::Document::Create::Result).projection.id
+      v2_schema = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 2, "fields": #{fields_json}, "migrations": {"1": "migrate_from_1"}, "script": #{script.to_json}})
+      Facet::Doctype::Update.call(db, "#{domain}.#{dt}", v2_schema, Facet::RBAC::AuthContext.system).should be_a(Facet::Doctype::Update::Result)
+
+      page1 = Facet::Document::List.call(
+        db, domain, dt,
+        sort: ["priority"], page: 1, items_per_page: 1,
+        auth_context: Facet::RBAC::AuthContext.system,
+      ).as(Facet::Document::List::Result)
+      page2 = Facet::Document::List.call(
+        db, domain, dt,
+        sort: ["priority"], page: 2, items_per_page: 1,
+        auth_context: Facet::RBAC::AuthContext.system,
+      ).as(Facet::Document::List::Result)
+
+      page1.items[0].id.should eq(doc_b)
+      ids = page1.items.map(&.id) + page2.items.map(&.id)
+      ids.size.should eq(2)
+      ids.to_set.should eq(Set{doc_a, doc_b})
+    end
+  end
+
+  it "asks the client to restart when a migration moves a row across the page boundary" do
+    with_temp_doctype("listmigboundary") do |db, domain, dt|
+      ensure_domain(db, domain)
+      script = <<-LUA
+      local export = {}
+      function export.create(ctx) end
+      function export.migrate_from_1(ctx)
+        if ctx.root.priority == 'b' then
+          ctx.root.priority = '0'
+        end
+      end
+      return export
+      LUA
+      fields_json = %({"title": {"type": "string", "required": true}, "priority": {"type": "string"}})
+      body = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 1, "fields": #{fields_json}, "script": #{script.to_json}})
+      defn = Facet::Doctype::DoctypeDefinition.from_json(body)
+      Facet::Doctype::Create.call(db, "core", "DocType", defn.to_json, Facet::RBAC::AuthContext.system).should be_a(Facet::Doctype::Create::Result)
+      Facet::Document::Create.call(db, domain, dt, %({"title": "A", "priority": "a"}), Facet::RBAC::AuthContext.system)
+      Facet::Document::Create.call(db, domain, dt, %({"title": "B", "priority": "b"}), Facet::RBAC::AuthContext.system)
+      v2_schema = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 2, "fields": #{fields_json}, "migrations": {"1": "migrate_from_1"}, "script": #{script.to_json}})
+      Facet::Doctype::Update.call(db, "#{domain}.#{dt}", v2_schema, Facet::RBAC::AuthContext.system).should be_a(Facet::Doctype::Update::Result)
+
+      result = Facet::Document::List.call(
+        db, domain, dt,
+        sort: ["priority"], page: 2, items_per_page: 1,
+        auth_context: Facet::RBAC::AuthContext.system,
+      )
+      result.should be_a(Facet::ServiceError)
+      result.as(Facet::ServiceError).status.should eq(409)
+    end
+  end
+
+  it "recompiles context-set predicates on the primary after a migration recheck" do
+    domain = "listmigctx#{unique_suffix(6)}"
+    dt = "T#{unique_suffix}"
+    doc_id = ""
+    membership_id = ""
+    with_db do |db|
+      domain_content = %({"context_sets": {"my_items": {"from": "Membership", "select": "item", "where": {"account": "$self"}}}})
+      Facet::Mutation::Client.create(db, "core", "Domain", doc_id: domain, content: domain_content, actioner_id: "system")
+      membership_id = "membership_#{unique_suffix}"
+      Facet::Mutation::Client.create(
+        db, domain, "Membership",
+        doc_id: membership_id,
+        content: %({"account": "iam.Account.acc_ctx", "item": "allowed"}),
+        actioner_id: "system",
+      )
+      script = <<-LUA
+      local export = {}
+      function export.create(ctx) end
+      function export.migrate_from_1(ctx)
+        ctx.root.priority = 'migrated'
+      end
+      return export
+      LUA
+      fields_json = %({"title": {"type": "string", "required": true}, "owner": {"type": "string"}, "priority": {"type": "string"}})
+      body = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 1, "fields": #{fields_json}, "scopes": {"visible": {"where": {"owner": "$my_items"}}}, "script": #{script.to_json}})
+      defn = Facet::Doctype::DoctypeDefinition.from_json(body)
+      Facet::Doctype::Create.call(db, "core", "DocType", defn.to_json, Facet::RBAC::AuthContext.system).should be_a(Facet::Doctype::Create::Result)
+      created = Facet::Document::Create.call(db, domain, dt, %({"title": "my doc", "owner": "allowed"}), Facet::RBAC::AuthContext.system)
+      doc_id = created.as(Facet::Document::Create::Result).projection.id
+      v2_schema = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 2, "fields": #{fields_json}, "scopes": {"visible": {"where": {"owner": "$my_items"}}}, "migrations": {"1": "migrate_from_1"}, "script": #{script.to_json}})
+      Facet::Doctype::Update.call(db, "#{domain}.#{dt}", v2_schema, Facet::RBAC::AuthContext.system).should be_a(Facet::Doctype::Update::Result)
+    end
+
+    Facet::Database.with_db(:read_only) do |ro|
+      ro.exec("BEGIN ISOLATION LEVEL REPEATABLE READ")
+      ro.query_one("SELECT 1", as: Int32)
+      begin
+        Facet::Database.with_independent_connection(:read_write) do |primary|
+          primary.exec(
+            "UPDATE projections SET deleted_at = now() WHERE domain = $1 AND doc_type = 'Membership' AND id = $2",
+            domain, membership_id,
+          )
+        end
+        ctx = Facet::RBAC::AuthContext.authenticated("acc_ctx", rbac_role([rbac_perm("read", "#{domain}.#{dt}")]))
+        result = Facet::Document::List.call(ro, domain, dt, auth_context: ctx, named_scope: "visible")
+        result.should be_a(Facet::Document::List::Result)
+        page = result.as(Facet::Document::List::Result)
+        page.items.should be_empty
+        page.total.should eq(0)
+      ensure
+        ro.exec("ROLLBACK")
+      end
+    end
+
+    with_db do |db|
+      stored = Facet::Mutation::Client.fetch_projection(db, domain, dt, doc_id)
+      stored.meta["schema_version"].as_i.should eq(2)
+      stored.content["priority"].should eq(JSON.parse(%("migrated")))
+    end
+  end
+
   it "does not migrate a document that is already at the current schema version" do
     with_temp_doctype("listmig2") do |db, domain, dt|
       ensure_domain(db, domain)
@@ -2181,6 +2402,123 @@ describe Facet::Document::List do
       # Tombstones keep their pre-delete payload until pruned.
       r.items.first.content["name"].as_s.should eq("gone")
       r.items.first.deleted_at.should_not be_nil
+    end
+  end
+
+  it "withholds a stale-template tombstone label from a restricted trash-list caller" do
+    with_temp_doctype("listtombstale") do |db, domain, doctype|
+      ensure_domain(db, domain)
+      qualified = "#{domain}.#{doctype}"
+      definition = %({
+        "doctype": "#{doctype}", "domain": "#{domain}", "schema_version": 1,
+        "aggregate_root": true, "display_name": "{{ name }} {{ salary }}",
+        "fields": {"name": {"type": "string"}, "salary": {"type": "string", "tags": ["payroll"]}}
+      })
+      Facet::Mutation::Client.create(
+        db, "core", "DocType", doc_id: qualified, content: definition,
+        meta: %({"parent_id": "#{domain}"}), actioner_id: "system:test",
+      )
+      Facet::Doctype::DefinitionStore.invalidate(qualified)
+      created = expect_create_success(Facet::Document::Create.call(
+        db, domain, doctype, %({"name": "Alice", "salary": "SecretSalary42"}),
+        Facet::RBAC::AuthContext.system,
+      ))
+      doc_id = created.projection.id
+      Facet::Document::Delete.call(
+        db, domain, doctype, doc_id, Facet::RBAC::AuthContext.system
+      ).should be_a(Facet::Document::Delete::Result)
+
+      updated = %({
+        "doctype": "#{doctype}", "domain": "#{domain}", "schema_version": 1,
+        "aggregate_root": true, "display_name": "{{ name }}",
+        "fields": {"name": {"type": "string"}, "salary": {"type": "string", "tags": ["payroll"]}}
+      })
+      db.exec(
+        "UPDATE projections SET content = $1::jsonb WHERE domain = 'core' AND doc_type = 'DocType' AND id = $2",
+        updated, qualified,
+      )
+      Facet::Doctype::DefinitionStore.invalidate(qualified)
+
+      role = Facet::RBAC::ActiveRole.new(
+        role_id: "list_tomb_label_limited",
+        visible_tags: Set{"default"},
+        permissions: [Facet::RBAC::Permission.new(action: "read", domain: domain, path: [doctype])],
+      )
+      auth = Facet::RBAC::AuthContext.authenticated("alice", role)
+      result = Facet::Document::List.call(db, domain, doctype, auth_context: auth, include_deleted: true)
+      result.should be_a(Facet::Document::List::Result)
+      item = result.as(Facet::Document::List::Result).items.first
+      item.id.should eq(doc_id)
+      item.display_name.should be_nil
+    end
+  end
+
+  it "keeps a verified tombstone label in the trash list for a restricted caller" do
+    with_temp_doctype("listtombok") do |db, domain, doctype|
+      ensure_domain(db, domain)
+      definition = %({
+        "doctype": "#{doctype}", "domain": "#{domain}", "schema_version": 1,
+        "aggregate_root": true, "display_name": "{{ name }}",
+        "fields": {"name": {"type": "string"}, "salary": {"type": "string", "tags": ["payroll"]}}
+      })
+      expect_create_success(Facet::Document::Create.call(
+        db, "core", "DocType", definition, Facet::RBAC::AuthContext.system,
+      ))
+      created = expect_create_success(Facet::Document::Create.call(
+        db, domain, doctype, %({"name": "Alice", "salary": "SecretSalary42"}),
+        Facet::RBAC::AuthContext.system,
+      ))
+      doc_id = created.projection.id
+      Facet::Document::Delete.call(
+        db, domain, doctype, doc_id, Facet::RBAC::AuthContext.system
+      ).should be_a(Facet::Document::Delete::Result)
+
+      role = Facet::RBAC::ActiveRole.new(
+        role_id: "list_tomb_label_verified",
+        visible_tags: Set{"default"},
+        permissions: [Facet::RBAC::Permission.new(action: "read", domain: domain, path: [doctype])],
+      )
+      auth = Facet::RBAC::AuthContext.authenticated("alice", role)
+      result = Facet::Document::List.call(db, domain, doctype, auth_context: auth, include_deleted: true)
+      result.should be_a(Facet::Document::List::Result)
+      result.as(Facet::Document::List::Result).items.first.display_name.should eq("Alice")
+    end
+  end
+
+  it "withholds a pruned tombstone label from a restricted trash-list caller" do
+    with_temp_doctype("listtombpruned") do |db, domain, doctype|
+      ensure_domain(db, domain)
+      definition = %({
+        "doctype": "#{doctype}", "domain": "#{domain}", "schema_version": 1,
+        "aggregate_root": true, "display_name": "{{ name }}",
+        "fields": {"name": {"type": "string"}}
+      })
+      expect_create_success(Facet::Document::Create.call(
+        db, "core", "DocType", definition, Facet::RBAC::AuthContext.system,
+      ))
+      created = expect_create_success(Facet::Document::Create.call(
+        db, domain, doctype, %({"name": "Alice"}), Facet::RBAC::AuthContext.system,
+      ))
+      doc_id = created.projection.id
+      Facet::Document::Delete.call(
+        db, domain, doctype, doc_id, Facet::RBAC::AuthContext.system
+      ).should be_a(Facet::Document::Delete::Result)
+      db.exec(
+        "UPDATE projections SET content = '{}'::jsonb, links = '[]'::jsonb, search = NULL, " \
+        "meta = COALESCE(meta, '{}'::jsonb) || '{\"payload_pruned\": true}'::jsonb " \
+        "WHERE domain = $1 AND doc_type = $2 AND id = $3",
+        domain, doctype, doc_id,
+      )
+
+      role = Facet::RBAC::ActiveRole.new(
+        role_id: "list_tomb_label_pruned",
+        visible_tags: Set{"default"},
+        permissions: [Facet::RBAC::Permission.new(action: "read", domain: domain, path: [doctype])],
+      )
+      auth = Facet::RBAC::AuthContext.authenticated("alice", role)
+      result = Facet::Document::List.call(db, domain, doctype, auth_context: auth, include_deleted: true)
+      result.should be_a(Facet::Document::List::Result)
+      result.as(Facet::Document::List::Result).items.first.display_name.should be_nil
     end
   end
 

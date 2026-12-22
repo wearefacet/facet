@@ -92,6 +92,12 @@ module Facet
   # Call `Database.init` once at startup to open the pools; call
   # `Database.close` on shutdown to close every pool.
   module Database
+    # Raised when PostgreSQL answers the outermost `COMMIT` with `ROLLBACK`:
+    # the transaction is already aborted, so the block's value describes
+    # writes that did not land.
+    class TransactionNotCommitted < ::Exception
+    end
+
     enum Mode
       ReadOnly
       ReadWrite
@@ -695,9 +701,9 @@ module Facet
     # A block that returns an error value — any value whose type includes
     # `Facet::ErrorResult` — has produced nothing worth keeping. The
     # wrapper rolls the transaction back and returns the error unchanged
-    # to the caller. On the top-level rollback it also discards the
-    # fiber's pending event queue, so the buffered events of a failed
-    # transaction never ride a later flush.
+    # to the caller. Savepoint rollback discards only its own event scope.
+    # Top-level rollback also clears unscoped events, as before. Events scoped
+    # to other connections survive both paths.
     #
     # The connection is pinned via `with_connection`, so every statement
     # inside the block runs on the same backend — including any nested
@@ -714,15 +720,14 @@ module Facet
           begin
             value = yield db
             if value.is_a?(Facet::ErrorResult)
-              Event::Publisher.discard if rollback_transaction(db)
+              rollback_transaction(db)
               value
             else
               leave_transaction(db)
               value
             end
           rescue e
-            Event::Publisher.discard if rollback_transaction(db)
-            raise e
+            rollback_after_error(db, e)
           end
         end
       end
@@ -751,8 +756,8 @@ module Facet
     #
     # Like the mode overload, a block that returns an error value (any
     # value whose type includes `Facet::ErrorResult`) rolls the transaction
-    # back and comes back to the caller unchanged. A savepoint rollback
-    # leaves the event-queue decision to the outermost frame.
+    # back and comes back to the caller unchanged. Savepoint rollback discards
+    # only its own event scope. Top-level rollback also clears unscoped events.
     def self.with_transaction(db : DB::Connection, *, ignore_if_set : Bool = false, isolation : String? = nil, & : DB::Connection -> T) : T forall T
       if ignore_if_set && txn_depth(db) > 0
         yield db
@@ -767,15 +772,14 @@ module Facet
           begin
             value = yield db
             if value.is_a?(Facet::ErrorResult)
-              Event::Publisher.discard if rollback_transaction(db)
+              rollback_transaction(db)
               value
             else
               leave_transaction(db)
               value
             end
           rescue e
-            Event::Publisher.discard if rollback_transaction(db)
-            raise e
+            rollback_after_error(db, e)
           end
         end
       end
@@ -1087,8 +1091,24 @@ module Facet
       txn_depth(db) > 0
     end
 
+    # Registers a callback that runs after the outermost commit on `db`.
+    # A savepoint rollback discards the callback. Runs immediately when no
+    # transaction is active on `db`.
+    def self.after_commit(db : DB::Connection, &block : -> Nil) : Nil
+      Event::Publisher.add_after_commit(db, &block)
+    end
+
+    # Registers a callback that runs when the outermost transaction on `db`
+    # ends, after COMMIT or after ROLLBACK. Runs immediately when no
+    # transaction is active on `db`.
+    def self.after_transaction(db : DB::Connection, &block : -> Nil) : Nil
+      Event::Publisher.add_after_finish(db, &block)
+    end
+
     # Enters a transaction: either BEGIN (optionally with an isolation
-    # clause — see `with_transaction`) or SAVEPOINT.
+    # clause — see `with_transaction`) or SAVEPOINT. Pushes the matching
+    # event scope frame after the SQL succeeds, so a failed BEGIN leaves no
+    # scope behind.
     private def self.enter_transaction(db : DB::Connection, isolation : String? = nil) : Nil
       depth = txn_depth(db)
       if depth == 0
@@ -1097,42 +1117,92 @@ module Facet
         db.exec("SAVEPOINT facet_txn_#{depth}")
       end
       set_txn_depth(db, depth + 1)
+      Event::Publisher.push_scope(db)
     end
 
     # Leaves a transaction: either COMMIT or RELEASE SAVEPOINT. After the
     # outermost COMMIT, settles the write limiter with the mutations this
     # transaction wrote (`mutation_count - 1` extra tokens; the entry fee
-    # covered the first). Savepoint frames never settle.
+    # covered the first). Savepoint frames merge their counters and callbacks
+    # into the parent frame; they never settle.
     #
     # The outermost COMMIT of a transaction that recorded at least one
     # mutation on an entry with a read replica also captures the commit WAL
     # position (`pg_current_wal_lsn()`) — the read-after-write token. It runs
     # after COMMIT returns, on the same primary connection, and only when
-    # the feature is active for this entry.
+    # the feature is active for this entry. The position is stored on the
+    # committed scope and on the fiber for the response header.
     private def self.leave_transaction(db : DB::Connection) : Nil
       depth = txn_depth(db)
       if depth <= 0
         raise "Transaction depth underflow — mismatched BEGIN/COMMIT"
       end
-      set_txn_depth(db, depth - 1)
+      committed = true
       if depth == 1
         db.exec("COMMIT")
-        settle_write_limiter
-        capture_commit_lsn(db)
+        committed = commit_succeeded?(db)
       else
         db.exec("RELEASE SAVEPOINT facet_txn_#{depth - 1}")
       end
+      set_txn_depth(db, depth - 1)
+      scope = Event::Publisher.pop_scope(db)
+      if depth == 1
+        unless committed
+          discard_failed_commit_scope(scope)
+          raise TransactionNotCommitted.new("PostgreSQL answered COMMIT with ROLLBACK; the transaction did not commit")
+        end
+        scope.try(&.mark_committed!)
+        settle_write_limiter(scope)
+        capture_commit_lsn(db, scope)
+        run_commit_callbacks(scope)
+      elsif scope && (parent = scope.parent)
+        scope.merge_into(parent)
+      end
     end
 
-    # Captures the WAL position of a just-committed transaction onto the
-    # fiber. No-op when the entry has no read replica or the transaction
-    # wrote nothing. The position is cluster-wide, so reading it on the same
-    # primary connection right after COMMIT is exact and PgBouncer-safe.
-    private def self.capture_commit_lsn(db : DB::Connection) : Nil
+    # True when the outermost COMMIT actually committed. PostgreSQL answers
+    # `COMMIT` with a `ROLLBACK` command tag when the transaction is already
+    # aborted — for example a caller caught a statement error and returned
+    # normally. Treat that as a rollback: the writes did not land, so the
+    # scope must not be marked committed and its events must be discarded.
+    private def self.commit_succeeded?(db : DB::Connection) : Bool
+      return true unless db.is_a?(PG::Connection)
+      db.last_command != "ROLLBACK"
+    end
+
+    # Runs the end-of-transaction cleanup for a COMMIT that PostgreSQL
+    # answered with ROLLBACK: discards the scope's events, runs only the
+    # finish callbacks, and leaves the previous fiber commit token intact.
+    private def self.discard_failed_commit_scope(scope : Event::Publisher::Scope?) : Nil
+      Fiber.current.lsn_mutation_count = 0
+      return unless scope
+      Event::Publisher.discard_scope(scope, include_unscoped: true)
+      previous = Fiber.current.commit_lsn
+      Event::Publisher.run_after_finish(scope)
+      Fiber.current.commit_lsn = previous
+    end
+
+    # Runs end-of-transaction callbacks after a commit. The fiber response
+    # token stays the business commit's token, even when a callback writes a
+    # bookkeeping mutation.
+    private def self.run_commit_callbacks(scope : Event::Publisher::Scope?) : Nil
+      return unless scope
+      previous = Fiber.current.commit_lsn
+      Event::Publisher.run_after_commit(scope)
+      Event::Publisher.run_after_finish(scope)
+      Fiber.current.commit_lsn = previous
+    end
+
+    # Captures the WAL position of a just-committed transaction onto its
+    # scope and the fiber. No-op when the entry has no read replica or the
+    # transaction wrote nothing. The position is cluster-wide, so reading it
+    # on the same primary connection right after COMMIT is exact and
+    # PgBouncer-safe.
+    private def self.capture_commit_lsn(db : DB::Connection, scope : Event::Publisher::Scope?) : Nil
       fiber = Fiber.current
       return if fiber.nil?
 
-      written = fiber.lsn_mutation_count
+      written = (scope ? scope.lsn_mutation_count : 0) + fiber.lsn_mutation_count
       fiber.lsn_mutation_count = 0
       return if written <= 0
 
@@ -1140,12 +1210,15 @@ module Facet
       return unless entry.try(&.watermark)
 
       raw = db.query_one("SELECT pg_current_wal_lsn()::text", as: String)
-      fiber.commit_lsn = LSN.parse?(raw)
+      lsn = LSN.parse?(raw)
+      scope.commit_lsn = lsn if scope
+      fiber.commit_lsn = lsn
     rescue ex
       # A failed LSN read must never fail a committed write — the data is
       # already durable. The client simply gets no token and reads on the
       # primary by default.
       Log.warn(exception: ex) { "failed to capture commit LSN" }
+      scope.commit_lsn = nil if scope
       if fiber = Fiber.current
         fiber.commit_lsn = nil
       end
@@ -1163,10 +1236,11 @@ module Facet
     # already covered one mutation, so the rest are charged now, without
     # blocking. A rolled-back transaction charges nothing extra (see
     # `rollback_transaction`). No-op when the limiter is disabled.
-    private def self.settle_write_limiter : Nil
+    private def self.settle_write_limiter(scope : Event::Publisher::Scope?) : Nil
       return unless Facet::WriteLimiter.enabled?
       fiber = Fiber.current
-      written = fiber.mutation_count
+      written = (scope ? scope.mutation_count : 0) + fiber.mutation_count
+      fiber.mutation_count = 0
       return if written <= 1
       write_class = fiber.write_class
       Metrics.inc("facet_write_mutations_total", {"class" => write_class.label}, by: written)
@@ -1176,28 +1250,54 @@ module Facet
     end
 
     # Rolls back a transaction: either ROLLBACK or ROLLBACK TO SAVEPOINT.
-    # Returns true when this call executed the top-level ROLLBACK — this
-    # frame owned the whole transaction. Callers use it to release
-    # fiber-local state (the pending event queue) only on the outermost
-    # rollback; a savepoint rollback leaves that decision to the
-    # outermost frame.
-    private def self.rollback_transaction(db : DB::Connection) : Bool
+    # The frame stays registered until the SQL succeeds. Event cleanup uses
+    # the popped scope. Top-level rollback also clears unscoped events. A
+    # rollback on one connection never erases another connection's committed
+    # event position or response token.
+    private def self.rollback_transaction(db : DB::Connection) : Nil
       depth = txn_depth(db)
       if depth <= 0
         raise "Transaction depth underflow during rollback"
       end
-      set_txn_depth(db, depth - 1)
       if depth == 1
         db.exec("ROLLBACK")
-        # Nothing committed: no commit token, and the mutation count must not
-        # leak into the next transaction on this fiber.
-        Fiber.current.lsn_mutation_count = 0
-        Fiber.current.commit_lsn = nil
-        true
       else
         db.exec("ROLLBACK TO SAVEPOINT facet_txn_#{depth - 1}")
-        false
       end
+      set_txn_depth(db, depth - 1)
+      Fiber.current.lsn_mutation_count = 0 if depth == 1
+      if rolled = Event::Publisher.pop_scope(db)
+        Event::Publisher.discard_scope(rolled, include_unscoped: depth == 1)
+        if depth == 1
+          previous = Fiber.current.commit_lsn
+          Event::Publisher.run_after_finish(rolled)
+          Fiber.current.commit_lsn = previous
+        end
+      end
+    end
+
+    # Rolls back after an exception without replacing that exception. If the
+    # cleanup SQL also fails, unwind one local frame and discard its events.
+    private def self.rollback_after_error(db : DB::Connection, original : Exception) : NoReturn
+      depth = txn_depth(db)
+      if depth > 0
+        begin
+          rollback_transaction(db)
+        rescue ex
+          set_txn_depth(db, depth - 1)
+          if rolled = Event::Publisher.pop_scope(db)
+            Event::Publisher.discard_scope(rolled, include_unscoped: depth == 1)
+            if depth == 1
+              previous = Fiber.current.commit_lsn
+              Event::Publisher.run_after_finish(rolled)
+              Fiber.current.commit_lsn = previous
+            end
+          end
+          Fiber.current.lsn_mutation_count = 0 if depth == 1
+          Log.warn(exception: ex) { "Transaction cleanup failed after an error" }
+        end
+      end
+      raise original
     end
   end
 end

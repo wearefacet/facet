@@ -34,7 +34,6 @@ module Facet
 
         body = HTTP::Helpers.require_body(env) || return
         result = Database.with_transaction do |db|
-          HTTP::Helpers.lock_projection_for_update(db, "core", "DocType", env.params.url["id"])
           Facet::Doctype::Update.call(db, env.params.url["id"], body, HTTP::Helpers.auth_context(env))
         end
         Event::Publisher.flush

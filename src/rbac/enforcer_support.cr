@@ -7,6 +7,8 @@ require "./scope_context"
 require "./permission"
 require "./scope_predicate"
 require "./metadata_preload"
+require "./app_scope"
+require "./metadata_gate"
 require "../doctype/doctype_definition"
 
 module Facet
@@ -81,7 +83,7 @@ module Facet
         sidecar_path : Bool = false,
       ) : GateResult
         return GateResult.new(Gate::Allowed) if auth_context.system?
-        path = doctype_path || [doc_type]
+        path = MetadataGate.permission_path(domain, doctype_path || [doc_type])
         return GateResult.new(Gate::Denied) unless auth_context.app_grant_permits?(action, domain, path)
 
         # Sidecar grants are host-derived (no nested config line), so the
@@ -111,18 +113,17 @@ module Facet
           return gate_from_can_result(auth_context.can?(action, domain, [path.last]))
         end
 
-        # Document children: one gate per level, all must pass.
+        # Document paths need an app grant at each bare level.
+        # Sidecar and metadata paths returned above keep their own rules.
+        return GateResult.new(Gate::Denied) unless app_chain_reaches?(auth_context.app_grant, action, domain, path)
+
+        # Document children: one role gate per level, all must pass.
         chain_gate(action, domain, path, auth_context)
       end
 
-      # The definition-plane child paths of `core.DocType`: its listing
-      # surfaces and presentation templates. Mirrors
-      # `MetadataGate.definition_child_path?` without the module dependency.
-      DEFINITION_CHILD_DOCTYPES = ["CollectionView", "DocumentView"]
-
+      # MetadataGate owns the definition-child list.
       private def self.definition_child_path?(domain : String, path : Array(String)) : Bool
-        domain == "core" && path.size == 2 && path[0] == "DocType" &&
-          DEFINITION_CHILD_DOCTYPES.includes?(path[1])
+        domain == "core" && MetadataGate.definition_child_path?(path)
       end
 
       # The authorization paths for a definition-plane child of `core.DocType`:
@@ -211,6 +212,28 @@ module Facet
         path.all? { |level_doctype| !level_matches(permissions, action, domain, level_doctype).empty? }
       end
 
+      # True when the app scope grants `action` at every bare level.
+      # A bare-domain or wildcard entry covers every level. A parent entry
+      # does not cover a child. `nil` means that no app ceiling applies.
+      def self.app_chain_reaches?(grant : EffectiveScope?, action : String, domain : String, path : Array(String)) : Bool
+        return true if grant.nil?
+
+        path.all? do |level_doctype|
+          grant.entries.any? do |entry|
+            app_level_match?(entry, action, domain, level_doctype)
+          end
+        end
+      end
+
+      # True when one app entry grants one bare level.
+      private def self.app_level_match?(entry : EffectiveScope::Entry, action : String, domain : String, level_doctype : String) : Bool
+        return false unless entry.domain == domain
+        return false unless entry.actions.includes?(action)
+        return true if entry.path.empty?
+        return true if entry.path == [Permission::WILDCARD_DOCTYPE]
+        entry.path == [level_doctype]
+      end
+
       # The role lines that grant `action` at one composition level: exact
       # level matching (`level_match?`), carve-outs already subtracted.
       private def self.level_matches(permissions : Array(Permission), action : String, domain : String, level_doctype : String) : Array(Permission)
@@ -278,12 +301,22 @@ module Facet
         return PreviewEnforcer.authorizes?(db, action, sidecar_domain, sidecar_doctype, nil, auth_context) if auth_context.preview?
 
         # Nested grant on the host-scoped path (`hr.Employee.Comment`).
-        # Sidecar paths keep the host-derived prefix rule: there is no nested
-        # line in the role config.
+        # Sidecar paths keep the host-derived prefix rule. A scope on the
+        # nested sidecar target is not enforceable and fails closed. A scoped
+        # host-prefix grant keeps the existing host-gate behavior.
         nested_path = [host_doctype, sidecar_doctype]
         return false unless auth_context.app_grant_permits?(action, host_domain, nested_path)
 
-        !auth_context.can?(action, host_domain, nested_path).is_a?(CanResult::Denied)
+        case result = auth_context.can?(action, host_domain, nested_path)
+        in CanResult::Denied
+          false
+        in CanResult::All
+          true
+        in CanResult::Scoped
+          result.permissions.any? { |permission| permission.path.size < nested_path.size }
+        in CanResult
+          false
+        end
       end
 
       # Loads the per-(domain, doctype) inputs the scope evaluators need.
@@ -439,6 +472,11 @@ module Facet
       # NULL` predicate can never pass. Every other caller keeps the default
       # (`false`), so a tombstoned row stays invisible to ordinary reads and
       # writes.
+      #
+      # `expected_state` binds the answer to one projection version. When it is
+      # set, both query branches require `state = expected_state`, so a row that
+      # a concurrent write moved into scope after the caller fetched it cannot
+      # authorize the older content.
       def self.row_authorized?(
         db : DB::Connection,
         action : String,
@@ -448,6 +486,7 @@ module Facet
         auth_context : AuthContext,
         authorize_path : Array(String)? = nil,
         include_deleted : Bool = false,
+        expected_state : String? = nil,
       ) : Bool
         return true if auth_context.system?
 
@@ -458,15 +497,24 @@ module Facet
         # unscoped child line does not make the parent readable. `Allowed`
         # skips only the leaf scope clause, not the chain.
         if gate.allowed?
-          chain_clauses, chain_params = child_parent_scope_clauses(
-            db, domain, doc_type, auth_context, start_idx: 4, include_deleted: include_deleted
-          )
-          return true if chain_clauses.empty?
+          base_params = [domain, doc_type, doc_id] of ::DB::Any
+          state_clause = state_binding_clause(base_params, expected_state)
 
-          deleted_clause = include_deleted ? "" : " AND deleted_at IS NULL"
+          chain_clauses, chain_params = child_parent_scope_clauses(
+            db, domain, doc_type, auth_context, start_idx: base_params.size + 1, include_deleted: include_deleted
+          )
+          # A root row with no parent chain is allowed without a query only
+          # when no state binding was requested.
+          return true if chain_clauses.empty? && state_clause.nil?
+
+          where_parts = ["domain = $1", "doc_type = $2", "id = $3"]
+          where_parts << state_clause if state_clause
+          where_parts << "deleted_at IS NULL" unless include_deleted
+          where_parts.concat(chain_clauses)
+
           exists = db.query_one?(
-            "SELECT 1 FROM projections WHERE domain = $1 AND doc_type = $2 AND id = $3#{deleted_clause} AND #{chain_clauses.join(" AND ")} LIMIT 1",
-            args: [domain, doc_type, doc_id] of ::DB::Any + chain_params,
+            "SELECT 1 FROM projections WHERE #{where_parts.join(" AND ")} LIMIT 1",
+            args: base_params + chain_params,
             as: Int32
           )
           return !exists.nil?
@@ -476,6 +524,8 @@ module Facet
           load_scope_inputs(db, domain, doc_type, auth_context)
 
         base_params = [domain, doc_type, doc_id] of ::DB::Any
+        state_clause = state_binding_clause(base_params, expected_state)
+
         scope_clauses, scope_params =
           build_permission_scope_clauses(gate.permissions, scope_context, context_results, definition, start_idx: base_params.size + 1)
 
@@ -491,8 +541,11 @@ module Facet
         # chain clauses are AND-ed after it. Joining them all with `AND`
         # would AND the permission alternatives together.
         where_parts = ["domain = $1", "doc_type = $2", "id = $3"]
+        where_parts << state_clause if state_clause
         where_parts << "deleted_at IS NULL" unless include_deleted
-        where_parts << "(#{scope_clauses.join(" OR ")})" unless scope_clauses.empty?
+        unless scope_clauses.empty?
+          where_parts << guarded_scope_group(scope_clauses, include_deleted ? pruned_tombstone_guard : nil)
+        end
         where_parts.concat(chain_clauses)
 
         exists = db.query_one?(
@@ -501,6 +554,39 @@ module Facet
           as: Int32
         )
         !exists.nil?
+      end
+
+      # A pruned tombstone has lost its payload (`content = '{}'`). A
+      # content-based scope predicate can then match an absent field (for
+      # example `$null`) that did not match before the prune, which would
+      # widen visibility. This guard fails every scoped check closed on a
+      # pruned tombstone. Only an explicit `payload_pruned: false` marker
+      # proves the payload is still present: legacy empty tombstones without
+      # the marker stay fail-closed. It uses literals only, so it adds no bind
+      # parameter. `alias_name` qualifies the columns inside an ancestor
+      # subquery.
+      def self.pruned_tombstone_guard(alias_name : String? = nil) : String
+        prefix = alias_name ? "#{alias_name}." : ""
+        "NOT (#{prefix}deleted_at IS NOT NULL AND #{prefix}content = '{}'::jsonb AND #{prefix}meta->>'payload_pruned' IS DISTINCT FROM 'false')"
+      end
+
+      # Joins one scope clause group and AND-s the given guard when present.
+      # An already unsatisfiable group (`1=0`) keeps its plain form.
+      def self.guarded_scope_group(clauses : Array(String), guard : String?) : String
+        group = "(#{clauses.join(" OR ")})"
+        return group if guard.nil? || clauses == ["1=0"]
+        "(#{group} AND #{guard})"
+      end
+
+      # Appends the expected projection state to the base bind parameters and
+      # returns its `state = $N` clause, or nil when no state binding is set.
+      private def self.state_binding_clause(
+        base_params : Array(::DB::Any),
+        expected_state : String?,
+      ) : String?
+        return nil if (state = expected_state).nil?
+        base_params << state
+        "state = $#{base_params.size}"
       end
 
       # Resolves the ancestor doctype chain of a child doctype, from the
@@ -677,8 +763,12 @@ module Facet
             # The permission clauses are OR-ed across permissions (the same
             # grouping `row_authorized?` applies). Concatenating them would
             # AND the alternatives, so an ancestor with two scoped read lines
-            # would have to satisfy both.
-            sub_clauses << "(#{scope_sql.join(" OR ")})" unless scope_sql.empty?
+            # would have to satisfy both. A pruned tombstone fails the
+            # content-based scope closed.
+            unless scope_sql.empty?
+              guard = include_deleted ? pruned_tombstone_guard(alias_name) : nil
+              sub_clauses << guarded_scope_group(scope_sql, guard)
+            end
             params.concat(scope_params)
             level_idx += scope_params.size
           end

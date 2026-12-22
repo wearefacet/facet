@@ -198,7 +198,7 @@ module Facet
           in Domain::Drop::Result
             counters.domains_dropped += 1
           in Facet::ServiceError
-            if result.status == 404
+            if already_gone?(result)
               warnings << "domain '#{target}' was already gone"
             else
               return result
@@ -230,7 +230,7 @@ module Facet
             "iam.RoleTemplate.#{template_name}", actor, actioner_id: actor_id,
             skip_authorization: true)
           if deleted.is_a?(Facet::ServiceError)
-            unless deleted.status == 404
+            unless already_gone?(deleted)
               return deleted
             end
             warnings << "template '#{template_name}' was already gone"
@@ -271,7 +271,7 @@ module Facet
           updated = Document::Update.call(txn, "iam", "Roles", role_id, patch, actor,
             actioner_id: actor_id, skip_authorization: true)
           if updated.is_a?(Facet::ServiceError)
-            if updated.status == 404
+            if already_gone?(updated)
               warnings << "role '#{role_id}' was already gone"
             else
               return updated
@@ -310,7 +310,7 @@ module Facet
             {"status" => "disabled"}.to_json, actor,
             actioner_id: actor_id, skip_authorization: true)
           if disabled.is_a?(Facet::ServiceError)
-            unless disabled.status == 404
+            unless already_gone?(disabled)
               return disabled
             end
             warnings << "app '#{slug}' was already gone"
@@ -322,6 +322,11 @@ module Facet
       end
 
       # ── Private ─────────────────────────────────────────────────────────
+
+      # Missing rows and visible tombstones both leave no live write target.
+      private def self.already_gone?(error : Facet::ServiceError) : Bool
+        error.status == 404 || error.status == 410
+      end
 
       # The dropped domains that one other installed package holds rights
       # on — through its live role templates' permission lines and its

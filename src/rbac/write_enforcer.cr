@@ -139,8 +139,10 @@ module Facet
         doc_id : String,
         auth_context : AuthContext,
         authorize_path : Array(String)? = nil,
+        *,
+        include_deleted : Bool = false,
       ) : Bool
-        authorize_existing(db, "update", domain, doc_type, doc_id, auth_context, authorize_path)
+        authorize_existing(db, "update", domain, doc_type, doc_id, auth_context, authorize_path, include_deleted: include_deleted)
       end
 
       # Authorizes an update on a tombstoned document for the restore path.
@@ -161,10 +163,7 @@ module Facet
         auth_context : AuthContext,
         authorize_path : Array(String)? = nil,
       ) : Bool
-        return true if auth_context.system?
-        return PreviewEnforcer.authorizes?(db, "update", domain, doc_type, doc_id, auth_context) if auth_context.preview?
-
-        EnforcerSupport.row_authorized?(db, "update", domain, doc_type, doc_id, auth_context, authorize_path, include_deleted: true)
+        authorize_update(db, domain, doc_type, doc_id, auth_context, authorize_path, include_deleted: true)
       end
 
       # Enforces RBAC for a delete operation.
@@ -179,8 +178,10 @@ module Facet
         doc_id : String,
         auth_context : AuthContext,
         authorize_path : Array(String)? = nil,
+        *,
+        include_deleted : Bool = false,
       ) : Bool
-        authorize_existing(db, "delete", domain, doc_type, doc_id, auth_context, authorize_path)
+        authorize_existing(db, "delete", domain, doc_type, doc_id, auth_context, authorize_path, include_deleted: include_deleted)
       end
 
       # Authorizes a delete on a tombstoned document for the cluster-rollback
@@ -202,10 +203,7 @@ module Facet
         auth_context : AuthContext,
         authorize_path : Array(String)? = nil,
       ) : Bool
-        return true if auth_context.system?
-        return PreviewEnforcer.authorizes?(db, "delete", domain, doc_type, doc_id, auth_context) if auth_context.preview?
-
-        EnforcerSupport.row_authorized?(db, "delete", domain, doc_type, doc_id, auth_context, authorize_path, include_deleted: true)
+        authorize_delete(db, domain, doc_type, doc_id, auth_context, authorize_path, include_deleted: true)
       end
 
       # Enforces RBAC for a named action operation.
@@ -219,16 +217,19 @@ module Facet
         doc_id : String,
         action_name : String,
         auth_context : AuthContext,
+        authorize_path : Array(String)? = nil,
+        *,
+        include_deleted : Bool = false,
       ) : Bool
-        authorize_existing(db, action_name, domain, doc_type, doc_id, auth_context)
+        authorize_existing(db, action_name, domain, doc_type, doc_id, auth_context, authorize_path, include_deleted: include_deleted)
       end
 
       # Authorizes a sidecar create attached to a host document.
       #
       # Two-gate contract (host gate runs first in the handler):
       #
-      # 1. **Host read gate** — `ReadEnforcer.parent_authorized?` on the
-      #    host record, run by the handler before this call.
+      # 1. **Host read gate** — `ReadEnforcer.authorized?` on the host
+      #    record and its ancestor chain, run by the handler before this call.
       # 2. **Nested grant** — a `create` permission on the host-scoped
       #    path (`create hr.Employee.Comment`). The path is prefix-matched,
       #    so a host `create` grant implies the nested grant. Flat grants
@@ -300,11 +301,13 @@ module Facet
         doc_id : String,
         auth_context : AuthContext,
         authorize_path : Array(String)? = nil,
+        *,
+        include_deleted : Bool = false,
       ) : Bool
         return true if auth_context.system?
         return PreviewEnforcer.authorizes?(db, action, domain, doc_type, doc_id, auth_context) if auth_context.preview?
 
-        EnforcerSupport.row_authorized?(db, action, domain, doc_type, doc_id, auth_context, authorize_path)
+        EnforcerSupport.row_authorized?(db, action, domain, doc_type, doc_id, auth_context, authorize_path, include_deleted: include_deleted)
       end
     end
   end

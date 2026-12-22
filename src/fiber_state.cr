@@ -60,6 +60,13 @@ class Fiber
   # Event publish queue (set by Event::Publisher).
   property event_publish_queue : Array(Facet::Event::Publisher::PendingEvent)?
 
+  # Active transaction event scopes in dynamic call order, innermost last.
+  # Each scope names its connection and links only to a parent on that same
+  # connection. An event takes the innermost scope on its writing connection
+  # (the top scope when no connection is given). Lazily allocated — fibers that
+  # never open a transaction keep it nil.
+  property event_scope_stack : Array(Facet::Event::Publisher::Scope)?
+
   # Telemetry suppression depth for the current fiber. Incremented by
   # `Facet::Telemetry.suppress` around a bulk loop (import, export); while it
   # is positive, `Facet::Telemetry.trace` runs the block without opening a

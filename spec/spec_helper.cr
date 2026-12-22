@@ -474,7 +474,7 @@ end
 # whatever the next spec actually needs.
 #
 # Only used by the spec hook — production drops a domain's indexes through
-# `Index::Manager.dispose_domain_indexes` (see `Domain::Scratch`).
+# `Index::Manager.dispose_claimed_indexes` (see `Domain::Scratch`).
 module ManagedIndexBaseline
   @@index_names = Set(String).new
   @@statistics_names = Set(String).new

@@ -3,6 +3,7 @@
 
 require "../event"
 require "../doctype/definition_store"
+require "./scope"
 
 module Facet
   module Event
@@ -10,8 +11,9 @@ module Facet
     #
     # Services call `Event::Publisher.enqueue(...)` during mutation processing.
     # The HTTP layer calls `Event::Publisher.flush` after the DB transaction
-    # commits (but before the HTTP response is written). If the transaction
-    # fails, the fiber-local queue is discarded automatically.
+    # commits (but before the HTTP response is written). Each transaction
+    # frame tags the events it enqueues. Savepoint rollback discards only its
+    # own scope. Top-level rollback also clears unscoped events, as before.
     #
     # ## Manager requirement
     #
@@ -64,7 +66,8 @@ module Facet
         reentrant : Bool = false,
         payload : Hash(String, ::JSON::Any)? = nil,
         fanout_channels : Array(String)? = nil,
-        cause_struct : Mutation::Cause? = nil
+        cause_struct : Mutation::Cause? = nil,
+        scope : Scope? = nil
 
       # ── Configuration ────────────────────────────────────────────────────────
 
@@ -92,6 +95,12 @@ module Facet
       # Enqueue a resource event for publication after the current DB
       # transaction commits. Uses fiber-local storage so concurrent requests
       # on different fibers do not interfere.
+      #
+      # `connection` selects the transaction scope that tags the event: the
+      # event takes the innermost scope of that connection. A connection with
+      # no active scope gives an unscoped event; the scope of another
+      # connection is never used. When `connection` is nil, the event takes
+      # the top scope of the stack.
       def self.enqueue(
         domain : String,
         doc_type : String,
@@ -104,6 +113,7 @@ module Facet
         payload : Hash(String, ::JSON::Any)? = nil,
         fanout_channels : Array(String)? = nil,
         cause_struct : Mutation::Cause? = nil,
+        connection : DB::Connection? = nil,
       ) : Nil
         queue = Fiber.current.event_publish_queue ||= [] of PendingEvent
         queue << PendingEvent.new(
@@ -118,33 +128,149 @@ module Facet
           payload: payload,
           fanout_channels: fanout_channels,
           cause_struct: cause_struct,
+          scope: current_scope(connection),
         )
+      end
+
+      # ── Transaction scopes ──────────────────────────────────────────────────
+
+      # The innermost active scope in dynamic call order, or nil when the
+      # fiber is outside every transaction. When `connection` is set, only
+      # scopes on that connection are eligible; a connection with no active
+      # scope returns nil.
+      def self.current_scope(connection : DB::Connection? = nil) : Scope?
+        stack = Fiber.current.event_scope_stack
+        return nil unless stack
+        return stack.last? if connection.nil?
+        stack.reverse_each do |candidate|
+          return candidate if candidate.connection.same?(connection)
+        end
+        nil
+      end
+
+      # Counts one mutation on the writing connection's active scope. Falls
+      # back to the fiber counters when no scope exists (a bare statement
+      # outside `Database.with_transaction`).
+      def self.note_mutation(db : DB::Connection, *, limiter : Bool) : Nil
+        if scope = current_scope(db)
+          scope.note_mutation(limiter: limiter)
+        else
+          Fiber.current.mutation_count += 1 if limiter
+          Fiber.current.lsn_mutation_count += 1
+        end
+      end
+
+      # Registers a callback that runs after the outermost commit of the
+      # current transaction on `db`. A savepoint rollback discards it. Runs
+      # immediately when no transaction is active on `db`.
+      def self.add_after_commit(db : DB::Connection, &block : -> Nil) : Nil
+        if scope = current_scope(db)
+          scope.add_after_commit { block.call }
+        else
+          block.call
+        end
+      end
+
+      # Registers a callback that runs when the outermost transaction on `db`
+      # ends, after COMMIT or after ROLLBACK. Runs immediately when no
+      # transaction is active on `db`.
+      def self.add_after_finish(db : DB::Connection, &block : -> Nil) : Nil
+        if scope = current_scope(db)
+          scope.root.add_after_finish { block.call }
+        else
+          block.call
+        end
+      end
+
+      # Runs the committed frame's after-commit callbacks in registration
+      # order. A failing callback is logged and never fails the commit.
+      def self.run_after_commit(scope : Scope) : Nil
+        scope.after_commit_callbacks.each { |callback| run_scope_callback(callback) }
+      end
+
+      # Runs the frame's end-of-transaction callbacks after COMMIT or rollback.
+      def self.run_after_finish(scope : Scope) : Nil
+        scope.after_finish_callbacks.each { |callback| run_scope_callback(callback) }
+      end
+
+      private def self.run_scope_callback(callback : Proc(Nil)) : Nil
+        callback.call
+      rescue ex
+        Log.error(exception: ex) do
+          "Transaction callback failed: #{ex.class}: #{ex.message || "(no message)"}"
+        end
+      end
+
+      # Pushes a transaction scope for `db`. The parent is the active scope
+      # on the same connection, not a scope on another connection.
+      def self.push_scope(db : DB::Connection) : Scope
+        stack = Fiber.current.event_scope_stack ||= [] of Scope
+        parent : Scope? = nil
+        stack.reverse_each do |candidate|
+          if candidate.connection.same?(db)
+            parent = candidate
+            break
+          end
+        end
+        scope = Scope.new(parent, db)
+        stack << scope
+        scope
+      end
+
+      # Pops the innermost scope for `db`. Events keep their scope tag, so a
+      # committed child scope stays attributed to its parent frame.
+      def self.pop_scope(db : DB::Connection) : Scope?
+        stack = Fiber.current.event_scope_stack
+        return nil unless stack
+        index = stack.rindex(&.connection.same?(db))
+        return nil unless index
+        popped = stack.delete_at(index)
+        Fiber.current.event_scope_stack = nil if stack.empty?
+        popped
+      end
+
+      # Discards the queued events of the rolled-back `scope` and its
+      # descendants. Top-level rollback also clears unscoped events, matching
+      # the existing fiber-queue cleanup. Savepoint rollback leaves them.
+      def self.discard_scope(scope : Scope, include_unscoped : Bool = false) : Nil
+        queue = Fiber.current.event_publish_queue
+        return unless queue
+        surviving = queue.reject do |pe|
+          event_scope = pe.scope
+          event_scope ? event_scope.within?(scope) : include_unscoped
+        end
+        Fiber.current.event_publish_queue = surviving.empty? ? nil : surviving
       end
 
       # ── Flush ──────────────────────────────────────────────────────────────
 
-      # Publish all pending events for the current fiber to the manager, then
-      # clear the queue.
+      # Publishes committed and unscoped pending events for the current
+      # fiber, then removes only those events from the queue. Events tagged
+      # with an open transaction scope stay queued until that transaction
+      # commits or rolls back.
       #
       # Raises if `manager` is nil. For tests, set
       # `Publisher.manager = InProcessManager.new`.
       #
       # A failed flush is counted on `Event::Loss` (once per failure, plus
-      # the queue size at failure) — losses are counted, not silent.
+      # the number of publishable events at failure) — losses are counted,
+      # not silent.
       def self.flush : Nil
         mgr = @@manager
-        queue = Fiber.current.event_publish_queue
         raise "Event::Publisher.manager is not set. " \
               "Call Event::Publisher.manager= at startup " \
               "(or use InProcessManager in tests)." if mgr.nil?
 
+        snapshot = queue_snapshot
+        return if snapshot.nil? || snapshot[:events].empty?
+
         begin
-          publish_pending(mgr.as(Manager | InProcessManager))
+          publish_pending(mgr.as(Manager | InProcessManager), snapshot[:events])
         rescue e : Exception
           Log.error { "Event publish flush failed: #{e.message}" }
-          Loss.record_flush_failure(queue.try(&.size) || 0)
+          Loss.record_flush_failure(snapshot[:events].size)
         ensure
-          Fiber.current.event_publish_queue = nil
+          consume_snapshot(snapshot)
         end
       end
 
@@ -153,26 +279,61 @@ module Facet
       # CLI process dies immediately, so a counted loss would be invisible:
       # the operator would see a success exit code over a mutation no
       # consumer ever saw. This variant re-raises instead, so the caller
-      # can turn the failure into a non-zero exit. The queue is still
-      # discarded (a failed publish drops the events — at-most-once).
+      # can turn the failure into a non-zero exit. The publishable events are
+      # still discarded on failure (at-most-once); open-scope events remain.
       def self.flush! : Nil
         mgr = @@manager
         raise "Event::Publisher.manager is not set. " \
               "Call Event::Publisher.manager= at startup " \
               "(or use InProcessManager in tests)." if mgr.nil?
 
-        publish_pending(mgr.as(Manager | InProcessManager))
-      ensure
-        Fiber.current.event_publish_queue = nil
+        snapshot = queue_snapshot
+        return if snapshot.nil? || snapshot[:events].empty?
+
+        begin
+          publish_pending(mgr.as(Manager | InProcessManager), snapshot[:events])
+        ensure
+          consume_snapshot(snapshot)
+        end
+      end
+
+      # Captures the queue head that can publish now: unscoped events and
+      # events whose transaction scope has committed. Events enqueued while
+      # publishing are outside the snapshot and stay queued.
+      private def self.queue_snapshot : {size: Int32, flags: Array(Bool), events: Array(PendingEvent)}?
+        queue = Fiber.current.event_publish_queue
+        return nil if queue.nil? || queue.empty?
+
+        size = queue.size
+        flags = Array(Bool).new(size) do |index|
+          scope = queue[index].scope
+          scope.nil? || scope.committed?
+        end
+        events = [] of PendingEvent
+        flags.each_with_index { |flag, index| events << queue[index] if flag }
+        {size: size, flags: flags, events: events}
+      end
+
+      # Removes the snapshot's publishable events from the live queue.
+      private def self.consume_snapshot(snapshot : {size: Int32, flags: Array(Bool), events: Array(PendingEvent)}) : Nil
+        queue = Fiber.current.event_publish_queue
+        return unless queue
+
+        remaining = [] of PendingEvent
+        queue.each_with_index do |pe, index|
+          drop = index < snapshot[:size] && snapshot[:flags][index]
+          remaining << pe unless drop
+        end
+        Fiber.current.event_publish_queue = remaining.empty? ? nil : remaining
       end
 
       # The shared publish loop. Raises on the first publish failure —
       # `flush` turns that into a counted loss, `flush!` surfaces it.
-      private def self.publish_pending(mgr : Manager | InProcessManager) : Nil
-        queue = Fiber.current.event_publish_queue
-        return if queue.nil? || queue.empty?
-
-        queue.each do |pe|
+      private def self.publish_pending(
+        mgr : Manager | InProcessManager,
+        events : Array(PendingEvent),
+      ) : Nil
+        events.each do |pe|
           headers = {
             "actioner_id" => ::JSON::Any.new(pe.actioner_id),
             "domain"      => ::JSON::Any.new(pe.domain),
@@ -190,9 +351,13 @@ module Facet
             headers["reentrant"] = ::JSON::Any.new(true)
           end
           # Carry the commit WAL position so a consumer can read on a replica
-          # only once it has replayed this commit. Absent when the read
-          # replica is not configured or the transaction wrote nothing.
-          if lsn = Fiber.current.commit_lsn
+          # only once it has replayed this commit. Each event uses the commit
+          # position of its own transaction scope. Unscoped events fall back
+          # to the fiber token. Absent when the read replica is not configured
+          # or the transaction wrote nothing.
+          event_scope = pe.scope
+          lsn = event_scope ? event_scope.committed_lsn : Fiber.current.commit_lsn
+          if lsn
             headers["lsn"] = ::JSON::Any.new(lsn.to_s)
           end
 
@@ -215,11 +380,10 @@ module Facet
         queue.nil? ? 0 : queue.size
       end
 
-      # Discards every pending event of the current fiber without
-      # publishing. A failed transaction's buffered row mutations must not
-      # ride a later flush on the same fiber: an HTTP request fiber simply
-      # dies, but a worker fiber is long-lived, so services that roll back
-      # inside a job must discard explicitly.
+      # Discards every pending event of the current fiber without publishing.
+      # Services that must clear a whole burst use this explicit method.
+      # Transaction rollback uses `discard_scope` instead, so outer frames
+      # and other connections keep their events.
       def self.discard : Nil
         Fiber.current.event_publish_queue = nil
       end
@@ -294,6 +458,7 @@ module Facet
           reentrant: reentrant,
           payload: payload,
           fanout_channels: ["fanout:#{domain}.#{parent_doctype}:#{parent_doc_id}"],
+          connection: db,
         )
       end
     end

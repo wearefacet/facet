@@ -167,6 +167,33 @@ module Facet
     # (`cache.staleness_ttl_s`) so a lost Pub/Sub eviction can only delay
     # a refresh by that window.
     module DefinitionStore
+      # Outcome of an uncached definition lookup. Unlike `fetch_uncached`,
+      # this distinguishes a missing row from a row that cannot be read or
+      # parsed, so callers that remove indexes can fail closed on read errors.
+      enum LookupStatus
+        Found
+        Missing
+        Unreadable
+      end
+
+      # Result of `lookup_uncached`.
+      record LookupResult,
+        status : LookupStatus,
+        definition : Doctype::DoctypeDefinition? = nil,
+        error : String? = nil do
+        def found? : Bool
+          status.found?
+        end
+
+        def missing? : Bool
+          status.missing?
+        end
+
+        def unreadable? : Bool
+          status.unreadable?
+        end
+      end
+
       class_getter cache : DefinitionCache { RequestDefinitionCache.new }
 
       # Allows swapping the cache implementation (e.g. for Redis).
@@ -215,6 +242,37 @@ module Facet
         doctype_id : String,
       ) : Doctype::DoctypeDefinition?
         load_from_db(db, doctype_id)
+      end
+
+      # Fetches a definition bypassing all caches and reports whether the
+      # row is missing, unreadable, or parsed. A database error is reported
+      # as `Unreadable` with its message, so callers that drop indexes can
+      # fail closed instead of treating the error as a missing definition.
+      def self.lookup_uncached(
+        db : DB::Connection,
+        doctype_id : String,
+      ) : LookupResult
+        row = db.query_one?(
+          <<-SQL,
+            SELECT content FROM projections
+            WHERE domain = 'core' AND doc_type = 'DocType' AND id = $1
+            AND deleted_at IS NULL
+          SQL
+          doctype_id,
+        ) do |rs|
+          rs.read(JSON::Any)
+        end
+
+        return LookupResult.new(LookupStatus::Missing) if row.nil?
+
+        begin
+          definition = Doctype::DoctypeDefinition.from_json(row)
+          LookupResult.new(LookupStatus::Found, definition)
+        rescue ex : JSON::ParseException
+          LookupResult.new(LookupStatus::Unreadable, nil, ex.message)
+        end
+      rescue ex
+        LookupResult.new(LookupStatus::Unreadable, nil, "#{ex.class}: #{ex.message || "(no message)"}")
       end
 
       # Fetches the raw `content` and `meta` JSON values for a doctype

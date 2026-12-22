@@ -9,6 +9,7 @@ require "./provenance"
 require "../util/script_helpers"
 require "../error"
 require "../write_limiter"
+require "../event/scope"
 
 module Facet
   module Mutation
@@ -414,17 +415,11 @@ module Facet
         mutation_id : String,
       ) : String
         resolved = (cause || Cause.root(CauseKind::Request)).resolve(mutation_id)
-        # Count this mutation against the write limiter's per-transaction
-        # total. The checkout wrapper resets the counter at BEGIN and the
-        # commit path settles the extra tokens. Cheap when the limiter is
-        # disabled — a single nil check.
-        if Facet::WriteLimiter.enabled?
-          Fiber.current.mutation_count += 1
-        end
-        # Count this mutation for the commit-LSN capture — independent of the
-        # write limiter, since a read replica needs the position of every
-        # committing transaction that wrote.
-        Fiber.current.lsn_mutation_count += 1
+        # Count this mutation on the transaction scope of `db` for both the
+        # write limiter and the commit-LSN capture. Counts stay per connection,
+        # so a rollback on another connection never erases this transaction's
+        # pending counts.
+        Facet::Event::Publisher.note_mutation(db, limiter: Facet::WriteLimiter.enabled?)
         # Stage the snapshot interval the `periodic_snapshot` trigger reads.
         # The YAML config is the single source of truth; a writer that does
         # not stage the GUC (raw SQL, the seed) falls back to the

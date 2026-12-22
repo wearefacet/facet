@@ -13,10 +13,9 @@ require "../src/rbac"
 # A `Database.with_transaction` block that returns an error value — any
 # value whose type includes `Facet::ErrorResult` — has produced nothing
 # worth keeping. The wrapper rolls back and returns the error unchanged.
-# On the top-level rollback it also discards the fiber's pending event
-# queue, so the buffered events of a failed transaction never ride a
-# later flush. A savepoint rollback leaves that decision to the
-# outermost frame.
+# On rollback it also discards the buffered events of the rolled-back
+# scope, so they never ride a later flush. Top-level rollback keeps the
+# existing cleanup of unscoped events. Other connection scopes survive.
 
 # A test error type that is NOT a `Facet::ServiceError`. It pins the
 # marker-based rule: the wrapper reacts to the module, not to one class.
@@ -109,6 +108,100 @@ describe "Database.with_transaction error rollback" do
     end
   end
 
+  it "preserves a COMMIT error and discards the failed transaction events" do
+    Facet::Event::Publisher.discard
+    Fiber.current.event_scope_stack = nil
+
+    with_db do |db|
+      table = "probe_commit_#{unique_suffix(6).downcase}"
+      db.exec("CREATE TEMPORARY TABLE #{table} " \
+              "(id integer PRIMARY KEY DEFERRABLE INITIALLY DEFERRED)")
+      db.exec("INSERT INTO #{table} VALUES (1)")
+
+      begin
+        error = expect_raises(PQ::PQError) do
+          Facet::Database.with_transaction(db) do |txn|
+            Facet::Event::Publisher.enqueue("core", "DocType", "commit-failed", "created")
+            txn.exec("INSERT INTO #{table} VALUES (1)")
+          end
+        end
+
+        (error.message || "").should contain("duplicate key")
+        Facet::Event::Publisher.pending_count.should eq(0)
+        Facet::Database.transaction_open?(db).should be_false
+        db.query_one("SELECT 1", as: Int32).should eq(1)
+      ensure
+        Facet::Event::Publisher.discard
+        Fiber.current.event_scope_stack = nil
+        Fiber.current.txn_depths.try(&.delete(db))
+      end
+    end
+  end
+
+  it "raises after cleanup when COMMIT is answered with ROLLBACK" do
+    Facet::Event::Publisher.discard
+    Fiber.current.event_scope_stack = nil
+
+    with_db do |db|
+      table = "probe_aborted_commit_#{unique_suffix(6).downcase}"
+      db.exec("CREATE TEMPORARY TABLE #{table} (id integer PRIMARY KEY)")
+      db.exec("INSERT INTO #{table} VALUES (1)")
+
+      committed = false
+      finished = false
+      begin
+        error = expect_raises(Facet::Database::TransactionNotCommitted) do
+          Facet::Database.with_transaction(db) do |txn|
+            Facet::Event::Publisher.enqueue("core", "DocType", "aborted-commit", "created")
+            Facet::Event::Publisher.add_after_commit(txn) { committed = true }
+            Facet::Event::Publisher.add_after_finish(txn) { finished = true }
+            begin
+              txn.exec("INSERT INTO #{table} VALUES (1)")
+            rescue PQ::PQError
+            end
+            :ok
+          end
+        end
+
+        (error.message || "").should contain("ROLLBACK")
+        committed.should be_false
+        finished.should be_true
+        Facet::Event::Publisher.pending_count.should eq(0)
+        Facet::Database.transaction_open?(db).should be_false
+        db.query_one("SELECT COUNT(*) FROM #{table}", as: Int64).should eq(1)
+      ensure
+        Facet::Event::Publisher.discard
+        Fiber.current.event_scope_stack = nil
+        Fiber.current.txn_depths.try(&.delete(db))
+      end
+    end
+  end
+
+  it "preserves a RELEASE SAVEPOINT error when rollback cleanup also fails" do
+    Facet::Event::Publisher.discard
+    Fiber.current.event_scope_stack = nil
+
+    begin
+      error = expect_raises(PQ::PQError) do
+        Facet::Database.with_transaction do |db|
+          Facet::Database.with_transaction(db) do |txn|
+            Facet::Event::Publisher.enqueue("core", "DocType", "release-failed", "created")
+            # This manual release makes both the frame release and its cleanup
+            # rollback fail. The outer wrapper closes the connection.
+            txn.exec("RELEASE SAVEPOINT facet_txn_1")
+          end
+        end
+      end
+
+      (error.message || "").should contain("facet_txn_1")
+      Facet::Event::Publisher.pending_count.should eq(0)
+    ensure
+      Facet::Event::Publisher.discard
+      Fiber.current.event_scope_stack = nil
+      Fiber.current.txn_depths = nil
+    end
+  end
+
   it "rolls back on the connection overload too" do
     with_db do |db|
       table = "probe_marker_conn_#{unique_suffix(6).downcase}"
@@ -136,11 +229,12 @@ describe "Database.with_transaction error rollback" do
         inner
       end
 
-      # The savepoint frame rolled back without a discard; the outermost
-      # frame saw the error value, ran the top-level ROLLBACK, and
-      # discarded the whole queue.
+      # The savepoint rollback discarded the inner event immediately; the
+      # outer event survived until the outermost frame saw the error value,
+      # ran the top-level ROLLBACK, and discarded the outer scope and any
+      # unscoped events.
       result.should be_a(ProbeRefusal)
-      enqueued_inside.should eq(2)
+      enqueued_inside.should eq(1)
       Facet::Event::Publisher.pending_count.should eq(0)
       table_exists?(db, table).should be_false
     end

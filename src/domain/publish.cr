@@ -15,6 +15,7 @@ require "../document/update"
 require "../document/delete"
 require "../document/create"
 require "../document/collection_view_gate"
+require "../document/row_access"
 require "../mutation/client"
 require "../mutation/json_diff"
 require "../document/projection_gucs"
@@ -300,6 +301,23 @@ module Facet
         end
       end
 
+      # Overwrite publish writes the live target's DocTypes and then
+      # reconciles its views through document services, which request
+      # the Domain -> DocType lock order. Lock the target Domain before
+      # overwrite validation and hold it through view reconciliation so
+      # a concurrent PUT or PATCH cannot take the opposite order.
+      private def self.lock_overwrite_target(db : DB::Connection, target_name : String) : Facet::ServiceError?
+        locked = Document::RowAccess.lock_chain(db, "core", "Domain", target_name)
+        return locked if locked.is_a?(Facet::ServiceError)
+        unless locked.as(Document::RowAccess::Chain).live?
+          return Facet::ServiceError.new(
+            409,
+            "Target domain '#{target_name}' changed during publish — retry the request",
+          )
+        end
+        nil
+      end
+
       # Runs the target-side authorization and the surface preflight before
       # any write: first the target `core.Domain` gate, then the doctype,
       # view, and carried-document surface checks.
@@ -312,6 +330,19 @@ module Facet
         documents : PublishDocuments::Selection?,
         auth_context : RBAC::AuthContext,
       ) : Facet::ServiceError?
+        if target_exists
+          if lock_error = lock_overwrite_target(db, target_name)
+            return lock_error
+          end
+        end
+        # A target doctype can be registered after the early validation and
+        # before the Domain lock is held. Recheck under the lock before any
+        # copy or import.
+        if selection_error = validate_documents_selection(
+             db, draft_domain_id, target_name, draft_definitions, documents, target_exists
+           )
+          return selection_error
+        end
         if auth_error = target_authorization_error(db, target_exists, target_name, auth_context)
           return auth_error
         end

@@ -4,6 +4,7 @@
 require "pg"
 require "../util/identifier"
 require "../util/filter_clauses"
+require "../util/qualified_ref"
 require "../util/predicate_compiler"
 require "../util/time_helper"
 require "../error"
@@ -29,9 +30,9 @@ module Facet
     # 3. Wildcard path (`*.*` only — admin role); a wildcard target cannot
     #    carry a named scope.
     # 4. Scope reference — if `scope` is present and not `$all`, it must name
-    #    a `$<named_scope>` alias. The alias must be declared on the leaf
-    #    doctype definition's `scopes:` block. Resolves via `DefinitionStore`
-    #    (DB-backed).
+    #    a `$<named_scope>` alias declared on `domain.<last segment>`. A nested
+    #    sidecar target cannot carry a scope because its route does not enforce
+    #    one. Resolves via `DefinitionStore` (DB-backed).
     #
     # ## `validate_named_scopes`
     # Each `where` entry is parsed into a `ScopePredicate` (the same parser
@@ -847,6 +848,17 @@ module Facet
           return
         end
 
+        if sidecar_target?(perm, db)
+          target = "#{perm.domain}.#{perm.path.join(".")}"
+          errors << ValidationError.new(
+            field: nil,
+            message: "Permission ##{idx}: scope is not supported on sidecar target '#{target}' " \
+                     "(nested sidecar routes do not enforce named scopes)",
+            code: "rbac",
+          )
+          return
+        end
+
         doctype_id = "#{perm.domain}.#{perm.path.last}"
         definition = Doctype::DefinitionStore.fetch(db, doctype_id)
         if definition.nil?
@@ -868,6 +880,27 @@ module Facet
               code: "rbac",
             )
           end
+        end
+      end
+
+      # True when a nested path names a sidecar of the preceding host. The
+      # route does not enforce named scopes on this grant, so authoring refuses
+      # them. This check runs before alias resolution: a composition child can
+      # share the sidecar's leaf name, and the path alone cannot distinguish them.
+      private def self.sidecar_target?(
+        perm : Permission,
+        db : DB::Connection,
+      ) : Bool
+        return false if perm.path.size < 2
+
+        host_id = "#{perm.domain}.#{perm.path[perm.path.size - 2]}"
+        host = Doctype::DefinitionStore.fetch(db, host_id)
+        return false unless host
+
+        leaf = perm.path.last
+        host.sidecars.values.any? do |ref|
+          _, sidecar_doctype = Util::QualifiedRef.split_doctype(ref.doctype)
+          sidecar_doctype == leaf
         end
       end
 

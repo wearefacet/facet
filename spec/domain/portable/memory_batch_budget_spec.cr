@@ -190,10 +190,13 @@ describe Facet::Domain::Portable::BatchBudget do
         max_row_bytes: 256_i64,
       )
       created.should eq(4)
+      # `state` is the creating mutation ULID, which sorts by creation
+      # order. `ctid` is not a reliable order: a small row can reuse free
+      # space on an earlier page.
       names = db.query_all(
         "SELECT content->>'name' FROM projections " \
         "WHERE domain = 'memorytgt' AND doc_type = 'Status' AND deleted_at IS NULL " \
-        "ORDER BY ctid",
+        "ORDER BY state",
         as: String,
       )
       names.should eq(["first", "second", "third", "last"])

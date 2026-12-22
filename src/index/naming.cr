@@ -16,6 +16,8 @@ module Facet
 
       # Prefix for all managed index names.
       PREFIX = "idx_env_"
+      # Index types that share the per-field extended statistics object.
+      STATISTICS_INDEX_TYPES = ["btree", "unique_btree"] of String
 
       # Generates a deterministic, collision-free PostgreSQL index name.
       #
@@ -265,7 +267,7 @@ module Facet
         *,
         statistics_target : Int32? = nil,
       ) : String?
-        return nil unless statistics_expression?(index_type)
+        return nil unless statistics_index_type?(index_type)
 
         name = statistics_name(domain, doc_type, field_name)
         access = access_expression(field_name, index_type)
@@ -292,13 +294,8 @@ module Facet
       # True for the index types whose access expression is the plain text
       # extract `content->>'field'` — the equality-lookup family the
       # statistics object serves.
-      private def self.statistics_expression?(index_type : String) : Bool
-        case index_type
-        when "btree", "unique_btree"
-          true
-        else
-          false
-        end
+      def self.statistics_index_type?(index_type : String) : Bool
+        STATISTICS_INDEX_TYPES.includes?(index_type)
       end
 
       # Builds the two-leaf range expression for `gist_tstzrange` and

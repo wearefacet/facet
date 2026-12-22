@@ -3,6 +3,9 @@
 
 require "../spec_helper"
 require "../../src/iam/helpers"
+require "../../src/doctype/seed"
+require "../../src/database"
+require "../support/composition_helper"
 
 # Builds one permission line, exactly as role content stores it.
 private def manifest_perm(action : String, on : String, except : Array(String)? = nil, scope : Array(String)? = nil) : JSON::Any
@@ -270,5 +273,55 @@ describe "Facet::IAM::Helpers.find_role_content" do
       logged.should contain("iam.Roles.")
       logged.should contain("admin")
     end
+  end
+end
+
+describe "Facet::IAM::Helpers pool-safe denial audit" do
+  after_each do
+    init_suite_database_pool
+  end
+
+  it "writes the layer1 denial after a one-connection pool transaction rolls back" do
+    with_db do |db|
+      Facet::Doctype::Seed.ensure_doctype(db, "iam", "LoginEvent")
+    end
+
+    url = ENV.fetch("DATABASE_URL")
+    Facet::Database.init(Facet::Database::ClusterConfig.new(
+      databases: [
+        Facet::Database::ClusterDatabase.new(
+          name: "main",
+          url: url,
+          resources: ["*"],
+          initial_pool_size: 0,
+          max_pool_size: 1,
+          checkout_timeout_s: 1.0,
+        ),
+      ],
+    ))
+
+    ctx = composition_app_ctx(
+      rbac_role([rbac_perm("read", "core.DocType")], "denial_audit_role"),
+      "[]",
+      "alice",
+    )
+
+    result = with_db do |db|
+      Facet::Database.with_transaction(db) do |txn|
+        Facet::IAM::Helpers.write_layer1_denial_independent(
+          txn, ctx, "update", "core", ["DocType"],
+        )
+        Facet::ServiceError.new(403, "Forbidden")
+      end
+    end
+    result.should be_a(Facet::ServiceError)
+
+    event = with_db do |db|
+      db.query_one?(
+        "SELECT content->>'event' FROM projections WHERE domain = 'iam' AND doc_type = 'LoginEvent' " \
+        "AND content->>'app' = $1",
+        "app_composition", as: String)
+    end
+    event.should eq("layer1_denied")
   end
 end

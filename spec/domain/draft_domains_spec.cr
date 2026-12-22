@@ -8,12 +8,47 @@ require "../../src/domain"
 require "../../src/doctype"
 require "../../src/doctype/check"
 require "../../src/document"
+require "../../src/index/retry_cli"
 require "../../src/rbac"
 require "../../src/replication"
 require "../../src/mutation/json_diff"
 require "../replication/validator_spec" # brings this spec's describe blocks
 
 # ── Helpers ─────────────────────────────────────────────────────────────────
+
+private def draft_dispose_lock_waiting?(db : DB::Connection, app_name : String) : Bool
+  db.query_one(
+    "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() " \
+    "AND application_name = $1 AND wait_event_type = 'Lock'",
+    app_name, as: Int64) > 0
+end
+
+private def draft_dispose_lock_wait(
+  db : DB::Connection,
+  app_name : String,
+  done : Channel(String),
+  description : String,
+) : Nil
+  deadline = Time.utc + 10.seconds
+  loop do
+    return if draft_dispose_lock_waiting?(db, app_name)
+    select
+    when outcome = done.receive
+      raise "#{description}: worker finished before its lock wait: #{outcome}"
+    when timeout 10.milliseconds
+    end
+    raise "Timed out waiting for #{description}" if Time.utc >= deadline
+  end
+end
+
+private def draft_dispose_lock_receive(done : Channel(String), description : String) : String
+  select
+  when outcome = done.receive
+    outcome
+  when timeout 20.seconds
+    raise "Timed out waiting for #{description}"
+  end
+end
 
 # Re-registers a seed doctype definition (`core.Domain`, `core.CollectionView`,
 # …). The global TRUNCATE before each example wipes the seeded `core.DocType`
@@ -754,20 +789,13 @@ module Facet::Domain
         end
       end
 
-      # The dev domain watcher disposes a domain inside its sync transaction
-      # (`drop_managed_domain`). A failed DDL unit there must not abort the
-      # caller's transaction: PostgreSQL then answers every later statement
-      # with `25P02` ("current transaction is aborted"), which turned one
-      # failure into a cascade of meaningless disposal warnings and left the
-      # later indexes behind. Each unit runs in its own savepoint, so the
-      # remaining units still drop.
+      # A failed deferred drop keeps a tracking row in error status. The
+      # failed DDL unit rolls back to its savepoint, so the caller's
+      # transaction stays usable (`25P02` protection).
       #
-      # A second connection holds `ACCESS EXCLUSIVE` on `projections`, so
-      # every `DROP INDEX` unit fails with `lock_not_available` (`55P03`).
-      # The disposal runs inside a transaction on the pinned connection; a
-      # savepoint per unit keeps that transaction usable, and the caller's
-      # next statement succeeds. Without the savepoint it raises `25P02`.
-      it "keeps the caller's transaction usable when a disposal unit fails" do
+      # A second connection holds `ACCESS EXCLUSIVE` on `projections`, so the
+      # `DROP INDEX` unit times out instead of waiting.
+      it "records a failed deferred drop and keeps the caller's transaction usable" do
         with_db do |db|
           draft = create_draft_domain(db)
           defn = Facet::Doctype::DoctypeDefinition.new(
@@ -779,16 +807,16 @@ module Facet::Domain
           )
           Facet::Index::Manager.sync(db, defn)
 
-          # A second, independent connection takes the table lock.
           blocker = db_open
           begin
             blocker.exec("BEGIN")
             blocker.exec("LOCK TABLE projections IN ACCESS EXCLUSIVE MODE")
 
             Facet::Database.with_transaction(db) do |txn|
-              # Every unit fails on the lock. Each failure is logged and
-              # rolled back to its savepoint.
-              Facet::Index::Manager.dispose_domain_indexes(txn, draft, concurrent: false)
+              txn.exec("SET LOCAL statement_timeout = '100ms'")
+              rows = Facet::Index::Manager.claim_domain_disposal(txn, draft)
+              rows.size.should eq(1)
+              Facet::Index::Manager.dispose_claimed_indexes(txn, rows, concurrent: false)
 
               # The transaction is still live: a follow-up statement answers
               # instead of raising `25P02`.
@@ -798,6 +826,181 @@ module Facet::Domain
             blocker.exec("ROLLBACK")
             blocker.close
           end
+
+          status = db.query_one(
+            "SELECT status FROM doctype_indexes WHERE domain = $1 AND doc_type = 'Widget' AND field_name = 'code'",
+            draft, as: String)
+          status.should eq("error")
+        end
+      end
+
+      # Teardown locks the Domain row first, then every DocType row, then
+      # updates the views. View PATCH/DELETE lock the definition first, so
+      # this order keeps the two paths in one lock order.
+      it "locks the DocType definitions before it updates their views" do
+        with_db do |db|
+          draft = create_draft_domain(db)
+          _, doctype_id = create_doctype_in_domain(db, draft, "Widget", %({"name": {"type": "string"}}))
+          create_document_view(db, doctype_id)
+          view_id = db.query_one(
+            "SELECT id FROM projections WHERE domain = 'core' AND doc_type = 'DocumentView' AND meta->>'parent_id' = $1",
+            doctype_id, as: String)
+
+          blocker_pool = db_open
+          blocker = blocker_pool.checkout
+          probe_pool = db_open
+          probe = probe_pool.checkout
+          done = Channel(String).new(1)
+          app_name = "draft-dispose-#{unique_suffix(6)}"
+          begin
+            blocker.exec("BEGIN")
+            blocker.query_one(
+              "SELECT 1 FROM projections WHERE domain = 'core' AND doc_type = 'DocType' AND id = $1 FOR UPDATE",
+              doctype_id, as: Int32).should eq(1)
+
+            spawn do
+              outcome = begin
+                Facet::Database.with_db(:read_write) do |conn|
+                  conn.exec("SELECT set_config('application_name', $1, false)", app_name)
+                  Facet::Domain::Scratch.dispose_definitions!(conn, draft)
+                end
+                "ok"
+              rescue ex
+                "error #{ex.class}: #{ex.message}"
+              end
+              done.send(outcome)
+            end
+            draft_dispose_lock_wait(db, app_name, done, "the definition lock wait")
+
+            # The view row is still free: teardown has not reached step 1
+            # because the definition is held by another transaction.
+            probe.exec("BEGIN")
+            view_locked = begin
+              probe.query_one(
+                "SELECT 1 FROM projections WHERE id = $1 FOR UPDATE NOWAIT",
+                view_id, as: Int32)
+              false
+            rescue PQ::PQError
+              true
+            end
+            probe.exec("ROLLBACK")
+            view_locked.should be_false
+
+            blocker.exec("COMMIT")
+            draft_dispose_lock_receive(done, "the teardown result").should eq("ok")
+            db.query_one(
+              "SELECT deleted_at IS NOT NULL FROM projections WHERE id = $1",
+              view_id, as: Bool).should be_true
+          ensure
+            (blocker.exec("ROLLBACK") rescue nil)
+            blocker.close
+            blocker_pool.close
+            (probe.exec("ROLLBACK") rescue nil)
+            probe.close
+            probe_pool.close
+          end
+        end
+      end
+
+      # The physical drops wait for the disposal transaction to commit, so
+      # no Domain or DocType row lock is held while `DROP INDEX` waits for
+      # `projections`.
+      it "defers the physical index drop until the disposal transaction commits" do
+        with_db do |db|
+          draft = create_draft_domain(db)
+          defn = Facet::Doctype::DoctypeDefinition.new(
+            doctype: "Widget", domain: draft,
+            fields: {"code" => Facet::Doctype::FieldDefinition.new(
+              type: Facet::Doctype::FieldType.parse("string"),
+              filters: [Facet::Doctype::FilterCapability::Equality],
+            )},
+          )
+          Facet::Index::Manager.sync(db, defn)
+          index_name = Facet::Index::Naming.index_name(draft, "Widget", "code", "btree")
+
+          inside_present = 0_i64
+          inside_status = ""
+          Facet::Database.with_transaction(db) do |txn|
+            Facet::Domain::Scratch.dispose_definitions!(txn, draft)
+            inside_present = txn.query_one(
+              "SELECT COUNT(*) FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'projections' AND indexname = $1",
+              index_name, as: Int64)
+            inside_status = txn.query_one(
+              "SELECT status FROM doctype_indexes WHERE domain = $1",
+              draft, as: String)
+          end
+
+          inside_present.should eq(1)
+          inside_status.should eq("dropped")
+          db.query_one(
+            "SELECT COUNT(*) FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'projections' AND indexname = $1",
+            index_name, as: Int64).should eq(0)
+          db.query_one(
+            "SELECT COUNT(*) FROM doctype_indexes WHERE domain = $1",
+            draft, as: Int64).should eq(0)
+        end
+      end
+
+      # A process crash or a failed deferred drop leaves a tracking row with
+      # `disposal_pending` and the physical index still on disk. The retry
+      # command finishes the drop and removes the tracking row.
+      it "finishes a pending domain disposal through index:retry" do
+        with_db do |db|
+          draft = create_draft_domain(db)
+          defn = Facet::Doctype::DoctypeDefinition.new(
+            doctype: "Widget", domain: draft,
+            fields: {"code" => Facet::Doctype::FieldDefinition.new(
+              type: Facet::Doctype::FieldType.parse("string"),
+              filters: [Facet::Doctype::FilterCapability::Equality],
+            )},
+          )
+          Facet::Index::Manager.sync(db, defn)
+          index_name = Facet::Index::Naming.index_name(draft, "Widget", "code", "btree")
+          db.exec("DELETE FROM projections WHERE domain = 'core' AND doc_type = 'DocType' AND id = $1", "#{draft}.Widget")
+          Facet::Doctype::DefinitionStore.invalidate("#{draft}.Widget")
+          db.exec(
+            "UPDATE doctype_indexes SET status = 'dropped', disposal_pending = true WHERE domain = $1",
+            draft,
+          )
+
+          Facet::Index::RetryCLI.retry_all(db)
+
+          db.query_one(
+            "SELECT COUNT(*) FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'projections' AND indexname = $1",
+            index_name, as: Int64).should eq(0)
+          db.query_one(
+            "SELECT COUNT(*) FROM doctype_indexes WHERE domain = $1",
+            draft, as: Int64).should eq(0)
+        end
+      end
+
+      # The dev watcher disposes and re-imports the same domain in one
+      # transaction. The new definition owns the index key, so the deferred
+      # disposal must keep the re-created tracking row and its physical index.
+      it "keeps a definition re-created in the same transaction" do
+        with_db do |db|
+          draft = create_draft_domain(db)
+          defn = Facet::Doctype::DoctypeDefinition.new(
+            doctype: "Widget", domain: draft,
+            fields: {"code" => Facet::Doctype::FieldDefinition.new(
+              type: Facet::Doctype::FieldType.parse("string"),
+              filters: [Facet::Doctype::FilterCapability::Equality],
+            )},
+          )
+          Facet::Index::Manager.sync(db, defn)
+          index_name = Facet::Index::Naming.index_name(draft, "Widget", "code", "btree")
+
+          Facet::Database.with_transaction(db) do |txn|
+            Facet::Domain::Scratch.dispose_definitions!(txn, draft)
+            Facet::Index::Manager.sync(txn, defn)
+          end
+
+          db.query_one(
+            "SELECT COUNT(*) FROM doctype_indexes WHERE domain = $1 AND status = 'active'",
+            draft, as: Int64).should eq(1)
+          db.query_one(
+            "SELECT COUNT(*) FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'projections' AND indexname = $1",
+            index_name, as: Int64).should eq(1)
         end
       end
 
@@ -871,6 +1074,266 @@ module Facet::Domain
           db.query_one("SELECT COUNT(*) FROM artifact_owners WHERE domain = $1", draft, as: Int64).should eq(0)
           db.query_one("SELECT COUNT(*) FROM artifact_references WHERE domain = $1", draft, as: Int64).should eq(0)
           db.query_one("SELECT COUNT(*) FROM artifacts WHERE id = $1", artifact_id, as: Int64).should eq(1)
+        end
+      end
+
+      it "marks swept tombstones with the unpruned payload marker" do
+        with_db do |db|
+          draft = create_draft_domain(db)
+          create_doctype_in_domain(db, draft, "Widget", %({"name": {"type": "string"}}))
+          doc_id = create_doc(db, draft, "Widget", %({"name": "w"}))
+
+          Scratch.dispose!(db, draft)
+
+          marker = db.query_one(
+            "SELECT meta->>'payload_pruned' FROM projections " \
+            "WHERE domain = $1 AND doc_type = 'Widget' AND id = $2",
+            draft, doc_id, as: String?)
+          marker.should eq("false")
+        end
+      end
+
+      it "locks the data rows before it tombstones the definitions" do
+        with_db do |db|
+          draft = create_draft_domain(db)
+          create_doctype_in_domain(db, draft, "Widget", %({"name": {"type": "string"}}))
+          doc_id = create_doc(db, draft, "Widget", %({"name": "w"}))
+          doctype_id = "#{draft}.Widget"
+
+          blocker_pool = db_open
+          blocker = blocker_pool.checkout
+          probe_pool = db_open
+          probe = probe_pool.checkout
+          done = Channel(String).new(1)
+          app_name = "draft-dispose-data-#{unique_suffix(6)}"
+          begin
+            blocker.exec("BEGIN")
+            blocker.query_one(
+              "SELECT 1 FROM projections WHERE id = $1 FOR UPDATE",
+              doc_id, as: Int32).should eq(1)
+
+            spawn do
+              outcome = begin
+                Facet::Database.with_db(:read_write) do |conn|
+                  conn.exec("SELECT set_config('application_name', $1, false)", app_name)
+                  Facet::Domain::Scratch.dispose!(conn, draft)
+                end
+                "ok"
+              rescue ex
+                "error #{ex.class}: #{ex.message}"
+              end
+              done.send(outcome)
+            end
+            draft_dispose_lock_wait(db, app_name, done, "the data lock wait")
+
+            # Definitions are still live and free: the disposal lock set has
+            # not reached them while the data row is held.
+            probe.exec("BEGIN")
+            doctype_locked = begin
+              probe.query_one(
+                "SELECT 1 FROM projections WHERE domain = 'core' AND doc_type = 'DocType' AND id = $1 FOR UPDATE NOWAIT",
+                doctype_id, as: Int32)
+              false
+            rescue PQ::PQError
+              true
+            end
+            probe.exec("ROLLBACK")
+            doctype_locked.should be_false
+            db.query_one(
+              "SELECT deleted_at IS NOT NULL FROM projections WHERE domain = 'core' AND doc_type = 'DocType' AND id = $1",
+              doctype_id, as: Bool).should be_false
+
+            blocker.exec("COMMIT")
+            draft_dispose_lock_receive(done, "the full disposal result").should eq("ok")
+            db.query_one("SELECT deleted_at IS NOT NULL FROM projections WHERE id = $1", doc_id, as: Bool).should be_true
+            db.query_one(
+              "SELECT deleted_at IS NOT NULL FROM projections WHERE domain = 'core' AND doc_type = 'DocType' AND id = $1",
+              doctype_id, as: Bool).should be_true
+          ensure
+            (blocker.exec("ROLLBACK") rescue nil)
+            blocker.close
+            blocker_pool.close
+            (probe.exec("ROLLBACK") rescue nil)
+            probe.close
+            probe_pool.close
+          end
+        end
+      end
+
+      it "locks a draft root before its child during full disposal" do
+        with_db do |db|
+          draft = create_draft_domain(db)
+          create_doctype_in_domain(db, draft, "Widget", %({"name": {"type": "string"}}))
+          create_doctype_in_domain(
+            db, draft, "WidgetItem", %({"name": {"type": "string"}}),
+            %("aggregate_root": false, "member_of": "Widget"),
+          )
+          root_id = create_doc(db, draft, "Widget", %({"name": "root"}))
+          child_id = Facet::Util::ScriptHelpers.ulid
+          Facet::Mutation::Client.create(
+            db, draft, "WidgetItem",
+            doc_id: child_id,
+            content: %({"name": "child"}),
+            meta: %({"parent_id": #{root_id.to_json}}),
+            actioner_id: "system:test",
+          )
+
+          blocker_pool = db_open
+          blocker = blocker_pool.checkout
+          probe_pool = db_open
+          probe = probe_pool.checkout
+          done = Channel(String).new(1)
+          app_name = "draft-dispose-order-#{unique_suffix(6)}"
+          begin
+            blocker.exec("BEGIN")
+            blocker.query_one(
+              "SELECT 1 FROM projections WHERE domain = $1 AND doc_type = 'Widget' AND id = $2 FOR UPDATE",
+              draft, root_id, as: Int32).should eq(1)
+
+            spawn do
+              outcome = begin
+                Facet::Database.with_db(:read_write) do |conn|
+                  conn.exec("SELECT set_config('application_name', $1, false)", app_name)
+                  Facet::Domain::Scratch.dispose!(conn, draft)
+                end
+                "ok"
+              rescue ex
+                "error #{ex.class}: #{ex.message}"
+              end
+              done.send(outcome)
+            end
+            draft_dispose_lock_wait(db, app_name, done, "the root lock wait")
+
+            # Root-first order: the child row stays free while the root is held.
+            probe.exec("BEGIN")
+            child_locked = begin
+              probe.query_one(
+                "SELECT 1 FROM projections WHERE id = $1 FOR UPDATE NOWAIT",
+                child_id, as: Int32)
+              false
+            rescue PQ::PQError
+              true
+            end
+            probe.exec("ROLLBACK")
+            child_locked.should be_false
+
+            blocker.exec("COMMIT")
+            draft_dispose_lock_receive(done, "the full disposal result").should eq("ok")
+            db.query_one(
+              "SELECT deleted_at IS NOT NULL FROM projections WHERE id = $1",
+              child_id, as: Bool).should be_true
+          ensure
+            (blocker.exec("ROLLBACK") rescue nil)
+            blocker.close
+            blocker_pool.close
+            (probe.exec("ROLLBACK") rescue nil)
+            probe.close
+            probe_pool.close
+          end
+        end
+      end
+
+      it "locks core.Domain rows before draft data rows in one lock set" do
+        with_db do |db|
+          draft = create_draft_domain(db)
+          create_doctype_in_domain(db, draft, "Widget", %({"name": {"type": "string"}}))
+          doc_id = create_doc(db, draft, "Widget", %({"name": "w"}))
+          ensure_domain(db, "orders")
+
+          holder_pool = db_open
+          holder = holder_pool.checkout
+          probe_pool = db_open
+          probe = probe_pool.checkout
+          done = Channel(String).new(1)
+          app_name = "draft-domain-order-#{unique_suffix(6)}"
+          begin
+            holder.exec("BEGIN")
+            holder.query_one(
+              "SELECT 1 FROM projections WHERE domain = 'core' AND doc_type = 'Domain' AND id = 'orders' FOR UPDATE",
+              as: Int32).should eq(1)
+
+            spawn do
+              outcome = begin
+                Facet::Database.with_db(:read_write) do |conn|
+                  conn.exec("SELECT set_config('application_name', $1, false)", app_name)
+                  result = Facet::Document::RowAccess.lock_chains(conn, [
+                    {draft, "Widget", doc_id},
+                    {"core", "Domain", "orders"},
+                  ])
+                  result.is_a?(Facet::ServiceError) ? "error: #{result.message}" : "ok"
+                end
+              rescue ex
+                "error #{ex.class}: #{ex.message}"
+              end
+              done.send(outcome)
+            end
+            draft_dispose_lock_wait(db, app_name, done, "the Domain lock wait")
+
+            # The Domain row leads: the draft data row stays free while the
+            # batch waits for its Domain row.
+            probe.exec("BEGIN")
+            data_locked = begin
+              probe.query_one(
+                "SELECT 1 FROM projections WHERE domain = $1 AND doc_type = 'Widget' AND id = $2 FOR UPDATE NOWAIT",
+                draft, doc_id, as: Int32)
+              false
+            rescue PQ::PQError
+              true
+            end
+            probe.exec("ROLLBACK")
+            data_locked.should be_false
+
+            holder.exec("COMMIT")
+            draft_dispose_lock_receive(done, "the Domain-first lock result").should eq("ok")
+          ensure
+            (holder.exec("ROLLBACK") rescue nil)
+            holder.close
+            holder_pool.close
+            (probe.exec("ROLLBACK") rescue nil)
+            probe.close
+            probe_pool.close
+          end
+        end
+      end
+
+      it "locks and tombstones many documents in one disposal set" do
+        with_db do |db|
+          draft = create_draft_domain(db)
+          create_doctype_in_domain(db, draft, "Widget", %({"name": {"type": "string"}}))
+          create_doctype_in_domain(
+            db, draft, "WidgetItem", %({"name": {"type": "string"}}),
+            %("aggregate_root": false, "member_of": "Widget"),
+          )
+          root_ids = [] of String
+          25.times do |i|
+            root_ids << create_doc(db, draft, "Widget", %({"name": "root-#{i}"}))
+          end
+          10.times do |i|
+            parent_id = root_ids[i % root_ids.size]
+            doc_id = Facet::Util::ScriptHelpers.ulid
+            Facet::Mutation::Client.create(
+              db, draft, "WidgetItem",
+              doc_id: doc_id,
+              content: %({"name": "child-#{i}"}),
+              meta: %({"parent_id": #{parent_id.to_json}}),
+              actioner_id: "system:test",
+            )
+          end
+          create_document_view(db, "#{draft}.Widget")
+
+          Scratch.dispose!(db, draft)
+
+          db.query_one(
+            "SELECT COUNT(*) FROM projections WHERE domain = $1 AND deleted_at IS NULL",
+            draft, as: Int64).should eq(0)
+          db.query_one(
+            "SELECT COUNT(*) FROM projections WHERE domain = 'core' AND doc_type = 'DocType' " \
+            "AND content->>'domain' = $1 AND deleted_at IS NULL",
+            draft, as: Int64).should eq(0)
+          db.query_one(
+            "SELECT COUNT(*) FROM projections WHERE domain = 'core' AND doc_type = 'DocumentView' " \
+            "AND meta->>'parent_id' = $1 AND deleted_at IS NULL",
+            "#{draft}.Widget", as: Int64).should eq(0)
         end
       end
     end
@@ -1646,6 +2109,144 @@ module Facet::Domain
           kinds.should eq(["form", "quickView"])
           quick = views.find! { |v| v[0] == "quickView" }
           quick[1].not_nil!["label"].as_s.should eq("B") # template updated in place
+        end
+      end
+
+      it "locks the target Domain before overwriting definitions and reconciling views" do
+        with_db do |db|
+          restore_seeded_baseline(db)
+          Facet::Doctype::DefinitionStore.cache.clear
+
+          ensure_domain(db, "orders")
+          create_doctype_in_domain(db, "orders", "Widget", %({"name": {"type": "string"}}))
+          Facet::Mutation::Client.create(
+            db, "core", "DocumentView",
+            content: %({"parent_doctype": "orders.Widget", "kind": "quickView", "template": {"type": "section", "label": "A", "children": []}}),
+            meta: %({"parent_id": "orders.Widget"}),
+            actioner_id: "system:test",
+          )
+
+          draft = create_draft_domain(db)
+          create_doctype_in_domain(db, draft, "Widget", %({"name": {"type": "string"}}))
+          Facet::Mutation::Client.create(
+            db, "core", "DocumentView",
+            content: %({"parent_doctype": "#{draft}.Widget", "kind": "quickView", "template": {"type": "section", "label": "B", "children": []}}),
+            meta: %({"parent_id": "#{draft}.Widget"}),
+            actioner_id: "system:test",
+          )
+
+          blocker_pool = db_open
+          blocker = blocker_pool.checkout
+          probe_pool = db_open
+          probe = probe_pool.checkout
+          done = Channel(String).new(1)
+          app_name = "publish-lock-#{unique_suffix(6)}"
+          begin
+            blocker.exec("BEGIN")
+            blocker.query_one(
+              "SELECT 1 FROM projections WHERE domain = 'core' AND doc_type = 'Domain' AND id = 'orders' FOR UPDATE",
+              as: Int32).should eq(1)
+
+            spawn do
+              outcome = begin
+                Facet::Database.with_db(:read_write) do |conn|
+                  conn.exec("SELECT set_config('application_name', $1, false)", app_name)
+                  result = Facet::Database.with_transaction(conn) do |txn|
+                    Publish.call(txn, draft, "orders", actioner_id: "user-1", overwrite: true)
+                  end
+                  result.is_a?(Facet::ServiceError) ? "error: #{result.message}" : "ok"
+                end
+              rescue ex
+                "exception: #{ex.class}: #{ex.message}"
+              end
+              done.send(outcome)
+            end
+            draft_dispose_lock_wait(db, app_name, done, "the publish domain lock wait")
+
+            # The DocType row is still free: publish did not write definitions
+            # before it owned the target Domain lock.
+            probe.exec("BEGIN")
+            doc_type_locked = begin
+              probe.query_one(
+                "SELECT 1 FROM projections WHERE domain = 'core' AND doc_type = 'DocType' AND id = 'orders.Widget' FOR UPDATE NOWAIT",
+                as: Int32)
+              false
+            rescue PQ::PQError
+              true
+            end
+            probe.exec("ROLLBACK")
+            doc_type_locked.should be_false
+
+            blocker.exec("COMMIT")
+            draft_dispose_lock_receive(done, "the publish result").should eq("ok")
+          ensure
+            (blocker.exec("ROLLBACK") rescue nil)
+            (blocker.close rescue nil)
+            (blocker_pool.close rescue nil)
+            (probe.exec("ROLLBACK") rescue nil)
+            (probe.close rescue nil)
+            (probe_pool.close rescue nil)
+          end
+        end
+      end
+
+      it "rechecks the document selection after it takes the target Domain lock" do
+        with_db do |db|
+          restore_seeded_baseline(db)
+          Facet::Doctype::DefinitionStore.cache.clear
+
+          ensure_domain(db, "orders")
+          create_doctype_in_domain(db, "orders", "Widget", %({"name": {"type": "string"}}))
+
+          draft = create_draft_domain(db)
+          create_doctype_in_domain(db, draft, "Status", %({"name": {"type": "string"}}))
+          create_doc(db, draft, "Status", %({"name": "open"}))
+          selection = Facet::Domain::PublishDocuments::Selection.new(["Status"])
+
+          blocker_pool = db_open
+          blocker = blocker_pool.checkout
+          done = Channel(String).new(1)
+          app_name = "publish-selection-#{unique_suffix(6)}"
+          begin
+            blocker.exec("BEGIN")
+            blocker.query_one(
+              "SELECT 1 FROM projections WHERE domain = 'core' AND doc_type = 'Domain' AND id = 'orders' FOR UPDATE",
+              as: Int32).should eq(1)
+
+            spawn do
+              outcome = begin
+                Facet::Database.with_db(:read_write) do |conn|
+                  conn.exec("SELECT set_config('application_name', $1, false)", app_name)
+                  result = Facet::Database.with_transaction(conn) do |txn|
+                    Publish.call(
+                      txn, draft, "orders",
+                      actioner_id: "user-1", overwrite: true, documents: selection,
+                    )
+                  end
+                  result.is_a?(Facet::ServiceError) ? "error: #{result.message}" : "ok"
+                end
+              rescue ex
+                "exception: #{ex.class}: #{ex.message}"
+              end
+              done.send(outcome)
+            end
+            draft_dispose_lock_wait(db, app_name, done, "the publish domain lock wait")
+
+            # The target gains the selected doctype while publish waits.
+            create_doctype_in_domain(db, "orders", "Status", %({"name": {"type": "string"}}))
+
+            blocker.exec("COMMIT")
+            outcome = draft_dispose_lock_receive(done, "the publish result")
+            outcome.starts_with?("error:").should be_true
+            outcome.should contain("already exists on the target domain")
+            db.query_one(
+              "SELECT COUNT(*) FROM projections WHERE domain = 'orders' AND doc_type = 'Status' AND deleted_at IS NULL",
+              as: Int64).should eq(0)
+          ensure
+            (blocker.exec("ROLLBACK") rescue nil)
+            blocker.close
+            blocker_pool.close
+          end
         end
       end
 

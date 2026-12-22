@@ -222,20 +222,21 @@ module Facet
       end
 
       # Seeds one doctype definition directory when its `core.DocType`
-      # document is missing, then seeds its `documents.yml` when the
-      # definition was created. Idempotent. Unlike `seed`, it touches
-      # nothing else — no other definitions and no other doctype's seed
-      # documents. Returns true when the definition was created, false
-      # when it already existed (or the directory has no definition file).
+      # document is missing, then seeds any missing documents from its
+      # `documents.yml`. Existing documents are never rewritten. Idempotent.
+      # Unlike `seed`, it touches no other doctype's seed documents; a
+      # definition child may register its parent definition first. Returns
+      # true only when the definition was created.
       def self.ensure_doctype(db : DB::Connection, domain : String, doctype : String) : Bool
         dir = "#{domain}.#{doctype}"
-        return false unless seed_definition(db, dir, domain, doctype)
+        created = seed_definition(db, dir, domain, doctype)
+        return false if created.nil? && !doctype_exists?(db, dir)
 
         documents_path = documents_file(dir)
         if documents_path && !document_exclusions.includes?(dir)
           seed_dir_documents(db, domain, doctype, documents_path)
         end
-        true
+        !created.nil?
       end
 
       # Seeds a single directory's definition (documents are seeded in the
@@ -436,9 +437,9 @@ module Facet
         return nil if diff.set.empty? && diff.unset.empty?
 
         parsed_content = JSON.parse(content)
-        mut_id = Database.with_transaction(db, ignore_if_set: true) do |txn|
+        Database.with_transaction(db, ignore_if_set: true) do |txn|
           stage_projection_gucs(txn, "core.DocType", parsed_content, nil)
-          Mutation::Client.update(
+          this_mut_id = Mutation::Client.update(
             txn,
             "core",
             "DocType",
@@ -447,22 +448,22 @@ module Facet
             actioner_id: "system",
             cause: Mutation::Cause.root(Mutation::CauseKind::Seed),
           )
+          Event::Publisher.enqueue(
+            domain: "core",
+            doc_type: "DocType",
+            doc_id: doctype_id,
+            event: "updated",
+            mutation_id: this_mut_id,
+            actioner_id: "system",
+            connection: txn,
+          )
+          this_mut_id
         end
 
         # The raw write bypasses the document pipeline — drop any cached
-        # definition, sync indexes when the content parses as one, and
-        # fan the `updated` event out (cache subscribers, replication and
-        # hooks registries react to it).
+        # definition and sync indexes when the content parses as one.
         DefinitionStore.invalidate(doctype_id)
         sync_seed_indexes(db, content)
-        Event::Publisher.enqueue(
-          domain: "core",
-          doc_type: "DocType",
-          doc_id: doctype_id,
-          event: "updated",
-          mutation_id: mut_id,
-          actioner_id: "system",
-        )
 
         doctype_id
       end
@@ -509,11 +510,11 @@ module Facet
       # not only the doctypes the definition pass just created, so seed
       # documents added in a release reach already-seeded databases too.
       # Directories whose documents are reference targets of other seeds
-      # run first — roles are the common reference target of seed
-      # documents, so `iam.Roles` runs ahead of the alphabetical order and
-      # a seed document's role reference resolves no matter which other
-      # seed gains one.
-      DOCUMENT_SEED_HOIST = ["iam.Roles"]
+      # run first. `core.Domain` creates the owning Domain rows every
+      # `core.DocType` row locks first, and `iam.Roles` is the common role
+      # reference target of seed documents. The listed order wins over the
+      # alphabetical order.
+      DOCUMENT_SEED_HOIST = ["core.Domain", "iam.Roles"]
 
       private def self.seed_document_directories(
         db : DB::Connection,
@@ -522,7 +523,7 @@ module Facet
         dirs.select do |dir|
           !documents_file(dir).nil?
         end.sort_by! do |dir|
-          {DOCUMENT_SEED_HOIST.includes?(dir) ? 0 : 1, dir}
+          {DOCUMENT_SEED_HOIST.index(dir) || DOCUMENT_SEED_HOIST.size, dir}
         end.reject do |dir|
           document_exclusions.includes?(dir)
         end.each do |dir|
@@ -553,10 +554,10 @@ module Facet
         docs.each do |doc|
           doc_id = doc["id"].as_s
 
-          # Per-document idempotency: a row created by another path (e.g. a
-          # spec helper that seeded roles before `ensure_doctype`) must not
-          # collide with the seed — skip it, never duplicate it.
-          next if Util::Projections.exists?(db, domain, doctype, doc_id)
+          # Per-document idempotency: any row created by another path must not
+          # collide with the seed. A tombstone also stays deleted with its
+          # content unchanged; only a missing row is filled.
+          next if Util::Projections.row_exists?(db, domain, doctype, doc_id)
 
           content = doc["content"]?.try(&.to_json) || "{}"
           meta_overrides = doc["meta"]?.try do |meta|
@@ -564,6 +565,8 @@ module Facet
             next nil unless hash
             hash.each_with_object(Hash(String, JSON::Any).new) { |(k, v), acc| acc[k] = v }
           end
+
+          ensure_definition_parent(db, domain, doctype, meta_overrides)
 
           # One transaction per document — the same unit the HTTP create
           # route uses — so a hook's side effects roll back with its
@@ -588,6 +591,24 @@ module Facet
             raise "Seed document #{domain}.#{doctype}##{doc_id} failed: #{error.message}#{detail ? " (#{detail})" : ""}"
           end
         end
+      end
+
+      # Isolated `ensure_doctype` calls do not run the full definition pass.
+      # Register a definition child's parent before its seed documents so the
+      # normal relation proof still applies.
+      private def self.ensure_definition_parent(
+        db : DB::Connection,
+        domain : String,
+        doctype : String,
+        meta_overrides : Hash(String, JSON::Any)?,
+      ) : Nil
+        return unless domain == "core" && RBAC::MetadataGate::DEFINITION_CHILDREN.includes?(doctype)
+        parent_id = meta_overrides.try(&.["parent_id"]?).try(&.as_s?)
+        return unless parent_id
+
+        parent_domain, parent_doctype = parse_dir_name(parent_id)
+        return if parent_domain.nil? || parent_doctype.nil?
+        ensure_doctype_definition(db, parent_domain, parent_doctype)
       end
 
       # The canonical definition JSON a seed directory stores: the parsed

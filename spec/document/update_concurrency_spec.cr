@@ -226,7 +226,7 @@ describe "Document::Update concurrency" do
     end
   end
 
-  it "answers 404 when the document is deleted while the update waits on the row lock" do
+  it "answers 410 when the visible document is deleted while the update waits" do
     with_db do |db|
       doctype = register_lock_doctype(db)
       doc_id = lock_create_doc(db, doctype)
@@ -252,7 +252,7 @@ describe "Document::Update concurrency" do
 
         result = receive_outcome(done)
         result.should be_a(Facet::ServiceError)
-        (result.as(Facet::ServiceError).status == 404 || result.as(Facet::ServiceError).status == 410).should be_true
+        result.as(Facet::ServiceError).status.should eq(410)
       end
     end
   end

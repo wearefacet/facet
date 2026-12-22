@@ -82,6 +82,44 @@ def build_scope_capability_definition(scopes : Hash(String, Hash(String, String 
   )
 end
 
+# Registers a sidecar doctype in `core` (with a `mine` named scope) and an
+# `hr.Employee` host doctype whose `sidecars` map targets that sidecar.
+# Returns `{sidecar_doctype, sidecar_id}`.
+def register_hr_host_with_core_sidecar(db : DB::Connection) : {String, String}
+  ensure_domain(db, "core")
+  ensure_domain(db, "hr")
+  sidecar_doctype = "Side#{unique_suffix}"
+  sidecar_id = "core.#{sidecar_doctype}"
+  sidecar_defn = %({
+    "doctype": "#{sidecar_doctype}",
+    "domain": "core",
+    "sidecar": true,
+    "aggregate_root": true,
+    "search": "{{ display_name }}",
+    "fields": {
+      "target": {"type": "reference", "required": true, "read_only": true},
+      "owner": {"type": "string", "filters": ["equality"]},
+      "body": {"type": "string"}
+    },
+    "scopes": {"mine": {"where": {"owner": "$self"}}}
+  })
+  expect_create_success(
+    Facet::Document::Create.call(db, "core", "DocType", sidecar_defn, Facet::RBAC::AuthContext.system)
+  )
+
+  host_defn = %({
+    "doctype": "Employee",
+    "domain": "hr",
+    "fields": {"name": {"type": "string"}},
+    "sidecars": {"comments": {"doctype": "#{sidecar_id}"}}
+  })
+  expect_create_success(
+    Facet::Document::Create.call(db, "core", "DocType", host_defn, Facet::RBAC::AuthContext.system)
+  )
+
+  {sidecar_doctype, sidecar_id}
+end
+
 module Facet::RBAC
   describe Validator do
     # ── validate_permissions ───────────────────────────────────────────────
@@ -299,6 +337,116 @@ module Facet::RBAC
         end
         errors.any? { |e| e.message.includes?("$ghost") && e.message.includes?("not declared") }.should be_true
         errors.none? { |e| e.message.includes?("$mine") && e.message.includes?("not declared") }.should be_true
+      end
+
+      it "rejects a named scope on a cross-domain sidecar target" do
+        errors = [] of Facet::ValidationError
+        with_db do |db|
+          sidecar_doctype, _sidecar_id = register_hr_host_with_core_sidecar(db)
+          target = "hr.Employee.#{sidecar_doctype}"
+          perms = [JSON.parse(%({"action": "read", "on": "#{target}", "scope": "$mine"}))]
+          Validator.validate_permissions(perms, db, errors)
+          errors.size.should eq(1)
+          errors.first.message.should contain("scope is not supported on sidecar target")
+          errors.first.message.should contain(target)
+        end
+      end
+
+      it "keeps an unscoped cross-domain sidecar grant valid" do
+        errors = [] of Facet::ValidationError
+        with_db do |db|
+          sidecar_doctype, _sidecar_id = register_hr_host_with_core_sidecar(db)
+          perms = [JSON.parse(%({"action": "read", "on": "hr.Employee.#{sidecar_doctype}"}))]
+          Validator.validate_permissions(perms, db, errors)
+        end
+        errors.should be_empty
+      end
+
+      it "keeps a named scope on the flat sidecar doctype valid" do
+        errors = [] of Facet::ValidationError
+        with_db do |db|
+          _sidecar_doctype, sidecar_id = register_hr_host_with_core_sidecar(db)
+          perms = [JSON.parse(%({"action": "read", "on": "#{sidecar_id}", "scope": "$mine"}))]
+          Validator.validate_permissions(perms, db, errors)
+        end
+        errors.should be_empty
+      end
+
+      it "rejects a scoped path when a sidecar and a child share a leaf name" do
+        errors = [] of Facet::ValidationError
+        with_db do |db|
+          ensure_domain(db, "core")
+          ensure_domain(db, "hr")
+          leaf = "Shared#{unique_suffix}"
+          target = "hr.Manager.#{leaf}"
+          sidecar_defn = %({
+            "doctype": "#{leaf}",
+            "domain": "core",
+            "sidecar": true,
+            "aggregate_root": true,
+            "search": "{{ body }}",
+            "fields": {
+              "target": {"type": "reference", "required": true, "read_only": true},
+              "owner": {"type": "string", "filters": ["equality"]},
+              "body": {"type": "string"}
+            },
+            "scopes": {"mine": {"where": {"owner": "$self"}}}
+          })
+          child_defn = %({
+            "doctype": "#{leaf}",
+            "domain": "hr",
+            "aggregate_root": false,
+            "member_of": "Manager",
+            "fields": {"body": {"type": "string"}}
+          })
+          host_defn = %({
+            "doctype": "Manager",
+            "domain": "hr",
+            "aggregate_root": true,
+            "search": "{{ name }}",
+            "fields": {"name": {"type": "string"}},
+            "sidecars": {"comments": {"doctype": "core.#{leaf}"}},
+            "children": {"notes": {"doctype": "#{leaf}", "collection": true}}
+          })
+          expect_create_success(Facet::Document::Create.call(
+            db, "core", "DocType", sidecar_defn, Facet::RBAC::AuthContext.system))
+          expect_create_success(Facet::Document::Create.call(
+            db, "core", "DocType", child_defn, Facet::RBAC::AuthContext.system))
+          expect_create_success(Facet::Document::Create.call(
+            db, "core", "DocType", host_defn, Facet::RBAC::AuthContext.system))
+
+          perms = [JSON.parse(%({"action": "read", "on": "#{target}", "scope": "$mine"}))]
+          Validator.validate_permissions(perms, db, errors)
+          errors.size.should eq(1)
+          errors.first.message.should contain("scope is not supported on sidecar target")
+          errors.first.message.should contain(target)
+        end
+      end
+
+      it "still resolves a composition child path in the same domain" do
+        errors = [] of Facet::ValidationError
+        with_db do |db|
+          sidecar_doctype, _sidecar_id = register_hr_host_with_core_sidecar(db)
+          note_defn = %({
+            "doctype": "Note",
+            "domain": "hr",
+            "fields": {"owner_id": {"type": "string"}},
+            "scopes": {"mine": {"where": {"owner_id": "$self"}}}
+          })
+          expect_create_success(
+            Facet::Document::Create.call(db, "core", "DocType", note_defn, Facet::RBAC::AuthContext.system)
+          )
+          perms = [JSON.parse(%({"action": "read", "on": "hr.Employee.Note", "scope": "$mine"}))]
+          Validator.validate_permissions(perms, db, errors)
+          errors.should be_empty
+          errors.none?(&.message.includes?(sidecar_doctype)).should be_true
+
+          bad_errors = [] of Facet::ValidationError
+          bad_perms = [JSON.parse(%({"action": "read", "on": "hr.Employee.Note", "scope": "$ghost"}))]
+          Validator.validate_permissions(bad_perms, db, bad_errors)
+          bad_errors.size.should eq(1)
+          bad_errors.first.message.should contain("hr.Note")
+        end
       end
     end
 

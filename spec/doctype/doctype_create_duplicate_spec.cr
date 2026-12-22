@@ -28,6 +28,43 @@ private def count_create_mutations(db, doc_id : String) : Int64
   )
 end
 
+private def dup_create_lock_wait_count(db : DB::Connection, app_name : String) : Int64
+  db.query_one(
+    "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() " \
+    "AND application_name = $1 AND wait_event_type = 'Lock'",
+    app_name, as: Int64)
+end
+
+private def dup_create_wait_for_lockers(
+  db : DB::Connection,
+  app_name : String,
+  done_a : Channel(String),
+  done_b : Channel(String),
+  description : String,
+) : Nil
+  deadline = Time.utc + 10.seconds
+  loop do
+    return if dup_create_lock_wait_count(db, app_name) >= 2
+    select
+    when outcome = done_a.receive
+      raise "#{description}: worker A finished before its lock wait: #{outcome}"
+    when outcome = done_b.receive
+      raise "#{description}: worker B finished before its lock wait: #{outcome}"
+    when timeout 10.milliseconds
+    end
+    raise "Timed out waiting for #{description}" if Time.utc >= deadline
+  end
+end
+
+private def dup_create_receive(done : Channel(String), description : String) : String
+  select
+  when outcome = done.receive
+    outcome
+  when timeout 20.seconds
+    raise "Timed out waiting for #{description}"
+  end
+end
+
 describe "Doctype::Create duplicate registration" do
   it "returns 201 on the first registration" do
     with_db do |db|
@@ -88,6 +125,75 @@ describe "Doctype::Create duplicate registration" do
       err.message.should eq("Doctype '#{doc_id}' already exists")
 
       count_create_mutations(db, doc_id).should eq(1)
+    end
+  end
+
+  it "returns one 409 and one create mutation for concurrent registrations" do
+    doctype = "Concurrent#{unique_suffix}"
+    doc_id = "dupdom.#{doctype}"
+    body = doctype_body("dupdom", doctype)
+
+    with_db do |db|
+      ensure_domain(db, "dupdom")
+
+      blocker_pool = db_open
+      blocker = blocker_pool.checkout
+      done_a = Channel(String).new(1)
+      done_b = Channel(String).new(1)
+      app_name = "dup-create-#{unique_suffix(6)}"
+      begin
+        blocker.exec("BEGIN")
+        blocker.query_one(
+          "SELECT 1 FROM projections WHERE domain = 'core' AND doc_type = 'Domain' AND id = $1 FOR UPDATE",
+          "dupdom", as: Int32).should eq(1)
+
+        spawn do
+          outcome = begin
+            Facet::Database.with_db(:read_write) do |conn|
+              conn.exec("SELECT set_config('application_name', $1, false)", app_name)
+              case result = Facet::Doctype::Create.call(conn, "core", "DocType", body)
+              when Facet::Doctype::Create::Result then "created"
+              when Facet::ServiceError            then "error #{result.status}: #{result.message}"
+              else                                     "unexpected"
+              end
+            end
+          rescue ex
+            "exception #{ex.class}: #{ex.message}"
+          end
+          done_a.send(outcome)
+        end
+
+        spawn do
+          outcome = begin
+            Facet::Database.with_db(:read_write) do |conn|
+              conn.exec("SELECT set_config('application_name', $1, false)", app_name)
+              case result = Facet::Doctype::Create.call(conn, "core", "DocType", body)
+              when Facet::Doctype::Create::Result then "created"
+              when Facet::ServiceError            then "error #{result.status}: #{result.message}"
+              else                                     "unexpected"
+              end
+            end
+          rescue ex
+            "exception #{ex.class}: #{ex.message}"
+          end
+          done_b.send(outcome)
+        end
+
+        dup_create_wait_for_lockers(db, app_name, done_a, done_b, "the concurrent create lock waits")
+        blocker.exec("COMMIT")
+
+        outcomes = [
+          dup_create_receive(done_a, "the first create"),
+          dup_create_receive(done_b, "the second create"),
+        ]
+        outcomes.count("created").should eq(1)
+        outcomes.count(&.starts_with?("error 409:")).should eq(1)
+        count_create_mutations(db, doc_id).should eq(1)
+      ensure
+        (blocker.exec("ROLLBACK") rescue nil)
+        blocker.close
+        blocker_pool.close
+      end
     end
   end
 

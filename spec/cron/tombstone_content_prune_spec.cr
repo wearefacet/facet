@@ -134,6 +134,66 @@ describe Facet::Cron::TombstoneContentPrune do
       # The tombstone marker itself survives the prune — the row stays
       # deleted, only the payload is dropped.
       deleted_at.should_not be_nil
+
+      # The prune records that the payload is gone so scope checks can fail
+      # closed against an absent field.
+      pruned = db.query_one(
+        "SELECT meta->>'payload_pruned' FROM projections WHERE id = $1",
+        doc_id, as: String?)
+      pruned.should eq("true")
+    end
+  end
+
+  it "prunes only the matching composite key and leaves a same-id row alone" do
+    doc_id = Facet::Util::ScriptHelpers.ulid
+    with_db do |db|
+      Facet::Mutation::Client.create(
+        db, "prunetest", "Widget",
+        doc_id: doc_id,
+        content: %({"name": "tombstone"}),
+        actioner_id: "system:prune-spec",
+      )
+      Facet::Mutation::Client.delete(db, "prunetest", "Widget", doc_id, "system:prune-spec")
+      Facet::Mutation::Client.create(
+        db, "prunetest", "OtherWidget",
+        doc_id: doc_id,
+        content: %({"name": "live-twin"}),
+        actioner_id: "system:prune-spec",
+      )
+      db.exec(
+        "UPDATE projections SET deleted_at = now() - make_interval(days => 31) " \
+        "WHERE domain = 'prunetest' AND doc_type = 'Widget' AND id = $1",
+        doc_id,
+      )
+
+      cleared = Facet::Cron::TombstoneContentPrune.prune(db, retention_days: 30)
+      cleared.should eq(1)
+
+      tombstone = db.query_one(
+        "SELECT content, meta->>'payload_pruned' FROM projections " \
+        "WHERE domain = 'prunetest' AND doc_type = 'Widget' AND id = $1",
+        doc_id, as: {JSON::Any, String?})
+      tombstone[0].should eq(JSON.parse("{}"))
+      tombstone[1].should eq("true")
+
+      live = db.query_one(
+        "SELECT content, meta->>'payload_pruned' FROM projections " \
+        "WHERE domain = 'prunetest' AND doc_type = 'OtherWidget' AND id = $1",
+        doc_id, as: {JSON::Any, String?})
+      live[0].should eq(JSON.parse(%({"name": "live-twin"})))
+      live[1].should be_nil
+    end
+  end
+
+  it "keeps a tombstone lock-order index matching the prune keyset order" do
+    with_db do |db|
+      definition = db.query_one?(
+        "SELECT indexdef FROM pg_indexes WHERE schemaname = 'public' " \
+        "AND tablename = 'projections' AND indexname = 'idx_projections_tombstone_prune_order'",
+        as: String?,
+      )
+      definition.to_s.should contain("COLLATE \"C\"")
+      definition.to_s.should contain("deleted_at IS NOT NULL")
     end
   end
 

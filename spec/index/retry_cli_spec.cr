@@ -331,6 +331,240 @@ describe Facet::Index::RetryCLI do
     end
   end
 
+  it "finishes a pending domain disposal whose definition is gone" do
+    with_db do |db|
+      domain = "spec_index_retry"
+      doctype = "DisposedDoc"
+      field = "email"
+      index_name = Facet::Index::Naming.index_name(domain, doctype, field, "btree")
+
+      Facet::Doctype::DefinitionStore.invalidate("#{domain}.#{doctype}")
+      db.exec(Facet::Index::Naming.create_index_sql(domain, doctype, field, "btree", concurrent: false))
+      db.exec(
+        "INSERT INTO doctype_indexes (domain, doc_type, field_name, index_type, index_name, status, disposal_pending) " \
+        "VALUES ($1, $2, $3, $4, $5, 'dropped', true)",
+        domain, doctype, field, "btree", index_name
+      )
+
+      Facet::Index::RetryCLI.retry_all(db)
+
+      db.query_one("SELECT to_regclass($1) IS NOT NULL", index_name, as: Bool).should be_false
+      db.query_one(
+        "SELECT COUNT(*) FROM doctype_indexes WHERE domain = $1 AND doc_type = $2",
+        domain, doctype, as: Int64).should eq(0)
+    end
+  end
+
+  it "finishes a pending domain disposal recorded as an error" do
+    with_db do |db|
+      domain = "spec_index_retry"
+      doctype = "DisposedErrorDoc"
+      field = "email"
+      index_name = Facet::Index::Naming.index_name(domain, doctype, field, "btree")
+
+      Facet::Doctype::DefinitionStore.invalidate("#{domain}.#{doctype}")
+      db.exec(Facet::Index::Naming.create_index_sql(domain, doctype, field, "btree", concurrent: false))
+      db.exec(
+        "INSERT INTO doctype_indexes (domain, doc_type, field_name, index_type, index_name, status, error_message, disposal_pending) " \
+        "VALUES ($1, $2, $3, $4, $5, 'error', 'drop failed', true)",
+        domain, doctype, field, "btree", index_name
+      )
+
+      Facet::Index::RetryCLI.retry_all(db)
+
+      db.query_one("SELECT to_regclass($1) IS NOT NULL", index_name, as: Bool).should be_false
+      db.query_one(
+        "SELECT COUNT(*) FROM doctype_indexes WHERE domain = $1 AND doc_type = $2",
+        domain, doctype, as: Int64).should eq(0)
+    end
+  end
+
+  it "rebuilds a pending domain disposal when the definition is re-created" do
+    with_db do |db|
+      domain = "spec_index_retry"
+      doctype = "RevivedDoc"
+      field = "email"
+      index_name = Facet::Index::Naming.index_name(domain, doctype, field, "btree")
+
+      register_single_field_definition(db, domain, doctype, field)
+      db.exec(
+        "INSERT INTO doctype_indexes (domain, doc_type, field_name, index_type, index_name, status, disposal_pending) " \
+        "VALUES ($1, $2, $3, $4, $5, 'dropped', true)",
+        domain, doctype, field, "btree", index_name
+      )
+
+      Facet::Index::RetryCLI.retry_all(db)
+
+      row = db.query_one(
+        "SELECT status, disposal_pending FROM doctype_indexes WHERE index_name = $1",
+        index_name, as: {String, Bool})
+      row[0].should eq("active")
+      row[1].should be_false
+      db.query_one("SELECT to_regclass($1) IS NOT NULL", index_name, as: Bool).should be_true
+    end
+  end
+
+  it "reports a pending domain disposal as skipped when the definition is unreadable" do
+    with_db do |db|
+      domain = "spec_index_retry"
+      doctype = "UnreadableDisposedDoc"
+      field = "email"
+      index_name = Facet::Index::Naming.index_name(domain, doctype, field, "btree")
+      db.exec(Facet::Index::Naming.create_index_sql(domain, doctype, field, "btree", concurrent: false))
+      db.exec(
+        "INSERT INTO projections (domain, doc_type, id, content, state, updated_at, created_at) " \
+        "VALUES ('core', 'DocType', $1, $2::jsonb, 'state', now(), now())",
+        "#{domain}.#{doctype}", %({"doctype": 42}),
+      )
+      Facet::Doctype::DefinitionStore.invalidate("#{domain}.#{doctype}")
+      db.exec(
+        "INSERT INTO doctype_indexes (domain, doc_type, field_name, index_type, index_name, status, disposal_pending) " \
+        "VALUES ($1, $2, $3, $4, $5, 'dropped', true)",
+        domain, doctype, field, "btree", index_name,
+      )
+
+      output = capture_stdout do
+        Facet::Index::RetryCLI.retry_all(db)
+      end
+
+      output.should contain("skipped")
+      db.query_one("SELECT to_regclass($1) IS NOT NULL", index_name, as: Bool).should be_true
+      db.query_one(
+        "SELECT COUNT(*) FROM doctype_indexes WHERE domain = $1 AND doc_type = $2",
+        domain, doctype, as: Int64).should eq(1)
+    end
+  end
+
+  it "keeps a pending disposal when the definition is re-created before the DDL gate" do
+    with_db do |db|
+      domain = "spec_index_retry"
+      doctype = "RaceDisposedDoc#{unique_suffix(6)}"
+      field = "email"
+      qualified = "#{domain}.#{doctype}"
+      index_name = Facet::Index::Naming.index_name(domain, doctype, field, "btree")
+      Facet::Doctype::DefinitionStore.invalidate(qualified)
+      db.exec(Facet::Index::Naming.create_index_sql(domain, doctype, field, "btree", concurrent: false))
+      row_id = db.query_one(
+        "INSERT INTO doctype_indexes (domain, doc_type, field_name, index_type, index_name, status, disposal_pending) " \
+        "VALUES ($1, $2, $3, $4, $5, 'dropped', true) RETURNING id",
+        domain, doctype, field, "btree", index_name, as: String)
+
+      gate_pool = db_open
+      gate = gate_pool.checkout
+      done = Channel(String).new(1)
+      begin
+        gate.exec("SELECT pg_advisory_lock($1)", Facet::Index::Manager::DDL_LOCK_KEY)
+        baseline = Facet::Index::Manager.gate_refusals
+
+        spawn do
+          outcome = begin
+            Facet::Database.with_db(:read_write) do |conn|
+              Facet::Index::RetryCLI.retry_all(conn)
+            end
+            "ok"
+          rescue ex
+            "error #{ex.class}: #{ex.message}"
+          end
+          done.send(outcome)
+        end
+
+        deadline = Time.utc + 10.seconds
+        while Facet::Index::Manager.gate_refusals <= baseline
+          raise "Timed out waiting for the retry gate poll" if Time.utc >= deadline
+          sleep 10.milliseconds
+        end
+
+        register_single_field_definition(db, domain, doctype, field)
+        gate.exec("SELECT pg_advisory_unlock($1)", Facet::Index::Manager::DDL_LOCK_KEY)
+        outcome = select
+        when value = done.receive
+          value
+        when timeout 20.seconds
+          raise "Timed out waiting for the retry CLI"
+        end
+        outcome.should eq("ok")
+
+        db.query_one("SELECT to_regclass($1) IS NOT NULL", index_name, as: Bool).should be_true
+        row = db.query_one(
+          "SELECT status, disposal_pending FROM doctype_indexes WHERE id = $1",
+          row_id, as: {String, Bool})
+        row.should eq({"dropped", true})
+      ensure
+        (gate.exec("SELECT pg_advisory_unlock($1)", Facet::Index::Manager::DDL_LOCK_KEY) rescue nil)
+        (gate.close rescue nil)
+        (gate_pool.close rescue nil)
+      end
+    end
+  end
+
+  it "skips a planned retry when the row and definition change before the DDL gate" do
+    with_db do |db|
+      domain = "spec_index_retry"
+      doctype = "RetryGateDoc"
+      field = "email"
+      register_single_field_definition(db, domain, doctype, field)
+      index_name = Facet::Index::Naming.index_name(domain, doctype, field, "btree")
+      row_id = db.query_one(
+        "INSERT INTO doctype_indexes (domain, doc_type, field_name, index_type, index_name, status) " \
+        "VALUES ($1, $2, $3, $4, $5, 'error') RETURNING id",
+        domain, doctype, field, "btree", index_name, as: String)
+
+      gate_pool = db_open
+      gate = gate_pool.checkout
+      done = Channel(String).new(1)
+      begin
+        gate.exec("SELECT pg_advisory_lock($1)", Facet::Index::Manager::DDL_LOCK_KEY)
+        baseline = Facet::Index::Manager.gate_refusals
+
+        spawn do
+          outcome = begin
+            Facet::Database.with_db(:read_write) do |conn|
+              Facet::Index::RetryCLI.retry_all(conn)
+            end
+            "ok"
+          rescue ex
+            "error #{ex.class}: #{ex.message}"
+          end
+          done.send(outcome)
+        end
+
+        deadline = Time.utc + 10.seconds
+        while Facet::Index::Manager.gate_refusals <= baseline
+          raise "Timed out waiting for the retry gate poll" if Time.utc >= deadline
+          sleep 10.milliseconds
+        end
+
+        db.exec(
+          "UPDATE projections SET deleted_at = now() WHERE domain = 'core' AND doc_type = 'DocType' AND id = $1",
+          "#{domain}.#{doctype}",
+        )
+        Facet::Doctype::DefinitionStore.invalidate("#{domain}.#{doctype}")
+        db.exec(
+          "UPDATE doctype_indexes SET status = 'dropped', disposal_pending = true, updated_at = now() WHERE id = $1",
+          row_id,
+        )
+        gate.exec("SELECT pg_advisory_unlock($1)", Facet::Index::Manager::DDL_LOCK_KEY)
+
+        outcome = select
+        when value = done.receive
+          value
+        when timeout 20.seconds
+          raise "Timed out waiting for the retry CLI"
+        end
+        outcome.should eq("ok")
+        db.query_one("SELECT to_regclass($1) IS NOT NULL", index_name, as: Bool).should be_false
+        row = db.query_one(
+          "SELECT status, disposal_pending FROM doctype_indexes WHERE id = $1",
+          row_id, as: {String, Bool})
+        row.should eq({"dropped", true})
+      ensure
+        (gate.exec("SELECT pg_advisory_unlock($1)", Facet::Index::Manager::DDL_LOCK_KEY) rescue nil)
+        (gate.close rescue nil)
+        (gate_pool.close rescue nil)
+      end
+    end
+  end
+
   # F09-02: the shared teardown runs `retry_all` after seeding and
   # transfer commands. With `quiet: true` an empty retryable set must
   # print nothing — the command never touches an index, so an index line

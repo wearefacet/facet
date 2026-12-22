@@ -30,7 +30,7 @@ module Facet
       # `doctype_indexes`. A type alias (not a record) because
       # `query_all(as:)` reads it positionally and `recheck_indexes`
       # destructures it.
-      alias RetryableRow = {String, String, String, String, String, String, String?}
+      alias RetryableRow = {String, String, String, String, String, String, String, String?, Bool}
 
       # Outcome of re-checking one errored row against the current doctype
       # definition: `retry` (the index is still desired), `missing` (the
@@ -38,6 +38,7 @@ module Facet
       # found or could not be parsed).
       record RecheckResult,
         status : String,
+        row_id : String,
         domain : String,
         doc_type : String,
         field_name : String,
@@ -47,6 +48,18 @@ module Facet
         # rows so the drop path can tell whether a sibling btree variant of
         # the same field still needs the shared statistics object.
         desired : Set(DesiredIndex) = Set(DesiredIndex).new
+
+      # The tracking-row fields re-read under the DDL gate before a retry
+      # executes.
+      record TrackingTarget,
+        row_id : String,
+        domain : String,
+        doc_type : String,
+        field_name : String,
+        index_type : String,
+        index_name : String,
+        disposal_pending : Bool,
+        updated_at : Time
 
       # Public entry point for in-process callers (e.g. `Migrate.db_reset`)
       # that want to retry every errored index without going through the CLI
@@ -126,6 +139,7 @@ module Facet
         status_conditions = [
           "status = 'error'",
           "(status = 'pending' AND updated_at < now() - make_interval(mins => #{PENDING_STALE_MINUTES}))",
+          "disposal_pending = true",
         ]
         where_clause = "(#{status_conditions.join(" OR ")})"
 
@@ -147,7 +161,7 @@ module Facet
         # One query; the empty filter list binds zero params.
         db.query_all(
           <<-SQL,
-            SELECT domain, doc_type, field_name, index_type, index_name, status, error_message
+            SELECT id, domain, doc_type, field_name, index_type, index_name, status, error_message, disposal_pending
             FROM doctype_indexes
             WHERE #{where_clause}
             ORDER BY domain, doc_type
@@ -155,13 +169,13 @@ module Facet
 
 
           args: params,
-          as: {String, String, String, String, String, String, String?},
+          as: {String, String, String, String, String, String, String, String?, Bool},
         )
       end
 
       # Prints the retryable rows before any DDL runs, one block per row.
       private def self.print_error_rows(rows)
-        rows.each do |domain, doc_type, field_name, index_type, index_name, status, error_message|
+        rows.each do |_id, domain, doc_type, field_name, index_type, index_name, status, error_message, _disposal_pending|
           puts "  #{index_name}"
           puts "    domain:    #{domain}"
           puts "    doc_type:  #{doc_type}"
@@ -185,6 +199,8 @@ module Facet
             puts "  Would CREATE INDEX CONCURRENTLY #{r.index_name}"
           when "missing"
             puts "  Would DROP INDEX CONCURRENTLY #{r.index_name} and mark as dropped"
+          when "dispose"
+            puts "  Would DROP INDEX CONCURRENTLY #{r.index_name} and finish domain disposal"
           end
         end
       end
@@ -199,6 +215,7 @@ module Facet
       ) : Int32
         retried = 0
         dropped = 0
+        disposed = 0
         failed = 0
 
         recheck_results.each do |r|
@@ -206,9 +223,12 @@ module Facet
           when "retry"
             print "  Creating #{r.index_name}... "
             begin
-              execute_retry(db, r.domain, r.doc_type, r.field_name, r.index_type, r.index_name)
-              puts "done"
-              retried += 1
+              if execute_retry(db, r)
+                puts "done"
+                retried += 1
+              else
+                puts "skipped (state changed)"
+              end
             rescue ex
               puts "FAILED (#{ex.class}: #{ex.message})"
               failed += 1
@@ -216,9 +236,25 @@ module Facet
           when "missing"
             print "  Dropping #{r.index_name} (field removed)... "
             begin
-              execute_drop(db, r.domain, r.doc_type, r.field_name, r.index_type, r.index_name, r.desired)
-              puts "done"
-              dropped += 1
+              if execute_drop(db, r)
+                puts "done"
+                dropped += 1
+              else
+                puts "skipped (state changed)"
+              end
+            rescue ex
+              puts "FAILED (#{ex.class}: #{ex.message})"
+              failed += 1
+            end
+          when "dispose"
+            print "  Dropping #{r.index_name} (domain disposal)... "
+            begin
+              if execute_dispose(db, r)
+                puts "done"
+                disposed += 1
+              else
+                puts "skipped (state changed)"
+              end
             rescue ex
               puts "FAILED (#{ex.class}: #{ex.message})"
               failed += 1
@@ -227,7 +263,7 @@ module Facet
         end
 
         skipped_count = recheck_results.count { |r| r.status == "skip" }
-        puts "\nFinished: #{retried} retried, #{dropped} dropped, #{skipped_count} skipped, #{failed} failed."
+        puts "\nFinished: #{retried} retried, #{dropped} dropped, #{disposed} disposed, #{skipped_count} skipped, #{failed} failed."
         failed.zero? ? 0 : 1
       end
 
@@ -256,11 +292,13 @@ module Facet
 
         retry_count = recheck_results.count { |r| r.status == "retry" }
         missing_count = recheck_results.count { |r| r.status == "missing" }
+        dispose_count = recheck_results.count { |r| r.status == "dispose" }
         failed_count = recheck_results.count { |r| r.status == "skip" }
 
         puts "After re-checking against current doctype definitions:"
         puts "  #{retry_count} to retry"
         puts "  #{missing_count} field no longer exists — will mark as dropped"
+        puts "  #{dispose_count} pending domain disposal — will drop the index"
         puts "  #{failed_count} doctype not found or could not be parsed — skipped"
         puts
 
@@ -280,24 +318,40 @@ module Facet
       ) : Array(RecheckResult)
         results = [] of RecheckResult
 
-        rows.each do |domain, doc_type, field_name, index_type, index_name, _status, _error_message|
+        rows.each do |row_id, domain, doc_type, field_name, index_type, index_name, _status, _error_message, disposal_pending|
           doctype_id = "#{domain}.#{doc_type}"
 
-          defn = begin
-            Doctype::DefinitionStore.fetch(db, doctype_id)
-          rescue
-            nil
+          lookup = Doctype::DefinitionStore.lookup_uncached(db, doctype_id)
+          if lookup.unreadable?
+            # A failed read is not proof that the definition is gone. Report
+            # it as skipped and run no DDL.
+            add_result(results, "skip", row_id, domain, doc_type, field_name, index_type, index_name)
+            next
+          end
+          defn = lookup.definition
+
+          if disposal_pending
+            if defn.nil?
+              add_result(results, "dispose", row_id, domain, doc_type, field_name, index_type, index_name)
+              next
+            end
+
+            desired = Planner.compute_desired(defn)
+            still_desired = desired.any? { |d| d.field_name == field_name && d.index_type == index_type }
+            add_result(results, still_desired ? "retry" : "dispose", row_id,
+              domain, doc_type, field_name, index_type, index_name, desired)
+            next
           end
 
           if defn.nil?
-            add_result(results, "skip", domain, doc_type, field_name, index_type, index_name)
+            add_result(results, "skip", row_id, domain, doc_type, field_name, index_type, index_name)
             next
           end
 
           desired = Planner.compute_desired(defn)
           still_desired = desired.any? { |d| d.field_name == field_name && d.index_type == index_type }
 
-          add_result(results, still_desired ? "retry" : "missing",
+          add_result(results, still_desired ? "retry" : "missing", row_id,
             domain, doc_type, field_name, index_type, index_name, desired)
         end
 
@@ -310,6 +364,7 @@ module Facet
       private def self.add_result(
         results : Array(RecheckResult),
         status : String,
+        row_id : String,
         domain : String,
         doc_type : String,
         field_name : String,
@@ -319,6 +374,7 @@ module Facet
       ) : Nil
         results << RecheckResult.new(
           status: status,
+          row_id: row_id,
           domain: domain,
           doc_type: doc_type,
           field_name: field_name,
@@ -328,82 +384,153 @@ module Facet
         )
       end
 
-      # Executes a retry: reset to pending, run CREATE INDEX CONCURRENTLY,
-      # then update to active or error.
-      private def self.execute_retry(
-        db : DB::Connection,
-        domain : String,
-        doc_type : String,
-        field_name : String,
-        index_type : String,
-        index_name : String,
-      ) : Nil
-        # Reset to pending first
-        db.exec(
-          "UPDATE doctype_indexes SET status = 'pending', error_message = NULL, updated_at = now() WHERE index_name = $1",
-          index_name
-        )
+      # Executes a retry under the DDL gate: re-read the tracking row and the
+      # uncached definition, claim the row conditionally, rebuild the index,
+      # then settle the row against the claim. A changed row or definition
+      # skips the action without touching the index or a newer claim.
+      private def self.execute_retry(db : DB::Connection, r : RecheckResult) : Bool
+        Manager.with_ddl_gate(db) do
+          target = read_tracking_target(db, r.row_id)
+          next false unless target
 
-        begin
-          sql = Naming.create_index_sql(domain, doc_type, field_name, index_type)
+          desired = desired_for_definition(db, target)
+          next false if desired.nil?
+          wanted = DesiredIndex.new(target.domain, target.doc_type, target.field_name, target.index_type)
+          next false unless desired.includes?(wanted)
 
-          # The gate, the leftover removal, the deadlock-retried CREATE and
-          # the statistics object live in `Manager.rebuild_index` — the
-          # same code the server's HTTP retry endpoint runs.
-          Manager.rebuild_index(db, domain, doc_type, field_name, index_type)
+          claim = Manager.claim_verified_row(
+            db, r.row_id, target.updated_at, disposal_pending: target.disposal_pending)
+          next false unless claim
 
-          db.exec(
-            "UPDATE doctype_indexes SET status = 'active', updated_at = now() WHERE index_name = $1",
-            index_name
-          )
-        rescue ex
-          error_message = "#{ex.class}: #{ex.message || "(no message)"}"
+          sql = Naming.create_index_sql(target.domain, target.doc_type, target.field_name, target.index_type)
+          begin
+            # The gate, the leftover removal, the deadlock-retried CREATE and
+            # the statistics object live in `Manager.rebuild_index` — the
+            # same code the server's HTTP retry endpoint runs.
+            Manager.rebuild_index(db, target.domain, target.doc_type, target.field_name, target.index_type)
 
-          Manager::Log.error(exception: ex) do
-            "Index retry failed for #{domain}.#{doc_type}.#{field_name} " \
-            "(#{index_type}, index_name=#{index_name}): #{error_message} | SQL: #{sql}"
+            db.exec(
+              "UPDATE doctype_indexes SET status = 'active', disposal_pending = false, updated_at = now() " \
+              "WHERE id = $1 AND updated_at = $2 AND status = 'pending' AND NOT disposal_pending",
+              claim.id, claim.updated_at,
+            )
+            true
+          rescue ex
+            error_message = "#{ex.class}: #{ex.message || "(no message)"}"
+
+            Manager::Log.error(exception: ex) do
+              "Index retry failed for #{target.domain}.#{target.doc_type}.#{target.field_name} " \
+              "(#{target.index_type}, index_name=#{target.index_name}): #{error_message} | SQL: #{sql}"
+            end
+
+            db.exec(
+              "UPDATE doctype_indexes SET status = 'error', error_message = $1, disposal_pending = false, " \
+              "updated_at = now() WHERE id = $2 AND updated_at = $3 AND status = 'pending' AND NOT disposal_pending",
+              error_message, claim.id, claim.updated_at,
+            )
+            raise ex
           end
-
-          db.exec(
-            "UPDATE doctype_indexes SET status = 'error', error_message = $1, updated_at = now() WHERE index_name = $2",
-            error_message,
-            index_name
-          )
-          raise ex
         end
       end
 
-      # Drops an index and marks it as dropped. The field's statistics
-      # object goes with the last btree variant of the field: the recheck
-      # already knows whether a sibling btree variant of the same field is
-      # still desired (`desired`), and only a field with no remaining
-      # btree index loses its statistics.
-      private def self.execute_drop(
-        db : DB::Connection,
-        domain : String,
-        doc_type : String,
-        field_name : String,
-        index_type : String,
-        index_name : String,
-        desired : Set(DesiredIndex) = Set(DesiredIndex).new,
-      ) : Nil
-        begin
-          # The DDL runs under the DDL gate (`Manager.remove_index`), so it
-          # cannot deadlock against the server's index DDL. The field's
-          # statistics object goes with the last btree variant of the
-          # field: the recheck already knows whether a sibling btree index
-          # of the same field is still desired (`desired`).
-          Manager.remove_index(db, domain, doc_type, field_name, index_type, desired)
-        rescue ex
-          Manager::Log.warn(exception: ex) do
-            "Index retry DROP failed for #{domain}.#{doc_type}.#{field_name}: #{ex.class}: #{ex.message}"
-          end
-        end
+      # Drops an index under the DDL gate after re-reading the tracking row
+      # and uncached definition. The claim and status update are conditional
+      # so a newer disposal claim is never overwritten.
+      private def self.execute_drop(db : DB::Connection, r : RecheckResult) : Bool
+        Manager.with_ddl_gate(db) do
+          target = read_tracking_target(db, r.row_id)
+          next false unless target
+          next false if target.disposal_pending
 
-        db.exec(
-          "UPDATE doctype_indexes SET status = 'dropped', updated_at = now() WHERE index_name = $1",
-          index_name
+          desired = desired_for_definition(db, target)
+          next false if desired.nil?
+          wanted = DesiredIndex.new(target.domain, target.doc_type, target.field_name, target.index_type)
+          next false if desired.includes?(wanted)
+
+          claim = Manager.claim_verified_row(
+            db, r.row_id, target.updated_at, disposal_pending: false)
+          next false unless claim
+
+          begin
+            # The DDL runs under the DDL gate (`Manager.remove_index`), so it
+            # cannot deadlock against the server's index DDL. The field's
+            # statistics object goes with the last btree variant of the
+            # field: `desired` carries the current definition's remaining set.
+            Manager.remove_index(db, target.domain, target.doc_type, target.field_name, target.index_type, desired)
+          rescue ex
+            Manager::Log.warn(exception: ex) do
+              "Index retry DROP failed for #{target.domain}.#{target.doc_type}.#{target.field_name}: #{ex.class}: #{ex.message}"
+            end
+          end
+
+          db.exec(
+            "UPDATE doctype_indexes SET status = 'dropped', disposal_pending = false, updated_at = now() " \
+            "WHERE id = $1 AND updated_at = $2 AND status = 'pending' AND NOT disposal_pending",
+            claim.id, claim.updated_at,
+          )
+          true
+        end
+      end
+
+      # Reads one tracking row under the DDL gate, including a pending
+      # disposal so a revived definition can take the row over.
+      private def self.read_tracking_target(db : DB::Connection, row_id : String) : TrackingTarget?
+        row = db.query_one?(
+          <<-SQL,
+            SELECT domain, doc_type, field_name, index_type, index_name,
+                   disposal_pending, updated_at
+            FROM doctype_indexes WHERE id = $1
+          SQL
+          row_id,
+          as: {String, String, String, String, String, Bool, Time},
         )
+        return nil unless row
+        TrackingTarget.new(row_id, row[0], row[1], row[2], row[3], row[4], row[5], row[6])
+      end
+
+      # Computes the current desired indexes from the uncached definition.
+      # Returns nil when the definition is missing or unreadable.
+      private def self.desired_for_definition(
+        db : DB::Connection,
+        target : TrackingTarget,
+      ) : Set(DesiredIndex)?
+        lookup = Doctype::DefinitionStore.lookup_uncached(db, "#{target.domain}.#{target.doc_type}")
+        if defn = lookup.definition
+          Planner.compute_desired(defn)
+        else
+          nil
+        end
+      end
+
+      # Finishes a pending domain disposal: drops the physical index under
+      # the DDL gate and removes its tracking row. Re-checks the definition
+      # under the gate first, so a definition re-created after the re-check
+      # keeps its index. Raises on failure so the retry reports it; a revived
+      # row is left alone.
+      private def self.execute_dispose(db : DB::Connection, r : RecheckResult) : Bool
+        Manager.with_ddl_gate(db) do
+          target = read_tracking_target(db, r.row_id)
+          next false unless target
+          next false unless target.disposal_pending
+
+          lookup = Doctype::DefinitionStore.lookup_uncached(db, "#{target.domain}.#{target.doc_type}")
+          if lookup.unreadable?
+            raise Manager::DefinitionUnreadable.new(
+              "doctype definition unreadable for #{target.domain}.#{target.doc_type}: #{lookup.error || "unknown error"}"
+            )
+          end
+          if defn = lookup.definition
+            desired = Planner.compute_desired(defn)
+            wanted = DesiredIndex.new(target.domain, target.doc_type, target.field_name, target.index_type)
+            next false if desired.includes?(wanted)
+          end
+
+          row = Manager::DisposalRow.new(r.row_id, r.domain, r.doc_type, r.field_name, r.index_type, r.index_name)
+          if failure = Manager.dispose_pending_row(db, row)
+            raise failure
+          end
+          true
+        end
       end
     end
   end

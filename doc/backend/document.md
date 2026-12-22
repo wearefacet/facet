@@ -25,6 +25,7 @@ src/document/
 ├── collection_version.cr    # Facet::Document::CollectionVersion — collection-version validators
 ├── sequence_id.cr           # Facet::Document::SequenceId — sequential identifier generation
 ├── row_access.cr            # Facet::Document::RowAccess — row access primitives (id canonicalization, lock chain, definition lookup)
+├── relation_resolver.cr     # Facet::Document::RelationResolver — shared composition resolver (child and compound creates)
 ├── script_context.cr        # Facet::Document::ScriptContext — require root; concern lives in script_context/
 ├── script_context/
 │   ├── json_bridge.cr       # JSON ↔ Lua value converters
@@ -189,6 +190,22 @@ Paths are fully qualified with array indices: `avatars[0].file`, not `avatars`. 
 
 ---
 
+## Document::Access and RowAccess (`src/document/access.cr`, `src/document/row_access.cr`)
+
+`Document::Access.update`, `delete`, and `action` apply one order to every existing-document write:
+
+1. Check the class gate. A denial answers `403` before a target row read.
+2. Resolve the id and lock the chain. A missing target answers `404`.
+3. Compare the URL parents with the locked links. A mismatch answers `404`.
+4. Check relation and row scope. A live target requires live ancestors. A deleted target uses the tombstone-aware check. A denial answers `404`.
+5. Answer `410` for a visible tombstone.
+
+`RowAccess.lock_chain(db, domain, doc_type, doc_id)` reads the stored parent links, locks ancestors root-first and then the target with `FOR UPDATE`, and reads the links again. A changed chain retries inside a new savepoint. Three failed attempts answer `409`. The caller holds the outer transaction. The chain allows eight ancestors plus the target. Create applies the same ancestor limit before it inserts a child.
+
+`RowAccess.lock_chains(db, keys)` locks the deduplicated rows of several chains in one composition-depth order, then reads every chain again. Cluster rollback uses it so shared ancestors cannot be locked in opposite orders.
+
+The result contains the target state, the ancestors found, and chain completeness. Locking tolerates an orphan so it remains deletable. Create requires a live and complete chain. A `CollectionView` or `DocumentView` locks its `DocType` parent only; it does not walk to `Domain`.
+
 ## Document::Create (`src/document/create.cr`)
 
 Service for creating a new document of a given doctype. Delegates to `Doctype::Create` when the target is a `core.DocType` registration.
@@ -197,12 +214,21 @@ Service for creating a new document of a given doctype. Delegates to `Doctype::C
 
 ```crystal
 Facet::Document::Create.call(
-  db : DB::Database,
+  db : DB::Connection,
   domain : String,
   doc_type : String,
   body : String,
-  actioner_id : String = "system"
-) : Result | Error
+  auth_context : RBAC::AuthContext = RBAC::AuthContext.system,
+  meta_overrides : Hash(String, JSON::Any)? = nil,
+  doc_id : String? = nil,
+  allow_system_writes : Bool = false,
+  skip_authorization : Bool = false,
+  cause : Mutation::Cause? = nil,
+  authorize_path : Array(String)? = nil,
+  trusted_write_fields : Set(String) = Set(String).new,
+  trusted_reference_fields : Set(String) = Set(String).new,
+  expected_parents : Array(RowAccess::ParentRef)? = nil,
+) : Result | Facet::ServiceError
 ```
 
 ### Return types
@@ -216,7 +242,12 @@ Facet::Document::Create.call(
 
 - **`core.DocType`** — validates the body as a `DoctypeDefinition` via `Doctype::Validation`, then persists it as a `create` mutation.
 - **Other doctypes** — fetches the doctype definition from projections, validates via `Document::Validation`, runs the Lua script's `create()` hook (if defined), then persists.
-- Both paths set `actioner_id` (defaults to `"system"`).
+- **Child create (`RelationResolver`)** — when `meta_overrides` carries `parent_id`, the create runs in one transaction (`ignore_if_set: true`). `RelationResolver.resolve_create` proves and locks the parent chain with `RowAccess.lock_chain`. It requires a live and complete chain and matches `expected_parents` against a suffix of that chain. The resolver proves relations only. `Document::Create` checks ancestor read access and the create grant through the RBAC enforcers. `EnforcerSupport.dispatch_action` applies the app grant at every level.
+- **Metadata carve-outs** — `core.DocType`, `core.Domain`, and the definition-plane children of `core.DocType` (`core.DocumentView`, `core.CollectionView`) keep the metadata-gate carve-outs and do not need document-plane ancestor grants. A definition-child create still requires its live `core.DocType` parent, including for trusted callers.
+- **Child create errors** — a missing parent, a wrong `parent_id` link, or a row-scope read denial on an ancestor gives a non-disclosing `404`. A class denial (per-level app-grant ceiling or class grant) gives `403`.
+- **`skip_authorization: true`** — skips permission checks, not parent existence or relation proof. The seed pass (`Doctype::Seed`) calls `create_from_parsed` with this flag as the trusted bootstrap. Isolated definition-child seeds register a missing parent definition first.
+- **`trusted_write_fields` / `trusted_reference_fields`** — a calling route names the fields it owns and writes itself. Only the names in `trusted_write_fields` skip the read-only caller-write gate (`Document::Validation.readonly_write_errors`), and only the names in `trusted_reference_fields` resolve under system in the reference filter check. Every other caller-supplied field keeps its normal gate.
+- Every create path sets `actioner_id` from `auth_context.account_id`.
 
 ## Document::CreateWithChildren (`src/document/create_with_children.cr`)
 
@@ -260,7 +291,7 @@ Facet::Document::CreateWithChildren.call(
 | `Result` | `projection`, `mutation_id`, `children : Hash(String, Array(ChildResult))` | Success — children grouped by relationship name |
 | `Error` | `status : Int32`, `message : String`, `details : Array(ValidationError)?` | Failure — see [`ValidationError`](../../../src/validation_error.cr) (`field`/`message`/`code`) |
 
-All creates (parent + children) run in a single PG transaction. If any child fails (RBAC, validation, script error), the entire operation is rolled back. The HTTP route dispatches to `CreateWithChildren` automatically when the body contains a `$content` key.
+All creates (parent + children) run in a single PG transaction (`ignore_if_set: true`). When at least one child row will be created, `RelationResolver.authorize_parent_read` authorizes read access on the new parent (and every ancestor) after the parent insert and before the child creates. A `$content`-only body, an empty `$children` map, and empty child arrays do not add this parent-read check. If any child fails (RBAC, validation, script error), the entire operation is rolled back, including the parent. The HTTP route dispatches to `CreateWithChildren` automatically when the body contains a `$content` key.
 
 A compound body carries exactly two top-level keys, `$content` and `$children`. Any other top-level key answers `422` naming it — a relationship name sent bare (e.g. `{"$content": …, "lines": […]}`) is refused, not silently dropped. Child rows go under `$children.<relationship_name>`.
 
@@ -296,13 +327,15 @@ Validates a JSON document against a `DoctypeDefinition`. Performs schema-level v
 
 The read-only caller-write gate is also exposed standalone. The create pipeline runs it on the raw caller body, before `ApplyDefaults` materializes declared defaults; a default on a read-only field is a platform write, never a caller write (B-349). The post-defaults validation pass then runs with the gate off. The update pipeline has no defaults step; `validate_update` runs the gate as part of its checks.
 
+`readonly_write_errors` takes `allow_system_writes` and `trusted_write_fields`. A system write skips the gate for every field. `trusted_write_fields` is a narrower exemption: a calling route names the fields it owns and writes itself, and only those fields skip the gate. The sidecar create route exempts only its declared `SidecarRef` reference column (`sidecar_ref.column`). Every other read-only or replicated sidecar field is still refused.
+
 Server-owned keys (`id`, `doctype`, `domain`, `created_at`, `updated_at`) are rejected as top-level body keys with `code: "reserved"` unless the doctype declares the name as a field — on update the patch would otherwise deep-merge them into `content` as stray fields. The check is top-level only (nested keys inside declared `any`/`object` fields are user data). `parent_id` is rejected unconditionally. The create path runs its own body-`id` guard first (`Create.flat_create_guards`), with an exemption for `core.Domain`, whose create branch reads the body id as the domain name.
 
 | Method | Returns | Description |
 |---|---|---|
 | `Validation.validate(document, definition)` | `Array(String)` | Full validation (required fields, types, unknown, read-only). `check_readonly: false` skips the read-only gate |
 | `Validation.validate_update(patch, definition)` | `Array(String)` | Partial update validation (skips required-field checks) |
-| `Validation.readonly_write_errors(document, definition, allow_system_writes)` | `Array(String)` | The read-only caller-write gate on its own: no key on a `read_only` or `replicated` field, unless the caller is a system write |
+| `Validation.readonly_write_errors(document, definition, allow_system_writes, trusted_write_fields)` | `Array(String)` | The read-only caller-write gate on its own: no key on a `read_only` or `replicated` field, unless the caller is a system write or the field is in `trusted_write_fields` |
 
 ---
 
@@ -431,23 +464,31 @@ Service for executing a named action on an existing document. The action logic l
 
 ```crystal
 Facet::Document::Action.call(
-  db : DB::Database,
+  db : DB::Connection,
   domain : String,
   doc_type : String,
   doc_id : String,
   action_name : String,
   args_body : String = "{}",
-  actioner_id : String = "system"
-) : Result | Error
+  auth_context : RBAC::AuthContext = RBAC::AuthContext.system,
+  reentrant : Bool = false,
+  authorize_path : Array(String)? = nil,
+  expected_parents : Array(RowAccess::ParentRef)? = nil,
+) : Result | Facet::ServiceError
 ```
 
 ### Flow
 
-1. Fetch the doctype definition and validate the action exists
-2. Fetch the current projection
+The action runs in one transaction (`ignore_if_set: true`). `Document::Access.action` applies the shared check order before the script runs. A missing or invisible target answers `404`. A visible tombstone answers `410`; no action mutation is written.
+
+1. Apply the class gate, chain lock, URL parent check, and tombstone-aware row check
+2. Fetch the doctype definition, validate the action, and fetch the current projection
 3. Run the action's Lua function in a `ScriptContext::Action`, which receives `ctx` and `args`
-4. Compute a JsonDiff between the original and resulting document (from `ctx.root_document`)
-5. If changes exist, persist an `update` mutation with the diff; otherwise return the existing projection
+4. Re-normalize reference fields, evaluate computed fields, strip `write_only` fields, and run the role-authority boundary and field-write guard
+5. Compute a JsonDiff between the original and resulting document (from `ctx.root_document`)
+6. If changes exist, persist an `update` mutation with the diff; otherwise return the existing projection
+
+The service enqueues the event and the `child_changed` frame, runs parent recompute, and drains notifications inside the same transaction. A failure in this work rolls back the action.
 
 ## Document::Update (`src/document/update.cr`)
 
@@ -472,6 +513,7 @@ Facet::Document::Update.call(
   skip_authorization : Bool = false,
   currency_check_mode : MoneyCurrencyCheck::Mode = MoneyCurrencyCheck::Mode::Write,
   authorize_path : Array(String)? = nil,
+  expected_parents : Array(RowAccess::ParentRef)? = nil,
   allow_computed_writes : Bool = false,
 ) : Result | Facet::ServiceError
 ```
@@ -483,10 +525,9 @@ Facet::Document::Update.call(
 | `Result` | `projection : Mutation::Client::Projection`, `mutation_id : String` | Success |
 | `Error` | `status : Int32`, `message : String`, `details : Array(ValidationError)?` | Failure — see [`ValidationError`](../../../src/validation_error.cr) (`field`/`message`/`code`) |
 
-1. Lock the projection row (`RowAccess.lock_live_projection_for_update`, `SELECT ... FOR UPDATE`) and answer `404` for a missing row or a tombstone. Every later step reads inside the same transaction, so an internal writer (the Lua `document.update` helper, an IAM account patch, app deploy, parent recompute) that holds no outer lock can no longer merge, check, and persist over a write that committed in between. Callers that already pre-lock with `lock_with_chain` re-enter the transaction without a second lock.
-2. Authorize via `RBAC::WriteEnforcer.authorize_update`
+1. Apply `Document::Access.update`: class gate, root-first chain lock, URL parent check, relation and scope, then tombstone state. A class denial answers `403`, a missing or invisible row answers `404`, and a visible tombstone answers `410`. Every later step reads under the same locks.
 2. Fetch the doctype definition, parse the patch, run the invisible-field write guard on the raw body (before any format validation — a caller who cannot see a field never learns its type contract from a 422), and validate the patch via `Document::Validation.validate_update`. `allow_computed_writes` (the recompute write) validates the patch without its computed entries — the compute pipeline owns those values, and `DataType#validate` exists to refuse user input only.
-3. Fetch the current projection (returns 404 if deleted/not found)
+3. Fetch the current projection
 4. Deep-merge the patch over the current content
 5. Check `unique: true` fields on the merged document (changed fields only, own row excluded)
 6. Re-check authoring-time RBAC definitions (`iam.Roles` permissions, `core.Domain` context sets)
@@ -507,12 +548,19 @@ Deleting an owned composition parent cascade-tombstones every live owned child (
 
 ```crystal
 Facet::Document::Delete.call(
-  db : DB::Database | DB::Connection,
+  db : DB::Connection,
   domain : String,
   doc_type : String,
   doc_id : String,
   auth_context : RBAC::AuthContext = RBAC::AuthContext.system,
-) : Result | Error
+  cause : Mutation::Cause? = nil,
+  provenance : Mutation::Provenance? = nil,
+  actioner_id : String? = nil,
+  reentrant : Bool = false,
+  skip_authorization : Bool = false,
+  authorize_path : Array(String)? = nil,
+  expected_parents : Array(RowAccess::ParentRef)? = nil,
+) : Result | Facet::ServiceError
 ```
 
 ### Return types
@@ -521,10 +569,17 @@ Facet::Document::Delete.call(
 |---|---|---|
 | `Result` | `mutation_id : String` | Success |
 | `Error` | `status : Int32`, `message : String`, `details : Array(ValidationError)?` | Failure — see [`ValidationError`](../../../src/validation_error.cr) (`field`/`message`/`code`) |
-2. Fetch the doctype definition and the current projection (returns 410 if already deleted)
-3. Run the Lua `delete()` lifecycle hook (if defined)
-4. Preflight the complete owned-child cascade set with the `delete` enforcer
-5. Insert a `delete` mutation and tombstone the preflighted cascade targets
+
+The delete runs in one transaction (`ignore_if_set: true`). `Document::Access.delete` applies the shared check order. A class denial answers `403`, a missing or invisible target answers `404`, and a visible tombstone answers `410`. The chain locks stay held until commit.
+
+1. Apply the class gate, chain lock, URL parent check, and tombstone-aware row check
+2. Fetch the doctype definition
+3. Fetch the current projection and run preflight (Domain refusal, role-authority boundary, template-reference check)
+4. Run the Lua `delete()` lifecycle hook (if defined)
+5. Preflight the complete owned-child cascade set
+6. Insert a `delete` mutation and tombstone the preflighted cascade targets
+
+Cascade children use `Document::Access.delete` with their definition path. This locks each child chain and checks class grant, row scope, and app grant before any write. The cascade walk follows live `meta.parent_id` links, so a system delete can tombstone the children of an orphaned target while a non-system caller still needs a visible chain. Events, parent recompute, and notifications run inside the delete transaction.
 
 ---
 
@@ -704,7 +759,7 @@ Serves the nested sidecar routes (`/Api/:domain/:doctype/:id/:segment[/:sidecar_
 
 ### Target binding (S5)
 
-The per-document path must bind the sidecar to the host named in the URL, or a caller who can read one host record could reach any sidecar by id. Before delegating, `sidecar_targets_host?` reads the sidecar's reference column and compares it to the expected host token `{host_domain}.{host_doctype}.{host_id}` (`host_reference`). A mismatch, a missing row, or a tombstone (`deleted_at` set) answers the same non-disclosing `404 "Not found"` as the host gate. The lookup is a direct projection read — an internal integrity check on one known row, so it needs no filter grammar and no capability or visibility gate. It takes `FOR SHARE` when the session can write, so a concurrent re-point cannot commit between the check and the caller's write; a read-only session (the read path) cannot lock and needs none.
+The per-document path must bind the sidecar to the host named in the URL. A write locks the live host chain first and the sidecar chain second. `sidecar_targets_host?` then reads the reference column under the sidecar write lock and compares it with `{host_domain}.{host_doctype}.{host_id}`. A wrong host, a missing row, or a pruned reference answers `404`. A correct-host visible tombstone reaches the service and answers `410`. Read calls require a live sidecar and take no lock.
 
 ---
 

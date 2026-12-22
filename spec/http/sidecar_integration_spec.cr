@@ -47,6 +47,47 @@ def create_host_doctype_with_comments_sidecar!(host_domain : String, host_doctyp
   end
 end
 
+# Registers a root host and a child host. The child host accepts comments.
+private def create_child_host_doctype_with_comments_sidecar!(host_domain : String, root_doctype : String, child_doctype : String) : Nil
+  create_domain_http(host_domain)
+  root_body = %({
+    "doctype": "#{root_doctype}",
+    "domain": "#{host_domain}",
+    "aggregate_root": true, "search": "{{ display_name }}",
+    "fields": {
+      "name": { "type": "string" },
+      "owner_id": { "type": "string" }
+    },
+    "scopes": {
+      "mine": { "where": { "owner_id": "$self" } }
+    },
+    "children": {
+      "employees": { "doctype": "#{child_doctype}", "collection": true }
+    }
+  })
+  root_resp = create_doctype_http(root_body)
+  if root_resp.status_code != 201
+    raise "root host doctype create failed (#{root_resp.status_code}): #{root_resp.body}"
+  end
+
+  child_body = %({
+    "doctype": "#{child_doctype}",
+    "domain": "#{host_domain}",
+    "aggregate_root": false, "member_of": "#{root_doctype}",
+    "search": "{{ display_name }}",
+    "fields": {
+      "name": { "type": "string" }
+    },
+    "sidecars": {
+      "comments": { "doctype": "core.Comment", "column": "target" }
+    }
+  })
+  child_resp = create_doctype_http(child_body)
+  if child_resp.status_code != 201
+    raise "child host doctype create failed (#{child_resp.status_code}): #{child_resp.body}"
+  end
+end
+
 # Builds an authenticated `comment_author` context (author-scoped
 # read/update/delete on `core.Comment`, NO `create` grant, NO wildcard).
 # Used for the negative RBAC path.
@@ -137,6 +178,79 @@ def delete_nested_doc_http(domain : String, doctype : String, id : String, segme
   call_api(request)
 end
 
+private record SidecarPatchOutcome,
+  requested_body : String,
+  response : HTTP::Client::Response | Exception
+
+# Counts current lock waits in this worker database.
+private def sidecar_lock_waiter_count(db : DB::Connection) : Int64
+  db.query_one(
+    "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'",
+    as: Int64,
+  )
+end
+
+# Returns true when another transaction holds the row write lock.
+# A successful NOWAIT probe releases its own lock at statement end.
+private def sidecar_row_locked?(db : DB::Connection, domain : String, doc_type : String, doc_id : String) : Bool
+  db.query_one(
+    "SELECT 1 FROM projections WHERE domain = $1 AND doc_type = $2 AND id = $3 FOR UPDATE NOWAIT",
+    domain, doc_type, doc_id, as: Int32
+  )
+  false
+rescue ex : PQ::PQError
+  raise ex unless Facet::Util::PgError.sqlstate(ex) == "55P03"
+  true
+end
+
+# Runs one nested comment PATCH with an explicit system context.
+private def spawn_sidecar_comment_patch(
+  domain : String,
+  doctype : String,
+  host_id : String,
+  sidecar_id : String,
+  requested_body : String,
+  done : Channel(SidecarPatchOutcome),
+) : Nil
+  spawn(name: "sidecar-comment-patch") do
+    response = begin
+      request = HTTP::Request.new(
+        "PATCH",
+        "/Api/#{domain}/#{doctype}/#{host_id}/comments/#{sidecar_id}",
+        body: %({"body": #{requested_body.to_json}}),
+      )
+      call_api_as(request, Facet::RBAC::AuthContext.system)
+    rescue ex
+      ex
+    end
+    done.send(SidecarPatchOutcome.new(
+      requested_body: requested_body,
+      response: response,
+    ))
+  end
+end
+
+# Receives one outcome or fails after a bounded wait.
+private def receive_sidecar_patch_outcome(done : Channel(SidecarPatchOutcome)) : SidecarPatchOutcome
+  outcome : SidecarPatchOutcome? = nil
+  select
+  when outcome = done.receive
+  when timeout(10.seconds)
+    fail "sidecar PATCH did not finish within 10 seconds"
+  end
+  outcome.not_nil!
+end
+
+private def assert_sidecar_patch_success(outcome : SidecarPatchOutcome) : Nil
+  case response = outcome.response
+  when HTTP::Client::Response
+    assert_http_status(response, 200)
+    parse_body(response)["data"]["body"].as_s.should eq(outcome.requested_body)
+  else
+    fail "sidecar PATCH raised: #{response.inspect}"
+  end
+end
+
 # Registers the sidecar `core.Comment` doctype from the production seed
 # directory, so flat-route and nested-route specs exercise the real
 # definition (with the `author` reference field, the `mine` scope, and the
@@ -157,6 +271,54 @@ def seed_sidecar_comment_doctype : Nil
     Facet::Doctype::DefinitionStore.cache.clear
     result = Facet::Document::Create.call(db, "core", "DocType", content, Facet::RBAC::AuthContext.system)
     raise "sidecar doctype seed failed: #{result}" unless result.is_a?(Facet::Document::Create::Result)
+  end
+end
+
+# Registers a generic sidecar doctype in `core` with a route-owned `target`
+# reference column and a second read-only field. Returns the sidecar doctype
+# name.
+private def seed_generic_readonly_sidecar_doctype! : String
+  doctype = "SidecarNote#{unique_suffix}"
+  with_db do |db|
+    ensure_domain(db, "core")
+    definition = %({
+      "doctype": "#{doctype}",
+      "domain": "core",
+      "sidecar": true,
+      "surface": "note",
+      "aggregate_root": true,
+      "search": "{{ display_name }}",
+      "fields": {
+        "target": { "type": "reference", "required": true, "read_only": true, "dangling": true },
+        "body": { "type": "longtext", "required": true },
+        "locked_note": { "type": "string", "read_only": true }
+      }
+    })
+    Facet::Doctype::DefinitionStore.cache.clear
+    result = Facet::Document::Create.call(db, "core", "DocType", definition, Facet::RBAC::AuthContext.system)
+    raise "generic sidecar doctype seed failed: #{result}" unless result.is_a?(Facet::Document::Create::Result)
+  end
+  doctype
+end
+
+# Registers a host doctype in `host_domain` with one sidecar segment that
+# points at `sidecar_doctype` through the `target` reference column.
+private def create_host_doctype_with_sidecar!(host_domain : String, host_doctype : String, segment : String, sidecar_doctype : String) : Nil
+  create_domain_http(host_domain)
+  body = %({
+    "doctype": "#{host_doctype}",
+    "domain": "#{host_domain}",
+    "aggregate_root": true, "search": "{{ display_name }}",
+    "fields": {
+      "name": { "type": "string" }
+    },
+    "sidecars": {
+      "#{segment}": { "doctype": "core.#{sidecar_doctype}", "column": "target" }
+    }
+  })
+  resp = create_doctype_http(body)
+  if resp.status_code != 201
+    raise "host doctype create failed (#{resp.status_code}): #{resp.body}"
   end
 end
 
@@ -661,12 +823,106 @@ describe "Sidecar nested routes" do
   end
 
   # ──────────────────────────────────────────────────────────────────────
+  # Route-owned writes: the nested create route owns only `target`.
+  # ──────────────────────────────────────────────────────────────────────
+
+  describe "route-owned writes on sidecar create" do
+    it "rejects a caller-supplied edited_at with 422 read_only" do
+      create_host_doctype_with_comments_sidecar!("hr", "Employee")
+      host_id = create_host_document!("hr", "Employee", "Alice")
+
+      resp = create_child_document_http("hr", "Employee", host_id, "comments",
+        %({"body": "tampered", "edited_at": "2026-01-01T00:00:00Z"}))
+      assert_http_status(resp, 422)
+      assert_error_contains(resp, "read-only")
+      assert_error_contains(resp, "edited_at")
+    end
+
+    it "rejects a caller-supplied author with 422 read_only" do
+      create_host_doctype_with_comments_sidecar!("hr", "Employee")
+      host_id = create_host_document!("hr", "Employee", "Alice")
+
+      resp = create_child_document_http("hr", "Employee", host_id, "comments",
+        %({"body": "spoof", "author": "iam.Account.01OTHER"}))
+      assert_http_status(resp, 422)
+      assert_error_contains(resp, "read-only")
+      assert_error_contains(resp, "author")
+    end
+
+    it "creates a comment with only body, stamps author, and leaves edited_at absent" do
+      create_host_doctype_with_comments_sidecar!("hr", "Employee")
+      host_id = create_host_document!("hr", "Employee", "Alice")
+
+      account_id = "01CREATEAUTHOR"
+      Fiber.current.auth_context = with_db { |db| editor_role_ctx(db, account_id) }
+      resp = create_child_document_http("hr", "Employee", host_id, "comments", %({"body": "normal"}))
+      assert_http_status(resp, 201)
+      body = JSON.parse(resp.body)
+      body["data"]["target"].as_s.should eq("hr.Employee.#{host_id}")
+      body["data"]["author"].as_s.should eq("iam.Account.#{account_id}")
+      body["data"]["edited_at"]?.should be_nil
+    end
+
+    it "refuses a read-only field on a generic sidecar doctype while setting target" do
+      sidecar_doctype = seed_generic_readonly_sidecar_doctype!
+      create_host_doctype_with_sidecar!("hr", "Employee", "notes", sidecar_doctype)
+      host_id = create_host_document!("hr", "Employee", "Alice")
+
+      rejected = create_child_document_http("hr", "Employee", host_id, "notes",
+        %({"body": "hi", "locked_note": "forged"}))
+      assert_http_status(rejected, 422)
+      assert_error_contains(rejected, "read-only")
+      assert_error_contains(rejected, "locked_note")
+
+      resp = create_child_document_http("hr", "Employee", host_id, "notes", %({"body": "hi"}))
+      assert_http_status(resp, 201)
+      body = JSON.parse(resp.body)
+      body["data"]["target"].as_s.should eq("hr.Employee.#{host_id}")
+      body["data"]["body"].as_s.should eq("hi")
+      body["data"]["locked_note"]?.should be_nil
+    end
+
+    it "keeps refusing read-only fields on PATCH" do
+      create_host_doctype_with_comments_sidecar!("hr", "Employee")
+      host_id = create_host_document!("hr", "Employee", "Alice")
+      comment_id = create_child_doc_id_http("hr", "Employee", host_id, "comments", %({"body": "hi"}))
+
+      resp = patch_nested_doc_http("hr", "Employee", host_id, "comments", comment_id,
+        %({"edited_at": "2026-01-01T00:00:00Z"}))
+      assert_http_status(resp, 422)
+      assert_error_contains(resp, "read-only")
+    end
+  end
+
+  # ──────────────────────────────────────────────────────────────────────
   # RBAC — the nested grant on the host-scoped path is the sidecar gate.
   # Flat grants on `core.Comment` serve the flat endpoint only and do NOT
   # authorise the nested route.
   # ──────────────────────────────────────────────────────────────────────
 
   describe "nested sidecar grant gate" do
+    it "denies create when an ancestor host is outside the caller's scope" do
+      create_child_host_doctype_with_comments_sidecar!("hr", "Department", "Employee")
+      root_id = create_doc_id_http("hr", "Department", %({"name": "Root", "owner_id": "bob"}))
+      host_id = create_child_doc_id_http("hr", "Department", root_id, "employees", %({"name": "Child"}))
+      role = rbac_role([
+        rbac_perm("read", "hr.Department", ["$mine"]),
+        rbac_perm("read", "hr.Employee"),
+        rbac_perm("create", "hr.Employee.Comment"),
+      ])
+      Fiber.current.auth_context = Facet::RBAC::AuthContext.authenticated("alice", role)
+
+      resp = create_child_document_http("hr", "Employee", host_id, "comments", %({"body": "hidden"}))
+
+      assert_http_status(resp, 404)
+      count = with_db do |db|
+        db.query_one(
+          "SELECT count(*) FROM projections WHERE domain = 'core' AND doc_type = 'Comment' AND content->>'target' = $1",
+          "hr.Employee.#{host_id}", as: Int64)
+      end
+      count.should eq(0)
+    end
+
     it "allows the nested POST for a wildcard writer (editor)" do
       create_host_doctype_with_comments_sidecar!("hr", "Employee")
       host_id = create_host_document!("hr", "Employee", "Alice")
@@ -770,6 +1026,49 @@ describe "Sidecar nested routes" do
       Fiber.current.auth_context = with_db { |db| comment_author_ctx(db, other_id) }
       resp = get_document_http("core", "Comment", comment_id)
       assert_http_status(resp, 404)
+    end
+
+    it "returns 410 for a visible tombstone PATCH and 404 for a hidden one" do
+      create_host_doctype_with_comments_sidecar!("hr", "Employee")
+      host_id = create_host_document!("hr", "Employee", "Alice")
+
+      owner_id = "01TOMBSTONEOWNER"
+      Fiber.current.auth_context = with_db { |db| editor_role_ctx(db, owner_id) }
+      comment_id = create_child_doc_id_http("hr", "Employee", host_id, "comments", %({"body": "retained"}))
+      deleted = delete_document_http("core", "Comment", comment_id)
+      assert_http_status(deleted, 204)
+
+      before_content = with_db do |db|
+        Facet::Mutation::Client.fetch_projection(db, "core", "Comment", comment_id).content
+      end
+      before_count = with_db do |db|
+        db.query_one(
+          "SELECT count(*) FROM mutations WHERE domain = 'core' AND doc_type = 'Comment' AND doc_id = $1 AND action = 'update'",
+          comment_id, as: Int64
+        )
+      end
+
+      Fiber.current.auth_context = with_db { |db| comment_author_ctx(db, owner_id) }
+      visible = patch_document_http("core", "Comment", comment_id, %({"body": "visible ghost"}))
+      assert_http_status(visible, 410)
+      visible.body.should_not contain("retained")
+
+      Fiber.current.auth_context = with_db { |db| comment_author_ctx(db, "01TOMBSTONEOTHER") }
+      hidden = patch_document_http("core", "Comment", comment_id, %({"body": "hidden ghost"}))
+      assert_http_status(hidden, 404)
+      hidden.body.should_not contain("retained")
+
+      after_content = with_db do |db|
+        Facet::Mutation::Client.fetch_projection(db, "core", "Comment", comment_id).content
+      end
+      after_count = with_db do |db|
+        db.query_one(
+          "SELECT count(*) FROM mutations WHERE domain = 'core' AND doc_type = 'Comment' AND doc_id = $1 AND action = 'update'",
+          comment_id, as: Int64
+        )
+      end
+      after_content.should eq(before_content)
+      after_count.should eq(before_count)
     end
   end
 
@@ -909,6 +1208,70 @@ describe "Sidecar nested routes" do
       JSON.parse(flat.body)["data"]["body"].as_s.should eq("after")
     end
 
+    it "locks the host chain root-first and finishes two concurrent PATCH requests" do
+      create_child_host_doctype_with_comments_sidecar!("hr", "Department", "Employee")
+      root_id = create_host_document!("hr", "Department", "Root")
+      host_id = create_child_doc_id_http("hr", "Department", root_id, "employees", %({"name": "Child"}))
+      comment_id = create_child_doc_id_http("hr", "Employee", host_id, "comments", %({"body": "before"}))
+
+      # The buffered channel keeps both outcome sends from blocking after a spec failure.
+      done = Channel(SidecarPatchOutcome).new(2)
+      locker_db = db_open
+      locker = locker_db.checkout
+      first_waiting = false
+      root_locked = false
+      sidecar_locked = true
+      both_waiting = false
+      outcomes = [] of SidecarPatchOutcome
+
+      begin
+        # Hold the immediate host row. The first PATCH locks the combined
+        # host and sidecar chains in the shared root-first order before it
+        # waits here, so both the root and the sidecar are locked.
+        locker.exec("BEGIN")
+        locker.exec(
+          "SELECT 1 FROM projections WHERE domain = $1 AND doc_type = $2 AND id = $3 FOR UPDATE",
+          "hr", "Employee", host_id
+        )
+
+        with_db do |probe|
+          spawn_sidecar_comment_patch("hr", "Employee", host_id, comment_id, "first", done)
+          first_wait = wait_for(timeout: 2.0, interval: 0.01) do
+            sidecar_lock_waiter_count(probe) >= 1
+          end
+          first_waiting = !first_wait.nil?
+
+          root_locked = sidecar_row_locked?(probe, "hr", "Department", root_id)
+          sidecar_locked = sidecar_row_locked?(probe, "core", "Comment", comment_id)
+
+          # The second PATCH queues behind the first root lock.
+          spawn_sidecar_comment_patch("hr", "Employee", host_id, comment_id, "second", done)
+          both_wait = wait_for(timeout: 2.0, interval: 0.01) do
+            sidecar_lock_waiter_count(probe) >= 2
+          end
+          both_waiting = !both_wait.nil?
+
+          locker.exec("COMMIT")
+          2.times { outcomes << receive_sidecar_patch_outcome(done) }
+        end
+      ensure
+        (locker.exec("ROLLBACK") rescue nil)
+        locker.close
+        locker_db.close
+      end
+
+      outcomes.size.should eq(2)
+      outcomes.each { |outcome| assert_sidecar_patch_success(outcome) }
+      first_waiting.should be_true
+      root_locked.should be_true
+      sidecar_locked.should be_true
+      both_waiting.should be_true
+
+      final = get_document_http("core", "Comment", comment_id)
+      assert_http_status(final, 200)
+      ["first", "second"].should contain(parse_body(final)["data"]["body"].as_s)
+    end
+
     it "deletes a sidecar document through the nested DELETE path" do
       create_host_doctype_with_comments_sidecar!("hr", "Employee")
       host_id = create_host_document!("hr", "Employee", "Alice")
@@ -959,7 +1322,7 @@ describe "Sidecar nested routes" do
       JSON.parse(own.body)["data"]["body"].as_s.should eq("on B")
     end
 
-    it "returns 404 when updating a sidecar attached to another host record (S5)" do
+    it "binds update to the host in live and tombstone states (S5)" do
       create_host_doctype_with_comments_sidecar!("hr", "Employee")
       host_a = create_host_document!("hr", "Employee", "Alice")
       host_b = create_host_document!("hr", "Employee", "Bob")
@@ -971,9 +1334,25 @@ describe "Sidecar nested routes" do
       own = get_nested_doc_http("hr", "Employee", host_b, "comments", comment_on_b)
       assert_http_status(own, 200)
       JSON.parse(own.body)["data"]["body"].as_s.should eq("untouched")
+
+      deleted = delete_document_http("core", "Comment", comment_on_b)
+      assert_http_status(deleted, 204)
+
+      # Wrong host stays non-disclosing after deletion. The correct host can
+      # see the tombstone, so its PATCH answers 410. Neither write changes content.
+      wrong_host = patch_nested_doc_http("hr", "Employee", host_a, "comments", comment_on_b, %({"body": "wrong ghost"}))
+      assert_http_status(wrong_host, 404)
+      wrong_host.body.should_not contain("untouched")
+
+      correct_host = patch_nested_doc_http("hr", "Employee", host_b, "comments", comment_on_b, %({"body": "visible ghost"}))
+      assert_http_status(correct_host, 410)
+      correct_host.body.should_not contain("untouched")
+
+      stored = with_db { |db| Facet::Mutation::Client.fetch_projection(db, "core", "Comment", comment_on_b) }
+      stored.content["body"].as_s.should eq("untouched")
     end
 
-    it "returns 404 when deleting a sidecar attached to another host record (S5)" do
+    it "binds delete to the host in live and tombstone states (S5)" do
       create_host_doctype_with_comments_sidecar!("hr", "Employee")
       host_a = create_host_document!("hr", "Employee", "Alice")
       host_b = create_host_document!("hr", "Employee", "Bob")
@@ -985,6 +1364,16 @@ describe "Sidecar nested routes" do
       own = get_nested_doc_http("hr", "Employee", host_b, "comments", comment_on_b)
       assert_http_status(own, 200)
       JSON.parse(own.body)["data"]["body"].as_s.should eq("survives")
+
+      deleted = delete_document_http("core", "Comment", comment_on_b)
+      assert_http_status(deleted, 204)
+
+      wrong_host = delete_nested_doc_http("hr", "Employee", host_a, "comments", comment_on_b)
+      assert_http_status(wrong_host, 404)
+      wrong_host.body.should_not contain("survives")
+
+      stored = with_db { |db| Facet::Mutation::Client.fetch_projection(db, "core", "Comment", comment_on_b) }
+      stored.content["body"].as_s.should eq("survives")
     end
 
     it "returns 404 for a cross-record id even when the host id does not exist (S5)" do

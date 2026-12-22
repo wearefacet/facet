@@ -11,6 +11,7 @@ require "../document/sidecar_handler"
 require "../rbac"
 require "../rbac/read_enforcer"
 require "../document/create"
+require "../document/row_access"
 require "../document/read"
 require "../document/update"
 require "../document/delete"
@@ -61,11 +62,9 @@ module Facet
           return Helpers.write_json_error(env, 400, "Nested path is empty")
         end
 
-        # A client may address the root document by its fully qualified
-        # reference token ("hr.Employee.<id>") — e.g. a capsule click opens
-        # /Api/{domain}/{doctype}/{token}/history. Resolve it to the row's
-        # stored id before any dispatch (read, action, rollback, children).
-        root_id = Helpers.canonical_doc_id(domain, root_doctype, root_id)
+        # Read routes resolve a qualified root id before dispatch. Write
+        # services resolve it after their class gate.
+        root_id = Helpers.canonical_doc_id(domain, root_doctype, root_id) if method == "get"
 
         case method
         when "get"   then rest_get(env, domain, root_doctype, root_id, segments)
@@ -112,6 +111,9 @@ module Facet
         # defensively).
         if Facet::RBAC::ReadEnforcer.read_denied?(domain, parent_defn.as(Facet::Doctype::DoctypeDefinition).doctype, auth_ctx)
           Helpers.write_json_error(env, 403, "Forbidden")
+          return
+        end
+        if reject_wrong_domain_doctype?(env, domain, root_doctype, root_id, segments)
           return
         end
         parent_authorized = Database.with_db(:read_only) do |db|
@@ -195,7 +197,8 @@ module Facet
         # Authorize the child list before the ETag short-circuit: `*` matches
         # unconditionally, so an unauthorized caller must never reach a 304.
         authorize_path = composition_path(domain, root_doctype, root_id, segments)
-        return unless authorize_child_list(env, auth_ctx, domain, doctype.as(String), authorize_path, root_id)
+        authorize_root = resolved_authorize_root_id(domain, authorize_path, root_id, segments)
+        return unless authorize_child_list(env, auth_ctx, domain, doctype.as(String), authorize_path, authorize_root)
 
         # ETag short-circuit — after the RBAC parent and child-list gates,
         # before the items query. The version is scoped to THIS parent's
@@ -218,7 +221,7 @@ module Facet
         end
 
         list_result = begin
-          Database.with_db(:read_only) { |db| Facet::Document::List.call(db, domain, doctype.as(String), filters: child_req.filters, sort: child_req.sort, page: child_req.page, items_per_page: child_req.items, auth_context: auth_ctx, parent_id: parent_id, aggregate: child_req.aggregate, field: child_req.field, include_deleted: child_req.include_deleted?, named_scope: child_req.scope, authorize_path: authorize_path, authorize_root_id: root_id) }
+          Database.with_db(:read_only) { |db| Facet::Document::List.call(db, domain, doctype.as(String), filters: child_req.filters, sort: child_req.sort, page: child_req.page, items_per_page: child_req.items, auth_context: auth_ctx, parent_id: parent_id, aggregate: child_req.aggregate, field: child_req.field, include_deleted: child_req.include_deleted?, named_scope: child_req.scope, authorize_path: authorize_path, authorize_root_id: authorize_root) }
         rescue ex : PQ::PQError
           # Same contract as the top-level list route: aggregate requests
           # run uncapped, so a statement_timeout cancellation maps to 503.
@@ -285,7 +288,9 @@ module Facet
           return
         end
 
-        result = Database.with_db(:read_only) { |db| Facet::Document::Read.call(db, t_domain.as(String), t_doctype.as(String), t_id.as(String), auth_ctx, authorize_path: composition_path(domain, root_doctype, root_id, segments), authorize_root_id: root_id) }
+        path = composition_path(domain, root_doctype, root_id, segments)
+        authorize_root = resolved_authorize_root_id(domain, path, root_id, segments)
+        result = Database.with_db(:read_only) { |db| Facet::Document::Read.call(db, t_domain.as(String), t_doctype.as(String), t_id.as(String), auth_ctx, authorize_path: path, authorize_root_id: authorize_root) }
         Helpers.write_result(env, result)
       end
 
@@ -297,8 +302,9 @@ module Facet
       #
       # Authorization gates run before any response — including an ETag 304 —
       # so a caller without access gets the non-disclosing 404, never a cache
-      # short-circuit. `Document::SidecarHandler.list` re-runs the same gates before its
-      # query.
+      # short-circuit. The host gate checks a live host row and the full host
+      # ancestor chain before the ETag is evaluated. `Document::SidecarHandler.list`
+      # re-runs the same gates before its query.
       private def self.render_sidecar_list(
         env,
         domain : String,
@@ -313,13 +319,21 @@ module Facet
         return nil unless sidecar_ref
 
         sidecar_domain, sidecar_doctype = Document::SidecarHandler.split_qualified(sidecar_ref.doctype)
-        sidecar_authorized = Database.with_db(:read_only) do |db|
-          Facet::RBAC::ReadEnforcer.sidecar_authorized?(db, domain, root_doctype, sidecar_domain, sidecar_doctype, auth_ctx)
+        host_gate = Database.with_db(:read_only) do |db|
+          host_result = Document::SidecarHandler.authorize_host_read(db, domain, root_doctype, root_id, auth_ctx)
+          if host_result.is_a?(Facet::ServiceError)
+            host_result
+          elsif !Facet::RBAC::ReadEnforcer.sidecar_authorized?(db, domain, root_doctype, sidecar_domain, sidecar_doctype, auth_ctx)
+            Facet::ServiceError.new(404, "Not found")
+          else
+            host_result.as(String)
+          end
         end
-        unless sidecar_authorized
-          Helpers.write_json_error(env, 404, "Not found")
+        if host_gate.is_a?(Facet::ServiceError)
+          Helpers.error_response(env, host_gate.status, host_gate.message)
           return ""
         end
+        root_id = host_gate.as(String)
 
         sidecar_req = HTTP::ListRequest.from_query(
           env.params.query,
@@ -414,7 +428,7 @@ module Facet
       ) : String?
         return nil unless segments.size == 2
 
-        sidecar_domain, sidecar_doctype = resolve_sidecar_doctype(domain, root_doctype, segments[0])
+        _sidecar_domain, sidecar_doctype = resolve_sidecar_doctype(domain, root_doctype, segments[0])
         return nil unless sidecar_doctype
 
         auth_ctx = Helpers.auth_context(env)
@@ -422,10 +436,8 @@ module Facet
           sidecar_id = segments[1]
           case method
           when "patch"
-            next Facet::ServiceError.new(404, "Not found") unless Helpers.lock_with_chain(db, sidecar_domain.as(String), sidecar_doctype.as(String), sidecar_id)
             Document::SidecarHandler.update(db, domain, root_doctype, root_id, segments[0], sidecar_id, body, auth_ctx)
           else
-            next Facet::ServiceError.new(404, "Not found") unless Helpers.lock_with_chain(db, sidecar_domain.as(String), sidecar_doctype.as(String), sidecar_id)
             Document::SidecarHandler.delete(db, domain, root_doctype, root_id, segments[0], sidecar_id, auth_ctx)
           end
         end
@@ -515,24 +527,22 @@ module Facet
             end
             if defn.actions.has_key?(rel_or_action)
               is_action = true
-              next Facet::ServiceError.new(404, "Not found") unless Helpers.lock_projection_for_update(db, domain, root_doctype, root_id)
-              Facet::Document::Action.call(db, domain, root_doctype, root_id, rel_or_action, body, Helpers.auth_context(env))
+              Facet::Document::Action.call(
+                db, domain, root_doctype, root_id, rel_or_action, body, Helpers.auth_context(env),
+                authorize_path: [root_doctype],
+              )
             else
               child = defn.children[rel_or_action]?
               next unknown_relation_or_action_error(rel_or_action, defn) if child.nil?
-              # B-276: the child will link to this row, so the row must
-              # exist and be live. The lock answer is the non-disclosing
-              # 404 — a parent id that does not exist, or a real id of
-              # another doctype, answers here and never stamps
-              # meta.parent_id.
-              next Facet::ServiceError.new(404, "Not found") unless Helpers.lock_live_projection_for_update(db, domain, root_doctype, root_id)
               parent_meta = {"parent_id" => JSON::Any.new(root_id)}
-              # Nested child create authorizes on the composition path — a
-              # grant/permission on the parent (or the full nested path)
-              # covers it; the bare child path serves the flat route only
-              # (except for the definition-plane children of `core.DocType`,
-              # which the carve-out also accepts on the bare path).
-              Facet::Document::Create.call(db, domain, child.doctype, body, Helpers.auth_context(env), meta_overrides: parent_meta, authorize_path: [root_doctype, child.doctype])
+              auth = Helpers.auth_context(env)
+              authorize_path = [root_doctype, child.doctype]
+              expected_parents = [Facet::Document::RowAccess::ParentRef.new(root_doctype, root_id)]
+              Facet::Document::Create.call(
+                db, domain, child.doctype, body, auth,
+                meta_overrides: parent_meta, authorize_path: authorize_path,
+                expected_parents: expected_parents,
+              )
             end
           else
             Facet::ServiceError.new(404, "Unknown doctype: #{domain}.#{root_doctype}")
@@ -577,45 +587,49 @@ module Facet
           next Facet::ServiceError.new(404, "Unknown doctype: #{t_domain}.#{t_doctype}") unless defn
           child_rel = defn.children[rel]?
           next unknown_relation_error(rel, defn) if child_rel.nil?
-          # B-276: every parent hop in the URL must be a live row of its
-          # resolved doctype — the same verdict the single-depth branch
-          # runs on the root row.
-          if err = verify_parent_hops(db, domain, root_doctype, root_id, segments)
-            next err
+          t_domain_s = t_domain.as(String)
+          t_id_s = t_id.as(String)
+          path = composition_path(domain, root_doctype, root_id, segments)
+          next Facet::ServiceError.new(404, "Not found") if path.nil?
+          expected_parents = build_expected_parents(path, root_id, segments)
+          if expected_parents.nil? || expected_parents.last.id != t_id_s
+            next Facet::ServiceError.new(404, "Not found")
           end
-          parent_meta = {"parent_id" => JSON::Any.new(t_id.as(String))}
-          # Composition-path authorization — see the single-depth branch.
-          Facet::Document::Create.call(db, t_domain.as(String), child_rel.doctype, body, Helpers.auth_context(env), meta_overrides: parent_meta, authorize_path: composition_path(domain, root_doctype, root_id, segments))
+
+          parent_meta = {"parent_id" => JSON::Any.new(t_id_s)}
+          auth = Helpers.auth_context(env)
+          Facet::Document::Create.call(
+            db, t_domain_s, child_rel.doctype, body, auth,
+            meta_overrides: parent_meta, authorize_path: path,
+            expected_parents: expected_parents,
+          )
         end
         Event::Publisher.flush
         Helpers.write_result(env, result, 201)
       end
 
-      # Verifies every parent hop of a deep create (B-276): the root row and
-      # each (relationship, id) pair before the last segment must be a live
-      # row of the doctype the URL resolves it to. The walk mirrors
-      # `NestedPathResolver`, but runs on the caller's transaction so each
-      # verified row is also locked to commit — a concurrent parent delete
-      # cannot land between the check and the child insert. A missing id,
-      # or a real id of another doctype, answers the non-disclosing 404.
-      # Returns the `Facet::ServiceError` to fail with, or `nil` when every
-      # hop verified. Expects create-shaped segments: odd count, the last
-      # segment is the relationship to create under.
-      private def self.verify_parent_hops(db, domain, root_doctype, root_id, segments) : Facet::ServiceError?
-        return Facet::ServiceError.new(404, "Not found") unless Helpers.lock_live_projection_for_update(db, domain, root_doctype, root_id)
-
-        current_doctype = root_doctype
-        idx = 0
+      # Builds the expected parent refs of a deep create from the resolved
+      # composition path and the URL ids: root first, then each ancestor id.
+      # Returns nil when the URL and path lengths do not agree.
+      private def self.build_expected_parents(
+        path : Array(String),
+        root_id : String,
+        segments : Array(String),
+      ) : Array(Facet::Document::RowAccess::ParentRef)?
+        parent_types = path[0...-1]
+        ids = [root_id]
+        idx = 1
         while idx < segments.size - 1
-          hop_defn = Helpers.fetch_doctype_defn(db, "#{domain}.#{current_doctype}")
-          return Facet::ServiceError.new(404, "Unknown doctype: #{domain}.#{current_doctype}") if hop_defn.nil?
-          hop_rel = hop_defn.children[segments[idx]]?
-          return unknown_relation_error(segments[idx], hop_defn) if hop_rel.nil?
-          return Facet::ServiceError.new(404, "Not found") unless Helpers.lock_live_projection_for_update(db, domain, hop_rel.doctype, segments[idx + 1])
-          current_doctype = hop_rel.doctype
+          ids << segments[idx]
           idx += 2
         end
-        nil
+        return nil unless parent_types.size == ids.size
+
+        refs = [] of Facet::Document::RowAccess::ParentRef
+        parent_types.each_with_index do |doc_type, index|
+          refs << Facet::Document::RowAccess::ParentRef.new(doc_type, ids[index])
+        end
+        refs
       end
 
       # Renders the non-disclosing 404 for an unknown nested relation. The
@@ -679,9 +693,17 @@ module Facet
         return if target.nil?
         t_domain, t_doctype, t_id = target
 
+        path = composition_path(domain, root_doctype, root_id, segments)
+        unless path
+          Helpers.write_json_error(env, 404, "Not found")
+          return
+        end
+        expected_parents = build_expected_parents(path, root_id, segments)
         result = Database.with_transaction do |db|
-          Helpers.lock_with_chain(db, t_domain, t_doctype, t_id)
-          Facet::Document::Update.call(db, t_domain, t_doctype, t_id, body, Helpers.auth_context(env), authorize_path: composition_path(domain, root_doctype, root_id, segments))
+          Facet::Document::Update.call(
+            db, t_domain, t_doctype, t_id, body, Helpers.auth_context(env),
+            authorize_path: path, expected_parents: expected_parents,
+          )
         end
         Event::Publisher.flush
         Helpers.write_result(env, result)
@@ -703,9 +725,17 @@ module Facet
         return if target.nil?
         t_domain, t_doctype, t_id = target
 
+        path = composition_path(domain, root_doctype, root_id, segments)
+        unless path
+          Helpers.write_json_error(env, 404, "Not found")
+          return
+        end
+        expected_parents = build_expected_parents(path, root_id, segments)
         result = Database.with_transaction do |db|
-          next Facet::ServiceError.new(404, "Not found") unless Helpers.lock_with_chain(db, t_domain, t_doctype, t_id)
-          Facet::Document::Delete.call(db, t_domain, t_doctype, t_id, Helpers.auth_context(env), authorize_path: composition_path(domain, root_doctype, root_id, segments))
+          Facet::Document::Delete.call(
+            db, t_domain, t_doctype, t_id, Helpers.auth_context(env),
+            authorize_path: path, expected_parents: expected_parents,
+          )
         end
         Event::Publisher.flush
         Helpers.write_result(env, result)
@@ -745,21 +775,12 @@ module Facet
 
       # ── Resolver helpers ────────────────────────────────────────────────
 
-      # Resolves the child target for a write operation (PATCH/DELETE) and
-      # applies the non-disclosing gates: an unresolved path writes the
-      # resolver's error, and a target whose `parent_id` meta does not match
-      # the expected parent writes the 404. Returns `{domain, doctype, id}`
-      # for a writable target, or `nil` after the error response is written.
+      # Resolves the child target coordinates for a write. The service checks
+      # the URL parents again under the chain lock.
       private def self.resolve_child_for_write(env, domain, root_doctype, root_id, segments) : {String, String, String}?
         t_domain, t_doctype, t_id, err = resolve_child_target(domain, root_doctype, root_id, segments)
         if err
           Helpers.write_json_error(env, err[:status], err[:message])
-          return nil
-        end
-
-        expected_parent_id = resolve_expected_parent_id(domain, root_doctype, root_id, segments)
-        if expected_parent_id && !child_belongs_to_parent?(t_domain.as(String), t_doctype.as(String), t_id.as(String), expected_parent_id)
-          Helpers.write_json_error(env, 404, "Not found")
           return nil
         end
 
@@ -792,6 +813,43 @@ module Facet
         in NestedPathResolver::Resolved then {result.target.domain, result.target.doc_type, result.target.doc_id, nil}
         in Facet::ServiceError          then {nil, nil, nil, {status: result.status, message: result.message}}
         end
+      end
+
+      # A nested Domain -> DocType URL must name the DocType's stored
+      # Domain parent. Checked before the metadata exception and before any
+      # ETag validator, so a wrong Domain answers 404 without a 304.
+      private def self.reject_wrong_domain_doctype?(env, domain, root_doctype, root_id, segments) : Bool
+        return false unless domain == "core" && root_doctype == "Domain"
+        return false unless segments[0]? == "doctypes" && segments.size >= 2
+
+        doctype_id = segments[1]?
+        return false if doctype_id && domain_doctype_matches?(doctype_id, root_id)
+
+        Helpers.write_json_error(env, 404, "Not found")
+        true
+      end
+
+      # True when the stored Domain parent of `doctype_id` is `domain_id`.
+      # The row access helper applies the legacy qualified-id fallback.
+      private def self.domain_doctype_matches?(doctype_id : String, domain_id : String) : Bool
+        Database.with_db(:read_only) do |db|
+          canonical_id = Facet::Document::RowAccess.canonical_doc_id(db, "core", "DocType", doctype_id)
+          Facet::Document::RowAccess.stored_parent_id(db, "core", "DocType", canonical_id) == domain_id
+        end
+      end
+
+      # Resolves the `core.DocType` row id that definition-child authorization
+      # addresses. A nested Domain -> DocType URL carries the Domain slug as
+      # `root_id`; the metadata gate expects the described doctype row id.
+      private def self.resolved_authorize_root_id(
+        domain : String,
+        authorize_path : Array(String)?,
+        root_id : String,
+        segments : Array(String),
+      ) : String
+        return root_id unless domain == "core"
+        return root_id unless authorize_path.try { |p| p.size >= 2 && p[0] == "Domain" && p[1] == "DocType" }
+        segments[1]? || root_id
       end
 
       # The composition path of a nested child target, from the aggregate

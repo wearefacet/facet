@@ -394,7 +394,6 @@ module Facet
 
             parent_id = args["parent_id"]?.try(&.as_s?)
             meta_overrides = nil
-            parent_doctype = nil
 
             # Composition gate — the same one the flat create service runs,
             # pre-empted here so the model gets an actionable message before
@@ -410,14 +409,13 @@ module Facet
               if err = ensure_doc_in_draft!(db, context, context.draft_domain, member_of, parent_id)
                 next Tools.error(err)
               end
-              parent_doctype = member_of
               meta_overrides = {"parent_id" => JSON::Any.new(parent_id)} of String => JSON::Any
             elsif parent_id
               next Tools.error("Argument 'parent_id' needs a child doctype — '#{doctype_id}' declares no member_of")
             end
 
             body = req_any("content").to_json
-            Tools.tool_mutation(db, create_sample_document(txn, context, doctype, body, meta_overrides, parent_doctype, parent_id), Facet::Document::Create::Result) do
+            Tools.tool_mutation(db, create_sample_document(txn, context, doctype, body, meta_overrides), Facet::Document::Create::Result) do
               Tools.ok({
                 "doc_id"      => JSON::Any.new(result.projection.id),
                 "mutation_id" => JSON::Any.new(result.mutation_id),
@@ -426,10 +424,10 @@ module Facet
           end
         end
 
-        # The create service call with the composition extras applied:
-        # locks the parent row for the transaction span and requires it
-        # live (B-276 — the lock answer is the tool's "Not found" error),
-        # then creates under it. `tool_mutation` evaluates this inside its
+        # The create service call with the composition extras applied.
+        # The shared relation resolver inside the create service owns the
+        # complete parent chain, its root-first locks, ancestor read, and
+        # per-level create grants. `tool_mutation` evaluates this inside its
         # transaction, so `txn` is live here.
         private def self.create_sample_document(
           txn : DB::Connection,
@@ -437,14 +435,7 @@ module Facet
           doctype : String,
           body : String,
           meta_overrides : Hash(String, JSON::Any)?,
-          parent_doctype : String?,
-          parent_id : String?,
         ) : Facet::Document::Create::Result | Facet::ServiceError
-          if parent_doctype && parent_id
-            unless Facet::Document::RowAccess.lock_live_projection_for_update(txn, context.draft_domain, parent_doctype, parent_id)
-              return Facet::ServiceError.new(404, "Not found")
-            end
-          end
           Facet::Document::Create.call(
             txn, context.draft_domain, doctype, body, Auth.auth_context_for(context),
             meta_overrides: meta_overrides, cause: WRITE_CAUSE,

@@ -14,6 +14,7 @@ require "../document/create_with_children"
 require "../document/read"
 require "../document/backrefs"
 require "../document/update"
+require "../document/access"
 require "../document/delete"
 require "../document/list"
 require "../doctype"
@@ -396,11 +397,11 @@ module Facet
 
         domain = env.params.url["domain"]
         doc_type = env.params.url["doctype"]
-        doc_id = HTTP::Helpers.canonical_doc_id(domain, doc_type, env.params.url["id"])
+        doc_id = env.params.url["id"]
         auth_ctx = HTTP::Helpers.auth_context(env)
 
-        # Multipart update: `$content` JSON + file parts. Uploads run inside
-        # the mutation transaction.
+        # Multipart update: `$content` JSON + file parts. Access and uploads
+        # run inside the mutation transaction.
         if multipart?(env)
           parsed = Facet::Artifact::Multipart.parse(env)
           if parsed.is_a?(Facet::ServiceError)
@@ -410,7 +411,10 @@ module Facet
           begin
             result = begin
               Database.with_transaction do |db|
-                next Facet::ServiceError.new(404, "Not found") unless HTTP::Helpers.lock_with_chain(db, domain, doc_type, doc_id)
+                access = Facet::Document::Access.update(db, domain, doc_type, doc_id, auth_ctx)
+                next access if access.is_a?(Facet::ServiceError)
+                doc_id = access.doc_id
+
                 doctype_id = "#{domain}.#{doc_type}"
                 defn = Facet::Doctype::DefinitionStore.fetch!(db, doctype_id)
                 if defn.is_a?(Facet::ServiceError)
@@ -434,7 +438,6 @@ module Facet
         body = HTTP::Helpers.require_body(env) || return
         return if reject_unsupported_media(env)
         result = Database.with_transaction do |db|
-          next Facet::ServiceError.new(404, "Not found") unless HTTP::Helpers.lock_with_chain(db, domain, doc_type, doc_id)
           Facet::Document::Update.call(db, domain, doc_type, doc_id, body, auth_ctx)
         end
         Event::Publisher.flush
@@ -482,9 +485,8 @@ module Facet
 
         domain = env.params.url["domain"]
         doc_type = env.params.url["doctype"]
-        doc_id = HTTP::Helpers.canonical_doc_id(domain, doc_type, env.params.url["id"])
+        doc_id = env.params.url["id"]
         result = Database.with_transaction do |db|
-          next Facet::ServiceError.new(404, "Not found") unless HTTP::Helpers.lock_with_chain(db, domain, doc_type, doc_id)
           Facet::Document::Delete.call(db, domain, doc_type, doc_id, HTTP::Helpers.auth_context(env))
         end
         Event::Publisher.flush

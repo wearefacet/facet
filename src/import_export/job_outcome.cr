@@ -71,6 +71,7 @@ module Facet
           actioner_id: account_id,
           payload: content,
           fanout_channels: [] of String,
+          connection: db,
         )
 
         notify(db, domain, doc_type, account_id, job_id, event_name, payload_key, notification,

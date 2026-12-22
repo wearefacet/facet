@@ -11,6 +11,13 @@ require "../support/rbac_helper"
 
 # ── Specs ────────────────────────────────────────────────────────────────
 
+private def write_enforcer_app_context(role : Facet::RBAC::ActiveRole, grants_json : String) : Facet::RBAC::AuthContext
+  content = JSON.parse(%({"grants": #{grants_json}}))
+  app = Facet::RBAC::AppScope.from_content("app_action", content)
+  grant = Facet::RBAC::GrantResolver.resolve(app, role)
+  Facet::RBAC::AuthContext.app_scoped("alice", role, grant, "app_action")
+end
+
 module Facet::RBAC
   describe WriteEnforcer do
     before_each do
@@ -339,6 +346,107 @@ module Facet::RBAC
           result = WriteEnforcer.authorize_action(db, "crm", "Project", doc_id, "archive", ctx)
           result.should be_false
         end
+      end
+    end
+
+    describe "app document-child action grants" do
+      it "denies a parent-only action grant when the role allows every level" do
+        role = rbac_role([
+          rbac_perm("read", "fieldops.WorkOrder"),
+          rbac_perm("promote", "fieldops.WorkOrder"),
+          rbac_perm("promote", "fieldops.WorkLog"),
+        ])
+        ctx = write_enforcer_app_context(role, %([
+          {"target": "fieldops.WorkOrder", "actions": [
+            {"name": "read", "required": true},
+            {"name": "promote", "required": true}
+          ]}
+        ]))
+        path = ["WorkOrder", "WorkLog"]
+
+        # Ancestor read and the role action chain both pass.
+        ctx.app_grant_permits?("read", "fieldops", ["WorkOrder"]).should be_true
+        EnforcerSupport.chain_reaches?(role.permissions, "promote", "fieldops", path).should be_true
+
+        EnforcerSupport.dispatch_action(
+          "promote", "fieldops", "WorkLog", ctx, path
+        ).denied?.should be_true
+      end
+
+      it "allows an action grant at every bare level" do
+        role = rbac_role([
+          rbac_perm("read", "fieldops.WorkOrder"),
+          rbac_perm("promote", "fieldops.WorkOrder"),
+          rbac_perm("promote", "fieldops.WorkLog"),
+        ])
+        ctx = write_enforcer_app_context(role, %([
+          {"target": "fieldops.WorkOrder", "actions": [
+            {"name": "read", "required": true},
+            {"name": "promote", "required": true}
+          ]},
+          {"target": "fieldops.WorkLog", "actions": [
+            {"name": "promote", "required": true}
+          ]}
+        ]))
+
+        EnforcerSupport.dispatch_action(
+          "promote", "fieldops", "WorkLog", ctx, ["WorkOrder", "WorkLog"]
+        ).allowed?.should be_true
+      end
+
+      it "allows domain-wide and wildcard action grants" do
+        role = rbac_role([
+          rbac_perm("read", "fieldops.WorkOrder"),
+          rbac_perm("promote", "*.*"),
+        ])
+        ctx = write_enforcer_app_context(role, %([
+          {"target": "fieldops.*", "actions": [
+            {"name": "read", "required": true},
+            {"name": "promote", "required": true}
+          ]}
+        ]))
+
+        # The resolver keeps a wildcard entry for the wildcard role line.
+        ctx.app_grant.not_nil!.entries.any? do |entry|
+          entry.path == [Permission::WILDCARD_DOCTYPE] && entry.actions.includes?("promote")
+        end.should be_true
+        ctx.app_grant_permits?("read", "fieldops", ["WorkOrder"]).should be_true
+
+        EnforcerSupport.dispatch_action(
+          "promote", "fieldops", "WorkLog", ctx, ["WorkOrder", "WorkLog"]
+        ).allowed?.should be_true
+
+        # A bare-domain entry covers every level too.
+        bare_entry = EffectiveScope::Entry.new(
+          target: "fieldops",
+          domain: "fieldops",
+          path: [] of String,
+          actions: ["read", "promote"].to_set,
+          permissions: [] of Permission,
+        )
+        bare_ctx = AuthContext.app_scoped(
+          "alice", role, EffectiveScope.new([bare_entry]), "app_action"
+        )
+        EnforcerSupport.dispatch_action(
+          "promote", "fieldops", "WorkLog", bare_ctx, ["WorkOrder", "WorkLog"]
+        ).allowed?.should be_true
+      end
+
+      it "keeps the host-prefix rule for a sidecar path" do
+        role = rbac_role([
+          rbac_perm("read", "fieldops.WorkOrder"),
+          rbac_perm("promote", "fieldops.WorkOrder"),
+        ])
+        ctx = write_enforcer_app_context(role, %([
+          {"target": "fieldops.WorkOrder", "actions": [
+            {"name": "read", "required": true},
+            {"name": "promote", "required": true}
+          ]}
+        ]))
+
+        EnforcerSupport.dispatch_action(
+          "promote", "fieldops", "Comment", ctx, ["WorkOrder", "Comment"], sidecar_path: true
+        ).allowed?.should be_true
       end
     end
   end

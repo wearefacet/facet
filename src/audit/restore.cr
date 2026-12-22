@@ -4,6 +4,8 @@
 require "json"
 require "pg"
 require "../error"
+require "../rbac"
+require "../document/row_access"
 
 module Facet
   module Audit
@@ -44,6 +46,44 @@ module Facet
         db.query_one?("SELECT id, idx FROM mutations WHERE domain = $1 AND doc_type = $2 AND doc_id = $3 AND idx < $4 ORDER BY idx DESC LIMIT 1", domain, doc_type, doc_id, before_idx) do |rs|
           {id: rs.read(String), idx: rs.read(Int32)}
         end
+      end
+
+      # Authorizes a restore target before mutation history is read.
+      #
+      # The order is:
+      # 1. Class gate: no `update` permission on the doctype gives `403`.
+      # 2. Lock the any-state projection chain, root first. A missing target
+      #    gives `404`; a lock retry exhaustion keeps its `409`.
+      # 3. Restore authorization: scope, relation, and existence, with
+      #    tombstones included. A denial gives the same `404` as a missing row.
+      #
+      # Returns `nil` when the caller may restore the target. The chain locks
+      # stay held until the surrounding transaction ends.
+      def self.preflight(
+        db : DB::Connection,
+        domain : String,
+        doc_type : String,
+        doc_id : String,
+        auth_context : RBAC::AuthContext,
+      ) : Facet::ServiceError?
+        if RBAC::WriteEnforcer.action_denied?("update", domain, doc_type, auth_context)
+          return Facet::ServiceError.new(403, "restore refused: your role cannot write the target document")
+        end
+
+        locked = Facet::Document::RowAccess.lock_chain(db, domain, doc_type, doc_id)
+        return locked if locked.is_a?(Facet::ServiceError)
+        chain = locked.as(Facet::Document::RowAccess::Chain)
+        return not_found_error if chain.target.nil?
+
+        unless RBAC::WriteEnforcer.authorize_restore(db, domain, doc_type, doc_id, auth_context)
+          return not_found_error
+        end
+
+        nil
+      end
+
+      private def self.not_found_error : Facet::ServiceError
+        Facet::ServiceError.new(404, "Not found")
       end
 
       def self.resolve_target(

@@ -25,8 +25,7 @@ module Facet
     #   with `Event::Publisher.flush`. Validation errors surface as
     #   `InvalidParams` with per-field diagnostics.
     # - `update_document` — `Document::Update.call` with the same plumbing
-    #   plus `lock_with_chain` (locks the document FOR UPDATE and the
-    #   aggregate root FOR SHARE, mirroring REST).
+    #   and service-owned chain locks.
     # - `delete_document` — `Document::Delete.call` (soft delete, tombstone).
     # - `call_action` — `Document::Action.call`. Unknown action → `NotFound`;
     #   bad args → `InvalidParams` with the action's arg diagnostics; RBAC
@@ -136,10 +135,10 @@ module Facet
         # doctype (member_of) requires a readable parent; a root doctype
         # rejects parent_id outright. A child created without parent_id is
         # refused, mirroring the REST flat-create guard.
-        meta_overrides, parent_doctype, parent_id = parent_args(ctx, domain, doctype, parent_id)
+        parent = parent_args(ctx, domain, doctype, parent_id)
 
         result = Database.with_transaction do |db|
-          create_in_tx(db, ctx, domain, doctype, content, meta_overrides, parent_doctype, parent_id)
+          create_in_tx(db, ctx, domain, doctype, content, parent[:meta_overrides], parent[:expected_parents])
         end
         Facet::Event::Publisher.flush
 
@@ -151,10 +150,10 @@ module Facet
         end
       end
 
-      # The create body, inside a caller-owned transaction: the parent
-      # live-lock (when parent-scoped) plus the service call. Shared by
-      # the single `create_document` (its own `with_transaction`) and
-      # `batch` (one transaction over all ops).
+      # The create body, inside a caller-owned transaction. The shared
+      # relation resolver inside the create service owns the parent chain,
+      # its root-first locks, ancestor read, and per-level create grants.
+      # Shared by the single `create_document` and `batch`.
       private def self.create_in_tx(
         db : DB::Connection,
         ctx : Registry::Context,
@@ -162,37 +161,23 @@ module Facet
         doctype : String,
         content : String,
         meta_overrides : Hash(String, JSON::Any)?,
-        parent_doctype : String?,
-        parent_id : String?,
+        expected_parents : Array(Facet::Document::RowAccess::ParentRef)? = nil,
       ) : Facet::Document::Create::Result | Facet::ServiceError
-        if parent_doctype && parent_id
-          # B-276: the child will link to this row, so the row must exist
-          # and be live. `parent_args` checked readability before the
-          # transaction; the lock answer closes the race to commit and
-          # holds for the system bypass, whose parent gate answers true
-          # with no row check.
-          unless Facet::HTTP::Helpers.lock_live_projection_for_update(db, domain, parent_doctype, parent_id)
-            return Facet::ServiceError.new(404, "Not found")
-          end
-        end
-        Facet::Document::Create.call(db, domain, doctype, content, ctx.auth_context, cause: ctx.cause, meta_overrides: meta_overrides)
+        Facet::Document::Create.call(
+          db, domain, doctype, content, ctx.auth_context,
+          cause: ctx.cause, meta_overrides: meta_overrides,
+          expected_parents: expected_parents,
+        )
       end
 
-      # Resolves the `parent_id` argument into the create meta overrides,
-      # the parent doctype to lock, and the verified parent id. All three
-      # are nil together (a root-doctype create) or non-nil together (a
-      # parent-scoped create). Mirrors the nested REST route's gates: a
-      # child doctype (member_of) needs a readable parent (non-disclosing
-      # 404 on a missing or invisible one; `RbacDenied` without any read
-      # grant on the parent doctype); a root doctype rejects parent_id;
-      # a child created without parent_id is refused (the REST flat-create
-      # guard).
+      # Validates the public parent_id argument and builds the create parent
+      # arguments. The create service proves and locks the parent chain.
       private def self.parent_args(
         ctx : Registry::Context,
         domain : String,
         doctype : String,
         parent_id : String?,
-      ) : {Hash(String, JSON::Any)?, String?, String?}
+      ) : NamedTuple(meta_overrides: Hash(String, JSON::Any)?, expected_parents: Array(Facet::Document::RowAccess::ParentRef)?)
         definition = Read.fetch_definition!(ctx, domain, doctype)
         member_of = definition.member_of
 
@@ -201,7 +186,7 @@ module Facet
             raise InvalidParams.new("Doctype #{domain}.#{doctype} is a child of #{domain}.#{member_of} — pass 'parent_id' to create it under a parent",
               data: AgentTools.invalid_params_data("parent_id"))
           end
-          return {nil, nil, nil}
+          return {meta_overrides: nil, expected_parents: nil}
         end
 
         unless member_of
@@ -209,9 +194,11 @@ module Facet
             data: AgentTools.invalid_params_data("parent_id"))
         end
 
-        Read.ensure_parent_readable!(ctx, domain, member_of, parent_id)
-        meta = {"parent_id" => JSON::Any.new(parent_id)} of String => JSON::Any
-        {meta, member_of, parent_id}
+        meta_overrides = {"parent_id" => JSON::Any.new(parent_id)} of String => JSON::Any
+        expected_parents = if {domain, doctype} == {"core", "DocType"}
+                             [Facet::Document::RowAccess::ParentRef.new("Domain", parent_id)]
+                           end
+        {meta_overrides: meta_overrides, expected_parents: expected_parents}
       end
 
       private def self.update_document(ctx : Registry::Context, args : JSON::Any) : JSON::Any
@@ -233,9 +220,8 @@ module Facet
         end
       end
 
-      # The update body, inside a caller-owned transaction: the aggregate
-      # lock chain plus the merge-patch service call. Shared by the single
-      # `update_document` and `batch`.
+      # The update body, inside a caller-owned transaction. Shared by the
+      # single `update_document` and `batch`.
       private def self.update_in_tx(
         db : DB::Connection,
         ctx : Registry::Context,
@@ -244,9 +230,6 @@ module Facet
         doc_id : String,
         patch : String,
       ) : Facet::Document::Update::Result | Facet::ServiceError
-        unless Facet::HTTP::Helpers.lock_with_chain(db, domain, doctype, doc_id)
-          return Facet::ServiceError.new(404, "Not found")
-        end
         Facet::Document::Update.call(db, domain, doctype, doc_id, patch, ctx.auth_context, cause: ctx.cause)
       end
 
@@ -286,9 +269,6 @@ module Facet
         doctype : String,
         doc_id : String,
       ) : Facet::Document::Delete::Result | Facet::ServiceError
-        unless Facet::HTTP::Helpers.lock_with_chain(db, domain, doctype, doc_id)
-          return Facet::ServiceError.new(404, "Not found")
-        end
         Facet::Document::Delete.call(db, domain, doctype, doc_id, ctx.auth_context, cause: ctx.cause)
       end
 
@@ -323,9 +303,6 @@ module Facet
         action : String,
         args_body : String,
       ) : Facet::Document::Action::Result | Facet::ServiceError
-        unless Facet::HTTP::Helpers.lock_with_chain(db, domain, doctype, doc_id)
-          return Facet::ServiceError.new(404, "Not found")
-        end
         Facet::Document::Action.call(db, domain, doctype, doc_id, action, args_body, ctx.auth_context)
       end
 
@@ -343,8 +320,7 @@ module Facet
         body : String, # content / patch / action args (JSON)
         action : String,
         meta_overrides : Hash(String, JSON::Any)?,
-        parent_doctype : String?,
-        parent_id : String?
+        expected_parents : Array(Facet::Document::RowAccess::ParentRef)?
 
       # Applies every op in one transaction under one causal trace: all
       # land or nothing does. Op shapes are validated before the
@@ -385,6 +361,13 @@ module Facet
         results = [] of JSON::Any
         Database.with_transaction do |db|
           commands.each_with_index do |cmd, i|
+            if error = class_gate_error(db, batch_ctx, cmd)
+              raise batch_op_failure(cmd, error, i)
+            end
+          end
+          lock_error = prelock_batch(db, commands)
+          raise AgentTools.service_error(lock_error, context: "batch") if lock_error
+          commands.each_with_index do |cmd, i|
             results << run_batch_op(db, batch_ctx, cmd, i)
           end
           results.last
@@ -398,6 +381,32 @@ module Facet
             "trace" => JSON::Any.new(trace_id),
           } of String => JSON::Any),
         })
+      end
+
+      # Acquires the combined lock set of every known batch target and
+      # create parent in one root-first order. Runs inside the batch
+      # transaction before the first op, so two batches touching the same
+      # aggregates in opposite op order follow the same lock order.
+      private def self.prelock_batch(db : DB::Connection, commands : Array(BatchOp)) : Facet::ServiceError?
+        keys = [] of Tuple(String, String, String)
+        commands.each do |cmd|
+          if cmd.kind == "create"
+            parent_id = cmd.meta_overrides.try(&.["parent_id"]?).try(&.as_s?)
+            next unless parent_id
+            definition = Facet::Doctype::DefinitionStore.fetch(db, "#{cmd.domain}.#{cmd.doctype}")
+            parent_type = definition.try(&.member_of)
+            next unless parent_type
+            canonical = Facet::Document::RowAccess.canonical_doc_id(db, cmd.domain, parent_type, parent_id)
+            keys << {cmd.domain, parent_type, canonical}
+          else
+            canonical = Facet::Document::RowAccess.canonical_doc_id(db, cmd.domain, cmd.doctype, cmd.doc_id)
+            keys << {cmd.domain, cmd.doctype, canonical}
+          end
+        end
+        return nil if keys.empty?
+
+        locked = Facet::Document::RowAccess.lock_chains(db, keys)
+        locked.is_a?(Facet::ServiceError) ? locked : nil
       end
 
       # Parses and validates one batch op — shape only, before any
@@ -447,10 +456,10 @@ module Facet
         content = obj["content"]?.try(&.as_h?)
         raise InvalidParams.new("Batch op #{index} (create) needs a 'content' object", data: batch_op_data(index)) unless content
         parent_id = obj["parent_id"]?.try(&.as_s?)
-        meta_overrides, parent_doctype, parent_id = parent_args(ctx, domain, doctype, parent_id)
+        parent = parent_args(ctx, domain, doctype, parent_id)
         BatchOp.new(kind: "create", domain: domain, doctype: doctype, doc_id: "",
-          body: content.to_json, action: "", meta_overrides: meta_overrides,
-          parent_doctype: parent_doctype, parent_id: parent_id)
+          body: content.to_json, action: "", meta_overrides: parent[:meta_overrides],
+          expected_parents: parent[:expected_parents])
       end
 
       private def self.parse_update_op(obj : Hash(String, JSON::Any), domain : String, doctype : String, index : Int32) : BatchOp
@@ -458,15 +467,13 @@ module Facet
         patch = obj["patch"]?.try(&.as_h?)
         raise InvalidParams.new("Batch op #{index} (update) needs a 'patch' object", data: batch_op_data(index)) unless patch
         BatchOp.new(kind: "update", domain: domain, doctype: doctype, doc_id: doc_id,
-          body: patch.to_json, action: "", meta_overrides: nil,
-          parent_doctype: nil, parent_id: nil)
+          body: patch.to_json, action: "", meta_overrides: nil, expected_parents: nil)
       end
 
       private def self.parse_delete_op(obj : Hash(String, JSON::Any), domain : String, doctype : String, index : Int32) : BatchOp
         doc_id = batch_string_field(obj, "doc_id", index, "delete")
         BatchOp.new(kind: "delete", domain: domain, doctype: doctype, doc_id: doc_id,
-          body: "{}", action: "", meta_overrides: nil,
-          parent_doctype: nil, parent_id: nil)
+          body: "{}", action: "", meta_overrides: nil, expected_parents: nil)
       end
 
       private def self.parse_action_op(obj : Hash(String, JSON::Any), domain : String, doctype : String, index : Int32) : BatchOp
@@ -474,8 +481,7 @@ module Facet
         action = batch_string_field(obj, "action", index, "action")
         args_body = obj["args"]?.try(&.as_h?).try(&.to_json) || "{}"
         BatchOp.new(kind: "action", domain: domain, doctype: doctype, doc_id: doc_id,
-          body: args_body, action: action, meta_overrides: nil,
-          parent_doctype: nil, parent_id: nil)
+          body: args_body, action: action, meta_overrides: nil, expected_parents: nil)
       end
 
       private def self.batch_op_data(index : Int32) : JSON::Any
@@ -489,7 +495,7 @@ module Facet
       private def self.run_batch_op(db : DB::Connection, ctx : Registry::Context, cmd : BatchOp, index : Int32) : JSON::Any
         result = case cmd.kind
                  when "create"
-                   create_in_tx(db, ctx, cmd.domain, cmd.doctype, cmd.body, cmd.meta_overrides, cmd.parent_doctype, cmd.parent_id)
+                   create_in_tx(db, ctx, cmd.domain, cmd.doctype, cmd.body, cmd.meta_overrides, cmd.expected_parents)
                  when "update"
                    update_in_tx(db, ctx, cmd.domain, cmd.doctype, cmd.doc_id, cmd.body)
                  when "delete"
@@ -500,11 +506,7 @@ module Facet
 
         case result
         when Facet::ServiceError
-          context = "#{cmd.domain}.#{cmd.doctype}##{cmd.doc_id}"
-          tool_err = AgentTools.service_error(result, context: context)
-          data = JSON.parse(%({"reason": "batch_op_failed", "op_index": #{index}})).as_h
-          tool_err.data.try(&.as_h.each { |k, v| data[k] = v })
-          raise InvalidParams.new("Batch op #{index} (#{cmd.kind}) failed: #{tool_err.message}", data: JSON::Any.new(data))
+          raise batch_op_failure(cmd, result, index)
         when Facet::Document::Create::Result
           presented = mutation_result(ctx, result.projection, result.mutation_id)
           JSON::Any.new({
@@ -543,6 +545,40 @@ module Facet
             "meta"  => presented["meta"],
           } of String => JSON::Any)
         end
+      end
+
+      # Runs the class-level gate of every batch command before the combined
+      # lock set is taken. A refused request must not wait on rows it cannot
+      # lock through the single-operation tools.
+      private def self.class_gate_error(db : DB::Connection, ctx : Registry::Context, cmd : BatchOp) : Facet::ServiceError?
+        case cmd.kind
+        when "create"
+          if error = Facet::Document::Create.class_gate_error(
+               db, cmd.domain, cmd.doctype, ctx.auth_context,
+               meta_overrides: cmd.meta_overrides, expected_parents: cmd.expected_parents,
+             )
+            return error
+          end
+          if {cmd.domain, cmd.doctype} == {"core", "DocType"}
+            return Facet::Doctype::Create.expected_parent_error(db, cmd.body, cmd.expected_parents)
+          end
+          nil
+        when "update"
+          Facet::Document::Access.class_error(db, "update", cmd.domain, cmd.doctype, ctx.auth_context, nil, false)
+        when "delete"
+          Facet::Document::Access.class_error(db, "delete", cmd.domain, cmd.doctype, ctx.auth_context, nil, false)
+        else
+          Facet::Document::Access.class_error(db, cmd.action, cmd.domain, cmd.doctype, ctx.auth_context, nil, false)
+        end
+      end
+
+      # Builds the batch failure for one refused command, naming its index.
+      private def self.batch_op_failure(cmd : BatchOp, result : Facet::ServiceError, index : Int32) : InvalidParams
+        context = cmd.kind == "create" ? "#{cmd.domain}.#{cmd.doctype}" : "#{cmd.domain}.#{cmd.doctype}##{cmd.doc_id}"
+        tool_err = AgentTools.service_error(result, context: context)
+        data = JSON.parse(%({"reason": "batch_op_failed", "op_index": #{index}})).as_h
+        tool_err.data.try(&.as_h.each { |k, v| data[k] = v })
+        InvalidParams.new("Batch op #{index} (#{cmd.kind}) failed: #{tool_err.message}", data: JSON::Any.new(data))
       end
 
       # ── Shared serialization ───────────────────────────────────────────────

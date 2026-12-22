@@ -130,17 +130,17 @@ module Facet
             )
 
             this_proj = Mutation::Client.fetch_projection(txn, projection.domain, projection.doc_type, projection.id)
+            Event::Publisher.enqueue(
+              domain: projection.domain, doc_type: projection.doc_type,
+              doc_id: projection.id,
+              event: "migrated", mutation_id: this_mut_id,
+              actioner_id: "system:migration",
+              cause: Mutation::Cause.root(Mutation::CauseKind::Migration, event: "migrated").resolve(this_mut_id).to_json_any,
+              connection: txn,
+            )
             {this_mut_id, this_proj}
           end
           migration_ids << mut_id
-
-          Event::Publisher.enqueue(
-            domain: projection.domain, doc_type: projection.doc_type,
-            doc_id: projection.id,
-            event: "migrated", mutation_id: mut_id,
-            actioner_id: "system:migration",
-            cause: Mutation::Cause.root(Mutation::CauseKind::Migration, event: "migrated").resolve(mut_id).to_json_any,
-          )
 
           span["migration_count"] = migration_ids.size
           Result.new(projection: updated_proj, migration_ids: migration_ids)

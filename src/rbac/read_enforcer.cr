@@ -38,6 +38,10 @@ module Facet
       # descends from. When the path targets a definition-plane child
       # (`CollectionView` / `DocumentView`), a reader of the described doctype
       # reads the configuration row too — the nested twin of B-86.
+      # `include_deleted` relaxes only the row-state predicate for the
+      # tombstone visibility fallback. Relation and scope rules still apply.
+      # `expected_state` binds the row gate to one projection version; a
+      # mismatched version answers `false`.
       def self.authorized?(
         db : DB::Connection,
         domain : String,
@@ -46,13 +50,16 @@ module Facet
         auth_context : AuthContext,
         authorize_path : Array(String)? = nil,
         authorize_root_id : String? = nil,
+        *,
+        include_deleted : Bool = false,
+        expected_state : String? = nil,
       ) : Bool
         return PreviewEnforcer.authorizes?(db, "read", domain, doc_type, doc_id, auth_context) if auth_context.preview?
 
         # Definition-plane children of a readable doctype (B-86 on the nested
         # route): the configuration belongs to the doctype, so reading the
         # doctype reads every row of it.
-        return true if definition_child_readable?(auth_context, authorize_path, authorize_root_id)
+        return true if definition_child_readable?(domain, auth_context, authorize_path, authorize_root_id)
 
         # Structural metadata (B-86, B-123): the metadata gate is a union
         # with the generic gate, so a scoped read line on the metadata
@@ -69,7 +76,7 @@ module Facet
           return MetadataGate.row_readable?(doc_type, doc_id, auth_context)
         end
 
-        result = EnforcerSupport.row_authorized?(db, "read", domain, doc_type, doc_id, auth_context, authorize_path)
+        result = EnforcerSupport.row_authorized?(db, "read", domain, doc_type, doc_id, auth_context, authorize_path, include_deleted: include_deleted, expected_state: expected_state)
 
         # Monotonic union (B-123): a scoped read line whose row scope fails
         # still serves the row when the metadata gate reaches it.
@@ -279,7 +286,7 @@ module Facet
         # route): the configuration belongs to the doctype, so a reader of the
         # doctype reads all of it — no scope clause narrows the answer. Checked
         # first so it short-circuits ahead of the system/preview branches.
-        return {[] of String, [] of ::DB::Any} if definition_child_readable?(auth_context, authorize_path, authorize_root_id)
+        return {[] of String, [] of ::DB::Any} if definition_child_readable?(domain, auth_context, authorize_path, authorize_root_id)
 
         # System bypass — no restriction
         return {[] of String, [] of ::DB::Any} if auth_context.system?
@@ -360,6 +367,13 @@ module Facet
         clauses, params =
           EnforcerSupport.build_permission_scope_clauses(gate.permissions, scope_context, context_results, definition, start_idx: start_idx)
 
+        # A list can include tombstones (the trash listing). A pruned
+        # tombstone has lost its payload, so a content-based scope must fail
+        # closed: an absent field would otherwise satisfy a predicate that
+        # did not match before the prune.
+        guard = EnforcerSupport.pruned_tombstone_guard
+        scoped_group = clauses.empty? ? nil : EnforcerSupport.guarded_scope_group(clauses, guard)
+
         # Monotonic union (B-123): a scoped read line on the metadata
         # doctype must never remove a row the metadata gate reaches. OR the
         # scope clause with the metadata clause (flat gate only).
@@ -369,7 +383,7 @@ module Facet
           # The metadata gate reaches every row — no restriction.
           return {[] of String, [] of ::DB::Any} if meta_clauses.empty?
           unless meta_clauses == ["1=0"]
-            scoped_sql = clauses.empty? ? "1=0" : "(#{clauses.join(" OR ")})"
+            scoped_sql = scoped_group || "1=0"
             return {["(#{scoped_sql} OR #{meta_clauses.first})"], params + meta_params}
           end
         end
@@ -384,7 +398,7 @@ module Facet
           db, domain, doc_type, auth_context, start_idx + params.size, preload: preload
         )
         where = [] of String
-        where << "(#{clauses.join(" OR ")})" unless clauses.empty?
+        where << scoped_group if scoped_group
         where.concat(chain_clauses)
 
         # Neither a leaf scope nor a chain clause: unrestricted.
@@ -414,7 +428,7 @@ module Facet
       ) : Bool
         return false if auth_context.system? || auth_context.preview?
         return false if authorize_path.nil? && MetadataGate.metadata_doctype?(domain, doc_type)
-        return false if definition_child_readable?(auth_context, authorize_path, authorize_root_id)
+        return false if definition_child_readable?(domain, auth_context, authorize_path, authorize_root_id)
 
         EnforcerSupport.dispatch_action("read", domain, doc_type, auth_context, authorize_path).denied?
       end
@@ -454,7 +468,7 @@ module Facet
         end
 
         # Definition-plane children of a readable doctype — see `list_denied?`.
-        return false if definition_child_readable?(auth_context, authorize_path, authorize_root_id)
+        return false if definition_child_readable?(domain, auth_context, authorize_path, authorize_root_id)
 
         EnforcerSupport.dispatch_action("read", domain, doc_type, auth_context, authorize_path).denied?
       end
@@ -622,12 +636,14 @@ module Facet
       # the doctype the path descends from. `authorize_root_id` carries that
       # doctype's row id — absent on flat routes and on every other path.
       private def self.definition_child_readable?(
+        domain : String,
         auth_context : AuthContext,
         authorize_path : Array(String)?,
         authorize_root_id : String?,
       ) : Bool
         path = authorize_path
         root_id = authorize_root_id
+        return false unless domain == "core"
         return false if path.nil? || root_id.nil?
 
         MetadataGate.definition_child_readable?(path, root_id, auth_context)

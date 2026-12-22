@@ -1583,4 +1583,24 @@ module Facet::Assistant::DomainBuilder
       end
     end
   end
+
+  describe "write tool transactions" do
+    it "waits for the outer transaction to commit before publishing" do
+      with_db do |db|
+        context = make_domain_builder_context(db)
+        agent = build_domain_builder_agent(context)
+        doctype = "Commit#{unique_suffix}"
+        doc_id = "#{context.draft_domain}.#{doctype}"
+        args = {"definition" => doctype_definition_json(doctype, context.draft_domain)}
+
+        Facet::Database.with_transaction(db) do
+          result = call_domain_builder_tool(agent, "create_doctype", args)
+          result["ok"].as_bool.should be_true
+          event_manager.events_for("fanout:core.DocType:#{doc_id}").should be_empty
+        end
+
+        event_manager.events_for("fanout:core.DocType:#{doc_id}").size.should eq(1)
+      end
+    end
+  end
 end

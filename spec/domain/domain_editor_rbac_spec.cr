@@ -29,7 +29,7 @@ require "../support/iam_helper"
 # | Drop live domain                | yes   | no             | no                 |
 # | /check domain or doctype        | yes   | yes            | 403                |
 # | POST /Api/core/DocType          | yes   | in their domains | 403 (service)    |
-# | PUT/DELETE core.DocType         | yes   | in their domains | 403              |
+# | PUT/DELETE core.DocType         | yes   | in their domains | 404 (scope fails) |
 # | DocumentView writes             | yes   | in their domains | 403 / 422 (hook) |
 # | Manage core.DomainEditor rows   | yes   | no             | no                 |
 private def seed_rbac_infrastructure(db) : Nil

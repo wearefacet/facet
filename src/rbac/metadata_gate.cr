@@ -75,6 +75,17 @@ module Facet
         domain == "core" && (doc_type == "DocType" || doc_type == "Domain")
       end
 
+      # Drops the structural Domain lead from a definition path. The owning
+      # `core.Domain` is a lock dependency and a URL parent, but it adds no
+      # permission level to a `core.DocType` row or its views.
+      def self.permission_path(domain : String, doctype_path : Array(String)) : Array(String)
+        return doctype_path unless domain == "core"
+        return doctype_path unless doctype_path.size >= 2 &&
+                                   doctype_path[0] == "Domain" && doctype_path[1] == "DocType"
+
+        doctype_path[1..]
+      end
+
       # True when the nested-route composition path targets a definition-plane
       # child of a `core.DocType` row — `["DocType", "CollectionView"]` or
       # `["DocType", "DocumentView"]`. Only the two-segment form qualifies: a
@@ -100,8 +111,9 @@ module Facet
         root_id : String,
         auth_context : AuthContext,
       ) : Bool
-        return false unless definition_child_path?(doctype_path)
-        return false unless ceiling_allows?(auth_context, doctype_path[1])
+        path = permission_path("core", doctype_path)
+        return false unless definition_child_path?(path)
+        return false unless ceiling_allows?(auth_context, path[1])
 
         definition_readable?(auth_context, root_id)
       end

@@ -17,6 +17,8 @@ require "../error"
 require "../util/projections"
 require "../domain/editors"
 require "../document/projection_gucs"
+require "../document/row_access"
+require "../document/relation_resolver"
 
 module Facet
   module Doctype
@@ -50,6 +52,7 @@ module Facet
         body : String,
         auth_context : RBAC::AuthContext = RBAC::AuthContext.system,
         cause : Mutation::Cause? = nil,
+        expected_parents : Array(Document::RowAccess::ParentRef)? = nil,
       ) : Result | Facet::ServiceError
         Facet::Telemetry.trace "doctype.create" do |span|
           span["domain"] = domain
@@ -59,7 +62,7 @@ module Facet
 
           result = case {domain, doc_type}
                    when {"core", "DocType"}
-                     create_doctype_definition(db, body, actioner_id, auth_context, cause)
+                     create_doctype_definition(db, body, actioner_id, auth_context, cause, expected_parents)
                    else
                      Facet::ServiceError.new(501, "Not implemented: #{domain}.#{doc_type}")
                    end
@@ -74,6 +77,23 @@ module Facet
 
           result
         end
+      end
+
+      # Validates an expected Domain parent against the parsed body
+      # definition without locking a parent row. Batch uses this pass so a
+      # mismatched command never waits on an unrelated Domain row.
+      def self.expected_parent_error(
+        db : DB::Connection,
+        body : String,
+        expected_parents : Array(Document::RowAccess::ParentRef)?,
+      ) : Facet::ServiceError?
+        return nil unless expected_parents
+
+        definition = parse_definition(body)
+        return definition if definition.is_a?(Facet::ServiceError)
+
+        canonical_expected = canonicalize_expected_parents(db, expected_parents)
+        expected_parent_failure(definition, canonical_expected)
       end
 
       # ── Private ──────────────────────────────────────────────────────────
@@ -148,6 +168,79 @@ module Facet
         nil
       end
 
+      private def self.parse_definition(body : String) : DoctypeDefinition | Facet::ServiceError
+        DoctypeDefinition.from_json(body)
+      rescue ex : JSON::ParseException
+        Facet::ServiceError.new(422, "Invalid doctype definition: #{ex.message}")
+      end
+
+      private def self.canonicalize_expected_parents(
+        db : DB::Connection,
+        expected_parents : Array(Document::RowAccess::ParentRef)?,
+      ) : Array(Document::RowAccess::ParentRef)?
+        expected_parents.try do |refs|
+          refs.map do |ref|
+            Document::RowAccess::ParentRef.new(
+              doc_type: ref.doc_type,
+              id: Document::RowAccess.canonical_doc_id(db, "core", ref.doc_type, ref.id),
+            )
+          end
+        end
+      end
+
+      private def self.expected_parent_failure(
+        definition : DoctypeDefinition,
+        expected : Array(Document::RowAccess::ParentRef)?,
+      ) : Facet::ServiceError?
+        return nil unless expected
+
+        expected_domain = expected.last?
+        unless expected_domain && expected_domain.doc_type == "Domain" && expected_domain.id == definition.domain
+          return Document::RelationResolver.parent_unavailable("core", "Domain", definition.domain)
+        end
+        nil
+      end
+
+      # Locks the Domain parent and requires a live chain when the URL names
+      # an expected parent.
+      private def self.lock_domain_parent(
+        txn : DB::Connection,
+        domain_id : String,
+        expected : Array(Document::RowAccess::ParentRef)?,
+      ) : Facet::ServiceError?
+        locked_domain = Document::RowAccess.lock_chain(txn, "core", "Domain", domain_id)
+        return locked_domain if locked_domain.is_a?(Facet::ServiceError)
+        domain_chain = locked_domain.as(Document::RowAccess::Chain)
+        if expected
+          unless domain_chain.live? && Document::RowAccess.parents_match?(domain_chain, expected, include_target: true)
+            return Document::RelationResolver.parent_unavailable("core", "Domain", domain_id)
+          end
+          nil
+        elsif !domain_chain.live?
+          Facet::ServiceError.new(422, "Domain '#{domain_id}' does not exist. Create it as a core.Domain document first.")
+        end
+      end
+
+      # Stages the projection GUCs the trigger reads (search corpus,
+      # links, display_name). The raw create stages nothing on its own, and
+      # an unstaged GUC stores NULL derived columns (B-78) — a REST-registered
+      # doctype then matches nothing on `filters[search]`. The templates come
+      # from the stored `core.DocType` definition — the doctype this row is
+      # written under — never from the definition being registered (that
+      # renders the corpus from the new doctype's document-facing template,
+      # which stores NULL or garbage against definition content). The system
+      # definition is live before any REST create (the seed registers it); a
+      # fetch that still fails takes the no-definition branch, the pipeline
+      # fallback.
+      private def self.stage_definition_gucs(txn : DB::Connection, content_json : String) : Nil
+        core_doctype_defn = DefinitionStore.fetch(txn, "core.DocType")
+        if core_doctype_defn
+          Document::ProjectionGucs.set_all(txn, core_doctype_defn, JSON.parse(content_json))
+        else
+          Document::ProjectionGucs.clear_all(txn)
+        end
+      end
+
       # Handles core.DocType creation: validate the definition, persist it.
       private def self.create_doctype_definition(
         db : DB::Connection,
@@ -155,24 +248,30 @@ module Facet
         actioner_id : String,
         auth_context : RBAC::AuthContext,
         cause : Mutation::Cause? = nil,
+        expected_parents : Array(Document::RowAccess::ParentRef)? = nil,
       ) : Result | Facet::ServiceError
         # 0. Authorize the doctype creation
         unless RBAC::WriteEnforcer.authorize_create(db, "core", "DocType", auth_context)
           return Facet::ServiceError.new(403, "Forbidden")
         end
 
-        definition = begin
-          DoctypeDefinition.from_json(body)
-        rescue ex : JSON::ParseException
-          return Facet::ServiceError.new(422, "Invalid doctype definition: #{ex.message}")
+        definition = parse_definition(body)
+        return definition if definition.is_a?(Facet::ServiceError)
+
+        canonical_expected = canonicalize_expected_parents(db, expected_parents)
+        if failure = expected_parent_failure(definition, canonical_expected)
+          return failure
         end
 
         # Ensure the domain exists as a core.Domain document. This must
         # happen before validation so we can pick the correct validator:
         # draft domains permit the `_` prefix and skip migration gap checks
-        # (mirrors `Doctype::Update`'s draft-mode branch).
-        domain_check = domain_exists?(db, definition.domain)
-        return domain_check if domain_check.is_a?(Facet::ServiceError)
+        # (mirrors `Doctype::Update`'s draft-mode branch). A nested create
+        # proves and locks the expected parent in the write transaction.
+        if canonical_expected.nil?
+          domain_check = domain_exists?(db, definition.domain)
+          return domain_check if domain_check.is_a?(Facet::ServiceError)
+        end
 
         # Domain-membership gate. The permission scopes are presence-only at
         # create time (the row does not exist yet), so a role whose only
@@ -203,25 +302,20 @@ module Facet
 
         content_json = definition.to_json
 
-        mut_id, projection = Database.with_transaction(db, ignore_if_set: true) do |txn|
-          # Stage the projection GUCs the trigger reads (search corpus,
-          # links, display_name). The raw create below stages nothing on
-          # its own, and an unstaged GUC stores NULL derived columns
-          # (B-78) — a REST-registered doctype then matches nothing on
-          # `filters[search]`. The templates come from the stored
-          # `core.DocType` definition — the doctype this row is written
-          # under — never from the definition being registered (that
-          # renders the corpus from the new doctype's document-facing
-          # template, which stores NULL or garbage against definition
-          # content). The system definition is live before any REST
-          # create (the seed registers it); a fetch that still fails
-          # takes the no-definition branch, the pipeline fallback.
-          core_doctype_defn = DefinitionStore.fetch(txn, "core.DocType")
-          if core_doctype_defn
-            Document::ProjectionGucs.set_all(txn, core_doctype_defn, JSON.parse(content_json))
-          else
-            Document::ProjectionGucs.clear_all(txn)
+        txn_result = Database.with_transaction(db, ignore_if_set: true) do |txn|
+          # Prove the owning Domain parent is live under the shared
+          # Domain -> DocType lock order before writing the definition. A
+          # nested URL names the expected Domain; the stored link must match.
+          parent_failure = lock_domain_parent(txn, definition.domain, canonical_expected)
+          next parent_failure if parent_failure
+
+          # Recheck after the Domain lock: a concurrent registration of the
+          # same pair has committed while this request waited for the lock.
+          if Util::Projections.exists?(txn, "core", "DocType", doc_id)
+            next Facet::ServiceError.new(409, "Doctype '#{doc_id}' already exists")
           end
+
+          stage_definition_gucs(txn, content_json)
 
           # The persist + fetch below are wrapped so the mutation is
           # atomic per the service contract.
@@ -246,6 +340,14 @@ module Facet
 
           this_proj = Mutation::Client.fetch_projection(txn, "core", "DocType", doc_id)
 
+          Event::Publisher.enqueue(
+            domain: "core", doc_type: "DocType",
+            doc_id: doc_id,
+            event: "registered", mutation_id: this_mut_id,
+            actioner_id: actioner_id,
+            connection: txn,
+          )
+
           # No default `core.CollectionView` row is created here. A new
           # doctype starts with zero views; the listing renders a starter
           # screen that offers to create one (table, kanban, calendar),
@@ -254,6 +356,8 @@ module Facet
 
           {this_mut_id, this_proj}
         end
+        return txn_result if txn_result.is_a?(Facet::ServiceError)
+        mut_id, projection = txn_result
 
         # Invalidate cache so subsequent reads see the new definition. A
         # negative entry may already be cached for this id — an authoring
@@ -266,13 +370,6 @@ module Facet
         # Trigger index sync asynchronously — indexes are created in a
         # background fiber so the HTTP response is not blocked.
         Index::Manager.sync(db, definition)
-
-        Event::Publisher.enqueue(
-          domain: "core", doc_type: "DocType",
-          doc_id: "#{definition.domain}.#{definition.doctype}",
-          event: "registered", mutation_id: mut_id,
-          actioner_id: actioner_id,
-        )
 
         # The replication registry is NOT eagerly refreshed here. The
         # `registered` event enqueued above is delivered by the HTTP

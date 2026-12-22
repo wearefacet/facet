@@ -21,18 +21,28 @@ module Facet
     #
     # ## Algorithm
     #
-    # 1. Select ids of tombstones older than `tombstone.content_retention_days`
+    # 1. Lock a batch of tombstones older than `tombstone.content_retention_days`
     #    whose payload is not already cleared (`content <> '{}'` OR
-    #    `links <> '[]'` OR `search IS NOT NULL`).
-    # 2. Clear `content`/`links`/`search` on those ids in one UPDATE per
-    #    batch. Each batch is its own implicit transaction, so a failure
-    #    does not roll back earlier batches and a rerun resumes from where
-    #    the failed run left off.
-    # 3. Repeat until a batch returns fewer ids than the batch size.
+    #    `links <> '[]'` OR `search IS NOT NULL`). Rows are matched by their
+    #    full composite key `(domain, doc_type, id)`, locked in the shared
+    #    byte order (`COLLATE "C"`) every row-lock path uses, so a concurrent
+    #    write or rollback cannot lock the same rows in the opposite order.
+    # 2. Clear `content`/`links`/`search` on those rows in the same UPDATE and
+    #    stamp `meta.payload_pruned = true`. Each batch is its own implicit
+    #    transaction, so a failure does not roll back earlier batches and a
+    #    rerun resumes from where the failed run left off. The UPDATE re-checks
+    #    the tombstone predicate, so a row restored while the batch waited is
+    #    left untouched.
+    # 3. Count only rows the UPDATE actually changed, and repeat until a batch
+    #    changes fewer rows than the batch size.
     #
     # `display_name` is never cleared — audit views label tombstoned rows
     # with it. Already-cleared tombstones do not match the payload
     # predicate, so repeated passes are no-ops (idempotent).
+    #
+    # `meta.payload_pruned` tells the RBAC scope gates that the content is
+    # gone, so a content-based scope that matches an absent field fails
+    # closed on the tombstone and on any ancestor.
     class TombstoneContentPrune
       Log = ::Log.for("facet.cron.tombstone_content_prune")
 
@@ -70,47 +80,58 @@ module Facet
         return 0 if retention_days <= 0
         total = 0
         loop do
-          ids = select_expired_ids(db, retention_days)
-          break if ids.empty?
-
-          db.exec(
-            <<-SQL,
-              UPDATE projections
-              SET
-                  content = '{}'::jsonb,
-                  links   = '[]'::jsonb,
-                  search  = NULL
-              WHERE id = ANY($1)
-            SQL
-            ids,
-          )
-          total += ids.size
-          break if ids.size < BATCH_SIZE
+          changed = prune_batch(db, retention_days)
+          total += changed
+          break if changed < BATCH_SIZE
         end
         total
       end
 
       # ── Private ─────────────────────────────────────────────────────
 
-      # Returns the ids of expired tombstones that still carry a payload.
-      # `deleted_at` and `now()` are both tz-naive UTC, so the interval
-      # comparison is deterministic (see the Time / Timezone contract).
-      private def self.select_expired_ids(db : DB::Connection, retention_days : Int32) : Array(String)
-        db.query_all(
+      # Locks and clears one bounded batch, returning the number of rows the
+      # UPDATE changed. `deleted_at` and `now()` are both tz-naive UTC, so the
+      # interval comparison is deterministic (see the Time / Timezone
+      # contract).
+      private def self.prune_batch(db : DB::Connection, retention_days : Int32) : Int32
+        cleared = db.query_all(
           <<-SQL,
-            SELECT id FROM projections
-            WHERE deleted_at IS NOT NULL
-              AND deleted_at < now() - make_interval(days => $1)
+            WITH batch AS (
+              SELECT domain, doc_type, id
+              FROM projections
+              WHERE deleted_at IS NOT NULL
+                AND deleted_at < now() - make_interval(days => $1)
+                AND (
+                     content <> '{}'::jsonb
+                  OR links   <> '[]'::jsonb
+                  OR search IS NOT NULL
+                )
+              ORDER BY domain COLLATE "C", doc_type COLLATE "C", id COLLATE "C"
+              LIMIT #{BATCH_SIZE}
+              FOR UPDATE
+            )
+            UPDATE projections p
+            SET
+                content = '{}'::jsonb,
+                links   = '[]'::jsonb,
+                search  = NULL,
+                meta    = COALESCE(p.meta, '{}'::jsonb) || '{"payload_pruned": true}'::jsonb
+            FROM batch b
+            WHERE p.domain = b.domain
+              AND p.doc_type = b.doc_type
+              AND p.id = b.id
+              AND p.deleted_at IS NOT NULL
               AND (
-                   content <> '{}'::jsonb
-                OR links   <> '[]'::jsonb
-                OR search IS NOT NULL
+                   p.content <> '{}'::jsonb
+                OR p.links   <> '[]'::jsonb
+                OR p.search IS NOT NULL
               )
-            LIMIT #{BATCH_SIZE}
+            RETURNING p.id
           SQL
           retention_days,
           as: String,
         )
+        cleared.size
       end
     end
   end

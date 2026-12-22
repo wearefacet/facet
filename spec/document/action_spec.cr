@@ -8,6 +8,41 @@ require "../../src/doctype"
 require "../../src/document"
 require "../../src/rbac"
 
+private def create_action_tombstone(db : DB::Connection, domain : String, doctype : String, owner_id : String) : String
+  ensure_domain(db, domain)
+  script = <<-LUA
+    local export = {}
+    function export.create(ctx) end
+    function export.promote(ctx)
+      ctx.root.status = "promoted"
+    end
+    return export
+  LUA
+  fields = %({"title": {"type": "string"}, "status": {"type": "string"}, "owner_id": {"type": "string"}})
+  actions = %({"promote": {"args": {}}})
+  scopes = %({"mine": {"where": {"owner_id": "$self"}}})
+  defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": #{fields}, "actions": #{actions}, "scopes": #{scopes}, "script": #{script.to_json}})
+  expect_create_success(Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system))
+
+  created = expect_create_success(Facet::Document::Create.call(
+    db, domain, doctype,
+    %({"title": "Task", "status": "draft", "owner_id": "#{owner_id}"}),
+    Facet::RBAC::AuthContext.system
+  ))
+  doc_id = created.projection.id
+  Facet::Document::Delete.call(
+    db, domain, doctype, doc_id, Facet::RBAC::AuthContext.system
+  ).should be_a(Facet::Document::Delete::Result)
+  doc_id
+end
+
+private def action_tombstone_mutation_count(db : DB::Connection, domain : String, doctype : String, doc_id : String) : Int64
+  db.query_one(
+    "SELECT count(*) FROM mutations WHERE domain = $1 AND doc_type = $2 AND doc_id = $3",
+    domain, doctype, doc_id, as: Int64
+  )
+end
+
 describe Facet::Document::Action do
   it "executes a named action on a document" do
     with_temp_doctype("actbasic") do |db, domain, doctype|
@@ -196,13 +231,13 @@ describe Facet::Document::Action do
     end
   end
 
-  it "returns 404 for an unknown doctype" do
+  it "returns a non-disclosing 404 for an unknown doctype" do
     with_db do |db|
       result = Facet::Document::Action.call(db, "nonexistent", "Unknown", "some-id", "promote", "{}", Facet::RBAC::AuthContext.system)
       result.should be_a(Facet::ServiceError)
       err = result.as(Facet::ServiceError)
       err.status.should eq(404)
-      err.message.should contain("Unknown doctype")
+      err.message.should contain("not found")
     end
   end
 
@@ -1205,6 +1240,74 @@ describe Facet::Document::Action do
       ok = Facet::Document::Action.call(db, domain, doctype, submitted_id, "approve", "{}", Facet::RBAC::AuthContext.system)
       ok.should be_a(Facet::Document::Action::Result)
       ok.as(Facet::Document::Action::Result).projection.content["status"].as_s.should eq("approved")
+    end
+  end
+
+  it "returns 410 for a scoped owner action on a visible tombstone without writes" do
+    with_temp_doctype("acttombscope") do |db, domain, doctype|
+      doc_id = create_action_tombstone(db, domain, doctype, "alice")
+      role = rbac_role([
+        rbac_perm("promote", "#{domain}.#{doctype}", ["$mine"]),
+      ])
+      auth = Facet::RBAC::AuthContext.authenticated("alice", role)
+      before = Facet::Mutation::Client.fetch_projection(db, domain, doctype, doc_id)
+      before_count = action_tombstone_mutation_count(db, domain, doctype, doc_id)
+
+      result = Facet::Document::Action.call(db, domain, doctype, doc_id, "promote", "{}", auth)
+
+      result.should be_a(Facet::ServiceError)
+      result.as(Facet::ServiceError).status.should eq(410)
+      after = Facet::Mutation::Client.fetch_projection(db, domain, doctype, doc_id)
+      after.content.should eq(before.content)
+      action_tombstone_mutation_count(db, domain, doctype, doc_id).should eq(before_count)
+    end
+  end
+
+  it "keeps an app row-denial audit event when the action rolls back" do
+    with_temp_doctype("actrowdenyaudit") do |db, domain, doctype|
+      Facet::Doctype::Seed.ensure_doctype(db, "iam", "LoginEvent")
+      Facet::Doctype::DefinitionStore.cache.clear
+      doc_id = create_action_tombstone(db, domain, doctype, "alice")
+      role = rbac_role([
+        rbac_perm("promote", "#{domain}.#{doctype}", ["$mine"]),
+      ])
+      grants = %([{"target": "#{domain}.#{doctype}", "actions": [{"name": "promote", "required": true}]}])
+      app = Facet::RBAC::AppScope.from_content(
+        "action_row_audit", JSON.parse(%({"grants": #{grants}})),
+      )
+      effective = Facet::RBAC::GrantResolver.resolve(app, role)
+      ctx = Facet::RBAC::AuthContext.app_scoped("bob", role, effective, "action_row_audit")
+
+      result = Facet::Document::Action.call(db, domain, doctype, doc_id, "promote", "{}", ctx)
+
+      result.should be_a(Facet::ServiceError)
+      result.as(Facet::ServiceError).status.should eq(404)
+      event = db.query_one?(
+        "SELECT content FROM projections WHERE domain = 'iam' AND doc_type = 'LoginEvent' " \
+        "AND content->>'event' = 'layer1_denied' AND content->>'app' = $1",
+        "action_row_audit", as: JSON::Any)
+      event.should_not be_nil
+      event.not_nil!["details"].as_s.should contain("promote")
+    end
+  end
+
+  it "returns 404 for an out-of-scope action on a tombstone without writes" do
+    with_temp_doctype("acttombscope") do |db, domain, doctype|
+      doc_id = create_action_tombstone(db, domain, doctype, "alice")
+      role = rbac_role([
+        rbac_perm("promote", "#{domain}.#{doctype}", ["$mine"]),
+      ])
+      auth = Facet::RBAC::AuthContext.authenticated("bob", role)
+      before = Facet::Mutation::Client.fetch_projection(db, domain, doctype, doc_id)
+      before_count = action_tombstone_mutation_count(db, domain, doctype, doc_id)
+
+      result = Facet::Document::Action.call(db, domain, doctype, doc_id, "promote", "{}", auth)
+
+      result.should be_a(Facet::ServiceError)
+      result.as(Facet::ServiceError).status.should eq(404)
+      after = Facet::Mutation::Client.fetch_projection(db, domain, doctype, doc_id)
+      after.content.should eq(before.content)
+      action_tombstone_mutation_count(db, domain, doctype, doc_id).should eq(before_count)
     end
   end
 end

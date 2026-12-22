@@ -174,6 +174,7 @@ module Facet
             Event::Publisher.enqueue(
               domain: to_domain, doc_type: doc_type, doc_id: new_doc_id,
               event: "created", mutation_id: mut_id, actioner_id: actioner_id,
+              connection: txn,
             )
           end
         rescue e : CopyAborted
