@@ -198,7 +198,7 @@ describe Facet::Index::List, tags: "db" do
       idx_list_insert(db, IDX_DOMAIN, "LDenied", "name", "btree", "active", "idx_env_idxlist_d")
 
       result = Facet::Index::List.call(db, auth_context: Facet::RBAC::AuthContext.denied)
-      err = expect_service_error(result, 403)
+      expect_service_error(result, 403)
     end
   end
 

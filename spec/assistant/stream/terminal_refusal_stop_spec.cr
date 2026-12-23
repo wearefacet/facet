@@ -109,7 +109,7 @@ describe Facet::Assistant::Stream::TerminalRefusalStop do
       {"success envelope", %({"ok":true,"data":{"status":"created"}})},
       {"agent-cr callback failure", "Error executing tool 'create_document': boom"},
       {"plain text", "Sunny, 18 degrees in Paris"},
-    ].each do |kind, content|
+    ].each do |_kind, content|
       response = Agent::Response.new
       msg = tool_message(content)
       ctx = tool_context("create_document", %({"id": "doc_1"}), response)

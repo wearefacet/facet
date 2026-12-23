@@ -151,7 +151,7 @@ describe Facet::IAM::PasswordReset, tags: ["db", "redis"] do
         create_test_account(db, email: "reset@example.com")
 
         result = Facet::IAM::PasswordReset.confirm(db, "totally-fake-token", "new-password-1")
-        err = expect_service_error(result, 401)
+        expect_service_error(result, 401)
 
         # Case: rejects an expired token
         redis_cleanup
@@ -160,7 +160,7 @@ describe Facet::IAM::PasswordReset, tags: ["db", "redis"] do
         expire_reset_token(db, account_id)
 
         result = Facet::IAM::PasswordReset.confirm(db, reset_token, "new-password-1")
-        err = expect_service_error(result, 401)
+        expect_service_error(result, 401)
       end
     end
 
@@ -170,7 +170,7 @@ describe Facet::IAM::PasswordReset, tags: ["db", "redis"] do
         reset_token = mint_reset_token(db, account_id)
 
         result = Facet::IAM::PasswordReset.confirm(db, reset_token, "short")
-        err = expect_service_error(result, 422)
+        expect_service_error(result, 422)
 
         # Token should still be usable — short-password is a client error,
         # not a consumption event.
@@ -188,7 +188,7 @@ describe Facet::IAM::PasswordReset, tags: ["db", "redis"] do
         r1.should be_a(Facet::IAM::PasswordReset::Confirmed)
 
         r2 = Facet::IAM::PasswordReset.confirm(db, reset_token, "another-password-1")
-        err = expect_service_error(r2, 401)
+        expect_service_error(r2, 401)
       end
     end
 

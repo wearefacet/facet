@@ -197,12 +197,7 @@ module Facet
           end
 
           if aggregate && aggregate.in?(Aggregate::FIELD_AGGREGATES) && (field_param = field)
-            result = field_aggregate_result(db, defn, aggregate.as(String), where_sql, all_params, field_param, auth_context, skip_authorization, domain, doc_type, authorize_path)
-            return result if result.is_a?(Facet::ServiceError)
-
-            span["field"] = field_param
-            span["total"] = result.count
-            return result
+            return field_aggregate_list_result(db, defn, aggregate.as(String), field_param, where_sql, all_params, auth_context, span, skip_authorization, domain, doc_type, authorize_path)
           end
 
           list_page(db, where_sql, order_sql, all_params, defn, page, items_per_page, auth_context, span, skip_authorization, authorize_path, authorize_root_id) do |conn|
@@ -381,6 +376,30 @@ module Facet
         return Facet::ServiceError.new(422, "Unknown scope: #{named_scope}") if named_scope && !definition.scopes.has_key?(named_scope)
 
         definition
+      end
+
+      # Runs the field-aggregate branch and records the span attributes.
+      # Kept out of `call` so its cyclomatic complexity stays in budget.
+      private def self.field_aggregate_list_result(
+        db : DB::Connection,
+        definition : Doctype::DoctypeDefinition,
+        aggregate : String,
+        field_param : String,
+        where_sql : String,
+        all_params : Array(::DB::Any),
+        auth_context : RBAC::AuthContext,
+        span : OpenTelemetry::API::Span,
+        skip_authorization : Bool,
+        domain : String,
+        doc_type : String,
+        authorize_path : Array(String)?,
+      ) : AggregateResult | Facet::ServiceError
+        result = field_aggregate_result(db, definition, aggregate, where_sql, all_params, field_param, auth_context, skip_authorization, domain, doc_type, authorize_path)
+        return result if result.is_a?(Facet::ServiceError)
+
+        span["field"] = field_param
+        span["total"] = result.count
+        result
       end
 
       # The field-aggregate request body: the no-grant empty-set answer,

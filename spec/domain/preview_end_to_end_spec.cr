@@ -132,7 +132,7 @@ describe "Preview mode end-to-end", tags: "db" do
             %({"name": "leak"}),
             preview_principal(draft_id),
           )
-          err = expect_service_error(result, 403)
+          expect_service_error(result, 403)
         end
       end
     end

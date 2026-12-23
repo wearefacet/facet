@@ -204,7 +204,7 @@ describe Facet::IAM::MFA, tags: ["db", "redis"] do
 
         # Subsequent calls are short-circuited by the brute-force guard.
         result6 = Facet::IAM::MFA.verify(db, account_id, "000000")
-        err6 = expect_service_error(result6, 429)
+        expect_service_error(result6, 429)
       end
     end
 

@@ -369,7 +369,7 @@ describe Facet::Document::List, tags: "db" do
       # never leaks the row total. A caller that holds a read grant gets
       # the scope-narrowed count instead (see the scoped specs above).
       result = Facet::Document::List.call(db, domain, doctype, auth_context: Facet::RBAC::AuthContext.denied, aggregate: "count")
-      err = expect_service_error(result, 403)
+      expect_service_error(result, 403)
     end
 
     # lists documents of a given doctype
@@ -550,20 +550,20 @@ describe Facet::Document::List, tags: "db" do
 
     # queries the primary on a retry when a read connection cannot see the migration
     reset_spec_state
-    domain = "listmigreplica"
-    dt = "T#{unique_suffix}"
+    replica_domain = "listmigreplica"
+    replica_dt = "T#{unique_suffix}"
     doc_id = ""
     with_db do |db|
-      ensure_domain(db, domain)
+      ensure_domain(db, replica_domain)
       script = LUA_MIGRATE_PRIORITY_LOW
       fields_json = %({"title": {"type": "string", "required": true}, "priority": {"type": "string", "filters": ["equality"]}})
-      body = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 1, "fields": #{fields_json}, "script": #{script.to_json}})
+      body = %({"doctype": "#{replica_dt}", "domain": "#{replica_domain}", "schema_version": 1, "fields": #{fields_json}, "script": #{script.to_json}})
       defn = Facet::Doctype::DoctypeDefinition.from_json(body)
       Facet::Doctype::Create.call(db, "core", "DocType", defn.to_json, Facet::RBAC::AuthContext.system).should be_a(Facet::Doctype::Create::Result)
-      created = Facet::Document::Create.call(db, domain, dt, %({"title": "my doc", "priority": "high"}), Facet::RBAC::AuthContext.system)
+      created = Facet::Document::Create.call(db, replica_domain, replica_dt, %({"title": "my doc", "priority": "high"}), Facet::RBAC::AuthContext.system)
       doc_id = created.as(Facet::Document::Create::Result).projection.id
-      v2_schema = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 2, "fields": #{fields_json}, "migrations": {"1": "migrate_from_1"}, "script": #{script.to_json}})
-      Facet::Doctype::Update.call(db, "#{domain}.#{dt}", v2_schema, Facet::RBAC::AuthContext.system).should be_a(Facet::Doctype::Update::Result)
+      v2_schema = %({"doctype": "#{replica_dt}", "domain": "#{replica_domain}", "schema_version": 2, "fields": #{fields_json}, "migrations": {"1": "migrate_from_1"}, "script": #{script.to_json}})
+      Facet::Doctype::Update.call(db, "#{replica_domain}.#{replica_dt}", v2_schema, Facet::RBAC::AuthContext.system).should be_a(Facet::Doctype::Update::Result)
     end
 
     Facet::Database.with_db(:read_only) do |ro|
@@ -571,7 +571,7 @@ describe Facet::Document::List, tags: "db" do
       ro.query_one("SELECT 1", as: Int32)
       begin
         result = Facet::Document::List.call(
-          ro, domain, dt,
+          ro, replica_domain, replica_dt,
           filters: {"priority__eq" => JSON::Any.new("high")},
           auth_context: Facet::RBAC::AuthContext.system,
         )
@@ -583,7 +583,7 @@ describe Facet::Document::List, tags: "db" do
     end
 
     with_db do |db|
-      stored = Facet::Mutation::Client.fetch_projection(db, domain, dt, doc_id)
+      stored = Facet::Mutation::Client.fetch_projection(db, replica_domain, replica_dt, doc_id)
       stored.meta["schema_version"].as_i.should eq(2)
       stored.content["priority"].should eq(JSON.parse(%("low")))
     end
@@ -663,16 +663,16 @@ describe Facet::Document::List, tags: "db" do
 
     # recompiles context-set predicates on the primary after a migration recheck
     reset_spec_state
-    domain = "listmigctx#{unique_suffix(6)}"
-    dt = "T#{unique_suffix}"
+    ctx_domain = "listmigctx#{unique_suffix(6)}"
+    ctx_dt = "T#{unique_suffix}"
     doc_id = ""
     membership_id = ""
     with_db do |db|
       domain_content = %({"context_sets": {"my_items": {"from": "Membership", "select": "item", "where": {"account": "$self"}}}})
-      Facet::Mutation::Client.create(db, "core", "Domain", doc_id: domain, content: domain_content, actioner_id: "system")
+      Facet::Mutation::Client.create(db, "core", "Domain", doc_id: ctx_domain, content: domain_content, actioner_id: "system")
       membership_id = "membership_#{unique_suffix}"
       Facet::Mutation::Client.create(
-        db, domain, "Membership",
+        db, ctx_domain, "Membership",
         doc_id: membership_id,
         content: %({"account": "iam.Account.acc_ctx", "item": "allowed"}),
         actioner_id: "system",
@@ -686,13 +686,13 @@ describe Facet::Document::List, tags: "db" do
       return export
       LUA
       fields_json = %({"title": {"type": "string", "required": true}, "owner": {"type": "string"}, "priority": {"type": "string"}})
-      body = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 1, "fields": #{fields_json}, "scopes": {"visible": {"where": {"owner": "$my_items"}}}, "script": #{script.to_json}})
+      body = %({"doctype": "#{ctx_dt}", "domain": "#{ctx_domain}", "schema_version": 1, "fields": #{fields_json}, "scopes": {"visible": {"where": {"owner": "$my_items"}}}, "script": #{script.to_json}})
       defn = Facet::Doctype::DoctypeDefinition.from_json(body)
       Facet::Doctype::Create.call(db, "core", "DocType", defn.to_json, Facet::RBAC::AuthContext.system).should be_a(Facet::Doctype::Create::Result)
-      created = Facet::Document::Create.call(db, domain, dt, %({"title": "my doc", "owner": "allowed"}), Facet::RBAC::AuthContext.system)
+      created = Facet::Document::Create.call(db, ctx_domain, ctx_dt, %({"title": "my doc", "owner": "allowed"}), Facet::RBAC::AuthContext.system)
       doc_id = created.as(Facet::Document::Create::Result).projection.id
-      v2_schema = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 2, "fields": #{fields_json}, "scopes": {"visible": {"where": {"owner": "$my_items"}}}, "migrations": {"1": "migrate_from_1"}, "script": #{script.to_json}})
-      Facet::Doctype::Update.call(db, "#{domain}.#{dt}", v2_schema, Facet::RBAC::AuthContext.system).should be_a(Facet::Doctype::Update::Result)
+      v2_schema = %({"doctype": "#{ctx_dt}", "domain": "#{ctx_domain}", "schema_version": 2, "fields": #{fields_json}, "scopes": {"visible": {"where": {"owner": "$my_items"}}}, "migrations": {"1": "migrate_from_1"}, "script": #{script.to_json}})
+      Facet::Doctype::Update.call(db, "#{ctx_domain}.#{ctx_dt}", v2_schema, Facet::RBAC::AuthContext.system).should be_a(Facet::Doctype::Update::Result)
     end
 
     Facet::Database.with_db(:read_only) do |ro|
@@ -702,11 +702,11 @@ describe Facet::Document::List, tags: "db" do
         Facet::Database.with_independent_connection(:read_write) do |primary|
           primary.exec(
             "UPDATE projections SET deleted_at = now() WHERE domain = $1 AND doc_type = 'Membership' AND id = $2",
-            domain, membership_id,
+            ctx_domain, membership_id,
           )
         end
-        ctx = Facet::RBAC::AuthContext.authenticated("acc_ctx", rbac_role([rbac_perm("read", "#{domain}.#{dt}")]))
-        result = Facet::Document::List.call(ro, domain, dt, auth_context: ctx, named_scope: "visible")
+        ctx = Facet::RBAC::AuthContext.authenticated("acc_ctx", rbac_role([rbac_perm("read", "#{ctx_domain}.#{ctx_dt}")]))
+        result = Facet::Document::List.call(ro, ctx_domain, ctx_dt, auth_context: ctx, named_scope: "visible")
         result.should be_a(Facet::Document::List::Result)
         page = result.as(Facet::Document::List::Result)
         page.items.should be_empty
@@ -717,7 +717,7 @@ describe Facet::Document::List, tags: "db" do
     end
 
     with_db do |db|
-      stored = Facet::Mutation::Client.fetch_projection(db, domain, dt, doc_id)
+      stored = Facet::Mutation::Client.fetch_projection(db, ctx_domain, ctx_dt, doc_id)
       stored.meta["schema_version"].as_i.should eq(2)
       stored.content["priority"].should eq(JSON.parse(%("migrated")))
     end
@@ -1670,7 +1670,7 @@ describe Facet::Document::List, tags: "db" do
       # write side answers 403 for. A caller that holds a read grant gets
       # the scope-narrowed sum instead.
       result = Facet::Document::List.call(db, domain, doctype, auth_context: Facet::RBAC::AuthContext.denied, aggregate: "sum", field: "qty")
-      err = expect_service_error(result, 403)
+      expect_service_error(result, 403)
     end
 
     # hidden aggregate fields fail before pair and type validation

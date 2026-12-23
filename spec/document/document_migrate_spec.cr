@@ -510,7 +510,7 @@ module Facet::Document
         Facet::Doctype::Create.call(db, "core", "DocType", defn.to_json).should be_a(Facet::Doctype::Create::Result)
 
         result = Read.call(db, domain, dt, "#{domain}.#{dt}.nonexistent", Facet::RBAC::AuthContext.system)
-        err = expect_service_error(result, 404)
+        expect_service_error(result, 404)
       end
     end
 

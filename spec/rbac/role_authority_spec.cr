@@ -88,7 +88,7 @@ describe "RBAC::RoleAuthority on CRUD", tags: "db" do
 
       result = authority_create(db, "iam", "Roles",
         %({"name": "god_role", "level": 100, "permissions": [{"action": "*", "on": "*.*"}]}), ctx)
-      err = expect_service_error(result, 403)
+      expect_service_error(result, 403)
     end
 
     # denies creating a standing admin account

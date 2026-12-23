@@ -53,7 +53,7 @@ describe "Database.with_transaction error rollback", tags: "db" do
       result = Facet::Database.with_transaction do |txn|
         Facet::Document::CreateWithChildren.call(txn, domain, doctype, body, Facet::RBAC::AuthContext.system)
       end
-      err = expect_service_error(result, 422)
+      expect_service_error(result, 422)
 
       # The parent and the valid first child never reached the store.
       # The doctype rows live in the core domain, so a domain count of

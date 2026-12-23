@@ -582,7 +582,7 @@ describe Facet::Assistant::Resume, tags: "db" do
 
       # returns a 404 error for an unknown conversation
       unknown_result = Facet::Assistant::Resume.call(db, "01NONEXISTENT0000000000000000")
-      err = expect_service_error(unknown_result, 404)
+      expect_service_error(unknown_result, 404)
 
       # replays done and cancelled turns, and skips running and error turns
       conv = Facet::Assistant::Conversation.create(

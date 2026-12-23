@@ -11,7 +11,7 @@ describe Facet::HTTP::NestedPathResolver do
         result = Facet::HTTP::NestedPathResolver.resolve(
           db, "hr", "Employee", "e1", [] of String
         )
-        err = expect_service_error(result, 400)
+        expect_service_error(result, 400)
       end
     end
   end

@@ -593,7 +593,7 @@ module Facet
         ctx = webhook_actor("wh_ev_nonstr", "wh_ev_role_nonstr")
         body = WEBHOOK_BASE_BODY.merge({"events" => ["created", 42]}).to_json
         result = Document::Create.call(db, "core", "Webhook", body, ctx, doc_id: "wh_ev_nonstr")
-        err = expect_service_error(result, 422)
+        expect_service_error(result, 422)
       end
 
       reset_webhook_doctype_scenario!
