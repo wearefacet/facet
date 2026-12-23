@@ -230,10 +230,7 @@ describe "Facet::MetricsCollectors", tags: ["db", "redis"] do
       # caches the result inside the TTL
       Facet::MetricsCollectors.reset!
       with_db { |db| db.exec("TRUNCATE artifact_references, artifact_grants, artifact_owners, artifacts RESTART IDENTITY CASCADE") }
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db { |db| metrics_collector_insert_artifact(db, "metrics_cache_1", 100_i64) }
       first = metrics_collector_scrape
       metrics_collector_series_value(first, "facet_artifact_bytes").should eq(100.0)

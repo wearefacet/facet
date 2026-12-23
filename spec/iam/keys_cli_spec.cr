@@ -11,24 +11,6 @@ require "../../src/iam"
 # audit event with `Source=cli`.
 
 # Captures what the command `puts` — fd-level, so it sees the raw writes.
-private def capture_stdout(&) : String
-  STDOUT.flush
-  saved_fd = LibC.dup(STDOUT.fd)
-  path = File.tempname("spec_keys_cli", ".txt")
-  file = File.open(path, "w")
-  LibC.dup2(file.fd, STDOUT.fd)
-  begin
-    yield
-    STDOUT.flush
-  ensure
-    LibC.dup2(saved_fd, STDOUT.fd)
-    LibC.close(saved_fd)
-    file.close
-  end
-  body = File.read(path)
-  File.delete(path) rescue nil
-  body
-end
 
 # A role whose connectivity excludes the `api` channel — the sad path the
 # seed roles never hit (admin carries every channel, editor/viewer carry
@@ -48,10 +30,7 @@ end
 
 # Re-establishes the group `before_each` contract between inlined scenarios.
 private def reset_keys_cli_scenario! : Nil
-  db_truncate_mutations
-  Facet::Doctype::DefinitionStore.cache.clear
-  Facet::Grants::Registry.mark_stale
-  Fiber.current.auth_context = nil
+  reset_spec_state
   with_db do |db|
     %w[core.DocType core.Domain iam.Account].each do |dir|
       domain, doctype = dir.split(".", 2)

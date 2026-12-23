@@ -24,11 +24,7 @@ require "../support/oauth_helper"
 # - No catalogue entry takes the `read_skill` name — every surface's
 #   tools/call intercepts it before the registry (see mcp.md).
 describe "AgentTools", tags: "db" do
-  before_each do
-    with_db do |db|
-      seed_iam_doctypes(db)
-    end
-  end
+  before_each_seed_iam
 
   it "lists role-filtered tools, advertises definitions and reserves read_skill" do
     # returns no tools for a system principal (fail closed)

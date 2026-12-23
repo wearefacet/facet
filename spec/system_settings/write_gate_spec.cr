@@ -55,48 +55,30 @@ describe Facet::SystemSettings::WriteGate do
       })).should be_empty
 
       # rejects a string where a number belongs
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       errors = errors_for(%({"assistant": {"temperature": "hot"}}))
       errors.should_not be_empty
       errors.first.code.should eq("invalid_type")
 
       # rejects a boolean where a number belongs
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       errors_for(%({"assistant": {"temperature": true}})).should_not be_empty
 
       # rejects a number where a string belongs
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       errors_for(%({"mail": {"from_address": 42}})).should_not be_empty
 
       # rejects a string where a boolean belongs
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       errors_for(%({"assistant": {"auto_execute_tools": "yes"}})).should_not be_empty
 
       # accepts integer and float forms on a number path
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       errors_for(%({"assistant": {"temperature": 1, "max_tokens": 4096}})).should be_empty
       errors_for(%({"assistant": {"temperature": 0.5}})).should be_empty
 
       # skips secret paths — the adoption pipeline owns their shape
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       errors_for(%({"assistant": {"api_key": "totally-not-a-handle"}})).should be_empty
     end
   end
@@ -108,18 +90,12 @@ describe Facet::SystemSettings::WriteGate do
       errors_for(%({"assistant": {"max_tokens": 100}})).should be_empty
 
       # rejects a negative max_history but accepts zero
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       errors_for(%({"assistant": {"max_history": -1}})).should_not be_empty
       errors_for(%({"assistant": {"max_history": 0}})).should be_empty
 
       # rejects a temperature outside 0.0..2.0
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       errors = errors_for(%({"assistant": {"temperature": 2.5}}))
       field_messages(errors, "assistant.temperature").should_not be_empty
 
@@ -127,19 +103,13 @@ describe Facet::SystemSettings::WriteGate do
       errors_for(%({"assistant": {"temperature": 2.0}})).should be_empty
 
       # rejects a port outside 1..65535
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       errors_for(%({"mail": {"smtp": {"port": 0}}})).should_not be_empty
       errors_for(%({"mail": {"smtp": {"port": 70000}}})).should_not be_empty
       errors_for(%({"mail": {"smtp": {"port": 587}}})).should be_empty
 
       # rejects non-positive artifact TTLs but lets the prune windows be zero (keep forever)
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       errors_for(%({"artifact": {"grant_ttl_seconds": 0}})).should_not be_empty
       errors_for(%({"artifact": {"grant_ttl_media_seconds": -1}})).should_not be_empty
       errors_for(%({"artifact": {"prune_after_days": 0}})).should be_empty
@@ -151,10 +121,7 @@ describe Facet::SystemSettings::WriteGate do
       })).should be_empty
 
       # lets the retention windows be zero (keep forever) but rejects negatives
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       errors_for(%({"mutations": {"retention_days": 0}, "tombstone": {"content_retention_days": 0}}))
         .should be_empty
       errors_for(%({"mutations": {"retention_days": -1}})).should_not be_empty
@@ -169,18 +136,12 @@ describe Facet::SystemSettings::WriteGate do
       errors_for(%({"assistant": {"name": "Jeeves"}})).should be_empty
 
       # refuses a blank name — whitespace only counts as blank
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       errors = errors_for(%({"assistant": {"name": "   "}}))
       field_messages(errors, "assistant.name").should_not be_empty
 
       # refuses a name over the 40-character chrome bound
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       long_name = "a" * 41
       errors = errors_for(%({"assistant": {"name": "#{long_name}"}}))
       field_messages(errors, "assistant.name").should_not be_empty
@@ -195,41 +156,26 @@ describe Facet::SystemSettings::WriteGate do
       field_messages(errors, "mail.smtp.host").should_not be_empty
 
       # accepts an smtp switch when the merged state carries a host
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       errors_for(%({"mail": {"adapter": "smtp", "smtp": {"host": "smtp.example.test"}}})).should be_empty
 
       # keeps a previously pinned host through a patch that only switches the adapter
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       # The deep merge is the caller's job (Document::Update); the gate sees
       # the merged state — here the host survives from the existing content.
       errors_for(%({"mail": {"adapter": "smtp", "smtp": {"host": "kept-host"}}})).should be_empty
 
       # rejects an empty host as missing
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       errors = errors_for(%({"mail": {"adapter": "smtp", "smtp": {"host": ""}}}))
       field_messages(errors, "mail.smtp.host").should_not be_empty
 
       # ignores the rule when the adapter stays null (follows the file)
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       errors_for(%({"mail": {"smtp": {"host": null}}})).should be_empty
 
       # allows the dev adapter outside production
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       errors_for(%({"mail": {"adapter": "dev"}})).should be_empty
     end
   end
@@ -240,10 +186,7 @@ describe Facet::SystemSettings::WriteGate do
       field_messages(errors, "artifact.storage.type").should_not be_empty
 
       # accepts a null storage type — the document never pins it
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       errors_for(%({"artifact": {"storage": {"type": null}}})).should be_empty
     end
 
@@ -268,33 +211,21 @@ describe Facet::SystemSettings::WriteGate do
         .should be_empty
 
       # accepts the auto sentinel for the timezone
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       errors_for(%({"localization": {"default_timezone": "auto"}})).should be_empty
 
       # refuses a timezone the runtime cannot load
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       errors = errors_for(%({"localization": {"default_timezone": "Bogus/Nowhere"}}))
       field_messages(errors, "localization.default_timezone").should_not be_empty
 
       # refuses a language outside the allowlist
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       errors = errors_for(%({"localization": {"default_language": "xx"}}))
       field_messages(errors, "localization.default_language").should_not be_empty
 
       # ignores unset values (follow the file)
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       errors_for(%({"localization": {"default_timezone": null, "default_language": null}})).should be_empty
     end
   end
@@ -315,42 +246,27 @@ describe Facet::SystemSettings::WriteGate do
       })).should be_empty
 
       # refuses a factor type outside none/totp
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       errors = errors_for(%({"iam": {"mfa": {"type": "sms"}}}))
       field_messages(errors, "iam.mfa.type").should_not be_empty
 
       # refuses an enforcement outside preferred/always
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       errors = errors_for(%({"iam": {"mfa": {"enforcement": "sometimes"}}}))
       field_messages(errors, "iam.mfa.enforcement").should_not be_empty
 
       # refuses an auth mode outside hybrid/oidc_only
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       errors = errors_for(%({"iam": {"auth": {"mode": "passwords_only"}}}))
       field_messages(errors, "iam.auth.mode").should_not be_empty
 
       # refuses oidc_only with zero enabled providers
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       errors = errors_for(%({"iam": {"auth": {"mode": "oidc_only"}}}))
       field_messages(errors, "iam.auth.mode").should_not be_empty
 
       # accepts oidc_only when one enabled provider document exists
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db do |db|
         Facet::Doctype::Seed.ensure_doctype(db, "iam", "OIDCProvider")
         handle = "sh_" + Facet::Util::ScriptHelpers.ulid
@@ -376,10 +292,7 @@ describe Facet::SystemSettings::WriteGate do
       errors_for(%({"iam": {"oidc": {"provision_roles": []}}})).should be_empty
 
       # accepts a list of live role references
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db do |db|
         seed_test_roles(db)
         errors_for(%({"iam": {"oidc": {"provision_roles": ["iam.Roles.editor", "iam.Roles.viewer"]}}}))
@@ -387,20 +300,14 @@ describe Facet::SystemSettings::WriteGate do
       end
 
       # rejects a non-array and a non-string entry
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       errors = errors_for(%({"iam": {"oidc": {"provision_roles": "iam.Roles.admin"}}}))
       errors.first.code.should eq("invalid_type")
       errors_for(%({"iam": {"oidc": {"provision_roles": ["iam.Roles.admin", 42]}}}))
         .should_not be_empty
 
       # refuses an entry that names no live iam.Roles document
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db do |db|
         seed_test_roles(db)
         errors = errors_for(%({"iam": {"oidc": {"provision_roles": ["iam.Roles.employee"]}}}))
@@ -410,10 +317,7 @@ describe Facet::SystemSettings::WriteGate do
       end
 
       # refuses a duplicated role
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db do |db|
         seed_test_roles(db)
         errors = errors_for(%({"iam": {"oidc": {"provision_roles": ["iam.Roles.editor", "iam.Roles.editor"]}}}))
@@ -438,10 +342,7 @@ describe Facet::SystemSettings::WriteGate do
       end
 
       # honors the file escape hatch with the same parity as the loader
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       previous = ENV["APP_ENV"]?
       ENV["APP_ENV"] = "production"
       config = Facet::Config.instance

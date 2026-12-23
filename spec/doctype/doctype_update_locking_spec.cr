@@ -54,10 +54,6 @@ private def doctype_put_lock_receive(done : Channel(String), description : Strin
   end
 end
 
-private def doctype_put_lock_suite_timeout_ms : Int32
-  Facet::Database.statement_timeout_ms || 0
-end
-
 private def doctype_put_lock_pid(db : DB::Connection, app_name : String) : Int32
   db.query_one(
     "SELECT pid FROM pg_stat_activity
@@ -119,7 +115,7 @@ private def doctype_put_lock_spawn_publish(
           end
           outcome = doctype_put_lock_publish_outcome(result)
         ensure
-          conn.exec("SET statement_timeout = #{doctype_put_lock_suite_timeout_ms}")
+          conn.exec("SET statement_timeout = #{suite_statement_timeout_ms}")
         end
       end
     rescue ex
@@ -147,7 +143,7 @@ private def doctype_put_lock_spawn_update(
           result = Facet::Doctype::Update.call(conn, doctype_id, body, Facet::RBAC::AuthContext.system)
           outcome = doctype_put_lock_update_outcome(result)
         ensure
-          conn.exec("SET statement_timeout = #{doctype_put_lock_suite_timeout_ms}")
+          conn.exec("SET statement_timeout = #{suite_statement_timeout_ms}")
         end
       end
     rescue ex
@@ -340,8 +336,7 @@ describe "Doctype::Update access answers", tags: "db" do
 
       [doctype_id, "#{domain}.Ghost"].each do |target_id|
         result = Facet::Doctype::Update.call(db, target_id, body, scoped_ctx)
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(404)
+        expect_service_error(result, 404)
       end
 
       no_update_ctx = Facet::RBAC::AuthContext.authenticated(
@@ -349,8 +344,7 @@ describe "Doctype::Update access answers", tags: "db" do
       )
       [doctype_id, "#{domain}.Ghost"].each do |target_id|
         result = Facet::Doctype::Update.call(db, target_id, body, no_update_ctx)
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(403)
+        expect_service_error(result, 403)
       end
     end
   end

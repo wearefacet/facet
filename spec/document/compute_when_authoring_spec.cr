@@ -63,8 +63,7 @@ describe "Doctype::Validation compute_when authoring" do
         "script": "local export = {}\\nfunction export.compute_t(ctx) return 0 end\\nreturn export"
       })
       result = Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system)
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
+      err = expect_service_error(result)
       err.status.should eq 422
       err.details.not_nil!.any? { |e| e.message.includes?("compute_when trigger 'lines'") }.should be_true
     end
@@ -80,8 +79,7 @@ describe "Doctype::Validation compute_when authoring" do
         "fields": {"price": {"type": "money", "compute": "price"}}
       })
       result = Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system)
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
+      err = expect_service_error(result)
       err.status.should eq 422
       err.details.not_nil!.any? { |e| e.message.includes?("'compute' applies only to a data field") }.should be_true
     end

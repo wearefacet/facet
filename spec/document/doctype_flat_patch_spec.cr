@@ -46,9 +46,7 @@ end
 private def reset_flat_patch_state
   db_truncate_mutations
   with_db(&.exec("DELETE FROM doctype_indexes WHERE domain = 'fpdom'"))
-  Facet::Doctype::DefinitionStore.cache.clear
-  Facet::Grants::Registry.mark_stale
-  Fiber.current.auth_context = nil
+  reset_spec_caches
 end
 
 describe "flat PATCH on core.DocType dispatches through Doctype::Update (B-371)", tags: "db" do

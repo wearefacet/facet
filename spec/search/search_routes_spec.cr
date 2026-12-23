@@ -57,8 +57,7 @@ private def create_search_doc(domain : String, doctype : String, name : String, 
     content = {"name" => JSON::Any.new(name)}
     content["owner_id"] = JSON::Any.new(owner_id) if owner_id
     result = Facet::Document::Create.call(db, domain, doctype, content.to_json, Facet::RBAC::AuthContext.system)
-    result.should be_a(Facet::Document::Create::Result)
-    result.as(Facet::Document::Create::Result).projection.id
+    expect_create_success(result).projection.id
   end
 end
 
@@ -68,8 +67,7 @@ private def create_search_child(domain : String, doctype : String, label : Strin
       db, domain, doctype, %({"label": "#{label}"}), Facet::RBAC::AuthContext.system,
       meta_overrides: {"parent_id" => JSON::Any.new(parent_id)},
     )
-    result.should be_a(Facet::Document::Create::Result)
-    result.as(Facet::Document::Create::Result).projection.id
+    expect_create_success(result).projection.id
   end
 end
 

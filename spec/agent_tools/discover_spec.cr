@@ -18,11 +18,7 @@ require "../support/agent_tools_helper"
 #   unknown doctype → NotFound.
 # - Missing/invalid arguments → InvalidParams with the argument named.
 describe "AgentTools::Discover", tags: "db" do
-  before_each do
-    with_db do |db|
-      seed_iam_doctypes(db)
-    end
-  end
+  before_each_seed_iam
 
   it "lists live domains and doctypes, and rejects unknown or malformed requests" do
     with_db do |db|

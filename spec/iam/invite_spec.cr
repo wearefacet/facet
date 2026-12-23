@@ -18,24 +18,6 @@ end
 # Redirects STDOUT to a temp file for the duration of the block and returns
 # what was written. The DevAdapter prints emails to stdout, so this captures
 # the delivered email body.
-def capture_stdout(&) : String
-  STDOUT.flush
-  saved_fd = LibC.dup(STDOUT.fd)
-  path = File.tempname("spec_email", ".txt")
-  file = File.open(path, "w")
-  LibC.dup2(file.fd, STDOUT.fd)
-  begin
-    yield
-    STDOUT.flush
-  ensure
-    LibC.dup2(saved_fd, STDOUT.fd)
-    LibC.close(saved_fd)
-    file.close
-  end
-  body = File.read(path)
-  File.delete(path) rescue nil
-  body
-end
 
 # Extracts the raw invite token from a captured email link.
 def extract_link_token(email_body : String) : String
@@ -121,8 +103,7 @@ describe Facet::IAM::Invite, tags: ["db", "redis"] do
 
         [service_id, disabled_id, suspended_id].each do |account_id|
           result = Facet::IAM::Invite.generate_temporary_password(db, account_id)
-          result.should be_a(Facet::ServiceError)
-          result.as(Facet::ServiceError).status.should eq(422)
+          expect_service_error(result, 422)
         end
       end
     end
@@ -200,9 +181,7 @@ describe Facet::IAM::Invite, tags: ["db", "redis"] do
         account_id = create_test_account(db, email: "disabled-invite@example.com", status: "disabled")
 
         result = Facet::IAM::Invite.send_invite(db, account_id)
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(422)
+        err = expect_service_error(result, 422)
         err.message.should eq("Account is disabled")
 
         reset_slot_exists?(db, account_id).should be_false
@@ -211,8 +190,7 @@ describe Facet::IAM::Invite, tags: ["db", "redis"] do
         # rejects service accounts and accepts suspended accounts
         service_id = create_service_account(db, "svc@example.com")
         result = Facet::IAM::Invite.send_invite(db, service_id)
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(422)
+        expect_service_error(result, 422)
 
         suspended_id = create_test_account(db, email: "suspended@example.com", status: "suspended")
         result2 = Facet::IAM::Invite.send_invite(db, suspended_id)
@@ -245,8 +223,7 @@ describe Facet::IAM::Invite, tags: ["db", "redis"] do
         first_token = extract_link_token(first)
 
         second = Facet::IAM::Invite.send_invite(db, account_id)
-        second.should be_a(Facet::ServiceError)
-        second.as(Facet::ServiceError).status.should eq(429)
+        expect_service_error(second, 429)
 
         # The first link still works — a refused resend never rotates it.
         Facet::Secrets.verify(db, "iam.Account.#{account_id}", "reset", first_token).should be_true

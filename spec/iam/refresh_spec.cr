@@ -20,10 +20,7 @@ end
 # Resets Redis and the database between inlined scenarios of one merged example.
 private def reset_refresh_spec : Nil
   redis_cleanup
-  db_truncate_mutations
-  Facet::Doctype::DefinitionStore.cache.clear
-  Facet::Grants::Registry.mark_stale
-  Fiber.current.auth_context = nil
+  reset_spec_state
 end
 
 describe Facet::IAM::Refresh, tags: ["db", "redis"] do
@@ -122,16 +119,12 @@ describe Facet::IAM::Refresh, tags: ["db", "redis"] do
     with_db do |db|
       # rejects refresh with invalid token format
       result = Facet::IAM::Refresh.call(db, "invalid-token")
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(401)
+      err = expect_service_error(result, 401)
       err.message.should eq("Invalid refresh token format")
 
       # rejects refresh with expired session
       result = Facet::IAM::Refresh.call(db, "nonexistent.unknown")
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(401)
+      err = expect_service_error(result, 401)
       err.message.should eq("Session expired or not found")
     end
 
@@ -141,9 +134,7 @@ describe Facet::IAM::Refresh, tags: ["db", "redis"] do
       ctx = create_session_and_refresh_token(db, roles: ["iam.Roles.admin"], active_role: "iam.Roles.admin")
 
       result = Facet::IAM::Refresh.call(db, ctx[:refresh_token], role: "iam.Roles.editor")
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(403)
+      err = expect_service_error(result, 403)
       err.message.should eq("Role not assigned")
     end
 
@@ -164,9 +155,7 @@ describe Facet::IAM::Refresh, tags: ["db", "redis"] do
 
       # Now try the original token again — it's stale
       result2 = Facet::IAM::Refresh.call(db, ctx[:refresh_token])
-      result2.should be_a(Facet::ServiceError)
-      err = result2.as(Facet::ServiceError)
-      err.status.should eq(401)
+      err = expect_service_error(result2, 401)
       err.message.should contain("Session revoked")
     end
 
@@ -179,9 +168,7 @@ describe Facet::IAM::Refresh, tags: ["db", "redis"] do
         account_id: account_id, active_role: "iam.Roles.admin",
         app: "01FAKEAPP0000000000000", client_id: "cid_fake_app")
       result = Facet::IAM::Refresh.call(db, "#{session_id}.#{refresh_id}")
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(403)
+      err = expect_service_error(result, 403)
       err.message.should contain("App sessions cannot refresh")
       # The session survives — the holder still refreshes it on the OAuth path.
       session = Facet::IAM::RedisSession.load(session_id)
@@ -197,8 +184,7 @@ describe Facet::IAM::Refresh, tags: ["db", "redis"] do
       # A stale refresh id would normally trip reuse detection and delete the
       # session. The app gate runs first, so the session stays.
       result = Facet::IAM::Refresh.call(db, "#{session_id}.stale-id")
-      result.should be_a(Facet::ServiceError)
-      result.as(Facet::ServiceError).status.should eq(403)
+      expect_service_error(result, 403)
       Facet::IAM::RedisSession.load(session_id).should_not be_nil
 
       # refuses an MCP session — no REST token upgrade even with a role switch
@@ -212,9 +198,7 @@ describe Facet::IAM::Refresh, tags: ["db", "redis"] do
         audience: "https://facet.example/Api/_mcp/iam.Roles.editor",
       )
       result = Facet::IAM::Refresh.call(db, "#{session_id}.#{refresh_id}", role: "iam.Roles.admin")
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(403)
+      err = expect_service_error(result, 403)
       err.message.should contain("MCP sessions cannot refresh")
       # The session survives, its role stays pinned, and the refresh id is
       # untouched — the holder still refreshes it through OAuth.
@@ -229,8 +213,7 @@ describe Facet::IAM::Refresh, tags: ["db", "redis"] do
         redis.hdel("session:#{ctx[:session_id]}", "kind")
       end
       result = Facet::IAM::Refresh.call(db, ctx[:refresh_token])
-      result.should be_a(Facet::ServiceError)
-      result.as(Facet::ServiceError).status.should eq(403)
+      expect_service_error(result, 403)
       # Refusal happens before reuse detection — the session stays intact.
       Facet::IAM::RedisSession.load(ctx[:session_id]).should_not be_nil
     end
@@ -264,9 +247,7 @@ describe Facet::IAM::Refresh, tags: ["db", "redis"] do
         # answers 422 to an absent flag on a body-mode session and rotates nothing
         ctx = create_body_mode_session(db)
         result = Facet::IAM::Refresh.call(db, ctx[:refresh_token])
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(422)
+        err = expect_service_error(result, 422)
         err.message.should contain("delivery mismatch")
         session = Facet::IAM::RedisSession.load(ctx[:session_id]).not_nil!
         session.refresh_id.should eq(ctx[:refresh_token].split('.', 2)[1])
@@ -276,9 +257,7 @@ describe Facet::IAM::Refresh, tags: ["db", "redis"] do
         reset_refresh_spec
         ctx = create_body_mode_session(db)
         result = Facet::IAM::Refresh.call(db, ctx[:refresh_token], cookie: true)
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(422)
+        err = expect_service_error(result, 422)
         err.message.should contain("delivery mismatch")
         session = Facet::IAM::RedisSession.load(ctx[:session_id]).not_nil!
         session.refresh_id.should eq(ctx[:refresh_token].split('.', 2)[1])
@@ -291,9 +270,7 @@ describe Facet::IAM::Refresh, tags: ["db", "redis"] do
         # answers 422 to cookie: false on a cookie-mode session and rotates nothing
         ctx = create_session_and_refresh_token(db)
         result = Facet::IAM::Refresh.call(db, ctx[:refresh_token], cookie: false)
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(422)
+        err = expect_service_error(result, 422)
         err.message.should contain("delivery mismatch")
         session = Facet::IAM::RedisSession.load(ctx[:session_id]).not_nil!
         session.refresh_id.should eq(ctx[:refresh_token].split('.', 2)[1])
@@ -328,9 +305,7 @@ describe Facet::IAM::Refresh, tags: ["db", "redis"] do
           ctx[:account_id], "suspended",
         )
         result = Facet::IAM::Refresh.call(db, ctx[:refresh_token])
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(401)
+        err = expect_service_error(result, 401)
         err.message.should eq("Account is not active")
         Facet::IAM::RedisSession.load(ctx[:session_id]).should be_nil
 
@@ -343,9 +318,7 @@ describe Facet::IAM::Refresh, tags: ["db", "redis"] do
           ctx[:account_id], "disabled",
         )
         result = Facet::IAM::Refresh.call(db, ctx[:refresh_token])
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(401)
+        err = expect_service_error(result, 401)
         err.message.should eq("Account is not active")
         Facet::IAM::RedisSession.load(ctx[:session_id]).should be_nil
       end
@@ -361,9 +334,7 @@ describe Facet::IAM::Refresh, tags: ["db", "redis"] do
           ctx[:account_id],
         )
         result = Facet::IAM::Refresh.call(db, ctx[:refresh_token])
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(403)
+        err = expect_service_error(result, 403)
         err.message.should eq("Role not assigned")
 
         # rejects refresh after the role is removed but keeps a valid access working
@@ -375,8 +346,7 @@ describe Facet::IAM::Refresh, tags: ["db", "redis"] do
           ctx[:account_id],
         )
         result = Facet::IAM::Refresh.call(db, ctx[:refresh_token])
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(403)
+        expect_service_error(result, 403)
 
         # Valid access continues: restoring the assignment lets the same
         # session refresh again.
@@ -401,9 +371,7 @@ describe Facet::IAM::Refresh, tags: ["db", "redis"] do
         Facet::IAM::Refresh.call(db, ctx[:refresh_token], cookie: false)
 
         result = Facet::IAM::Refresh.call(db, ctx[:refresh_token])
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(401)
+        err = expect_service_error(result, 401)
         err.message.should contain("Session revoked")
 
         Facet::IAM::RedisSession.load(ctx[:session_id]).should be_nil

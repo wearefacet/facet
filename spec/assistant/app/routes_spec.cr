@@ -15,12 +15,7 @@ require "json"
 HTTPTest.init
 
 describe "App Assistant Routes", tags: "db" do
-  before_each do
-    with_db do |db|
-      seed_app_doctypes(db)
-      seed_iam_doctypes(db)
-    end
-  end
+  before_each_seed_app_iam
 
   describe "POST /Api/assistant/app/conversations" do
     it "creates app conversations with server-derived context, tool list, and prompt blocks" do

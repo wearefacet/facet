@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BUSL-1.1
 # Copyright (c) 2026 Amplitude Solutions Ltd
 
+require "yaml"
 # ── Seeded baseline restore ────────────────────────────────────────────────
 #
 # Fast fixture re-seed for specs that need the production corpus after the
@@ -95,4 +96,10 @@ end
 # that only need the corpus present.
 def restore_seeded_baseline(db : DB::Connection) : Nil
   SeededBaseline.restore(db)
+end
+
+# Returns the seeded core.Currency tickers.
+def seed_currency_tickers : Array(String)
+  path = File.join(__DIR__, "..", "..", "data", "seeds", "core.Currency", "documents.yml")
+  YAML.parse(File.read(path)).as_a.map(&.["content"]["ticker"].as_s)
 end

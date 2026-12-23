@@ -426,8 +426,7 @@ describe Facet::Document::List, tags: "db" do
     # qualified token. `reference__in` binds both forms so either one matches.
 
     # filters a reference field by __in with bare ids
-    with_temp_doctype("refin") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype("refin") do |db, domain, doctype|
       # The target doctype the reference points at.
       expect_create_success(
         Facet::Document::Create.call(db, "core", "DocType",

@@ -31,8 +31,7 @@ describe "RFC 9207 issuer identification", tags: ["db", "redis"] do
 
   it "carries iss on the authorization response (issue_code)" do
     with_db do |db|
-      seed_app_doctypes(db)
-      seed_iam_doctypes(db)
+      seed_app_iam_doctypes(db)
       _, client_id = create_test_app(db, "test-app",
         grants: [oauth_grant("crm.Contact", [oauth_action("read", required: true)])])
       create_test_role(db, "reader", [oauth_perm("read", "crm.Contact")])

@@ -18,11 +18,6 @@ require "../../src/rbac"
 
 # ── Helpers (file-owned, private) ────────────────────────────────────────
 
-# Builds a core.DocType create body with caller-chosen fields.
-private def target_gate_body(domain : String, doctype : String, fields : String) : String
-  %({"doctype": "#{doctype}", "domain": "#{domain}", "schema_version": 1, "aggregate_root": true, "search": "{{ display_name }}", "fields": #{fields}})
-end
-
 # Asserts the authoring door refused the definition with the bare-target
 # schema error: the error names the field, the bare target, and the
 # qualified `{domain}.{Doctype}` remedy.
@@ -49,33 +44,12 @@ private def expect_bare_target_rejected(
   end
 end
 
-# Asserts a doctype create succeeded.
-private def expect_target_gate_create_ok(result : Facet::Doctype::Create::Result | Facet::ServiceError) : Nil
-  case result
-  in Facet::Doctype::Create::Result
-    nil
-  in Facet::ServiceError
-    fail "Expected success, got #{result.status}: #{result.message} (#{result.details.try(&.to_json)})"
-  end
-end
-
-# Asserts a doctype update succeeded.
-private def expect_target_gate_update_ok(result : Facet::Doctype::Update::Result | Facet::ServiceError) : Nil
-  case result
-  in Facet::Doctype::Update::Result
-    nil
-  in Facet::ServiceError
-    fail "Expected success, got #{result.status}: #{result.message} (#{result.details.try(&.to_json)})"
-  end
-end
-
 module Facet::Doctype
   describe "reference-target qualification gate (F02-01)", tags: "db" do
     it "rejects a bare reference target on the create door (422)" do
-      with_temp_doctype do |db, domain, dt|
-        ensure_domain(db, domain)
+      with_temp_domain_doctype do |db, domain, dt|
         fields = %({"brand": {"type": "reference", "doctype": "Brand"}})
-        result = Facet::Doctype::Create.call(db, "core", "DocType", target_gate_body(domain, dt, fields), Facet::RBAC::AuthContext.system)
+        result = Facet::Doctype::Create.call(db, "core", "DocType", gate_doctype_body(domain, dt, fields), Facet::RBAC::AuthContext.system)
         expect_bare_target_rejected(result, "brand", "Brand")
 
         # The authoring door refused it — nothing landed.
@@ -87,23 +61,21 @@ module Facet::Doctype
     end
 
     it "rejects an implicit reference (doctype without type) with a bare target" do
-      with_temp_doctype do |db, domain, dt|
-        ensure_domain(db, domain)
+      with_temp_domain_doctype do |db, domain, dt|
         fields = %({"brand": {"doctype": "Brand"}})
-        result = Facet::Doctype::Create.call(db, "core", "DocType", target_gate_body(domain, dt, fields), Facet::RBAC::AuthContext.system)
+        result = Facet::Doctype::Create.call(db, "core", "DocType", gate_doctype_body(domain, dt, fields), Facet::RBAC::AuthContext.system)
         expect_bare_target_rejected(result, "brand", "Brand")
       end
     end
 
     it "rejects a bare target nested in array items, object properties, and dictionary values" do
-      with_temp_doctype do |db, domain, dt|
-        ensure_domain(db, domain)
+      with_temp_domain_doctype do |db, domain, dt|
         fields = %({
           "payrolls": {"type": "array", "items": {"type": "reference", "doctype": "Payroll"}},
           "meta":     {"type": "object", "properties": {"owner": {"type": "reference", "doctype": "Owner"}}},
           "ext":      {"type": "dictionary", "values": {"type": "reference", "doctype": "Extra"}}
         })
-        result = Facet::Doctype::Create.call(db, "core", "DocType", target_gate_body(domain, dt, fields), Facet::RBAC::AuthContext.system)
+        result = Facet::Doctype::Create.call(db, "core", "DocType", gate_doctype_body(domain, dt, fields), Facet::RBAC::AuthContext.system)
 
         # All three violations land in one response — the walk collects
         # every error before the door answers.
@@ -114,33 +86,30 @@ module Facet::Doctype
     end
 
     it "accepts the qualified target form on the create door" do
-      with_temp_doctype do |db, domain, dt|
-        ensure_domain(db, domain)
+      with_temp_domain_doctype do |db, domain, dt|
         fields = %({"brand": {"type": "reference", "doctype": "#{domain}.Brand"}})
-        result = Facet::Doctype::Create.call(db, "core", "DocType", target_gate_body(domain, dt, fields), Facet::RBAC::AuthContext.system)
-        expect_target_gate_create_ok(result)
+        result = Facet::Doctype::Create.call(db, "core", "DocType", gate_doctype_body(domain, dt, fields), Facet::RBAC::AuthContext.system)
+        expect_doctype_create_success(result)
       end
     end
 
     it "accepts a polymorphic reference (no doctype declared)" do
-      with_temp_doctype do |db, domain, dt|
-        ensure_domain(db, domain)
+      with_temp_domain_doctype do |db, domain, dt|
         fields = %({"target": {"type": "reference", "dangling": true}})
-        result = Facet::Doctype::Create.call(db, "core", "DocType", target_gate_body(domain, dt, fields), Facet::RBAC::AuthContext.system)
-        expect_target_gate_create_ok(result)
+        result = Facet::Doctype::Create.call(db, "core", "DocType", gate_doctype_body(domain, dt, fields), Facet::RBAC::AuthContext.system)
+        expect_doctype_create_success(result)
       end
     end
 
     it "rejects a bare target on the update door (422) and accepts the qualified form" do
-      with_temp_doctype do |db, domain, dt|
-        ensure_domain(db, domain)
+      with_temp_domain_doctype do |db, domain, dt|
         qualified_id = "#{domain}.#{dt}"
         create = Facet::Doctype::Create.call(
           db, "core", "DocType",
-          target_gate_body(domain, dt, %({"name": {"type": "string"}})),
+          gate_doctype_body(domain, dt, %({"name": {"type": "string"}})),
           Facet::RBAC::AuthContext.system,
         )
-        expect_target_gate_create_ok(create)
+        expect_doctype_create_success(create)
 
         # Same-version additive field addition — the version gates pass,
         # the bare target trips the schema gate.
@@ -150,7 +119,7 @@ module Facet::Doctype
 
         # The qualified spelling of the same edit passes.
         qualified_body = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 1, "search": "{{ display_name }}", "fields": {"name": {"type": "string"}, "brand": {"type": "reference", "doctype": "#{domain}.Brand"}}})
-        expect_target_gate_update_ok(Facet::Doctype::Update.call(db, qualified_id, qualified_body, Facet::RBAC::AuthContext.system))
+        expect_doctype_update_success(Facet::Doctype::Update.call(db, qualified_id, qualified_body, Facet::RBAC::AuthContext.system))
       end
     end
 
@@ -166,7 +135,7 @@ module Facet::Doctype
         dt = "T#{unique_suffix}"
         target = "Sibling#{unique_suffix}"
         fields = %({"sibling": {"type": "reference", "doctype": "#{target}"}})
-        result = Facet::Doctype::Create.call(db, "core", "DocType", target_gate_body(draft, dt, fields), Facet::RBAC::AuthContext.system)
+        result = Facet::Doctype::Create.call(db, "core", "DocType", gate_doctype_body(draft, dt, fields), Facet::RBAC::AuthContext.system)
         expect_bare_target_rejected(result, "sibling", target)
       end
     end

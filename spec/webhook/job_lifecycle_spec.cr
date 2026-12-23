@@ -13,12 +13,6 @@ require "../support/webhook_helper"
 # gate steps 6 swaps to the source doctype's own projection — the event
 # subject is a job id, not a projection row.
 
-def build_job_lifecycle_handler : Facet::Webhook::Handler
-  registry = Facet::Webhook::Registry.new
-  Facet::Database.with_db { |db| registry.build(db) }
-  Facet::Webhook::Handler.new(registry)
-end
-
 def job_event_message(event_name : String, job_id : String) : Facet::Event::Message
   Facet::Event::Message.new(
     content: JSON::Any.new({
@@ -75,7 +69,7 @@ module Facet
           ", \"events\": [\"import_completed\"]")
 
         job_id = Util::ScriptHelpers.ulid
-        build_job_lifecycle_handler.call(job_event_message("import_completed", job_id))
+        build_webhook_handler.call(job_event_message("import_completed", job_id))
 
         job_lifecycle_job_count(db).should eq(1)
         payload = job_lifecycle_delivery_payload(db)
@@ -100,7 +94,7 @@ module Facet
         create_bound_webhook(db, "wh-imp", "sales.Invoice", account_id, role_id,
           ", \"events\": [\"import_completed\"]")
 
-        handler = build_job_lifecycle_handler
+        handler = build_webhook_handler
         job_id = Util::ScriptHelpers.ulid
 
         # A match-all binding and a created-only binding never receive it.
@@ -134,7 +128,7 @@ module Facet
         create_bound_webhook(db, "wh-deny", "sales.Invoice", account_id, role_id,
           ", \"events\": [\"import_completed\"]")
 
-        handler = build_job_lifecycle_handler
+        handler = build_webhook_handler
         handler.call(job_event_message("import_completed", Util::ScriptHelpers.ulid))
 
         job_lifecycle_job_count(db).should eq(0)
@@ -156,7 +150,7 @@ module Facet
         create_bound_webhook(db, "wh-docplane", "sales.Invoice", account_id, role_id,
           ", \"events\": [\"import_completed\"]")
 
-        handler = build_job_lifecycle_handler
+        handler = build_webhook_handler
         job_id = Util::ScriptHelpers.ulid
         handler.call(job_event_message("import_completed", job_id))
 

@@ -28,11 +28,6 @@ private def mb_cron_reconcile : Int32
   removed
 end
 
-private def mb_cron_persist(redis : ::Redis::Client, key : String) : Nil
-  redis.eval("return redis.call('PERSIST', KEYS[1])", keys: [key], args: [] of String)
-  nil
-end
-
 describe Facet::Cron::IamRedisIndexReconcile, tags: "redis" do
   before_each { cleanup_mb_cron_redis }
   after_each { cleanup_mb_cron_redis }
@@ -51,9 +46,9 @@ describe Facet::Cron::IamRedisIndexReconcile, tags: "redis" do
       redis.sadd(account_key, "stale-session")
       redis.sadd(app_key, "stale-session")
       redis.sadd(enroll_key, "stale-enroll")
-      mb_cron_persist(redis, account_key)
-      mb_cron_persist(redis, app_key)
-      mb_cron_persist(redis, enroll_key)
+      mb_persist(redis, account_key)
+      mb_persist(redis, app_key)
+      mb_persist(redis, enroll_key)
     end
 
     mb_cron_reconcile.should eq(3)
@@ -81,7 +76,7 @@ describe Facet::Cron::IamRedisIndexReconcile, tags: "redis" do
     account_key = "account_sessions:account_123"
     with_redis do |redis|
       redis.expire("session:#{old_id}", 1)
-      mb_cron_persist(redis, account_key)
+      mb_persist(redis, account_key)
     end
     sleep 1.1.seconds
 
@@ -90,7 +85,7 @@ describe Facet::Cron::IamRedisIndexReconcile, tags: "redis" do
 
     with_redis do |redis|
       redis.del("session:#{live_id}")
-      mb_cron_persist(redis, account_key)
+      mb_persist(redis, account_key)
     end
     mb_cron_reconcile.should eq(1)
     mb_cron_members(account_key).should be_empty

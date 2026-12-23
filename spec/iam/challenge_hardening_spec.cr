@@ -54,8 +54,7 @@ describe "MFA challenge hardening (S3)", tags: ["db", "redis"] do
       end
 
       refused = Facet::IAM::Login.call(db, email: "mfa@example.com", password: "pw-pw-pw", cookie: false)
-      refused.should be_a(Facet::ServiceError)
-      refused.as(Facet::ServiceError).status.should eq(429)
+      expect_service_error(refused, 429)
 
       Facet::IAM::LoginThrottle.locked_out?(account_id).should be_true
       Facet::IAM::LoginThrottle.get_challenge_issues(account_id)
@@ -113,8 +112,7 @@ describe "MFA challenge hardening (S3)", tags: ["db", "redis"] do
         # The stale challenge is refused even with a valid code.
         code = Facet::IAM::TOTP.generate(ctx[:secret])
         result = Facet::IAM::Challenge.call(db, stale_id, code)
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(429)
+        expect_service_error(result, 429)
       end
     end
   end

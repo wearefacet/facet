@@ -24,16 +24,6 @@ require "../../../src/rbac"
 # Each example re-seeds the core doctypes (the global per-spec truncation
 # wipes them) and builds its bundle in memory — no fixture files.
 
-private def schema_reseed_core(db)
-  restore_seeded_baseline(db)
-  Facet::Doctype::DefinitionStore.cache.clear
-end
-
-# Wraps raw content/meta into a bundle entry.
-private def schema_entry(content : String, meta : String = "{}") : Facet::Domain::Portable::Archive::Entry
-  Facet::Domain::Portable::Archive::Entry.new(JSON.parse(content), JSON.parse(meta))
-end
-
 # An in-memory bundle for `domain` with one doctype and the given document
 # rows.
 private def schema_bundle(
@@ -45,17 +35,12 @@ private def schema_bundle(
     source_domain: domain,
     exported_at: "2026-01-01T00:00:00Z",
     facet_version: "test",
-    domain: schema_entry(%({"description": "schema gate bundle", "color": "#123456"})),
-    doctypes: [{doctype: "#{domain}.Widget", entry: schema_entry(doctype_content)}],
+    domain: archive_entry(%({"description": "schema gate bundle", "color": "#123456"})),
+    doctypes: [{doctype: "#{domain}.Widget", entry: archive_entry(doctype_content)}],
     document_views: {} of String => Array({kind: String, entry: Facet::Domain::Portable::Archive::Entry}),
     collection_views: {} of String => Array(Facet::Domain::Portable::Archive::CollectionView),
     documents: documents,
   )
-end
-
-# One bundled document row: `id` is the bundle-relative document id.
-private def schema_document(qualified : String, id : String, content : String) : Hash(String, Array(Facet::Domain::Portable::Archive::DocumentEntry))
-  {qualified => [Facet::Domain::Portable::Archive::DocumentEntry.new(id, schema_entry(content))]}
 end
 
 # A Widget doctype with an enum, a required field with a default, and a
@@ -76,15 +61,13 @@ SCHEMA_WIDGET_DEF = %({
 describe "Domain::Portable import schema gate (F09-01)", tags: "db" do
   it "refuses a row whose enum value is outside the declared set (422, names the row)" do
     with_db do |db|
-      schema_reseed_core(db)
+      restore_seeded_baseline(db)
 
       bundle = schema_bundle("schemasrc", SCHEMA_WIDGET_DEF,
-        schema_document("schemasrc.Widget", "schemasrc.Widget.bad_status", %({"name": "W", "status": "not-a-status"})))
+        archive_documents("schemasrc.Widget", "schemasrc.Widget.bad_status", %({"name": "W", "status": "not-a-status"})))
 
       result = Facet::Domain::Portable::Import.call(db, bundle)
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(422)
+      err = expect_service_error(result, 422)
       err.message.should contain("schemasrc.Widget")
       err.message.should contain("schemasrc.Widget.bad_status")
       err.message.should contain("Schema validation failed")
@@ -101,15 +84,13 @@ describe "Domain::Portable import schema gate (F09-01)", tags: "db" do
 
   it "refuses a row carrying an undeclared field (422)" do
     with_db do |db|
-      schema_reseed_core(db)
+      restore_seeded_baseline(db)
 
       bundle = schema_bundle("schemasrc", SCHEMA_WIDGET_DEF,
-        schema_document("schemasrc.Widget", "schemasrc.Widget.bogus", %({"name": "W", "bogus_field": 42})))
+        archive_documents("schemasrc.Widget", "schemasrc.Widget.bogus", %({"name": "W", "bogus_field": 42})))
 
       result = Facet::Domain::Portable::Import.call(db, bundle)
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(422)
+      err = expect_service_error(result, 422)
       err.message.should contain("schemasrc.Widget.bogus")
       err.message.should contain("Schema validation failed")
       # The write door names the offending key in `details[].field`, not in
@@ -120,15 +101,13 @@ describe "Domain::Portable import schema gate (F09-01)", tags: "db" do
 
   it "refuses a row missing a required field (422)" do
     with_db do |db|
-      schema_reseed_core(db)
+      restore_seeded_baseline(db)
 
       bundle = schema_bundle("schemasrc", SCHEMA_WIDGET_DEF,
-        schema_document("schemasrc.Widget", "schemasrc.Widget.no_name", %({"status": "active"})))
+        archive_documents("schemasrc.Widget", "schemasrc.Widget.no_name", %({"status": "active"})))
 
       result = Facet::Domain::Portable::Import.call(db, bundle)
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(422)
+      err = expect_service_error(result, 422)
       err.message.should contain("no_name")
       err.message.should contain("name")
     end
@@ -136,10 +115,10 @@ describe "Domain::Portable import schema gate (F09-01)", tags: "db" do
 
   it "applies a declared default the bundle omitted (the row lands with the default)" do
     with_db do |db|
-      schema_reseed_core(db)
+      restore_seeded_baseline(db)
 
       bundle = schema_bundle("schemasrc", SCHEMA_WIDGET_DEF,
-        schema_document("schemasrc.Widget", "schemasrc.Widget.defaulted", %({"name": "W", "status": "active"})))
+        archive_documents("schemasrc.Widget", "schemasrc.Widget.defaulted", %({"name": "W", "status": "active"})))
 
       result = Facet::Domain::Portable::Import.call(db, bundle)
       result.should be_a(Facet::Domain::Portable::Import::Result)
@@ -159,7 +138,7 @@ describe "Domain::Portable import schema gate (F09-01)", tags: "db" do
   # "must be a registered currency" (observed on the e2e fixture import).
   it "accepts a bundled money value once the registry is hydrated" do
     with_db do |db|
-      schema_reseed_core(db)
+      restore_seeded_baseline(db)
 
       money_def = %({
         "doctype": "Widget",
@@ -171,7 +150,7 @@ describe "Domain::Portable import schema gate (F09-01)", tags: "db" do
         }
       })
       bundle = schema_bundle("schemasrc", money_def,
-        schema_document("schemasrc.Widget", "schemasrc.Widget.priced", %({"name": "W", "price": {"value": "12.50", "currency": "USD"}})))
+        archive_documents("schemasrc.Widget", "schemasrc.Widget.priced", %({"name": "W", "price": {"value": "12.50", "currency": "USD"}})))
 
       # A cold registry is the CLI import's starting state: `registered?`
       # reads only the in-process snapshot, which a fresh process has not
@@ -210,7 +189,7 @@ describe "Domain::Portable import schema gate (F09-01)", tags: "db" do
   # computed (data) and should not be set".
   it "lands a bundled row that carries a computed (data) value" do
     with_db do |db|
-      schema_reseed_core(db)
+      restore_seeded_baseline(db)
 
       computed_def = %({
         "doctype": "Widget",
@@ -224,7 +203,7 @@ describe "Domain::Portable import schema gate (F09-01)", tags: "db" do
         "script": "local export = {}\\nfunction export.compute_widget_progress(ctx) return ctx.root.progress or '' end\\nreturn export"
       })
       bundle = schema_bundle("schemasrc", computed_def,
-        schema_document("schemasrc.Widget", "schemasrc.Widget.computed", %({"name": "W", "progress": "stored-computed"})))
+        archive_documents("schemasrc.Widget", "schemasrc.Widget.computed", %({"name": "W", "progress": "stored-computed"})))
 
       result = Facet::Domain::Portable::Import.call(db, bundle)
       result.should be_a(Facet::Domain::Portable::Import::Result)
@@ -239,12 +218,12 @@ describe "Domain::Portable import schema gate (F09-01)", tags: "db" do
 
   it "imports a row whose reference target has not landed yet (multi-part import stays legal)" do
     with_db do |db|
-      schema_reseed_core(db)
+      restore_seeded_baseline(db)
 
       # `owner` names a Partner document that this bundle does not carry —
       # a later part brings it. The schema gate must not refuse it.
       bundle = schema_bundle("schemasrc", SCHEMA_WIDGET_DEF,
-        schema_document("schemasrc.Widget", "schemasrc.Widget.dangling", %({"name": "W", "status": "active", "owner": "schemasrc.Partner.1"})))
+        archive_documents("schemasrc.Widget", "schemasrc.Widget.dangling", %({"name": "W", "status": "active", "owner": "schemasrc.Partner.1"})))
 
       result = Facet::Domain::Portable::Import.call(db, bundle)
       result.should be_a(Facet::Domain::Portable::Import::Result)

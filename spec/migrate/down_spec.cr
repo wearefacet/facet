@@ -16,11 +16,6 @@ MIGRATEDOWN_SCRATCH_DB = "facet_test_migratedown_#{Process.pid}"
 MIGRATEDOWN_MIGRATIONS_DIR = File.expand_path("../../db/migrations", __DIR__)
 
 # Builds the admin (`postgres` database) URL from the current DATABASE_URL.
-private def migratedown_admin_url : String
-  uri = URI.parse(ENV.fetch("DATABASE_URL"))
-  uri.path = "/postgres"
-  uri.to_s
-end
 
 # Builds the scratch database URL from the current DATABASE_URL.
 private def migratedown_scratch_url : String
@@ -31,7 +26,7 @@ end
 
 # Terminates stray backends and drops the scratch database. Idempotent.
 private def migratedown_drop_scratch : Nil
-  DB.open(migratedown_admin_url) do |db|
+  DB.open(admin_database_url) do |db|
     db.exec(
       "SELECT pg_terminate_backend(pg_stat_activity.pid) " \
       "FROM pg_stat_activity " \
@@ -43,7 +38,7 @@ private def migratedown_drop_scratch : Nil
 end
 
 private def migratedown_create_scratch : Nil
-  DB.open(migratedown_admin_url) do |db|
+  DB.open(admin_database_url) do |db|
     db.exec(%(CREATE DATABASE "#{MIGRATEDOWN_SCRATCH_DB}"))
   end
 end

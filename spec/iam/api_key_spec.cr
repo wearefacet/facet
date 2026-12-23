@@ -112,8 +112,7 @@ describe "IAM::ApiKey" do
     it "kills an app-owned key when the app is disabled or deleted" do
       with_db do |db|
         # The per-example TRUNCATE wipes the app.App + iam.* definitions.
-        seed_app_doctypes(db)
-        seed_iam_doctypes(db)
+        seed_app_iam_doctypes(db)
 
         account_id = create_test_account(db)
         app_body = %({
@@ -237,9 +236,7 @@ describe "IAM::ApiKey" do
         db.exec("UPDATE projections SET content = jsonb_set(content, '{service_account}', 'true'::jsonb) WHERE id = $1", account_id)
 
         result = Facet::IAM::Login.call(db, email: "svc@example.com", password: "pw-pw-pw", cookie: false)
-        result.should be_a(Facet::ServiceError)
-        error = result.as(Facet::ServiceError)
-        error.status.should eq(403)
+        error = expect_service_error(result, 403)
         error.message.should contain("Service accounts")
       end
     end
@@ -247,16 +244,7 @@ describe "IAM::ApiKey" do
 end
 
 describe "IAM::ApiKey — HTTP surface", tags: ["db", "redis"] do
-  around_each do |example|
-    redis_cleanup
-    Facet::HTTP::AuthHandler.enabled = true
-    begin
-      example.run
-    ensure
-      Facet::HTTP::AuthHandler.enabled = false
-      redis_cleanup
-    end
-  end
+  around_each { |example| with_http_auth_handler(example) }
 
   before_each do
     with_db { |db| seed_iam_doctypes(db) }

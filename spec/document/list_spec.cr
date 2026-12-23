@@ -37,9 +37,9 @@ end
 private def parent_filter_seed_pair(db : DB::Connection, domain : String, parent_dt : String, child_dt : String)
   ensure_domain(db, domain)
   parent_defn = %({"doctype": "#{parent_dt}", "domain": "#{domain}", "aggregate_root": true, "search": "{{ display_name }}", "fields": {"name": {"type": "string"}}, "children": {"parts": {"doctype": "#{child_dt}", "collection": true}}})
-  expect_create_success(Facet::Document::Create.call(db, "core", "DocType", parent_defn, Facet::RBAC::AuthContext.system))
+  create_doctype_service(db, parent_defn)
   child_defn = %({"doctype": "#{child_dt}", "domain": "#{domain}", "member_of": "#{parent_dt}", "fields": {"label": {"type": "string"}}})
-  expect_create_success(Facet::Document::Create.call(db, "core", "DocType", child_defn, Facet::RBAC::AuthContext.system))
+  create_doctype_service(db, child_defn)
 end
 
 private def parent_filter_create_parent(db : DB::Connection, domain : String, parent_dt : String, name : String) : Facet::Mutation::Client::Projection
@@ -53,13 +53,6 @@ private def parent_filter_create_child(db : DB::Connection, domain : String, chi
   )).projection
 end
 
-private def reset_document_list_state
-  db_truncate_mutations
-  Facet::Doctype::DefinitionStore.cache.clear
-  Facet::Grants::Registry.mark_stale
-  Fiber.current.auth_context = nil
-end
-
 describe Facet::Document::List, tags: "db" do
   it "covers list filters, pagination, aggregates, sorting, search, migration, trash, and parent filters" do
     # aggregate:count returns an empty items array with the capped total
@@ -69,10 +62,8 @@ describe Facet::Document::List, tags: "db" do
     # and `total` reflecting the capped-at-1000 row count. Replicates the
     # normal-list cap semantics so the caller always learns the inclusive
     # upper bound of what matches, irrespective of the page/items supplied.
-    with_temp_doctype("listcountbasic") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"name": {"type": "string"}, "status": {"type": "string"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system))
+    with_temp_domain_doctype("listcountbasic") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"name": {"type": "string"}, "status": {"type": "string"}}))
 
       3.times do |i|
         expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"name": "u#{i}", "status": "active"}), Facet::RBAC::AuthContext.system))
@@ -91,11 +82,9 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # aggregate:count applies filters the same as a normal list
-    reset_document_list_state
-    with_temp_doctype("listcountfilter") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"name": {"type": "string"}, "status": {"type": "string", "filters": ["equality"]}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system))
+    reset_spec_state
+    with_temp_domain_doctype("listcountfilter") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"name": {"type": "string"}, "status": {"type": "string", "filters": ["equality"]}}))
 
       3.times do |i|
         expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"name": "u#{i}", "status": "active"}), Facet::RBAC::AuthContext.system))
@@ -117,11 +106,9 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # aggregate:count ignores page and items — reports the full capped total
-    reset_document_list_state
-    with_temp_doctype("listcountpage") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"name": {"type": "string"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system))
+    reset_spec_state
+    with_temp_domain_doctype("listcountpage") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"name": {"type": "string"}}))
       4.times do |i|
         expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"name": "u#{i}"}), Facet::RBAC::AuthContext.system))
       end
@@ -149,11 +136,9 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # supports pagination
-    reset_document_list_state
-    with_temp_doctype("listpagination") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"name": {"type": "string"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system))
+    reset_spec_state
+    with_temp_domain_doctype("listpagination") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"name": {"type": "string"}}))
       3.times do |i|
         expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"name": "User#{i}"}), Facet::RBAC::AuthContext.system))
       end
@@ -176,11 +161,9 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # normal mode counts the real total from the page offset
-    reset_document_list_state
-    with_temp_doctype("listmoretrue") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"name": {"type": "string"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system))
+    reset_spec_state
+    with_temp_domain_doctype("listmoretrue") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"name": {"type": "string"}}))
       5.times do |i|
         expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"name": "u#{i}"}), Facet::RBAC::AuthContext.system))
       end
@@ -211,11 +194,9 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # accepts a direct page at the service cap
-    reset_document_list_state
-    with_temp_doctype("listpagecap") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"name": {"type": "string"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system))
+    reset_spec_state
+    with_temp_domain_doctype("listpagecap") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"name": {"type": "string"}}))
       2.times do |i|
         expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"name": "u#{i}"}), Facet::RBAC::AuthContext.system))
       end
@@ -234,11 +215,9 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # normal mode sets more=false when the result set fits the page exactly
-    reset_document_list_state
-    with_temp_doctype("listmoreexact") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"name": {"type": "string"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system))
+    reset_spec_state
+    with_temp_domain_doctype("listmoreexact") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"name": {"type": "string"}}))
       4.times do |i|
         expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"name": "u#{i}"}), Facet::RBAC::AuthContext.system))
       end
@@ -261,11 +240,9 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # aggregate:count caps at 1000 and reports more=true at the HTTP layer (total > 1000)
-    reset_document_list_state
-    with_temp_doctype("listcountcap") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"name": {"type": "string"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system))
+    reset_spec_state
+    with_temp_domain_doctype("listcountcap") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"name": {"type": "string"}}))
 
       # 1001 rows: the COUNT subquery wraps with LIMIT 1001, so the count
       # subquery returns 1001. The `Result` carries more=true when the cap
@@ -285,11 +262,9 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # aggregate:count returns 422 for unknown aggregate values
-    reset_document_list_state
-    with_temp_doctype("listcountbadagg") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"name": {"type": "string"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system))
+    reset_spec_state
+    with_temp_domain_doctype("listcountbadagg") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"name": {"type": "string"}}))
       result = Facet::Document::List.call(db, domain, doctype, auth_context: Facet::RBAC::AuthContext.system, aggregate: "median")
       err = result.as(Facet::ServiceError)
       result.class.name.should eq("Facet::ServiceError")
@@ -298,11 +273,9 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # answers 422 for a filter key naming an unknown field (B-20)
-    reset_document_list_state
-    with_temp_doctype("listfilterignore") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"name": {"type": "string"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system))
+    reset_spec_state
+    with_temp_domain_doctype("listfilterignore") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"name": {"type": "string"}}))
       expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"name": "Alice"}), Facet::RBAC::AuthContext.system))
       result = Facet::Document::List.call(db, domain, doctype, filters: {"nonexistent__eq" => JSON::Any.new("x")}, auth_context: Facet::RBAC::AuthContext.system)
       err = result.as(Facet::ServiceError)
@@ -317,11 +290,9 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # answers 422 for an unparseable created_at bound (B-20)
-    reset_document_list_state
-    with_temp_doctype("listdtbound") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"name": {"type": "string"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system))
+    reset_spec_state
+    with_temp_domain_doctype("listdtbound") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"name": {"type": "string"}}))
       result = Facet::Document::List.call(db, domain, doctype, filters: {"created_at__gte" => JSON::Any.new("2026-13-45T99:99:99Z")}, auth_context: Facet::RBAC::AuthContext.system)
       err = result.as(Facet::ServiceError)
       result.class.name.should eq("Facet::ServiceError")
@@ -334,11 +305,9 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # answers 422 for an unserved operator on a system column (B-20)
-    reset_document_list_state
-    with_temp_doctype("listcreatedatmatch") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"name": {"type": "string"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system))
+    reset_spec_state
+    with_temp_domain_doctype("listcreatedatmatch") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"name": {"type": "string"}}))
       result = Facet::Document::List.call(db, domain, doctype, filters: {"created_at__match" => JSON::Any.new("2025-")}, auth_context: Facet::RBAC::AuthContext.system)
       err = result.as(Facet::ServiceError)
       result.class.name.should eq("Facet::ServiceError")
@@ -348,11 +317,9 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # answers 422 unknown_sort_field for `-created` — neither a system column nor a doctype field
-    reset_document_list_state
-    with_temp_doctype("listsortunk") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"name": {"type": "string"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system))
+    reset_spec_state
+    with_temp_domain_doctype("listsortunk") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"name": {"type": "string"}}))
       expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"name": "a"}), Facet::RBAC::AuthContext.system))
       result = Facet::Document::List.call(db, domain, doctype, sort: ["-created"], auth_context: Facet::RBAC::AuthContext.system)
       err = result.as(Facet::ServiceError)
@@ -365,11 +332,9 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # answers 422 when a sort mixes a valid entry with an unknown field
-    reset_document_list_state
-    with_temp_doctype("listsortmix") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"name": {"type": "string"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system))
+    reset_spec_state
+    with_temp_domain_doctype("listsortmix") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"name": {"type": "string"}}))
       expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"name": "a"}), Facet::RBAC::AuthContext.system))
       result = Facet::Document::List.call(db, domain, doctype, sort: ["id", "nope"], auth_context: Facet::RBAC::AuthContext.system)
       err = result.as(Facet::ServiceError)
@@ -379,11 +344,9 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # answers 422 for a bad sort in aggregate count mode
-    reset_document_list_state
-    with_temp_doctype("listsortcount") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"name": {"type": "string"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system))
+    reset_spec_state
+    with_temp_domain_doctype("listsortcount") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"name": {"type": "string"}}))
       expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"name": "a"}), Facet::RBAC::AuthContext.system))
       result = Facet::Document::List.call(db, domain, doctype, aggregate: "count", sort: ["-created"], auth_context: Facet::RBAC::AuthContext.system)
       err = result.as(Facet::ServiceError)
@@ -392,11 +355,9 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # aggregate:count answers 403 for a caller with no read access
-    reset_document_list_state
-    with_temp_doctype("listcountscoped") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"name": {"type": "string"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system))
+    reset_spec_state
+    with_temp_domain_doctype("listcountscoped") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"name": {"type": "string"}}))
 
       3.times do |i|
         expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"name": "u#{i}"}), Facet::RBAC::AuthContext.system))
@@ -408,17 +369,13 @@ describe Facet::Document::List, tags: "db" do
       # never leaks the row total. A caller that holds a read grant gets
       # the scope-narrowed count instead (see the scoped specs above).
       result = Facet::Document::List.call(db, domain, doctype, auth_context: Facet::RBAC::AuthContext.denied, aggregate: "count")
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(403)
+      err = expect_service_error(result, 403)
     end
 
     # lists documents of a given doctype
-    reset_document_list_state
-    with_temp_doctype("listbasic") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"name": {"type": "string"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system))
+    reset_spec_state
+    with_temp_domain_doctype("listbasic") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"name": {"type": "string"}}))
       expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"name": "Alice"}), Facet::RBAC::AuthContext.system))
       expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"name": "Bob"}), Facet::RBAC::AuthContext.system))
       result = Facet::Document::List.call(db, domain, doctype, auth_context: Facet::RBAC::AuthContext.system)
@@ -429,11 +386,9 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # filters by id equality via __eq
-    reset_document_list_state
-    with_temp_doctype("listidfilter") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"name": {"type": "string"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system))
+    reset_spec_state
+    with_temp_domain_doctype("listidfilter") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"name": {"type": "string"}}))
       alice = expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"name": "Alice"}), Facet::RBAC::AuthContext.system)).projection
       expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"name": "Bob"}), Facet::RBAC::AuthContext.system))
       result = Facet::Document::List.call(db, domain, doctype, filters: {"id__eq" => JSON::Any.new(alice.id)}, auth_context: Facet::RBAC::AuthContext.system)
@@ -444,11 +399,9 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # supports id__between (inclusive ULID range)
-    reset_document_list_state
-    with_temp_doctype("listidbetween") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"name": {"type": "string"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system))
+    reset_spec_state
+    with_temp_domain_doctype("listidbetween") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"name": {"type": "string"}}))
       first = expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"name": "Alice"}), Facet::RBAC::AuthContext.system)).projection
       expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"name": "Bob"}), Facet::RBAC::AuthContext.system))
       third = expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"name": "Carol"}), Facet::RBAC::AuthContext.system)).projection
@@ -459,11 +412,9 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # filters by created_at with tz-offset normalization to UTC
-    reset_document_list_state
-    with_temp_doctype("listcreatedat") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"name": {"type": "string"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system))
+    reset_spec_state
+    with_temp_domain_doctype("listcreatedat") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"name": {"type": "string"}}))
       alice = expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"name": "Alice"}), Facet::RBAC::AuthContext.system)).projection
       db.exec("UPDATE projections SET created_at = now() - interval '1 hour' WHERE id = $1", alice.id)
       bob = expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"name": "Bob"}), Facet::RBAC::AuthContext.system)).projection
@@ -474,11 +425,9 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # filters by updated_at__between with an ISO-8601 array
-    reset_document_list_state
-    with_temp_doctype("listupdatedatbetween") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"name": {"type": "string"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system))
+    reset_spec_state
+    with_temp_domain_doctype("listupdatedatbetween") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"name": {"type": "string"}}))
       alice = expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"name": "Alice"}), Facet::RBAC::AuthContext.system)).projection
       lower = (alice.updated_at - 1.minute).to_rfc3339
       upper = (alice.updated_at + 1.minute).to_rfc3339
@@ -489,35 +438,29 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # returns error for unknown doctype
-    reset_document_list_state
+    reset_spec_state
     with_db do |db|
       result = Facet::Document::List.call(db, "nonexistent", "Unknown", auth_context: Facet::RBAC::AuthContext.system)
-      result.should be_a(Facet::ServiceError)
-      error = result.as(Facet::ServiceError)
-      error.status.should eq(404)
+      error = expect_service_error(result, 404)
       error.message.should contain("Unknown doctype")
     end
 
     # refuses a direct page above the service cap before doctype resolution
-    reset_document_list_state
+    reset_spec_state
     with_db do |db|
       result = Facet::Document::List.call(
         db, "missing", "Missing",
         items_per_page: Facet::Document::List::MAX_ITEMS + 1,
         auth_context: Facet::RBAC::AuthContext.system,
       )
-      result.should be_a(Facet::ServiceError)
-      error = result.as(Facet::ServiceError)
-      error.status.should eq(422)
+      error = expect_service_error(result, 422)
       error.message.should contain("1000")
     end
 
     # normal mode caps the count at COUNT_CAP and flags more=true
-    reset_document_list_state
-    with_temp_doctype("listcountcapnormal") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"name": {"type": "string"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system))
+    reset_spec_state
+    with_temp_domain_doctype("listcountcapnormal") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"name": {"type": "string"}}))
 
       # COUNT_CAP + 2 rows: the count subquery reads COUNT_CAP + 1 of them,
       # which is enough to know the cap was hit.
@@ -542,18 +485,10 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # lazily migrates a stale document in the list result
-    reset_document_list_state
-    with_temp_doctype("listmig") do |db, domain, dt|
-      ensure_domain(db, domain)
+    reset_spec_state
+    with_temp_domain_doctype("listmig") do |db, domain, dt|
       # Create a v1 doctype with a migration script
-      script = <<-LUA
-      local export = {}
-      function export.create(ctx) end
-      function export.migrate_from_1(ctx)
-        ctx.root.priority = ctx.root.priority or 'normal'
-      end
-      return export
-      LUA
+      script = LUA_MIGRATE_PRIORITY_OR_DEFAULT
       fields_json = %({"title": {"type": "string", "required": true}, "priority": {"type": "string"}})
       body = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 1, "fields": #{fields_json}, "script": #{script.to_json}})
       defn = Facet::Doctype::DoctypeDefinition.from_json(body)
@@ -585,17 +520,9 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # omits a row whose migration no longer matches the list filter
-    reset_document_list_state
-    with_temp_doctype("listmigfilter") do |db, domain, dt|
-      ensure_domain(db, domain)
-      script = <<-LUA
-      local export = {}
-      function export.create(ctx) end
-      function export.migrate_from_1(ctx)
-        ctx.root.priority = 'low'
-      end
-      return export
-      LUA
+    reset_spec_state
+    with_temp_domain_doctype("listmigfilter") do |db, domain, dt|
+      script = LUA_MIGRATE_PRIORITY_LOW
       fields_json = %({"title": {"type": "string", "required": true}, "priority": {"type": "string", "filters": ["equality"]}})
       body = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 1, "fields": #{fields_json}, "script": #{script.to_json}})
       defn = Facet::Doctype::DoctypeDefinition.from_json(body)
@@ -622,20 +549,13 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # queries the primary on a retry when a read connection cannot see the migration
-    reset_document_list_state
+    reset_spec_state
     domain = "listmigreplica"
     dt = "T#{unique_suffix}"
     doc_id = ""
     with_db do |db|
       ensure_domain(db, domain)
-      script = <<-LUA
-      local export = {}
-      function export.create(ctx) end
-      function export.migrate_from_1(ctx)
-        ctx.root.priority = 'low'
-      end
-      return export
-      LUA
+      script = LUA_MIGRATE_PRIORITY_LOW
       fields_json = %({"title": {"type": "string", "required": true}, "priority": {"type": "string", "filters": ["equality"]}})
       body = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 1, "fields": #{fields_json}, "script": #{script.to_json}})
       defn = Facet::Doctype::DoctypeDefinition.from_json(body)
@@ -669,9 +589,8 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # returns each row once when a migration changes the sort order between pages
-    reset_document_list_state
-    with_temp_doctype("listmigsort") do |db, domain, dt|
-      ensure_domain(db, domain)
+    reset_spec_state
+    with_temp_domain_doctype("listmigsort") do |db, domain, dt|
       script = <<-LUA
       local export = {}
       function export.create(ctx) end
@@ -713,9 +632,8 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # asks the client to restart when a migration moves a row across the page boundary
-    reset_document_list_state
-    with_temp_doctype("listmigboundary") do |db, domain, dt|
-      ensure_domain(db, domain)
+    reset_spec_state
+    with_temp_domain_doctype("listmigboundary") do |db, domain, dt|
       script = <<-LUA
       local export = {}
       function export.create(ctx) end
@@ -740,12 +658,11 @@ describe Facet::Document::List, tags: "db" do
         sort: ["priority"], page: 2, items_per_page: 1,
         auth_context: Facet::RBAC::AuthContext.system,
       )
-      result.should be_a(Facet::ServiceError)
-      result.as(Facet::ServiceError).status.should eq(409)
+      expect_service_error(result, 409)
     end
 
     # recompiles context-set predicates on the primary after a migration recheck
-    reset_document_list_state
+    reset_spec_state
     domain = "listmigctx#{unique_suffix(6)}"
     dt = "T#{unique_suffix}"
     doc_id = ""
@@ -806,9 +723,8 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # does not migrate a document that is already at the current schema version
-    reset_document_list_state
-    with_temp_doctype("listmig2") do |db, domain, dt|
-      ensure_domain(db, domain)
+    reset_spec_state
+    with_temp_domain_doctype("listmig2") do |db, domain, dt|
       script = <<-LUA
       local export = {}
       function export.create(ctx) end
@@ -842,17 +758,9 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # migrates a mix of stale and already-migrated documents
-    reset_document_list_state
-    with_temp_doctype("listmig3") do |db, domain, dt|
-      ensure_domain(db, domain)
-      script = <<-LUA
-      local export = {}
-      function export.create(ctx) end
-      function export.migrate_from_1(ctx)
-        ctx.root.priority = ctx.root.priority or 'normal'
-      end
-      return export
-      LUA
+    reset_spec_state
+    with_temp_domain_doctype("listmig3") do |db, domain, dt|
+      script = LUA_MIGRATE_PRIORITY_OR_DEFAULT
       fields_json = %({"title": {"type": "string", "required": true}, "priority": {"type": "string"}})
       body = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 1, "fields": #{fields_json}, "script": #{script.to_json}})
       defn = Facet::Doctype::DoctypeDefinition.from_json(body)
@@ -882,17 +790,9 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # marks a document with migration_error when migration fails in list
-    reset_document_list_state
-    with_temp_doctype("listmig4") do |db, domain, dt|
-      ensure_domain(db, domain)
-      script = <<-LUA
-      local export = {}
-      function export.create(ctx) end
-      function export.migrate_from_1(ctx)
-        ctx.error('migration failed')
-      end
-      return export
-      LUA
+    reset_spec_state
+    with_temp_domain_doctype("listmig4") do |db, domain, dt|
+      script = LUA_MIGRATE_RAISE_FAILED
       fields_json = %({"title": {"type": "string", "required": true}})
       body = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 1, "fields": #{fields_json}, "script": #{script.to_json}})
       defn = Facet::Doctype::DoctypeDefinition.from_json(body)
@@ -924,12 +824,10 @@ describe Facet::Document::List, tags: "db" do
 
     # period range filters preserve containment and overlap results
     # ── Period / dateperiod range filters ──────────────────────────────────
-    reset_document_list_state
+    reset_spec_state
     # filters period fields by point containment via __contains
-    with_temp_doctype("listperiodcontains") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      schema = %({"doctype":"#{doctype}","domain":"#{domain}","fields":{"tenure":{"type":"period","filters":["interval"]}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system))
+    with_temp_domain_doctype("listperiodcontains") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"tenure":{"type":"period","filters":["interval"]}}))
       expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"tenure":{"start":"2026-01-01T00:00:00Z","end":"2026-02-01T00:00:00Z"}}), Facet::RBAC::AuthContext.system))
       expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"tenure":{"start":"2025-06-01T00:00:00Z","end":"2025-09-01T00:00:00Z"}}), Facet::RBAC::AuthContext.system))
       result = Facet::Document::List.call(db, domain, doctype, filters: {"tenure__contains" => JSON::Any.new("2026-01-15T00:00:00Z")}, auth_context: Facet::RBAC::AuthContext.system)
@@ -939,16 +837,11 @@ describe Facet::Document::List, tags: "db" do
       r.items[0].content["tenure"]["start"].as_s.should eq("2026-01-01T00:00:00Z")
     end
 
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_state
 
     # filters period fields by overlap via __overlaps
-    with_temp_doctype("listperiodoverlaps") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      schema = %({"doctype":"#{doctype}","domain":"#{domain}","fields":{"tenure":{"type":"period","filters":["interval"]}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system))
+    with_temp_domain_doctype("listperiodoverlaps") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"tenure":{"type":"period","filters":["interval"]}}))
       expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"tenure":{"start":"2026-01-01T00:00:00Z","end":"2026-02-01T00:00:00Z"}}), Facet::RBAC::AuthContext.system))
       expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"tenure":{"start":"2025-06-01T00:00:00Z","end":"2025-09-01T00:00:00Z"}}), Facet::RBAC::AuthContext.system))
       expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"tenure":{"start":"2026-03-01T00:00:00Z","end":"2026-04-01T00:00:00Z"}}), Facet::RBAC::AuthContext.system))
@@ -961,11 +854,9 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # filters array fields by element overlap via __overlaps
-    reset_document_list_state
-    with_temp_doctype("listarrayoverlaps") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      schema = %({"doctype":"#{doctype}","domain":"#{domain}","fields":{"tags":{"type":"array","items":{"type":"string"},"filters":["membership"]}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system))
+    reset_spec_state
+    with_temp_domain_doctype("listarrayoverlaps") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"tags":{"type":"array","items":{"type":"string"},"filters":["membership"]}}))
 
       expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"tags":["eng","misc"]}), Facet::RBAC::AuthContext.system))
       expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"tags":["sales"]}), Facet::RBAC::AuthContext.system))
@@ -985,11 +876,9 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # filters dateperiod fields by point containment
-    reset_document_list_state
-    with_temp_doctype("listdateperiod") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      schema = %({"doctype":"#{doctype}","domain":"#{domain}","fields":{"calendar":{"type":"dateperiod","filters":["interval"]}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system))
+    reset_spec_state
+    with_temp_domain_doctype("listdateperiod") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"calendar":{"type":"dateperiod","filters":["interval"]}}))
 
       # Inclusive bounds — Jan 1..Jan 31 includes Jan 31.
       expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"calendar":{"start":"2026-01-01","end":"2026-01-31"}}), Facet::RBAC::AuthContext.system))
@@ -1014,11 +903,9 @@ describe Facet::Document::List, tags: "db" do
     # `content->>'field'`), these target the `projections` table columns
     # directly. They are useful for listing UIs that expose the table's
     # `created_at`/`updated_at` columns and let users filter on them.
-    reset_document_list_state
-    with_temp_doctype("listrelativedt") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"name": {"type": "string"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system))
+    reset_spec_state
+    with_temp_domain_doctype("listrelativedt") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"name": {"type": "string"}}))
 
       alice = Facet::Document::Create.call(db, domain, doctype, %({"name": "Alice"}), Facet::RBAC::AuthContext.system)
       expect_create_success(alice)
@@ -1045,11 +932,9 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # filters a date field with a relative date truncated to the day
-    reset_document_list_state
-    with_temp_doctype("listrelativedate") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"name": {"type": "string"}, "due": {"type": "date", "filters": ["comparison"]}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system))
+    reset_spec_state
+    with_temp_domain_doctype("listrelativedate") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"name": {"type": "string"}, "due": {"type": "date", "filters": ["comparison"]}}))
 
       yesterday = (Time.utc - 1.day).to_s("%F")
       last_year = (Time.utc - 1.year).to_s("%F")
@@ -1067,11 +952,9 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # refuses a relative time unit on a date field with a 422
-    reset_document_list_state
-    with_temp_doctype("listrelativedateunit") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"due": {"type": "date", "filters": ["comparison"]}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system))
+    reset_spec_state
+    with_temp_domain_doctype("listrelativedateunit") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"due": {"type": "date", "filters": ["comparison"]}}))
 
       result = Facet::Document::List.call(
         db, domain, doctype,
@@ -1091,12 +974,10 @@ describe Facet::Document::List, tags: "db" do
     # rather than lexicographically ('0', '10', '100', '20'). Cast failures
     # on a malformed stored value must degrade to NULL rather than 500-ing
     # the whole list call.
-    reset_document_list_state
+    reset_spec_state
     # sorts integer fields numerically rather than lexicographically
-    with_temp_doctype("listsortint") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"age": {"type": "integer"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system))
+    with_temp_domain_doctype("listsortint") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"age": {"type": "integer"}}))
       [0, 10, 100, 20].each do |n|
         expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"age": #{n}}), Facet::RBAC::AuthContext.system))
       end
@@ -1107,16 +988,11 @@ describe Facet::Document::List, tags: "db" do
       r.items.map(&.content["age"].as_i).should eq([0, 10, 20, 100])
     end
 
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_state
 
     # sorts integer fields descending numerically
-    with_temp_doctype("listsortintdesc") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"age": {"type": "integer"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system))
+    with_temp_domain_doctype("listsortintdesc") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"age": {"type": "integer"}}))
       [0, 10, 100, 20].each do |n|
         expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"age": #{n}}), Facet::RBAC::AuthContext.system))
       end
@@ -1128,11 +1004,9 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # does not 500 when an integer field holds a non-numeric value in some document
-    reset_document_list_state
-    with_temp_doctype("listsortintbad") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"age": {"type": "integer"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system))
+    reset_spec_state
+    with_temp_domain_doctype("listsortintbad") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"age": {"type": "integer"}}))
 
       # Two well-formed documents
       r10 = Facet::Document::Create.call(db, domain, doctype, %({"age": 10}), Facet::RBAC::AuthContext.system)
@@ -1169,11 +1043,9 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # sorts money fields numerically rather than lexicographically
-    reset_document_list_state
-    with_temp_doctype("listsortmoney") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"price": {"type": "money", "currency": "USD"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system))
+    reset_spec_state
+    with_temp_domain_doctype("listsortmoney") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"price": {"type": "money", "currency": "USD"}}))
 
       # Numeric values: 5, 12, 100, 25 — lexicographically these would
       # sort as 100, 12, 25, 5.
@@ -1194,11 +1066,9 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # answers 422 unsortable_field for a non-scalar field (object)
-    reset_document_list_state
-    with_temp_doctype("listsortobj") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"profile": {"type": "object"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system))
+    reset_spec_state
+    with_temp_domain_doctype("listsortobj") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"profile": {"type": "object"}}))
 
       2.times do |i|
         expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"profile": {"k": #{i}}}), Facet::RBAC::AuthContext.system))
@@ -1221,12 +1091,10 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # system and tied sorts preserve row order and page totals
-    reset_document_list_state
+    reset_spec_state
     # sorts on the system columns id, created_at, and updated_at
-    with_temp_doctype("listsortsys") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"name": {"type": "string"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system))
+    with_temp_domain_doctype("listsortsys") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"name": {"type": "string"}}))
       created = ["a", "b", "c"].map do |name|
         expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"name": "#{name}"}), Facet::RBAC::AuthContext.system)).projection.id
       end
@@ -1244,16 +1112,11 @@ describe Facet::Document::List, tags: "db" do
       by_updated.as(Facet::Document::List::Result).items.map(&.id).should eq(created.reverse)
     end
 
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_state
 
     # keeps offset paging stable when every sort key ties (id tie-breaker)
-    with_temp_doctype("listsorttie") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"name": {"type": "string"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system))
+    with_temp_domain_doctype("listsorttie") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"name": {"type": "string"}}))
       ids = (1..5).map do
         expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"name": "same"}), Facet::RBAC::AuthContext.system)).projection.id
       end
@@ -1292,11 +1155,9 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # builds the order clause with the id tie-breaker
-    reset_document_list_state
-    with_temp_doctype("listsortclause") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"name": {"type": "string"}, "age": {"type": "integer"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system))
+    reset_spec_state
+    with_temp_domain_doctype("listsortclause") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"name": {"type": "string"}, "age": {"type": "integer"}}))
       defn = Facet::Doctype::DefinitionStore.fetch!(db, "#{domain}.#{doctype}").as(Facet::Doctype::DoctypeDefinition)
 
       # A field sort ends with the id tie-breaker — the type-appropriate
@@ -1312,12 +1173,11 @@ describe Facet::Document::List, tags: "db" do
 
     # explicit two-field search preserves matching and suffixed-key errors
     # ── Search filter (search % → ILIKE) ──────────────────────────────────
-    reset_document_list_state
+    reset_spec_state
     # matches by search on a doctype with an explicit search template (bare search key; suffixed keys answer 422)
-    with_temp_doctype("listsearcharr") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype("listsearcharr") do |db, domain, doctype|
       schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "search": "{{ name }} {{ domain_name }}", "fields": {"name": {"type": "string"}, "domain_name": {"type": "string"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system))
+      create_doctype_service(db, schema)
       acme = expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"name": "Acme Corp", "domain_name": "acme.com"}))).projection
       expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"name": "Globex Inc", "domain_name": "globex.com"})))
 
@@ -1333,16 +1193,12 @@ describe Facet::Document::List, tags: "db" do
       suffixed.as(Facet::ServiceError).status.should eq(422)
     end
 
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_state
 
     # matches a full domain value (e.g. acme.com) via the search column
-    with_temp_doctype("listsearchdomain") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype("listsearchdomain") do |db, domain, doctype|
       schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "search": "{{ name }} {{ domain_name }}", "fields": {"name": {"type": "string"}, "domain_name": {"type": "string"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system))
+      create_doctype_service(db, schema)
       acme = expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"name": "Acme Corp", "domain_name": "acme.com"}))).projection
       expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"name": "Globex Inc", "domain_name": "globex.com"})))
 
@@ -1359,11 +1215,10 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # falls back to id and display_name matching on a doctype with no search template (B-115)
-    reset_document_list_state
-    with_temp_doctype("listsearchfallback") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    reset_spec_state
+    with_temp_domain_doctype("listsearchfallback") do |db, domain, doctype|
       schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "display_name": "{{ name }}", "fields": {"name": {"type": "string"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system))
+      create_doctype_service(db, schema)
       acme = expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"name": "Acme Corp"}), Facet::RBAC::AuthContext.system)).projection
 
       by_name = Facet::Document::List.call(db, domain, doctype, filters: {"search" => JSON::Any.new("acm")}, auth_context: Facet::RBAC::AuthContext.system)
@@ -1394,11 +1249,10 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # matches accented display names on a doctype with no search template (B-115)
-    reset_document_list_state
-    with_temp_doctype("listsearchaccent") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    reset_spec_state
+    with_temp_domain_doctype("listsearchaccent") do |db, domain, doctype|
       schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "display_name": "{{ name }}", "fields": {"name": {"type": "string"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system))
+      create_doctype_service(db, schema)
       creme = expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"name": "Crème café"}), Facet::RBAC::AuthContext.system)).projection
 
       by_creme = Facet::Document::List.call(db, domain, doctype, filters: {"search" => JSON::Any.new("creme")}, auth_context: Facet::RBAC::AuthContext.system)
@@ -1431,11 +1285,10 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # matches sub-3-character search terms
-    reset_document_list_state
-    with_temp_doctype("listsearchshort") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    reset_spec_state
+    with_temp_domain_doctype("listsearchshort") do |db, domain, doctype|
       schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "search": "{{ name }}", "fields": {"name": {"type": "string"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system))
+      create_doctype_service(db, schema)
       acme = expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"name": "Acme Corp"}))).projection
       expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"name": "Bob"})))
       result = Facet::Document::List.call(db, domain, doctype, filters: {"search" => JSON::Any.new("ac")}, auth_context: Facet::RBAC::AuthContext.system)
@@ -1447,11 +1300,10 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # folds the search term — an unaccented term finds an accented document
-    reset_document_list_state
-    with_temp_doctype("listsearchaccent") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    reset_spec_state
+    with_temp_domain_doctype("listsearchaccent") do |db, domain, doctype|
       schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "search": "{{ name }}", "fields": {"name": {"type": "string"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system))
+      create_doctype_service(db, schema)
       garcia = expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"name": "García"}))).projection
       expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"name": "Globex Inc"})))
 
@@ -1471,11 +1323,10 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # answers 422 for suffixed search filter keys (search__eq, search__starts_with)
-    reset_document_list_state
-    with_temp_doctype("listsearchsuffix") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    reset_spec_state
+    with_temp_domain_doctype("listsearchsuffix") do |db, domain, doctype|
       schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "search": "{{ name }}", "fields": {"name": {"type": "string"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system))
+      create_doctype_service(db, schema)
       expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"name": "García"})))
 
       by_eq = Facet::Document::List.call(db, domain, doctype, filters: {"search__eq" => JSON::Any.new("garcia")}, auth_context: Facet::RBAC::AuthContext.system)
@@ -1492,11 +1343,10 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # escapes LIKE wildcards in search terms
-    reset_document_list_state
-    with_temp_doctype("listsearchescape") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    reset_spec_state
+    with_temp_domain_doctype("listsearchescape") do |db, domain, doctype|
       schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "search": "{{ name }}", "fields": {"name": {"type": "string"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system))
+      create_doctype_service(db, schema)
       funded = expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"name": "100% funded"}))).projection
       expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"name": "Acme Corp"})))
       result = Facet::Document::List.call(db, domain, doctype, filters: {"search" => JSON::Any.new("100%")}, auth_context: Facet::RBAC::AuthContext.system)
@@ -1517,11 +1367,9 @@ describe Facet::Document::List, tags: "db" do
     # `{ticker => decimal-string}` bag for `money`) and `count` is the
     # contributing-row count from the same statement. Validation failures
     # surface as 422 before any SQL runs; a hidden field surfaces as 403.
-    reset_document_list_state
-    with_temp_doctype("suminteger") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"qty": {"type": "integer"}, "name": {"type": "string"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system))
+    reset_spec_state
+    with_temp_domain_doctype("suminteger") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"qty": {"type": "integer"}, "name": {"type": "string"}}))
 
       expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"qty": 10, "name": "a"}), Facet::RBAC::AuthContext.system))
       expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"qty": 25, "name": "b"}), Facet::RBAC::AuthContext.system))
@@ -1537,11 +1385,9 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # aggregate:sum totals a duration field as integer seconds
-    reset_document_list_state
-    with_temp_doctype("sumduration") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"elapsed": {"type": "duration"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system))
+    reset_spec_state
+    with_temp_domain_doctype("sumduration") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"elapsed": {"type": "duration"}}))
 
       expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"elapsed": 90}), Facet::RBAC::AuthContext.system))
       expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"elapsed": 30}), Facet::RBAC::AuthContext.system))
@@ -1554,12 +1400,10 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # money aggregates preserve currency bags, empty sets, and field errors
-    reset_document_list_state
+    reset_spec_state
     # aggregate:sum over a money field returns one bag entry per currency, never a cross-currency total
-    with_temp_doctype("summoney") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"price": {"type": "money"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system))
+    with_temp_domain_doctype("summoney") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"price": {"type": "money"}}))
       expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"price": {"value": "10.50", "currency": "USD"}}), Facet::RBAC::AuthContext.system))
       expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"price": {"value": "100.00", "currency": "USD"}}), Facet::RBAC::AuthContext.system))
       expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"price": {"value": "99.95", "currency": "EUR"}}), Facet::RBAC::AuthContext.system))
@@ -1575,17 +1419,12 @@ describe Facet::Document::List, tags: "db" do
       r.count.should eq(3)
     end
 
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_state
     register_seed_currencies
 
     # aggregate:sum over an empty money result set returns an empty bag
-    with_temp_doctype("sumemptymoney") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"price": {"type": "money"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system))
+    with_temp_domain_doctype("sumemptymoney") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"price": {"type": "money"}}))
       result = Facet::Document::List.call(db, domain, doctype, auth_context: Facet::RBAC::AuthContext.system, aggregate: "sum", field: "price")
       r = result.as(Facet::Document::List::AggregateResult)
       result.class.name.should eq("Facet::Document::List::Aggregate::AggregateResult")
@@ -1593,17 +1432,12 @@ describe Facet::Document::List, tags: "db" do
       r.count.should eq(0)
     end
 
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_state
     register_seed_currencies
 
     # aggregate:sum rejects dotted field paths — top-level fields only
-    with_temp_doctype("sumdotted") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"price": {"type": "money"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system))
+    with_temp_domain_doctype("sumdotted") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"price": {"type": "money"}}))
       result = Facet::Document::List.call(db, domain, doctype, auth_context: Facet::RBAC::AuthContext.system, aggregate: "sum", field: "price.value")
       err = result.as(Facet::ServiceError)
       result.class.name.should eq("Facet::ServiceError")
@@ -1611,17 +1445,12 @@ describe Facet::Document::List, tags: "db" do
       err.message.should contain("top-level")
     end
 
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_state
     register_seed_currencies
 
     # aggregate:max over a money field returns the per-currency maximum bag
-    with_temp_doctype("aggmaxmoney") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"price": {"type": "money"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system))
+    with_temp_domain_doctype("aggmaxmoney") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"price": {"type": "money"}}))
       expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"price": {"value": "10.50", "currency": "USD"}}), Facet::RBAC::AuthContext.system))
       expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"price": {"value": "100.00", "currency": "USD"}}), Facet::RBAC::AuthContext.system))
       expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"price": {"value": "99.95", "currency": "EUR"}}), Facet::RBAC::AuthContext.system))
@@ -1638,11 +1467,9 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # aggregate:sum honours the total — page and items are ignored and there is no 1000-row cap
-    reset_document_list_state
-    with_temp_doctype("sumnocap") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"qty": {"type": "integer"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system))
+    reset_spec_state
+    with_temp_domain_doctype("sumnocap") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"qty": {"type": "integer"}}))
 
       # 1001 rows × 2 = 2002 — beyond the count cap. The sum must cover
       # every matching row; runaway cost is bounded by the global
@@ -1659,11 +1486,9 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # aggregate:sum applies filters the same as a normal list
-    reset_document_list_state
-    with_temp_doctype("sumfilter") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"qty": {"type": "integer"}, "status": {"type": "string", "filters": ["equality"]}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system))
+    reset_spec_state
+    with_temp_domain_doctype("sumfilter") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"qty": {"type": "integer"}, "status": {"type": "string", "filters": ["equality"]}}))
 
       2.times do
         expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"qty": 5, "status": "active"}), Facet::RBAC::AuthContext.system))
@@ -1685,11 +1510,9 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # aggregate:sum over an empty numeric result set returns value 0, not null
-    reset_document_list_state
-    with_temp_doctype("sumemptynum") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"qty": {"type": "integer"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system))
+    reset_spec_state
+    with_temp_domain_doctype("sumemptynum") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"qty": {"type": "integer"}}))
       result = Facet::Document::List.call(db, domain, doctype, auth_context: Facet::RBAC::AuthContext.system, aggregate: "sum", field: "qty")
       r = result.as(Facet::Document::List::AggregateResult)
       result.class.name.should eq("Facet::Document::List::Aggregate::AggregateResult")
@@ -1699,11 +1522,9 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # aggregate:sum requires a field parameter
-    reset_document_list_state
-    with_temp_doctype("sumnofield") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"qty": {"type": "integer"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system))
+    reset_spec_state
+    with_temp_domain_doctype("sumnofield") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"qty": {"type": "integer"}}))
       result = Facet::Document::List.call(db, domain, doctype, auth_context: Facet::RBAC::AuthContext.system, aggregate: "sum")
       err = result.as(Facet::ServiceError)
       result.class.name.should eq("Facet::ServiceError")
@@ -1712,11 +1533,9 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # aggregate:sum returns 422 for an unknown field
-    reset_document_list_state
-    with_temp_doctype("sumunknown") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"qty": {"type": "integer"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system))
+    reset_spec_state
+    with_temp_domain_doctype("sumunknown") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"qty": {"type": "integer"}}))
       result = Facet::Document::List.call(db, domain, doctype, auth_context: Facet::RBAC::AuthContext.system, aggregate: "sum", field: "nope")
       err = result.as(Facet::ServiceError)
       result.class.name.should eq("Facet::ServiceError")
@@ -1725,11 +1544,9 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # aggregate:avg returns a JSON number for an integral average
-    reset_document_list_state
-    with_temp_doctype("avgintegral") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"qty": {"type": "integer"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system))
+    reset_spec_state
+    with_temp_domain_doctype("avgintegral") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"qty": {"type": "integer"}}))
       expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"qty": 10}), Facet::RBAC::AuthContext.system))
       expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"qty": 20}), Facet::RBAC::AuthContext.system))
       result = Facet::Document::List.call(db, domain, doctype, auth_context: Facet::RBAC::AuthContext.system, aggregate: "avg", field: "qty")
@@ -1741,11 +1558,9 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # aggregate:avg emits the exact PG decimal for a fractional average
-    reset_document_list_state
-    with_temp_doctype("avgfraction") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"qty": {"type": "integer"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system))
+    reset_spec_state
+    with_temp_domain_doctype("avgfraction") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"qty": {"type": "integer"}}))
       expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"qty": 10}), Facet::RBAC::AuthContext.system))
       expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"qty": 25}), Facet::RBAC::AuthContext.system))
       result = Facet::Document::List.call(db, domain, doctype, auth_context: Facet::RBAC::AuthContext.system, aggregate: "avg", field: "qty")
@@ -1757,11 +1572,9 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # aggregate:min and aggregate:max return the boundary values as JSON numbers
-    reset_document_list_state
-    with_temp_doctype("minmaxnum") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"qty": {"type": "integer"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system))
+    reset_spec_state
+    with_temp_domain_doctype("minmaxnum") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"qty": {"type": "integer"}}))
       {10, 25, 17}.each do |qty|
         expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"qty": #{qty}}), Facet::RBAC::AuthContext.system))
       end
@@ -1782,11 +1595,9 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # aggregate:avg/min/max over an empty result set return value null
-    reset_document_list_state
-    with_temp_doctype("aggemptynull") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"qty": {"type": "integer"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system))
+    reset_spec_state
+    with_temp_domain_doctype("aggemptynull") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"qty": {"type": "integer"}}))
 
       sum_result = Facet::Document::List.call(db, domain, doctype, auth_context: Facet::RBAC::AuthContext.system, aggregate: "sum", field: "qty")
       sum_r = sum_result.as(Facet::Document::List::AggregateResult)
@@ -1805,11 +1616,9 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # field aggregates require a field parameter with the aggregate named in the error
-    reset_document_list_state
-    with_temp_doctype("aggmfield") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"qty": {"type": "integer"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system))
+    reset_spec_state
+    with_temp_domain_doctype("aggmfield") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"qty": {"type": "integer"}}))
       {"sum", "avg", "min", "max"}.each do |aggregate|
         result = Facet::Document::List.call(db, domain, doctype, auth_context: Facet::RBAC::AuthContext.system, aggregate: aggregate)
         err = result.as(Facet::ServiceError)
@@ -1821,11 +1630,9 @@ describe Facet::Document::List, tags: "db" do
 
     # field without a field aggregate answers 422
     # The mirror gate (B-358): `field` requires a field aggregate, not `count`.
-    reset_document_list_state
-    with_temp_doctype("aggorphanfield") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"qty": {"type": "integer"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system))
+    reset_spec_state
+    with_temp_domain_doctype("aggorphanfield") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"qty": {"type": "integer"}}))
       [nil, "count"].each do |aggregate|
         result = Facet::Document::List.call(db, domain, doctype, auth_context: Facet::RBAC::AuthContext.system, aggregate: aggregate, field: "qty")
         err = result.as(Facet::ServiceError)
@@ -1836,29 +1643,23 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # aggregate:sum rejects non-numeric field types
-    reset_document_list_state
-    with_temp_doctype("sumbadtype") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"name": {"type": "string"}, "active": {"type": "boolean"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system))
+    reset_spec_state
+    with_temp_domain_doctype("sumbadtype") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"name": {"type": "string"}, "active": {"type": "boolean"}}))
 
       # A `string` field is not numeric even when every stored value looks
       # like a number — the declared type decides, not the runtime JSON.
       {"name", "active"}.each do |field|
         result = Facet::Document::List.call(db, domain, doctype, auth_context: Facet::RBAC::AuthContext.system, aggregate: "sum", field: field)
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(422)
+        err = expect_service_error(result, 422)
         err.message.should contain("not a numeric field")
       end
     end
 
     # aggregate:sum answers 403 for a caller with no read access
-    reset_document_list_state
-    with_temp_doctype("sumscoped") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"qty": {"type": "integer"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system))
+    reset_spec_state
+    with_temp_domain_doctype("sumscoped") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"qty": {"type": "integer"}}))
 
       3.times do
         expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"qty": 10}), Facet::RBAC::AuthContext.system))
@@ -1869,9 +1670,7 @@ describe Facet::Document::List, tags: "db" do
       # write side answers 403 for. A caller that holds a read grant gets
       # the scope-narrowed sum instead.
       result = Facet::Document::List.call(db, domain, doctype, auth_context: Facet::RBAC::AuthContext.denied, aggregate: "sum", field: "qty")
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(403)
+      err = expect_service_error(result, 403)
     end
 
     # hidden aggregate fields fail before pair and type validation
@@ -1887,12 +1686,10 @@ describe Facet::Document::List, tags: "db" do
     # Field visibility runs before the pair-consistency check: a field the
     # caller cannot see answers 403 even when the request also omits the
     # aggregate, so a 422 never names a role-invisible field.
-    reset_document_list_state
+    reset_spec_state
     # orphan field answers 403, not 422, when the field is not visible
-    with_temp_doctype("aggorphantag") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"salary": {"type": "integer", "tags": ["confidential"]}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system))
+    with_temp_domain_doctype("aggorphantag") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"salary": {"type": "integer", "tags": ["confidential"]}}))
       ctx = sum_tagged_caller(domain, doctype, ["default"])
 
       nil_aggregate = Facet::Document::List.call(db, domain, doctype, auth_context: ctx, aggregate: nil, field: "salary")
@@ -1910,16 +1707,11 @@ describe Facet::Document::List, tags: "db" do
       count_error.message.should_not contain("requires an aggregate parameter")
     end
 
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_state
 
     # aggregate:sum returns 403 when the field's view tags are not covered by the caller
-    with_temp_doctype("sumtag403") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"salary": {"type": "integer", "tags": ["confidential"]}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system))
+    with_temp_domain_doctype("sumtag403") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"salary": {"type": "integer", "tags": ["confidential"]}}))
       2.times do
         expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"salary": 100}), Facet::RBAC::AuthContext.system))
       end
@@ -1938,47 +1730,37 @@ describe Facet::Document::List, tags: "db" do
     # The read mask hides a tagged field, but a filter or a sort on it still
     # answers questions about its values (row count, pagination total, row
     # order). Both gates answer the same 403 as the aggregate field gate.
-    reset_document_list_state
-    with_temp_doctype("listfiltvis") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"name": {"type": "string"}, "salary": {"type": "integer", "filters": ["comparison"], "tags": ["confidential"]}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system))
+    reset_spec_state
+    with_temp_domain_doctype("listfiltvis") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"name": {"type": "string"}, "salary": {"type": "integer", "filters": ["comparison"], "tags": ["confidential"]}}))
       expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"name": "a", "salary": 10}), Facet::RBAC::AuthContext.system))
 
       ctx = sum_tagged_caller(domain, doctype, ["default"])
       result = Facet::Document::List.call(db, domain, doctype,
         filters: {"salary__gt" => JSON::Any.new("5")}, auth_context: ctx)
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(403)
+      err = expect_service_error(result, 403)
       err.message.should contain("not visible")
       err.message.should eq("field 'salary' is not visible to the active role")
     end
 
     # answers 403 for a sort on a field the active role cannot see (S4)
-    reset_document_list_state
-    with_temp_doctype("listsortvis") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"name": {"type": "string"}, "salary": {"type": "integer", "tags": ["confidential"]}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system))
+    reset_spec_state
+    with_temp_domain_doctype("listsortvis") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"name": {"type": "string"}, "salary": {"type": "integer", "tags": ["confidential"]}}))
       expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"name": "a", "salary": 10}), Facet::RBAC::AuthContext.system))
 
       ctx = sum_tagged_caller(domain, doctype, ["default"])
       result = Facet::Document::List.call(db, domain, doctype, sort: ["-salary"], auth_context: ctx)
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(403)
+      err = expect_service_error(result, 403)
       err.message.should eq("field 'salary' is not visible to the active role")
       # The type contract never leaks through the denial.
       err.message.should_not contain("sortable")
     end
 
     # keeps filtering and sorting a field the active role can see (S4)
-    reset_document_list_state
-    with_temp_doctype("listsortvisok") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"salary": {"type": "integer", "filters": ["comparison"], "tags": ["confidential"]}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system))
+    reset_spec_state
+    with_temp_domain_doctype("listsortvisok") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"salary": {"type": "integer", "filters": ["comparison"], "tags": ["confidential"]}}))
       [10, 30, 20].each do |n|
         expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"salary": #{n}}), Facet::RBAC::AuthContext.system))
       end
@@ -1992,11 +1774,9 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # aggregate:count answers 403 for a filter on a hidden field (S4)
-    reset_document_list_state
-    with_temp_doctype("listcountvis") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"salary": {"type": "integer", "filters": ["comparison"], "tags": ["confidential"]}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system))
+    reset_spec_state
+    with_temp_domain_doctype("listcountvis") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"salary": {"type": "integer", "filters": ["comparison"], "tags": ["confidential"]}}))
       expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"salary": 99}), Facet::RBAC::AuthContext.system))
 
       ctx = sum_tagged_caller(domain, doctype, ["default"])
@@ -2008,11 +1788,9 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # aggregate:sum lets the system principal sum a view-tagged field
-    reset_document_list_state
-    with_temp_doctype("sumtagsys") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"salary": {"type": "integer", "tags": ["confidential"]}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system))
+    reset_spec_state
+    with_temp_domain_doctype("sumtagsys") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"salary": {"type": "integer", "tags": ["confidential"]}}))
 
       expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"salary": 40}), Facet::RBAC::AuthContext.system))
       expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"salary": 60}), Facet::RBAC::AuthContext.system))
@@ -2025,11 +1803,9 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # aggregate:sum lets a wildcard-tag role sum a view-tagged field
-    reset_document_list_state
-    with_temp_doctype("sumtagwild") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"salary": {"type": "integer", "tags": ["confidential"]}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system))
+    reset_spec_state
+    with_temp_domain_doctype("sumtagwild") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"salary": {"type": "integer", "tags": ["confidential"]}}))
 
       expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"salary": 40}), Facet::RBAC::AuthContext.system))
       expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"salary": 60}), Facet::RBAC::AuthContext.system))
@@ -2043,11 +1819,9 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # aggregate:sum lets a caller whose tags cover the field's view sum it
-    reset_document_list_state
-    with_temp_doctype("sumtagcover") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"salary": {"type": "integer", "tags": ["confidential"]}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system))
+    reset_spec_state
+    with_temp_domain_doctype("sumtagcover") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"salary": {"type": "integer", "tags": ["confidential"]}}))
 
       expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"salary": 40}), Facet::RBAC::AuthContext.system))
       expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"salary": 60}), Facet::RBAC::AuthContext.system))
@@ -2061,11 +1835,9 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # aggregate:sum treats a field with no view declaration as visible to the default tags
-    reset_document_list_state
-    with_temp_doctype("sumtagnone") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"qty": {"type": "integer"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system))
+    reset_spec_state
+    with_temp_domain_doctype("sumtagnone") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"qty": {"type": "integer"}}))
 
       expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"qty": 7}), Facet::RBAC::AuthContext.system))
 
@@ -2078,11 +1850,9 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # aggregate:sum lets a preview principal sum a view-tagged field
-    reset_document_list_state
-    with_temp_doctype("sumtagprev") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"salary": {"type": "integer", "tags": ["confidential"]}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system))
+    reset_spec_state
+    with_temp_domain_doctype("sumtagprev") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"salary": {"type": "integer", "tags": ["confidential"]}}))
 
       expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"salary": 40}), Facet::RBAC::AuthContext.system))
       expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"salary": 60}), Facet::RBAC::AuthContext.system))
@@ -2106,11 +1876,9 @@ describe Facet::Document::List, tags: "db" do
     # per caller keeps the schema enumeration channel closed — no field
     # ever produces a distinguishing 403 (tagged) / 422 (unknown) / 200
     # (visible) triple, because no field-level code runs at all.
-    reset_document_list_state
-    with_temp_doctype("aggnogrant") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"qty": {"type": "integer"}, "secret_qty": {"type": "integer", "tags": ["confidential"]}, "price": {"type": "money"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system))
+    reset_spec_state
+    with_temp_domain_doctype("aggnogrant") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"qty": {"type": "integer"}, "secret_qty": {"type": "integer", "tags": ["confidential"]}, "price": {"type": "money"}}))
 
       expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"qty": 5, "secret_qty": 9, "price": {"value": "1.00", "currency": "USD"}}), Facet::RBAC::AuthContext.system))
 
@@ -2118,8 +1886,7 @@ describe Facet::Document::List, tags: "db" do
 
       # Parity with the plain list: the same caller is denied the class.
       list_result = Facet::Document::List.call(db, domain, doctype, auth_context: ctx)
-      list_result.should be_a(Facet::ServiceError)
-      list_result.as(Facet::ServiceError).status.should eq(403)
+      expect_service_error(list_result, 403)
 
       # Declared untagged, declared tagged, undeclared, and money — every
       # `sum` answers the identical 403. Never a 422, and never the money
@@ -2127,8 +1894,7 @@ describe Facet::Document::List, tags: "db" do
       # field-definition read.
       {"qty", "secret_qty", "ghost", "price"}.each do |field|
         result = Facet::Document::List.call(db, domain, doctype, auth_context: ctx, aggregate: "sum", field: field)
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(403)
+        expect_service_error(result, 403)
       end
 
       # `avg` / `min` / `max` answer the same uniform 403 for every field
@@ -2136,20 +1902,17 @@ describe Facet::Document::List, tags: "db" do
       {"avg", "min", "max"}.each do |aggregate|
         {"qty", "secret_qty", "ghost", "price"}.each do |field|
           result = Facet::Document::List.call(db, domain, doctype, auth_context: ctx, aggregate: aggregate, field: field)
-          result.should be_a(Facet::ServiceError)
-          result.as(Facet::ServiceError).status.should eq(403)
+          expect_service_error(result, 403)
         end
       end
     end
 
     # trash listings preserve live rows, tombstones, and deleted-at filters
     # ── include_deleted (trash listing) ─────────────────────────────────
-    reset_document_list_state
+    reset_spec_state
     # include_deleted:false returns only live rows
-    with_temp_doctype("deletedoff") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"name": {"type": "string"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system))
+    with_temp_domain_doctype("deletedoff") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"name": {"type": "string"}}))
       expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"name": "live"}), Facet::RBAC::AuthContext.system))
       gone = expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"name": "gone"}), Facet::RBAC::AuthContext.system))
       Facet::Document::Delete.call(db, domain, doctype, gone.projection.id, Facet::RBAC::AuthContext.system).should be_a(Facet::Document::Delete::Result)
@@ -2162,16 +1925,11 @@ describe Facet::Document::List, tags: "db" do
       r.items.first.deleted_at.should be_nil
     end
 
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_state
 
     # include_deleted:true returns tombstones with their retained payload
-    with_temp_doctype("deletedon") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"name": {"type": "string"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system))
+    with_temp_domain_doctype("deletedon") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"name": {"type": "string"}}))
       expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"name": "live"}), Facet::RBAC::AuthContext.system))
       gone = expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"name": "gone"}), Facet::RBAC::AuthContext.system))
       Facet::Document::Delete.call(db, domain, doctype, gone.projection.id, Facet::RBAC::AuthContext.system).should be_a(Facet::Document::Delete::Result)
@@ -2184,16 +1942,11 @@ describe Facet::Document::List, tags: "db" do
       r.items.first.deleted_at.should_not be_nil
     end
 
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_state
 
     # include_deleted honours the deleted_at timestamp filter with UTC normalization
-    with_temp_doctype("deletedts") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"name": {"type": "string"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system))
+    with_temp_domain_doctype("deletedts") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"name": {"type": "string"}}))
       gone = expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"name": "gone"}), Facet::RBAC::AuthContext.system))
       Facet::Document::Delete.call(db, domain, doctype, gone.projection.id, Facet::RBAC::AuthContext.system).should be_a(Facet::Document::Delete::Result)
 
@@ -2223,9 +1976,8 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # withholds a stale-template tombstone label from a restricted trash-list caller
-    reset_document_list_state
-    with_temp_doctype("listtombstale") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    reset_spec_state
+    with_temp_domain_doctype("listtombstale") do |db, domain, doctype|
       qualified = "#{domain}.#{doctype}"
       definition = %({
         "doctype": "#{doctype}", "domain": "#{domain}", "schema_version": 1,
@@ -2271,9 +2023,8 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # keeps a verified tombstone label in the trash list for a restricted caller
-    reset_document_list_state
-    with_temp_doctype("listtombok") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    reset_spec_state
+    with_temp_domain_doctype("listtombok") do |db, domain, doctype|
       definition = %({
         "doctype": "#{doctype}", "domain": "#{domain}", "schema_version": 1,
         "aggregate_root": true, "display_name": "{{ name }}",
@@ -2303,9 +2054,8 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # withholds a pruned tombstone label from a restricted trash-list caller
-    reset_document_list_state
-    with_temp_doctype("listtombpruned") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    reset_spec_state
+    with_temp_domain_doctype("listtombpruned") do |db, domain, doctype|
       definition = %({
         "doctype": "#{doctype}", "domain": "#{domain}", "schema_version": 1,
         "aggregate_root": true, "display_name": "{{ name }}",
@@ -2346,7 +2096,7 @@ describe Facet::Document::List, tags: "db" do
     # child (`member_of`) has no back-reference field, so the parent
     # narrows through the reserved `parent_id__eq` key — the same
     # `meta->>'parent_id'` clause the nested child route drives.
-    reset_document_list_state
+    reset_spec_state
     # parent_id__eq narrows a child doctype's flat list to one parent's children
     with_temp_doctype("pfchild") do |db, domain, doctype|
       parent_dt = "#{doctype}Box"
@@ -2364,10 +2114,7 @@ describe Facet::Document::List, tags: "db" do
       r.items.all? { |item| item.meta["parent_id"].as_s == p1.id }.should be_true
     end
 
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_state
 
     # parent_id__eq accepts a fully qualified reference token
     with_temp_doctype("pfqual") do |db, domain, doctype|
@@ -2384,10 +2131,7 @@ describe Facet::Document::List, tags: "db" do
       r.items.all? { |item| item.meta["parent_id"].as_s == p1.id }.should be_true
     end
 
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_state
 
     # parent_id__eq applies to aggregate:count
     with_temp_doctype("pfcount") do |db, domain, doctype|
@@ -2404,10 +2148,7 @@ describe Facet::Document::List, tags: "db" do
       r.items.should be_empty
     end
 
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_state
 
     # parent_id__eq folds into a matching nested parent scope and rejects a conflicting one
     with_temp_doctype("pfnested") do |db, domain, doctype|
@@ -2429,10 +2170,7 @@ describe Facet::Document::List, tags: "db" do
       conflict.as(Facet::ServiceError).status.should eq(422)
     end
 
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_state
 
     # parent_id__eq rejects a non-string value
     with_temp_doctype("pftype") do |db, domain, doctype|
@@ -2444,20 +2182,16 @@ describe Facet::Document::List, tags: "db" do
     end
 
     # parent_id__eq rejects a doctype that is not an owned child
-    reset_document_list_state
-    with_temp_doctype("pfroot") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"name": {"type": "string"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system))
+    reset_spec_state
+    with_temp_domain_doctype("pfroot") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"name": {"type": "string"}}))
 
       result = Facet::Document::List.call(
         db, domain, doctype,
         filters: {"parent_id__eq" => JSON::Any.new("01HX")},
         auth_context: Facet::RBAC::AuthContext.system,
       )
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(422)
+      err = expect_service_error(result, 422)
       err.message.should contain("member_of")
     end
 

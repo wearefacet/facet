@@ -66,8 +66,7 @@ describe "MCP mutation attribution" do
   # ── Service stamping ───────────────────────────────────────────────
 
   it "stamps acting_role and channel=mcp on a create mutation", tags: "db" do
-    with_temp_doctype("mcpattr") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype("mcpattr") do |db, domain, doctype|
       schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"title": {"type": "string"}}})
       Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system)
 
@@ -82,8 +81,7 @@ describe "MCP mutation attribution" do
   end
 
   it "stamps acting_role and channel=mcp on an update mutation", tags: "db" do
-    with_temp_doctype("mcpattrupd") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype("mcpattrupd") do |db, domain, doctype|
       schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"title": {"type": "string"}}})
       Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system)
 
@@ -101,8 +99,7 @@ describe "MCP mutation attribution" do
   end
 
   it "stamps acting_role and channel=mcp on a delete mutation", tags: "db" do
-    with_temp_doctype("mcpattrdel") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype("mcpattrdel") do |db, domain, doctype|
       schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"title": {"type": "string"}}})
       Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system)
 
@@ -120,8 +117,7 @@ describe "MCP mutation attribution" do
   end
 
   it "stamps the elected role on a session mutation", tags: "db" do
-    with_temp_doctype("mcpattrnone") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype("mcpattrnone") do |db, domain, doctype|
       schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"title": {"type": "string"}}})
       Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system)
 

@@ -75,20 +75,14 @@ describe "Lazy migration integrity", tags: "db" do
     stored(doctype, id).deleted_at.should_not be_nil
 
     # does not bring a pruned tombstone back as an empty live document
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_state
     doctype, id = stale_document(deleted: true, pruned: true)
     list_documents_http(LAZY_MIGRATION_DOMAIN, doctype, "deleted=true").status_code.should eq(200)
     stored(doctype, id).deleted_at.should_not be_nil
 
     {"list", "read"}.each do |kind|
       # keeps an update that commits during a #{kind}
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       doctype, id = stale_document
       response = during_lazy_migration(kind, doctype, id) do
         patch_document_http(LAZY_MIGRATION_DOMAIN, doctype, id, %({"title": "edited"})).status_code.should eq(200)
@@ -97,10 +91,7 @@ describe "Lazy migration integrity", tags: "db" do
       stored(doctype, id).content["title"].as_s.should eq("edited")
 
       # keeps a delete that commits during a #{kind}
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       doctype, id = stale_document
       response = during_lazy_migration(kind, doctype, id) do
         delete_document_http(LAZY_MIGRATION_DOMAIN, doctype, id).status_code.should eq(204)

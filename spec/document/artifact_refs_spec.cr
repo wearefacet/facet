@@ -57,8 +57,7 @@ end
 
 def create_artrefs_doc(db, doctype, content = "{}")
   result = Facet::Document::Create.call(db, DOMAIN_ARTREFS, doctype, content, Facet::RBAC::AuthContext.system)
-  result.should be_a(Facet::Document::Create::Result)
-  result.as(Facet::Document::Create::Result)
+  expect_create_success(result)
 end
 
 def refs_for(db, doc_id)

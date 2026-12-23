@@ -47,12 +47,6 @@ end
 
 # Re-establishes the per-example database and cache contract between
 # inlined scenarios.
-private def reset_parent_chain_scenario! : Nil
-  db_truncate_mutations
-  Facet::Doctype::DefinitionStore.cache.clear
-  Facet::Grants::Registry.mark_stale
-  Fiber.current.auth_context = nil
-end
 
 module Facet::RBAC
   describe "document child parent chain", tags: "db" do
@@ -65,7 +59,7 @@ module Facet::RBAC
         ReadEnforcer.list_denied?(domain, "Line", ctx).should be_true
       end
 
-      reset_parent_chain_scenario!
+      reset_spec_state
 
       # treats a child-only line as row-level: no readable parent means no rows
       with_db do |db|
@@ -80,7 +74,7 @@ module Facet::RBAC
         listed.items.should be_empty
       end
 
-      reset_parent_chain_scenario!
+      reset_spec_state
 
       # admits a child under a readable parent, and denies one under a non-readable parent
       with_db do |db|
@@ -93,7 +87,7 @@ module Facet::RBAC
         expect_rbac_denied(db, domain, "Line", "l_b", ctx)
       end
 
-      reset_parent_chain_scenario!
+      reset_spec_state
 
       # narrows the flat child list by the parent chain
       with_db do |db|
@@ -106,7 +100,7 @@ module Facet::RBAC
         listed.items.map(&.id).sort!.should eq(["l_a"])
       end
 
-      reset_parent_chain_scenario!
+      reset_spec_state
 
       # ORs the parent's scoped read lines — either line admits the child
       with_db do |db|
@@ -135,7 +129,7 @@ module Facet::RBAC
         expect_rbac_denied(db, domain, "Line", "l_b", one)
       end
 
-      reset_parent_chain_scenario!
+      reset_spec_state
 
       # requires the parent chain to be readable for a child write
       with_db do |db|
@@ -148,7 +142,7 @@ module Facet::RBAC
         WriteEnforcer.authorize_update(db, domain, "Line", "l_b", ctx).should be_false
       end
 
-      reset_parent_chain_scenario!
+      reset_spec_state
 
       # a bare-domain line covers every level of a document path
       with_db do |db|

@@ -150,36 +150,16 @@ end
 private def dpop_reset : Nil
   redis_cleanup
   Facet::OAuth::OriginCache.reset
-  db_truncate_mutations
-  Facet::Doctype::DefinitionStore.cache.clear
-  Facet::Grants::Registry.mark_stale
-  Fiber.current.auth_context = nil
+  reset_spec_state
   with_db do |db|
-    seed_app_doctypes(db)
-    seed_iam_doctypes(db)
+    seed_app_iam_doctypes(db)
   end
 end
 
 describe "OAuth — DPoP flow (Phase 7)", tags: ["db", "redis"] do
-  around_each do |example|
-    redis_cleanup
-    Facet::HTTP::AuthHandler.enabled = true
-    Facet::OAuth::OriginCache.reset
-    begin
-      example.run
-    ensure
-      Facet::HTTP::AuthHandler.enabled = false
-      Facet::OAuth::OriginCache.reset
-      redis_cleanup
-    end
-  end
+  around_each { |example| with_oauth_http_auth_handler(example) }
 
-  before_each do
-    with_db do |db|
-      seed_app_doctypes(db)
-      seed_iam_doctypes(db)
-    end
-  end
+  before_each_seed_app_iam
 
   it "issues, rotates and rejects DPoP-bound and unbound tokens across the flow" do
     # issues a DPoP-bound token when a proof is presented at the token endpoint

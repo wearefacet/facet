@@ -16,39 +16,6 @@ require "../replication/validator_spec" # brings this spec's describe blocks
 
 # ── Helpers ─────────────────────────────────────────────────────────────────
 
-private def draft_dispose_lock_waiting?(db : DB::Connection, app_name : String) : Bool
-  db.query_one(
-    "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() " \
-    "AND application_name = $1 AND wait_event_type = 'Lock'",
-    app_name, as: Int64) > 0
-end
-
-private def draft_dispose_lock_wait(
-  db : DB::Connection,
-  app_name : String,
-  done : Channel(String),
-  description : String,
-) : Nil
-  deadline = Time.utc + 10.seconds
-  loop do
-    return if draft_dispose_lock_waiting?(db, app_name)
-    select
-    when outcome = done.receive
-      raise "#{description}: worker finished before its lock wait: #{outcome}"
-    when timeout 10.milliseconds
-    end
-    raise "Timed out waiting for #{description}" if Time.utc >= deadline
-  end
-end
-
-private def draft_dispose_lock_receive(done : Channel(String), description : String) : String
-  select
-  when outcome = done.receive
-    outcome
-  when timeout 20.seconds
-    raise "Timed out waiting for #{description}"
-  end
-end
 
 # Re-registers a seed doctype definition (`core.Domain`, `core.CollectionView`,
 # …). The global TRUNCATE before each example wipes the seeded `core.DocType`
@@ -253,8 +220,7 @@ module Facet::Domain
 
           # rejects an invalid JSON body
           result = Draft.create(db, "not json", "user-1")
-          result.should be_a(Facet::ServiceError)
-          result.as(Facet::ServiceError).status.should eq(422)
+          expect_service_error(result, 422)
         end
       end
 
@@ -267,16 +233,12 @@ module Facet::Domain
 
           # rejects a name that fails the core.Domain pattern (B-307)
           result = Draft.create(db, %({"name": "Bad Name!"}), "user-1")
-          result.should be_a(Facet::ServiceError)
-          err = result.as(Facet::ServiceError)
-          err.status.should eq(422)
+          err = expect_service_error(result, 422)
           err.details.not_nil!.any? { |e| e.field == "name" && e.code == "invalid_format" }.should be_true
 
           # rejects a name that is not a string (B-307)
           result = Draft.create(db, %({"name": 42}), "user-1")
-          result.should be_a(Facet::ServiceError)
-          err = result.as(Facet::ServiceError)
-          err.status.should eq(422)
+          err = expect_service_error(result, 422)
           err.details.not_nil!.any? { |e| e.field == "name" }.should be_true
 
           # accepts a name that satisfies the core.Domain pattern (B-307)
@@ -293,16 +255,12 @@ module Facet::Domain
 
           # rejects a label that is not a string (B-307)
           result = Draft.create(db, %({"label": 42}), "user-1")
-          result.should be_a(Facet::ServiceError)
-          err = result.as(Facet::ServiceError)
-          err.status.should eq(422)
+          err = expect_service_error(result, 422)
           err.details.not_nil!.any? { |e| e.field == "label" }.should be_true
 
           # rejects a label longer than the definition's max (B-307)
           result = Draft.create(db, %({"label": "#{"x" * 65}"}), "user-1")
-          result.should be_a(Facet::ServiceError)
-          err = result.as(Facet::ServiceError)
-          err.status.should eq(422)
+          err = expect_service_error(result, 422)
           err.details.not_nil!.any? { |e| e.field == "label" }.should be_true
         end
       end
@@ -423,17 +381,13 @@ module Facet::Domain
             create_doctype_in_domain(txn, "hr-duplicate", "Employee", %({"name": {"type": "string"}}))
             Draft.create_from(txn, "hr-duplicate", "user-1").should be_a(Draft::Result)
             result = Draft.create_from(txn, "hr-duplicate", "user-1")
-            result.should be_a(Facet::ServiceError)
-            err = result.as(Facet::ServiceError)
-            err.status.should eq(409)
+            err = expect_service_error(result, 409)
             err.message.should contain("already exists")
           end
 
           # rejects with 422 if the source does not exist
           result = Draft.create_from(db, "_ghost", "user-1")
-          result.should be_a(Facet::ServiceError)
-          err = result.as(Facet::ServiceError)
-          err.status.should eq(422)
+          err = expect_service_error(result, 422)
           err.message.should contain("not found")
 
           # rejects with 422 if the source is itself a draft
@@ -441,9 +395,7 @@ module Facet::Domain
             draft = create_draft_domain(txn)
             create_doctype_in_domain(txn, draft, "Widget", %({"name": {"type": "string"}}))
             result = Draft.create_from(txn, draft, "user-1")
-            result.should be_a(Facet::ServiceError)
-            err = result.as(Facet::ServiceError)
-            err.status.should eq(422)
+            err = expect_service_error(result, 422)
             err.message.should contain("Cannot draft from a draft")
           end
         end
@@ -738,7 +690,7 @@ module Facet::Domain
               end
               done.send(outcome)
             end
-            draft_dispose_lock_wait(db, app_name, done, "the definition lock wait")
+            lock_wait(db, app_name, done, "the definition lock wait")
 
             # The view row is still free: teardown has not reached step 1
             # because the definition is held by another transaction.
@@ -755,7 +707,7 @@ module Facet::Domain
             view_locked.should be_false
 
             blocker.exec("COMMIT")
-            draft_dispose_lock_receive(done, "the teardown result").should eq("ok")
+            lock_receive(done, "the teardown result").should eq("ok")
             db.query_one(
               "SELECT deleted_at IS NOT NULL FROM projections WHERE id = $1",
               view_id, as: Bool).should be_true
@@ -959,7 +911,7 @@ module Facet::Domain
               end
               done.send(outcome)
             end
-            draft_dispose_lock_wait(db, app_name, done, "the data lock wait")
+            lock_wait(db, app_name, done, "the data lock wait")
 
             # Definitions are still live and free: the disposal lock set has
             # not reached them while the data row is held.
@@ -979,7 +931,7 @@ module Facet::Domain
               doctype_id, as: Bool).should be_false
 
             blocker.exec("COMMIT")
-            draft_dispose_lock_receive(done, "the full disposal result").should eq("ok")
+            lock_receive(done, "the full disposal result").should eq("ok")
             db.query_one("SELECT deleted_at IS NOT NULL FROM projections WHERE id = $1", doc_id, as: Bool).should be_true
             db.query_one(
               "SELECT deleted_at IS NOT NULL FROM projections WHERE domain = 'core' AND doc_type = 'DocType' AND id = $1",
@@ -1037,7 +989,7 @@ module Facet::Domain
               end
               done.send(outcome)
             end
-            draft_dispose_lock_wait(db, app_name, done, "the root lock wait")
+            lock_wait(db, app_name, done, "the root lock wait")
 
             # Root-first order: the child row stays free while the root is held.
             probe.exec("BEGIN")
@@ -1053,7 +1005,7 @@ module Facet::Domain
             child_locked.should be_false
 
             blocker.exec("COMMIT")
-            draft_dispose_lock_receive(done, "the full disposal result").should eq("ok")
+            lock_receive(done, "the full disposal result").should eq("ok")
             db.query_one(
               "SELECT deleted_at IS NOT NULL FROM projections WHERE id = $1",
               child_id, as: Bool).should be_true
@@ -1102,7 +1054,7 @@ module Facet::Domain
               end
               done.send(outcome)
             end
-            draft_dispose_lock_wait(db, app_name, done, "the Domain lock wait")
+            lock_wait(db, app_name, done, "the Domain lock wait")
 
             # The Domain row leads: the draft data row stays free while the
             # batch waits for its Domain row.
@@ -1119,7 +1071,7 @@ module Facet::Domain
             data_locked.should be_false
 
             holder.exec("COMMIT")
-            draft_dispose_lock_receive(done, "the Domain-first lock result").should eq("ok")
+            lock_receive(done, "the Domain-first lock result").should eq("ok")
           ensure
             (holder.exec("ROLLBACK") rescue nil)
             holder.close
@@ -1352,9 +1304,7 @@ module Facet::Domain
             create_doctype_in_domain(txn, draft, "W", %({"n": {"type": "string"}}))
             Publish.call(txn, draft, "orders-owned-error")
           end
-          result.should be_a(Facet::ServiceError)
-          err = result.as(Facet::ServiceError)
-          err.status.should eq(409)
+          err = expect_service_error(result, 409)
           err.message.should contain("already in use")
           err.message.should contain("overwrite:true")
 
@@ -1377,9 +1327,7 @@ module Facet::Domain
           result = Facet::Database.with_transaction(db) do |txn|
             Publish.call(txn, draft, "orders-owned-empty")
           end
-          result.should be_a(Facet::ServiceError)
-          err = result.as(Facet::ServiceError)
-          err.status.should eq(409)
+          err = expect_service_error(result, 409)
           err.message.should contain("already in use")
           err.message.should contain("overwrite:true")
         end
@@ -1392,9 +1340,7 @@ module Facet::Domain
             draft = create_draft_domain(txn)
             Publish.call(txn, draft, "_evil")
           end
-          result.should be_a(Facet::ServiceError)
-          err = result.as(Facet::ServiceError)
-          err.status.should eq(422)
+          err = expect_service_error(result, 422)
           err.message.should contain("must not start with '_'")
 
           # rejects when the source is not draft=true
@@ -1402,9 +1348,7 @@ module Facet::Domain
           result = Facet::Database.with_transaction(db) do |txn|
             Publish.call(txn, "hr-publish-source", "produced")
           end
-          result.should be_a(Facet::ServiceError)
-          err = result.as(Facet::ServiceError)
-          err.status.should eq(422)
+          err = expect_service_error(result, 422)
           err.message.should contain("not a draft")
 
           # rejects an invalid target name
@@ -1412,9 +1356,7 @@ module Facet::Domain
             draft = create_draft_domain(txn)
             Publish.call(txn, draft, "BadName")
           end
-          result.should be_a(Facet::ServiceError)
-          err = result.as(Facet::ServiceError)
-          err.status.should eq(422)
+          err = expect_service_error(result, 422)
           err.message.should contain("invalid")
         end
       end
@@ -1749,9 +1691,7 @@ module Facet::Domain
           result = Facet::Database.with_transaction(db) do |txn|
             Publish.call(txn, draft, domain, actioner_id: "user-1", overwrite: true)
           end
-          result.should be_a(Facet::ServiceError)
-          err = result.as(Facet::ServiceError)
-          err.status.should eq(422)
+          err = expect_service_error(result, 422)
           err.message.should contain("schema_version must be 2")
 
           # rejects with 422 when structure changed and the migration entry is missing
@@ -1764,9 +1704,7 @@ module Facet::Domain
           result = Facet::Database.with_transaction(db) do |txn|
             Publish.call(txn, draft, domain, actioner_id: "user-1", overwrite: true)
           end
-          result.should be_a(Facet::ServiceError)
-          err = result.as(Facet::ServiceError)
-          err.status.should eq(422)
+          err = expect_service_error(result, 422)
           err.message.should contain("Migration from v1 to v2 is missing")
 
           # rejects with 422 when structure changed and the version skipped ahead
@@ -1779,9 +1717,7 @@ module Facet::Domain
           result = Facet::Database.with_transaction(db) do |txn|
             Publish.call(txn, draft, domain, actioner_id: "user-1", overwrite: true)
           end
-          result.should be_a(Facet::ServiceError)
-          err = result.as(Facet::ServiceError)
-          err.status.should eq(422)
+          err = expect_service_error(result, 422)
           err.message.should contain("schema_version must be 2")
         end
       end
@@ -1911,7 +1847,7 @@ module Facet::Domain
               end
               done.send(outcome)
             end
-            draft_dispose_lock_wait(db, app_name, done, "the publish domain lock wait")
+            lock_wait(db, app_name, done, "the publish domain lock wait")
 
             # The DocType row is still free: publish did not write definitions
             # before it owned the target Domain lock.
@@ -1928,7 +1864,7 @@ module Facet::Domain
             doc_type_locked.should be_false
 
             blocker.exec("COMMIT")
-            draft_dispose_lock_receive(done, "the publish result").should eq("ok")
+            lock_receive(done, "the publish result").should eq("ok")
           ensure
             (blocker.exec("ROLLBACK") rescue nil)
             (blocker.close rescue nil)
@@ -1980,13 +1916,13 @@ module Facet::Domain
               end
               done.send(outcome)
             end
-            draft_dispose_lock_wait(db, app_name, done, "the publish domain lock wait")
+            lock_wait(db, app_name, done, "the publish domain lock wait")
 
             # The target gains the selected doctype while publish waits.
             create_doctype_in_domain(db, "orders", "Status", %({"name": {"type": "string"}}))
 
             blocker.exec("COMMIT")
-            outcome = draft_dispose_lock_receive(done, "the publish result")
+            outcome = lock_receive(done, "the publish result")
             outcome.starts_with?("error:").should be_true
             outcome.should contain("already exists on the target domain")
             db.query_one(
@@ -2184,9 +2120,7 @@ module Facet::Doctype
           result = Facet::Database.with_transaction(db) do |txn|
             Update.call(txn, "#{domain}.W", new_def, Facet::RBAC::AuthContext.system)
           end
-          result.should be_a(Facet::ServiceError)
-          err = result.as(Facet::ServiceError)
-          err.status.should eq(422)
+          err = expect_service_error(result, 422)
           err.message.should contain("cannot")
         end
       end
@@ -2281,9 +2215,7 @@ module Facet::Document
           result = Facet::Database.with_transaction(db) do |txn|
             Update.call(txn, "core", "Domain", draft, %({"draft": false}), Facet::RBAC::AuthContext.system)
           end
-          result.should be_a(Facet::ServiceError)
-          err = result.as(Facet::ServiceError)
-          err.status.should eq(422)
+          err = expect_service_error(result, 422)
           err.message.should contain("'draft' field cannot be modified")
 
           # rejects a patch including 'draft' on a live core.Domain document
@@ -2292,9 +2224,7 @@ module Facet::Document
           result = Facet::Database.with_transaction(db) do |txn|
             Update.call(txn, "core", "Domain", domain, %({"draft": true}), Facet::RBAC::AuthContext.system)
           end
-          result.should be_a(Facet::ServiceError)
-          err = result.as(Facet::ServiceError)
-          err.status.should eq(422)
+          err = expect_service_error(result, 422)
           err.message.should contain("'draft' field cannot be modified")
 
           # allows a normal description update on a draft core.Domain
@@ -2312,9 +2242,7 @@ module Facet::Document
           result = Facet::Database.with_transaction(db) do |txn|
             Update.call(txn, "core", "Domain", draft, %({"name": "Orders System!"}), Facet::RBAC::AuthContext.system)
           end
-          result.should be_a(Facet::ServiceError)
-          err = result.as(Facet::ServiceError)
-          err.status.should eq(422)
+          err = expect_service_error(result, 422)
           err.details.not_nil!.any? do |e|
             e.field == "name" && e.message.includes?("does not match pattern")
           end.should be_true

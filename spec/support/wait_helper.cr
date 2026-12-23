@@ -40,3 +40,40 @@ def stop_worker_draining(worker : Facet::Jobs::Worker) : Nil
     !worker.running? && worker.loop_fiber.try(&.dead?) == true && worker.in_flight.zero?
   end
 end
+
+# Polls `cond` until it returns true or `timeout` elapses. Returns false on
+# timeout.
+def wait_until(timeout : Time::Span = 5.seconds, &cond : -> Bool) : Bool
+  deadline = Time.utc + timeout
+  loop do
+    return true if cond.call
+    return false if Time.utc >= deadline
+    Fiber.yield
+    sleep 10.milliseconds
+  end
+end
+
+# Waits for one outcome on `done`, raising after 20 seconds.
+def lock_receive(done : Channel(String), description : String) : String
+  select
+  when outcome = done.receive
+    outcome
+  when timeout 20.seconds
+    raise "Timed out waiting for #{description}"
+  end
+end
+
+# Waits until a session holds a lock wait for `app_name`, failing if the
+# worker finishes first or the timeout elapses.
+def lock_wait(db : DB::Connection, app_name : String, done : Channel(String), description : String) : Nil
+  deadline = Time.utc + 10.seconds
+  loop do
+    return if lock_waiting?(db, app_name)
+    select
+    when outcome = done.receive
+      raise "#{description}: worker finished before its lock wait: #{outcome}"
+    when timeout 10.milliseconds
+    end
+    raise "Timed out waiting for #{description}" if Time.utc >= deadline
+  end
+end

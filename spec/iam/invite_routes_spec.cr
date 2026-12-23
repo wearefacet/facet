@@ -20,16 +20,7 @@ HTTPTest.init
 # `provision_credentials` on `iam.Account` with the system bypass rejected.
 
 describe "IAM credential-bootstrap routes", tags: ["db", "redis"] do
-  around_each do |example|
-    redis_cleanup
-    Facet::HTTP::AuthHandler.enabled = true
-    begin
-      example.run
-    ensure
-      Facet::HTTP::AuthHandler.enabled = false
-      redis_cleanup
-    end
-  end
+  around_each { |example| with_http_auth_handler(example) }
 
   before_each do
     with_db { |db| seed_iam_doctypes(db) }

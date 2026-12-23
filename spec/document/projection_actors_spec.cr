@@ -31,9 +31,7 @@ private def actor_caller(account_id : String, domain : String, doctype : String)
 end
 
 private def actor_create_schema(db : DB::Connection, domain : String, doctype : String)
-  ensure_domain(db, domain)
-  schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"name": {"type": "string"}, "status": {"type": "string", "filters": ["equality"]}}})
-  expect_create_success(Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system))
+  define_doctype(db, domain, doctype, %({"name": {"type": "string"}, "status": {"type": "string", "filters": ["equality"]}}))
 end
 
 describe "projection actor columns", tags: "db" do

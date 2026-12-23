@@ -26,16 +26,7 @@ HTTPTest.init
 # kill the access token — it dies on its ≤15-min TTL on the next refresh.
 
 describe "IAM /Api/iam/sessions*", tags: ["db", "redis"] do
-  around_each do |example|
-    redis_cleanup
-    Facet::HTTP::AuthHandler.enabled = true
-    begin
-      example.run
-    ensure
-      Facet::HTTP::AuthHandler.enabled = false
-      redis_cleanup
-    end
-  end
+  around_each { |example| with_http_auth_handler(example) }
 
   before_each do
     with_db { |db| seed_iam_doctypes(db) }
@@ -184,10 +175,7 @@ end
 # Re-establishes the group `before_each` and `around_each` cleanup contract
 # between inlined scenarios.
 private def reset_sessions_routes_scenario! : Nil
-  db_truncate_mutations
-  Facet::Doctype::DefinitionStore.cache.clear
-  Facet::Grants::Registry.mark_stale
-  Fiber.current.auth_context = nil
+  reset_spec_state
   redis_cleanup
   with_db { |db| seed_iam_doctypes(db) }
 end

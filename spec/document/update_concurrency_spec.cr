@@ -36,12 +36,6 @@ require "../../src/mutation/client"
 # never hangs the suite.
 LOCK_DOMAIN = "updatelock"
 
-# The suite's per-statement budget, for restoring a connection whose
-# timeout the example lifts.
-private def suite_statement_timeout_ms : Int32
-  Facet::Database.statement_timeout_ms || 0
-end
-
 def register_lock_doctype(db : DB::Connection) : String
   ensure_domain(db, LOCK_DOMAIN)
   doctype = "LockT#{unique_suffix}"
@@ -249,8 +243,7 @@ describe "Document::Update concurrency", tags: "db" do
         racer.exec("COMMIT")
 
         result2 = receive_outcome(done2)
-        result2.should be_a(Facet::ServiceError)
-        result2.as(Facet::ServiceError).status.should eq(410)
+        expect_service_error(result2, 410)
       end
     end
   end

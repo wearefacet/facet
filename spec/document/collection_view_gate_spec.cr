@@ -87,21 +87,6 @@ private def cv_gate_create(parent_id : String, surface : String, config : JSON::
   end
 end
 
-private def cv_gate_created_id(result : Facet::Document::Create::Result | Facet::ServiceError) : String
-  case result
-  when Facet::Document::Create::Result
-    result.projection.id
-  else
-    fail "expected the create to succeed: #{result}"
-  end
-end
-
-private def cv_gate_update(doc_id : String, patch : String)
-  with_db do |db|
-    Facet::Document::Update.call(db, "core", "CollectionView", doc_id, patch, Facet::RBAC::AuthContext.system)
-  end
-end
-
 # Writes a `config` straight to the stored row through the raw mutation path,
 # bypassing the write doors — the way a republished doctype leaves a live view
 # naming a field it just dropped.
@@ -218,7 +203,7 @@ describe "CollectionView config write gate", tags: "db" do
     # saves a valid kanban values view
     parent_id = cv_gate_parent_doctype("CvGateKanbanOk", cv_fields)
     config = JSON.parse(%({"kanban": {"mode": "values", "group_by": "status"}}))
-    cv_gate_created_id(cv_gate_create(parent_id, "kanban", config)).should_not be_empty
+    result_created_id(cv_gate_create(parent_id, "kanban", config)).should_not be_empty
     # names the field and the missing capability when a group_by field lacks eq (F10-01)
     fields = cv_fields.dup
     # A declared enum with no `filters` at all — the F10 `lab` fixture shape.
@@ -251,7 +236,7 @@ describe "CollectionView config write gate", tags: "db" do
     # saves a valid calendar view
     parent_id = cv_gate_parent_doctype("CvGateCalOk", cv_fields)
     config = JSON.parse(%({"calendar": {"discriminator": "due"}}))
-    cv_gate_created_id(cv_gate_create(parent_id, "calendar", config)).should_not be_empty
+    result_created_id(cv_gate_create(parent_id, "calendar", config)).should_not be_empty
     # rejects a calendar discriminator without the window operators
     # A date field with no capability serves neither `gte` nor `lte`.
     parent_id = cv_gate_parent_doctype("CvGateCalCap", cv_calendar_no_cap_fields)
@@ -289,7 +274,7 @@ describe "CollectionView config write gate", tags: "db" do
     # accepts system timestamp columns
     parent_id = cv_gate_parent_doctype("CvGateTableTs", cv_fields)
     config = JSON.parse(%({"columns": [{"key": "name"}, {"key": "created_at"}]}))
-    cv_gate_created_id(cv_gate_create(parent_id, "table", config)).should_not be_empty
+    result_created_id(cv_gate_create(parent_id, "table", config)).should_not be_empty
     # drops the parent_id column on an aggregate-root doctype
     parent_id = cv_gate_parent_doctype("CvGateRootCol", cv_fields)
     config = JSON.parse(%({"columns": [{"key": "name"}, {"key": "parent_id"}]}))
@@ -298,20 +283,20 @@ describe "CollectionView config write gate", tags: "db" do
     # accepts the parent_id column on an owned-child doctype
     parent_id = cv_gate_child_doctype("CvGateChildCol", "CvGateHost", cv_fields)
     config = JSON.parse(%({"columns": [{"key": "name"}, {"key": "parent_id"}]}))
-    cv_gate_created_id(cv_gate_create(parent_id, "table", config)).should_not be_empty
+    result_created_id(cv_gate_create(parent_id, "table", config)).should_not be_empty
     # validates the submitted config on an update
     parent_id = cv_gate_parent_doctype("CvGateUpdate", cv_fields)
     config = JSON.parse(%({"kanban": {"mode": "values", "group_by": "status"}}))
-    doc_id = cv_gate_created_id(cv_gate_create(parent_id, "kanban", config))
+    doc_id = result_created_id(cv_gate_create(parent_id, "kanban", config))
 
-    result = cv_gate_update(doc_id, %({"config": {"kanban": {"mode": "bogus"}}}))
+    result = update_collection_view(doc_id, %({"config": {"kanban": {"mode": "bogus"}}}))
     cv_gate_expect_422(result, "config.kanban.mode")
     # replaces the stored config on write instead of merging it
     parent_id = cv_gate_parent_doctype("CvGateReplace", cv_fields)
     config = JSON.parse(%({"kanban": {"mode": "values", "group_by": "status", "page_size": 50}}))
-    doc_id = cv_gate_created_id(cv_gate_create(parent_id, "kanban", config))
+    doc_id = result_created_id(cv_gate_create(parent_id, "kanban", config))
 
-    result = cv_gate_update(doc_id, %({"config": {"kanban": {"mode": "values", "group_by": "flag"}}}))
+    result = update_collection_view(doc_id, %({"config": {"kanban": {"mode": "values", "group_by": "flag"}}}))
     case result
     when Facet::Document::Update::Result
       kanban = result.projection.content["config"]["kanban"]
@@ -324,7 +309,7 @@ describe "CollectionView config write gate", tags: "db" do
     # saves a valid grid view
     parent_id = cv_gate_parent_doctype("CvGateGridOk", cv_grid_fields)
     config = JSON.parse(%({"columns": [{"key": "name"}, {"key": "amount", "summary": "sum"}, {"key": "created_at"}], "grid": {"frozen": 1, "sort": ["-amount"], "filters": {"name__match": "acme", "search": "deal"}}}))
-    cv_gate_created_id(cv_gate_create(parent_id, "grid", config)).should_not be_empty
+    result_created_id(cv_gate_create(parent_id, "grid", config)).should_not be_empty
     # rejects a grid column key absent from the parent doctype (F10-02)
     parent_id = cv_gate_parent_doctype("CvGateGridCol", cv_grid_fields)
     config = JSON.parse(%({"columns": [{"key": "name"}, {"key": "ghost"}]}))
@@ -356,11 +341,11 @@ describe "CollectionView config write gate", tags: "db" do
     # accepts editable true on a writable field
     parent_id = cv_gate_parent_doctype("CvGateGridEditOk", cv_grid_fields)
     config = JSON.parse(%({"columns": [{"key": "name", "editable": true}]}))
-    cv_gate_created_id(cv_gate_create(parent_id, "grid", config)).should_not be_empty
+    result_created_id(cv_gate_create(parent_id, "grid", config)).should_not be_empty
     # accepts the editable false opt-out on a replicated field
     parent_id = cv_gate_parent_doctype("CvGateGridReplicaOk", cv_grid_replica_fields)
     config = JSON.parse(%({"columns": [{"key": "client_name", "editable": false}]}))
-    cv_gate_created_id(cv_gate_create(parent_id, "grid", config)).should_not be_empty
+    result_created_id(cv_gate_create(parent_id, "grid", config)).should_not be_empty
     # rejects editable true on a replicated field
     parent_id = cv_gate_parent_doctype("CvGateGridReplica", cv_grid_replica_fields)
     # The replication system owns the value — a caller write answers 422.
@@ -392,18 +377,18 @@ describe "CollectionView config write gate", tags: "db" do
     # accepts an array value for the __in grid filter
     parent_id = cv_gate_parent_doctype("CvGateGridFilterIn", cv_grid_fields)
     config = JSON.parse(%({"columns": [{"key": "name"}], "grid": {"filters": {"status__in": ["active", "draft"]}}}))
-    cv_gate_created_id(cv_gate_create(parent_id, "grid", config)).should_not be_empty
+    result_created_id(cv_gate_create(parent_id, "grid", config)).should_not be_empty
     # rejects a suffixed search filter but accepts the bare key
     parent_id = cv_gate_parent_doctype("CvGateGridSearch", cv_grid_fields)
     bad = JSON.parse(%({"columns": [{"key": "name"}], "grid": {"filters": {"search__eq": "x"}}}))
     cv_gate_expect_422(cv_gate_create(parent_id, "grid", bad), "config.grid.filters.search__eq")
 
     good = JSON.parse(%({"columns": [{"key": "name"}], "grid": {"filters": {"search": "deal"}}}))
-    cv_gate_created_id(cv_gate_create(parent_id, "grid", good)).should_not be_empty
+    result_created_id(cv_gate_create(parent_id, "grid", good)).should_not be_empty
     # accepts the reserved parent_id__eq grid filter on an owned child
     parent_id = cv_gate_child_doctype("CvGateGridParent", "CvGateHost", cv_grid_fields)
     config = JSON.parse(%({"columns": [{"key": "name"}], "grid": {"filters": {"parent_id__eq": "core.CvGateHost.01ABC"}}}))
-    cv_gate_created_id(cv_gate_create(parent_id, "grid", config)).should_not be_empty
+    result_created_id(cv_gate_create(parent_id, "grid", config)).should_not be_empty
     # rejects a suffixed parent_id grid filter on an owned child
     parent_id = cv_gate_child_doctype("CvGateGridParentOp", "CvGateHost", cv_grid_fields)
     config = JSON.parse(%({"columns": [{"key": "name"}], "grid": {"filters": {"parent_id__ne": "core.CvGateHost.01ABC"}}}))
@@ -424,14 +409,14 @@ describe "CollectionView config write gate", tags: "db" do
     # validates a submitted grid config on an update
     parent_id = cv_gate_parent_doctype("CvGateGridUpdate", cv_grid_fields)
     config = JSON.parse(%({"columns": [{"key": "name"}]}))
-    doc_id = cv_gate_created_id(cv_gate_create(parent_id, "grid", config))
+    doc_id = result_created_id(cv_gate_create(parent_id, "grid", config))
 
-    result = cv_gate_update(doc_id, %({"surface": "grid", "config": {"columns": [{"key": "name"}], "grid": {"frozen": 9}}}))
+    result = update_collection_view(doc_id, %({"surface": "grid", "config": {"columns": [{"key": "name"}], "grid": {"frozen": 9}}}))
     cv_gate_expect_422(result, "config.grid.frozen")
     # drops a stale column key on an update instead of trapping the save
     parent_id = cv_gate_parent_doctype("CvGateUpdatePrune", cv_fields)
     config = JSON.parse(%({"columns": [{"key": "name"}]}))
-    doc_id = cv_gate_created_id(cv_gate_create(parent_id, "table", config))
+    doc_id = result_created_id(cv_gate_create(parent_id, "table", config))
 
     # The create door refuses an unknown key, so the stale entry reaches the
     # stored config only through the raw mutation path (a republish drops a
@@ -439,7 +424,7 @@ describe "CollectionView config write gate", tags: "db" do
     # ghost key straight to the row, then save through the update door.
     cv_gate_write_raw_config(doc_id, %({"columns": [{"key": "name"}, {"key": "ghost"}]}))
 
-    result = cv_gate_update(doc_id, %({"config": {"columns": [{"key": "name"}, {"key": "ghost"}]}}))
+    result = update_collection_view(doc_id, %({"config": {"columns": [{"key": "name"}, {"key": "ghost"}]}}))
     case result
     when Facet::Document::Update::Result
       keys = result.projection.content["config"]["columns"].as_a.map(&.["key"].as_s)
@@ -449,7 +434,7 @@ describe "CollectionView config write gate", tags: "db" do
     end
     # reports a stale table column key as a check warning
     parent_id = cv_gate_parent_doctype("CvGateCheckStale", cv_fields)
-    doc_id = cv_gate_created_id(cv_gate_create(parent_id, "table", JSON.parse(%({"columns": [{"key": "name"}]}))))
+    doc_id = result_created_id(cv_gate_create(parent_id, "table", JSON.parse(%({"columns": [{"key": "name"}]}))))
     cv_gate_write_raw_config(doc_id, %({"columns": [{"key": "name"}, {"key": "ghost"}]}))
     with_db do |db|
       result = Facet::Doctype::Check.call(db, parent_id).as(Facet::Doctype::Check::Result)

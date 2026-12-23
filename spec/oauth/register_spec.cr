@@ -46,23 +46,12 @@ private def reset_oauth_register_scenario! : Nil
     db.exec("TRUNCATE oauth_clients")
     db.exec("TRUNCATE mutations, projections RESTART IDENTITY CASCADE")
   end
-  Facet::Doctype::DefinitionStore.cache.clear
-  Facet::Grants::Registry.mark_stale
-  Fiber.current.auth_context = nil
+  reset_spec_caches
   redis_cleanup
 end
 
 describe "OAuth — register endpoint", tags: ["db", "redis"] do
-  around_each do |example|
-    redis_cleanup
-    Facet::HTTP::AuthHandler.enabled = true
-    begin
-      example.run
-    ensure
-      Facet::HTTP::AuthHandler.enabled = false
-      redis_cleanup
-    end
-  end
+  around_each { |example| with_http_auth_handler(example) }
 
   it "advertises, registers, persists and caps public clients with accepted redirect forms" do
     # advertises the registration endpoint in the AS metadata

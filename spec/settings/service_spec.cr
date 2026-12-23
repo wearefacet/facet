@@ -123,9 +123,7 @@ describe Facet::Settings::Service, tags: "db" do
       with_db do |db|
         account_id = create_test_account(db)
         result = Facet::Settings::Service.update(db, account_id, "core", "nonexistent", JSON::Any.new("value"))
-        result.should be_a(Facet::ServiceError)
-        error = result.as(Facet::ServiceError)
-        error.status.should eq(422)
+        error = expect_service_error(result, 422)
         error.message.should contain("Unknown setting")
       end
     end
@@ -134,9 +132,7 @@ describe Facet::Settings::Service, tags: "db" do
       with_db do |db|
         account_id = create_test_account(db)
         result = Facet::Settings::Service.update(db, account_id, "core", "timezone", JSON::Any.new("Bogus/Nowhere"))
-        result.should be_a(Facet::ServiceError)
-        error = result.as(Facet::ServiceError)
-        error.status.should eq(422)
+        error = expect_service_error(result, 422)
         error.message.should contain("Invalid timezone")
       end
     end
@@ -145,8 +141,7 @@ describe Facet::Settings::Service, tags: "db" do
       with_db do |db|
         account_id = create_test_account(db)
         result = Facet::Settings::Service.update(db, account_id, "core", "timezone", JSON::Any.new(42))
-        result.should be_a(Facet::ServiceError)
-        error = result.as(Facet::ServiceError)
+        error = expect_service_error(result)
         error.message.should contain("must be a string")
       end
     end
@@ -155,8 +150,7 @@ describe Facet::Settings::Service, tags: "db" do
       with_db do |db|
         account_id = create_test_account(db)
         result = Facet::Settings::Service.update(db, account_id, "core", "language", JSON::Any.new("de"))
-        result.should be_a(Facet::ServiceError)
-        error = result.as(Facet::ServiceError)
+        error = expect_service_error(result)
         error.message.should contain("Unsupported language")
       end
     end
@@ -200,9 +194,7 @@ describe Facet::Settings::Service, tags: "db" do
       with_db do |db|
         account_id = create_test_account(db)
         result = Facet::Settings::Service.update(db, account_id, "notifications", "in_app", JSON::Any.new("yes"))
-        result.should be_a(Facet::ServiceError)
-        error = result.as(Facet::ServiceError)
-        error.status.should eq(422)
+        error = expect_service_error(result, 422)
         error.message.should contain("must be a boolean")
       end
     end
@@ -224,9 +216,7 @@ describe Facet::Settings::Service, tags: "db" do
       with_db do |db|
         account_id = create_test_account(db)
         result = Facet::Settings::Service.update(db, account_id, "core", "show_welcome", JSON::Any.new(1))
-        result.should be_a(Facet::ServiceError)
-        error = result.as(Facet::ServiceError)
-        error.status.should eq(422)
+        error = expect_service_error(result, 422)
         error.message.should contain("must be a boolean")
       end
     end

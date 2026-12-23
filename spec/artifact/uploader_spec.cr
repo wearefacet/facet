@@ -38,9 +38,6 @@ require "json"
 DOMAIN_UP = "artup"
 
 # Truncates every artifact table so each spec starts from a known-empty state.
-private def truncate_artifact_tables
-  with_db &.exec("TRUNCATE artifact_references, artifact_grants, artifact_owners, artifacts RESTART IDENTITY CASCADE")
-end
 
 # Builds a docs.doctype with one `file` field, persisted to the DB so the
 # upload flow has a real projection row to bind provenance against. Returns

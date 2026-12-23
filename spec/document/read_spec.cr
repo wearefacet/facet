@@ -12,7 +12,7 @@ require "../support/composition_helper"
 private def create_read_tombstone(db : DB::Connection, domain : String, doctype : String, owner_id : String) : String
   ensure_domain(db, domain)
   create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"title": {"type": "string"}, "owner_id": {"type": "string"}}, "scopes": {"mine": {"where": {"owner_id": "$self"}}}})
-  expect_create_success(Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system))
+  create_doctype_service(db, create_schema)
 
   created = expect_create_success(Facet::Document::Create.call(
     db, domain, doctype,
@@ -28,8 +28,7 @@ end
 
 describe Facet::Document::Read, tags: "db" do
   it "reads an existing document" do
-    with_temp_doctype("readtest") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype("readtest") do |db, domain, doctype|
       create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"title": {"type": "string", "required": true}}})
       result = Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system)
       expect_create_success(result)
@@ -47,23 +46,19 @@ describe Facet::Document::Read, tags: "db" do
   end
 
   it "returns 404 for a non-existent document" do
-    with_temp_doctype("readnf") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype("readnf") do |db, domain, doctype|
       create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"title": {"type": "string"}}})
       result = Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system)
       expect_create_success(result)
 
       result = Facet::Document::Read.call(db, domain, doctype, "nonexistent", Facet::RBAC::AuthContext.system)
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(404)
+      err = expect_service_error(result, 404)
       err.message.should contain("not found")
     end
   end
 
   it "returns 410 for a deleted document" do
-    with_temp_doctype("readdel") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype("readdel") do |db, domain, doctype|
       create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"title": {"type": "string"}}})
       result = Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system)
       expect_create_success(result)
@@ -75,9 +70,7 @@ describe Facet::Document::Read, tags: "db" do
       Facet::Document::Delete.call(db, domain, doctype, doc_id, Facet::RBAC::AuthContext.system)
 
       result = Facet::Document::Read.call(db, domain, doctype, doc_id, Facet::RBAC::AuthContext.system)
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(410)
+      err = expect_service_error(result, 410)
       err.message.should contain("was deleted")
     end
   end
@@ -92,9 +85,7 @@ describe Facet::Document::Read, tags: "db" do
 
       result = Facet::Document::Read.call(db, domain, doctype, doc_id, auth)
 
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(410)
+      err = expect_service_error(result, 410)
       err.message.should contain("was deleted")
     end
   end
@@ -109,9 +100,7 @@ describe Facet::Document::Read, tags: "db" do
 
       result = Facet::Document::Read.call(db, domain, doctype, doc_id, auth)
 
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(404)
+      err = expect_service_error(result, 404)
       err.message.should contain("not found")
     end
   end
@@ -119,23 +108,16 @@ describe Facet::Document::Read, tags: "db" do
   it "returns 404 for an unknown doctype" do
     with_db do |db|
       result = Facet::Document::Read.call(db, "nonexistent", "Unknown", "some-id", Facet::RBAC::AuthContext.system)
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(404)
+      err = expect_service_error(result, 404)
       err.message.should contain("Unknown doctype")
     end
   end
 
   it "applies lazy schema migration when schema_version is behind" do
-    with_temp_doctype("readmig") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype("readmig") do |db, domain, doctype|
 
       # Create v1 doctype
-      script_v1 = <<-LUA
-        local export = {}
-        function export.create(ctx) end
-        return export
-      LUA
+      script_v1 = LUA_EMPTY_CREATE
       defn_v1 = %({"doctype": "#{doctype}", "domain": "#{domain}", "schema_version": 1, "fields": {"title": {"type": "string"}}, "script": #{script_v1.to_json}})
       result = Facet::Document::Create.call(db, "core", "DocType", defn_v1, Facet::RBAC::AuthContext.system)
       expect_create_success(result)
@@ -167,8 +149,7 @@ describe Facet::Document::Read, tags: "db" do
   end
 
   it "returns migrated=false when schema_version is current" do
-    with_temp_doctype("readcur") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype("readcur") do |db, domain, doctype|
       create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"title": {"type": "string"}}})
       result = Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system)
       expect_create_success(result)
@@ -184,8 +165,7 @@ describe Facet::Document::Read, tags: "db" do
   end
 
   it "returns 404 for a live child under a deleted parent" do
-    with_temp_doctype("readliveparent") do |db, domain, root|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype("readliveparent") do |db, domain, root|
       child = "#{root}Item"
       grand = "#{root}Note"
       composition_define_trio(db, domain, root, child, grand)
@@ -202,14 +182,12 @@ describe Facet::Document::Read, tags: "db" do
 
       result = Facet::Document::Read.call(db, domain, child, child_id, ctx)
 
-      result.should be_a(Facet::ServiceError)
-      result.as(Facet::ServiceError).status.should eq(404)
+      expect_service_error(result, 404)
     end
   end
 
   it "omits a tombstone label derived from an invisible field" do
-    with_temp_doctype("readlabel") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype("readlabel") do |db, domain, doctype|
       qualified = "#{domain}.#{doctype}"
       definition = %({
         "doctype": "#{doctype}", "domain": "#{domain}", "schema_version": 1,
@@ -242,17 +220,14 @@ describe Facet::Document::Read, tags: "db" do
 
       result = Facet::Document::Read.call(db, domain, doctype, doc_id, auth)
 
-      result.should be_a(Facet::ServiceError)
-      error = result.as(Facet::ServiceError)
-      error.status.should eq(410)
+      error = expect_service_error(result, 410)
       error.meta.not_nil!.has_key?("display_name").should be_false
       error.meta.not_nil!["deleted_at"].should_not be_empty
     end
   end
 
   it "omits a stored tombstone label computed under an older template" do
-    with_temp_doctype("readlabel") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype("readlabel") do |db, domain, doctype|
       qualified = "#{domain}.#{doctype}"
       definition = %({
         "doctype": "#{doctype}", "domain": "#{domain}", "schema_version": 1,
@@ -297,16 +272,13 @@ describe Facet::Document::Read, tags: "db" do
       ]))
       result = Facet::Document::Read.call(db, domain, doctype, doc_id, auth)
 
-      result.should be_a(Facet::ServiceError)
-      error = result.as(Facet::ServiceError)
-      error.status.should eq(410)
+      error = expect_service_error(result, 410)
       error.meta.not_nil!.has_key?("display_name").should be_false
     end
   end
 
   it "keeps a verified tombstone label for a restricted caller" do
-    with_temp_doctype("readlabel") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype("readlabel") do |db, domain, doctype|
       definition = %({
         "doctype": "#{doctype}", "domain": "#{domain}", "schema_version": 1,
         "aggregate_root": true, "display_name": "{{ name }}",
@@ -329,16 +301,13 @@ describe Facet::Document::Read, tags: "db" do
       ]))
       result = Facet::Document::Read.call(db, domain, doctype, doc_id, auth)
 
-      result.should be_a(Facet::ServiceError)
-      error = result.as(Facet::ServiceError)
-      error.status.should eq(410)
+      error = expect_service_error(result, 410)
       error.meta.not_nil!["display_name"].should eq("Alice")
     end
   end
 
   it "omits a tombstone label once the payload is pruned" do
-    with_temp_doctype("readlabel") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype("readlabel") do |db, domain, doctype|
       definition = %({
         "doctype": "#{doctype}", "domain": "#{domain}", "schema_version": 1,
         "aggregate_root": true, "display_name": "{{ name }}",
@@ -365,18 +334,14 @@ describe Facet::Document::Read, tags: "db" do
       ]))
       result = Facet::Document::Read.call(db, domain, doctype, doc_id, auth)
 
-      result.should be_a(Facet::ServiceError)
-      error = result.as(Facet::ServiceError)
-      error.status.should eq(410)
+      error = expect_service_error(result, 410)
       error.meta.not_nil!.has_key?("display_name").should be_false
     end
   end
 
   it "returns the definition row's state as the ETag's second component" do
-    with_temp_doctype("readdefstate") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"title": {"type": "string"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system))
+    with_temp_domain_doctype("readdefstate") do |db, domain, doctype|
+      define_doctype(db, domain, doctype, %({"title": {"type": "string"}}))
 
       doc_res = Facet::Document::Create.call(db, domain, doctype, %({"title": "Stateful"}), Facet::RBAC::AuthContext.system)
       doc_id = expect_create_success(doc_res).projection.id

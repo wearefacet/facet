@@ -69,11 +69,6 @@ private def seed_declared_at(path : Array(String)) : Set(String)
   props ? props.keys.map(&.as_s).to_set : Set(String).new
 end
 
-# The field names the seed schema declares — the keys the GET mask keeps.
-private def seed_declared_fields : Set(String)
-  seed_declared_at(["fields"])
-end
-
 describe "core.DocType seed declares every definition key (B-101ext)" do
   it "declares or allowlists every KNOWN_KEYS member, keeps the allowlist honest, and parses the seed" do
     # declares or allowlists every KNOWN_KEYS member

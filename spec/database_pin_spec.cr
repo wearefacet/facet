@@ -3,17 +3,6 @@
 
 require "./spec_helper"
 
-# Pin-model semantics of `Facet::Database` (the segregation design, §4.3).
-#
-# Every reuse row of the contract is asserted with `pg_backend_pid` — the
-# only observable that proves two Crystal objects are the same backend
-# connection. The suite runs on the back-compat single pool, so both modes
-# resolve to the same pool here; the *slot* rules are what these specs pin
-# down. Route/pool separation is covered in `database_cluster_spec.cr`.
-private def current_pid(db : DB::Connection) : Int32
-  db.query_one("SELECT pg_backend_pid()", as: Int32)
-end
-
 describe "Facet::Database pin model", tags: "db" do
   it "checks out separate connections and reuses pins across nested scopes" do
     # checks out separate connections for ro and rw on one fiber

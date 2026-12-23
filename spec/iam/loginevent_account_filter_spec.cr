@@ -5,23 +5,10 @@ require "../spec_helper"
 require "../../src/iam"
 require "../../src/document"
 
-# iam.LoginEvent per-account listing. The seed declares `filters: [equality]`
-# on `account_id`, so `Document::List` serves `account_id__eq` and answers
-# "all login events about account X". The declaration is the gate: an
-# operator outside the derived set stays a loud 422 (B-20), never a silent
-# unfiltered result.
-#
-# Helper names carry the `lef_` prefix — top-level helpers must stay
-# collision-free with the other spec files compiled into this binary.
-private def lef_seed_login_event_doctype(db) : Nil
-  Facet::Doctype::Seed.ensure_doctype(db, "iam", "LoginEvent")
-  Facet::Doctype::DefinitionStore.cache.clear
-end
-
 describe "iam.LoginEvent account_id filter", tags: "db" do
   it "serves account_id__eq on the seeded definition" do
     with_db do |db|
-      lef_seed_login_event_doctype(db)
+      seed_login_event_doctype(db)
 
       alice = create_test_account(db, email: "flt-alice@example.com")
       bob = create_test_account(db, email: "flt-bob@example.com")
@@ -48,7 +35,7 @@ describe "iam.LoginEvent account_id filter", tags: "db" do
 
   it "keeps an undeclared operator a loud 422" do
     with_db do |db|
-      lef_seed_login_event_doctype(db)
+      seed_login_event_doctype(db)
       account_id = create_test_account(db, email: "flt-neg@example.com")
       Facet::IAM::Helpers.write_login_event(db, account_id, "login")
 

@@ -14,14 +14,7 @@ require "../../src/rbac"
 # document, and bumps the doctype to a v2 whose migration calls `ctx.error`
 # (the B-301 failure shape). Returns the document id.
 def seed_blocked_document(db, domain, dt) : String
-  script = <<-LUA
-    local export = {}
-    function export.create(ctx) end
-    function export.migrate_from_1(ctx)
-      ctx.root.priority = ctx.root.priority or 'normal'
-    end
-    return export
-  LUA
+  script = LUA_MIGRATE_PRIORITY_OR_DEFAULT
   fields_json = %({"title": {"type": "string", "required": true}, "priority": {"type": "string"}})
   body = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 1, "search": "{{ title }}", "fields": #{fields_json}, "script": #{script.to_json}})
   ensure_domain(db, domain)
@@ -31,14 +24,7 @@ def seed_blocked_document(db, domain, dt) : String
   doc_result = Facet::Document::Create.call(db, domain, dt, %({"title": "my doc"}))
   proj = doc_result.as(Facet::Document::Create::Result).projection
 
-  broken_script = <<-LUA
-    local export = {}
-    function export.create(ctx) end
-    function export.migrate_from_1(ctx)
-      ctx.error('boom')
-    end
-    return export
-  LUA
+  broken_script = LUA_MIGRATE_RAISE_BOOM
   v2 = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 2, "search": "{{ title }}", "fields": #{fields_json}, "migrations": {"1": "migrate_from_1"}, "script": #{broken_script.to_json}})
   Facet::Doctype::Update.call(db, "#{domain}.#{dt}", v2, Facet::RBAC::AuthContext.system).should be_a(Facet::Doctype::Update::Result)
 
@@ -56,14 +42,7 @@ end
 # Re-saves the doctype at v2 with a working `migrate_from_1` (B-301 merge
 # carries the stored migration map; the PUT body omits it).
 def fix_doctype_definition(db, domain, dt) : Nil
-  script = <<-LUA
-    local export = {}
-    function export.create(ctx) end
-    function export.migrate_from_1(ctx)
-      ctx.root.priority = ctx.root.priority or 'normal'
-    end
-    return export
-  LUA
+  script = LUA_MIGRATE_PRIORITY_OR_DEFAULT
   fields_json = %({"title": {"type": "string", "required": true}, "priority": {"type": "string"}})
   v2 = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 2, "search": "{{ title }}", "fields": #{fields_json}, "script": #{script.to_json}})
   Facet::Doctype::Update.call(db, "#{domain}.#{dt}", v2, Facet::RBAC::AuthContext.system).should be_a(Facet::Doctype::Update::Result)
@@ -142,8 +121,7 @@ module Facet::Doctype
     it "returns 404 for an unknown doctype" do
       with_db do |db|
         result = MigrationRetry.call(db, "ghost.Missing#{unique_suffix(6)}")
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(404)
+        expect_service_error(result, 404)
       end
     end
 
@@ -178,8 +156,7 @@ module Facet::Doctype
     it "returns 400 for a malformed qualified doctype" do
       with_db do |db|
         result = MigrationRetry.call(db, "no-dot")
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(400)
+        expect_service_error(result, 400)
       end
     end
   end

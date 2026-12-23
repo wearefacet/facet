@@ -12,20 +12,6 @@ require "../spec_helper"
 require "../../src/system_settings"
 require "../../src/doctype/seed"
 
-# Pins one patch on the settings singleton (the same save an admin makes
-# through the document route) and invalidates the cache — no Redis fanout
-# runs in the unit suite.
-private def pin_setting(db, patch : String) : Nil
-  Facet::Doctype::Seed.ensure_doctype(db, "core", "SystemSettings")
-  result = Facet::Document::Update.call(
-    db, "core", "SystemSettings", Facet::SystemSettings::DOC_ID,
-    patch,
-    Facet::RBAC::AuthContext.system,
-  )
-  result.should be_a(Facet::Document::Update::Result)
-  Facet::SystemSettings.mark_stale
-end
-
 describe Facet::SystemSettings::MailView, tags: "db" do
   before_each do
     Facet::SystemSettings.reset_cache!

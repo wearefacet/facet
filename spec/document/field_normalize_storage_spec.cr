@@ -13,22 +13,8 @@ require "../spec_helper"
 #   dotted qualified id, so the value resolves like the equivalent
 #   qualified form (existence check passes).
 
-private def create_norm_doctype(db, domain, doctype, fields) : Nil
-  ensure_domain(db, domain)
-  schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": #{fields}})
-  Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system)
-    .should be_a(Facet::Document::Create::Result)
-end
-
 private def create_norm_doc(db, domain, doctype, content)
   Facet::Document::Create.call(db, domain, doctype, content, Facet::RBAC::AuthContext.system)
-end
-
-private def reset_norm_storage_state
-  db_truncate_mutations
-  Facet::Doctype::DefinitionStore.cache.clear
-  Facet::Grants::Registry.mark_stale
-  Fiber.current.auth_context = nil
 end
 
 describe "normalize-on-write storage contract", tags: "db" do
@@ -36,7 +22,7 @@ describe "normalize-on-write storage contract", tags: "db" do
     it "stores accepted color forms canonically and rejects unparseable input" do
       with_temp_doctype("normcolor", "Swatch") do |db, domain, dt|
         # stores each accepted input form as #RRGGBBAA
-        create_norm_doctype(db, domain, dt, %({"accent": {"type": "color"}}))
+        define_doctype(db, domain, dt, %({"accent": {"type": "color"}}))
 
         cases = {
           "#f00"                 => "#ff0000ff",
@@ -54,8 +40,8 @@ describe "normalize-on-write storage contract", tags: "db" do
         end
 
         # rejects unparseable input with a field-level 422
-        reset_norm_storage_state
-        create_norm_doctype(db, domain, dt, %({"accent": {"type": "color"}}))
+        reset_spec_state
+        define_doctype(db, domain, dt, %({"accent": {"type": "color"}}))
 
         result = create_norm_doc(db, domain, dt, %({"accent": "not-a-color"}))
         err = result.as(Facet::ServiceError)
@@ -69,12 +55,12 @@ describe "normalize-on-write storage contract", tags: "db" do
     it "accepts a URN and rejects malformed or state-pinned URNs" do
       with_temp_doctype("normref", "Task") do |db, domain, dt|
         # accepts a URN and stores the dotted qualified form that resolves
-        create_norm_doctype(db, domain, "Company",
+        define_doctype(db, domain, "Company",
           %({"status": {"type": "enum", "values": [{"key": "active"}, {"key": "inactive"}]}}))
         company = create_norm_doc(db, domain, "Company", %({"status": "active"}))
         company_id = company.as(Facet::Document::Create::Result).projection.id
 
-        create_norm_doctype(db, domain, dt,
+        define_doctype(db, domain, dt,
           %({"company": {"type": "reference", "doctype": "#{domain}.Company"}}))
         result = create_norm_doc(db, domain, dt,
           %({"company": "urn:facet:#{domain}.Company.#{company_id}"}))
@@ -83,10 +69,10 @@ describe "normalize-on-write storage contract", tags: "db" do
         created.projection.content["company"].as_s.should eq("#{domain}.Company.#{company_id}")
 
         # rejects a malformed URN with a clear 422
-        reset_norm_storage_state
-        create_norm_doctype(db, domain, "Company",
+        reset_spec_state
+        define_doctype(db, domain, "Company",
           %({"status": {"type": "enum", "values": [{"key": "active"}, {"key": "inactive"}]}}))
-        create_norm_doctype(db, domain, dt,
+        define_doctype(db, domain, dt,
           %({"company": {"type": "reference", "doctype": "#{domain}.Company"}}))
 
         result = create_norm_doc(db, domain, dt, %({"company": "urn:facet:not-a-path"}))
@@ -95,10 +81,10 @@ describe "normalize-on-write storage contract", tags: "db" do
         err.details.not_nil!.first.message.should contain("well-formed facet document URN")
 
         # rejects a state-pinned URN with a clear 422
-        reset_norm_storage_state
-        create_norm_doctype(db, domain, "Company",
+        reset_spec_state
+        define_doctype(db, domain, "Company",
           %({"status": {"type": "enum", "values": [{"key": "active"}, {"key": "inactive"}]}}))
-        create_norm_doctype(db, domain, dt,
+        define_doctype(db, domain, dt,
           %({"company": {"type": "reference", "doctype": "#{domain}.Company"}}))
 
         result = create_norm_doc(db, domain, dt,

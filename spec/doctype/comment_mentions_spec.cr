@@ -26,19 +26,12 @@ private def upsert_account_grant(db) : Nil
   upsert_grant(db, "iam", "core", %([{"doctype": "Account", "tags": ["default"]}]))
 end
 
-private def mention_actor_ctx(db, account_id : String) : Facet::RBAC::AuthContext
-  role_content = Facet::IAM::Helpers.find_role_content(db, "iam.Roles.admin").not_nil!
-  active_role = Facet::RBAC::ActiveRole.from_projection_content(role_content)
-  Facet::RBAC::AuthContext.authenticated(account_id, active_role)
-end
-
 private def create_mention_comment(db, auth, target : String, body : String) : Facet::Document::Create::Result
   result = Facet::Document::Create.call(
     db, "core", "Comment",
     %({"target": #{target.to_json}, "body": #{body.to_json}}),
     auth, allow_system_writes: true, skip_authorization: true)
-  result.should be_a(Facet::Document::Create::Result)
-  result.as(Facet::Document::Create::Result)
+  expect_create_success(result)
 end
 
 private def update_mention_comment(db, auth, comment_id : String, body : String) : Nil
@@ -85,7 +78,7 @@ describe "core.Comment mention notifications", tags: "db" do
       host = create_test_account(db, email: "host-#{unique_suffix}@example.com", display_name: "Host Record")
 
       create_mention_comment(
-        db, mention_actor_ctx(db, author), "iam.Account.#{host}",
+        db, admin_role_context(db, author), "iam.Account.#{host}",
         "Ping [Alice](urn:facet:iam.Account.#{alice}) and [Bob](urn:facet:iam.Account.#{bob}).",
       )
 
@@ -113,7 +106,7 @@ describe "core.Comment mention notifications", tags: "db" do
       host = create_test_account(db, email: "host-#{unique_suffix}@example.com", display_name: "Host Record")
 
       create_mention_comment(
-        db, mention_actor_ctx(db, author), "iam.Account.#{host}",
+        db, admin_role_context(db, author), "iam.Account.#{host}",
         "Note to [myself](urn:facet:iam.Account.#{author}) and [Bob](urn:facet:iam.Account.#{bob}).",
       )
 
@@ -128,7 +121,7 @@ describe "core.Comment mention notifications", tags: "db" do
       ghost = Facet::Util::ScriptHelpers.ulid
 
       result = create_mention_comment(
-        db, mention_actor_ctx(db, author), "iam.Account.#{host}",
+        db, admin_role_context(db, author), "iam.Account.#{host}",
         "Ping [Ghost](urn:facet:iam.Account.#{ghost}).",
       )
 
@@ -145,7 +138,7 @@ describe "core.Comment mention notifications", tags: "db" do
       host = create_test_account(db, email: "host-#{unique_suffix}@example.com", display_name: "Host Record")
 
       create_mention_comment(
-        db, mention_actor_ctx(db, author), "iam.Account.#{host}",
+        db, admin_role_context(db, author), "iam.Account.#{host}",
         "Twice [Alice](urn:facet:iam.Account.#{alice}) and again urn:facet:iam.Account.#{alice} bare.",
       )
 
@@ -159,7 +152,7 @@ describe "core.Comment mention notifications", tags: "db" do
       host = create_test_account(db, email: "host-#{unique_suffix}@example.com", display_name: "Host Record")
 
       create_mention_comment(
-        db, mention_actor_ctx(db, author), "iam.Account.#{host}",
+        db, admin_role_context(db, author), "iam.Account.#{host}",
         "Ping [Alice](urn:facet:iam.Account.#{alice}).",
       )
 
@@ -191,13 +184,13 @@ describe "core.Comment mention notifications", tags: "db" do
       host = create_test_account(db, email: "host-#{unique_suffix}@example.com", display_name: "Host Record")
 
       comment = create_mention_comment(
-        db, mention_actor_ctx(db, author), "iam.Account.#{host}",
+        db, admin_role_context(db, author), "iam.Account.#{host}",
         "Ping [Alice](urn:facet:iam.Account.#{alice}).",
       )
 
       # Bob joins; Alice stays. Alice must not hear again — one row total.
       update_mention_comment(
-        db, mention_actor_ctx(db, author), comment.projection.id,
+        db, admin_role_context(db, author), comment.projection.id,
         "Ping [Alice](urn:facet:iam.Account.#{alice}) and [Bob](urn:facet:iam.Account.#{bob}).",
       )
 
@@ -213,8 +206,8 @@ describe "core.Comment mention notifications", tags: "db" do
       host = create_test_account(db, email: "host-#{unique_suffix}@example.com", display_name: "Host Record")
 
       body = "Ping [Alice](urn:facet:iam.Account.#{alice})."
-      comment = create_mention_comment(db, mention_actor_ctx(db, author), "iam.Account.#{host}", body)
-      update_mention_comment(db, mention_actor_ctx(db, author), comment.projection.id, body)
+      comment = create_mention_comment(db, admin_role_context(db, author), "iam.Account.#{host}", body)
+      update_mention_comment(db, admin_role_context(db, author), comment.projection.id, body)
 
       mention_rows_for(mention_notification_rows(db), alice).size.should eq(1)
 
@@ -226,23 +219,23 @@ describe "core.Comment mention notifications", tags: "db" do
       host = create_test_account(db, email: "host-#{unique_suffix}@example.com", display_name: "Host Record")
 
       comment_id = create_mention_comment(
-        db, mention_actor_ctx(db, author), "iam.Account.#{host}", "No mentions yet.",
+        db, admin_role_context(db, author), "iam.Account.#{host}", "No mentions yet.",
       ).projection.id
 
       # Add — net-new, notifies.
       update_mention_comment(
-        db, mention_actor_ctx(db, author), comment_id,
+        db, admin_role_context(db, author), comment_id,
         "Ping [Alice](urn:facet:iam.Account.#{alice}).",
       )
       mention_rows_for(mention_notification_rows(db), alice).size.should eq(1)
 
       # Remove — no notification.
-      update_mention_comment(db, mention_actor_ctx(db, author), comment_id, "Mention removed.")
+      update_mention_comment(db, admin_role_context(db, author), comment_id, "Mention removed.")
       mention_rows_for(mention_notification_rows(db), alice).size.should eq(1)
 
       # Re-add — net-new again against the mention-free old body.
       update_mention_comment(
-        db, mention_actor_ctx(db, author), comment_id,
+        db, admin_role_context(db, author), comment_id,
         "Back: [Alice](urn:facet:iam.Account.#{alice}).",
       )
       mention_rows_for(mention_notification_rows(db), alice).size.should eq(2)
@@ -261,7 +254,7 @@ describe "core.Comment mention notifications", tags: "db" do
       # Link form (what the composer inserts) and bare form closed by a
       # sentence period — the trailing dot is prose, not the id.
       create_mention_comment(
-        db, mention_actor_ctx(db, author), "iam.Account.#{host}",
+        db, admin_role_context(db, author), "iam.Account.#{host}",
         "Hey [@Jean](urn:facet:iam.Account.#{jean}) and again urn:facet:iam.Account.#{jean}.",
       )
 

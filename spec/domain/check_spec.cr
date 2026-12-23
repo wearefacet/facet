@@ -10,22 +10,6 @@ require "../../src/mutation/client"
 require "../../src/mutation/json_diff"
 require "../../src/rbac"
 
-# Persists a doctype definition via direct Mutation::Client.create. The draft
-# domain name starts with `_` (rejected by `Doctype::Create`'s domain-name
-# regex), so the spec bypasses the service layer exactly like `Domain::Copy`
-# does on the publish path.
-def persist_doctype_in_domain(db, defn : Facet::Doctype::DoctypeDefinition) : String
-  doc_id = "#{defn.domain}.#{defn.doctype}"
-  Facet::Mutation::Client.create(
-    db, "core", "DocType",
-    doc_id: doc_id,
-    content: defn.to_json,
-    actioner_id: "system:test",
-  )
-  Facet::Doctype::DefinitionStore.invalidate(doc_id)
-  doc_id
-end
-
 # Persists a `core.DocumentView` child for a doctype in a draft domain.
 def persist_view_in_domain(db, domain : String, doctype : String, kind : String) : String
   doc_id = "#{domain}.#{doctype}.document_view.#{kind}"
@@ -79,13 +63,6 @@ private def seed_role_for_check(db, name : String, permissions : String) : Nil
   )
 end
 
-private def reset_domain_check_state
-  db_truncate_mutations
-  Facet::Doctype::DefinitionStore.cache.clear
-  Facet::Grants::Registry.mark_stale
-  Fiber.current.auth_context = nil
-end
-
 module Facet::Domain
   describe Check, tags: "db" do
     it "returns status, aggregates doctype issues and notices, tolerates corrupt defs, and ignores tombstones" do
@@ -93,9 +70,7 @@ module Facet::Domain
       with_db do |db|
         # returns a 404 Error when the domain does not exist
         missing = Check.call(db, "does_not_exist")
-        missing.should be_a(Facet::ServiceError)
-        err = missing.as(Facet::ServiceError)
-        err.status.should eq(404)
+        err = expect_service_error(missing, 404)
         err.message.should contain("does_not_exist")
 
         # surfaces a :no_doctypes domain issue for a draft with no doctypes
@@ -111,7 +86,7 @@ module Facet::Domain
       end
 
       # aggregates doctype issues and separates default notices
-      reset_domain_check_state
+      reset_spec_state
       with_db do |db|
         # aggregates issues across all doctypes of the draft domain
         draft = create_draft(db)
@@ -206,7 +181,7 @@ module Facet::Domain
       end
 
       # tolerates a corrupt doctype definition by surfacing it as a :composition warning
-      reset_domain_check_state
+      reset_spec_state
       with_db do |db|
         draft = create_draft(db)
 
@@ -234,7 +209,7 @@ module Facet::Domain
       end
 
       # ignores doctypes that have been soft-deleted
-      reset_domain_check_state
+      reset_spec_state
       with_db do |db|
         draft = create_draft(db)
 
@@ -423,7 +398,7 @@ module Facet::Domain
         end
 
         # does not surface :publish_gate issues for a freestanding draft (no source_domain)
-        reset_domain_check_state
+        reset_spec_state
         with_db do |db|
           draft = create_draft(db)
           Facet::Mutation::Client.create(
@@ -462,7 +437,7 @@ module Facet::Domain
         end
 
         # surfaces one warning per offending line and names the index
-        reset_domain_check_state
+        reset_spec_state
         with_db do |db|
           ensure_domain(db, "iam")
           seed_role_for_check(db, "linty2", %([
@@ -479,7 +454,7 @@ module Facet::Domain
         end
 
         # surfaces no :rbac issue when roles hold no scoped create lines
-        reset_domain_check_state
+        reset_spec_state
         with_db do |db|
           ensure_domain(db, "iam")
           seed_role_for_check(db, "clean", %([
@@ -492,7 +467,7 @@ module Facet::Domain
         end
 
         # does not surface the role lint on a non-iam domain check
-        reset_domain_check_state
+        reset_spec_state
         with_db do |db|
           ensure_domain(db, "iam")
           seed_role_for_check(db, "linty3", %([{"action": "create", "on": "core.Domain", "scope": ["$domain_editor"]}]))

@@ -46,8 +46,7 @@ end
 def rb_meta_create(db, doctype, content, parent_id = nil, meta_overrides = nil)
   overrides = meta_overrides || (parent_id ? {"parent_id" => JSON::Any.new(parent_id)} : nil)
   result = Facet::Document::Create.call(db, RB_META_DOMAIN, doctype, content, Facet::RBAC::AuthContext.system, meta_overrides: overrides)
-  result.should be_a(Facet::Document::Create::Result)
-  result.as(Facet::Document::Create::Result)
+  expect_create_success(result)
 end
 
 def rb_meta_delete(db, doctype, doc_id)
@@ -108,13 +107,6 @@ private def rb_meta_receive_lock_outcome(done : Channel(RbMetaLockOutcome)) : Rb
   end
 end
 
-private def rb_meta_reset_between : Nil
-  db_truncate_mutations
-  Facet::Doctype::DefinitionStore.cache.clear
-  Facet::Grants::Registry.mark_stale
-  Fiber.current.auth_context = nil
-end
-
 describe Facet::Audit::Rollback, tags: "db" do
   # ── Replayed meta persistence (B-143) ────────────────────────────────
 
@@ -146,7 +138,7 @@ describe Facet::Audit::Rollback, tags: "db" do
       end
 
       # keeps meta.parent_id when a live composition child rolls back
-      rb_meta_reset_between
+      reset_spec_state
       with_db do |db|
         parent_dt, child_dt, _grand_dt = rb_meta_build_trio(db)
         parent = rb_meta_create(db, parent_dt, %({"name": "P"}))
@@ -164,7 +156,7 @@ describe Facet::Audit::Rollback, tags: "db" do
       end
 
       # restores the historical meta keys of the replayed state
-      rb_meta_reset_between
+      reset_spec_state
       with_db do |db|
         create_simple_doctype(db, RB_META_DOMAIN, "RbMetaKeys", %({"name": {"type": "string"}}))
         doc = rb_meta_create(db, "RbMetaKeys", %({"name": "n"}), nil, {"origin" => JSON::Any.new("seed")})
@@ -183,7 +175,7 @@ describe Facet::Audit::Rollback, tags: "db" do
       end
 
       # falls back to the current projection's schema_version when the replayed meta has none
-      rb_meta_reset_between
+      reset_spec_state
       with_db do |db|
         create_simple_doctype(db, RB_META_DOMAIN, "RbMetaFall", %({"name": {"type": "string"}}))
         doc = rb_meta_create(db, "RbMetaFall", %({"name": "n"}), nil, {"origin" => JSON::Any.new("seed")})
@@ -211,7 +203,7 @@ describe Facet::Audit::Rollback, tags: "db" do
       end
 
       # defaults schema_version to 1 when neither the replay nor the projection carries it
-      rb_meta_reset_between
+      reset_spec_state
       with_db do |db|
         create_simple_doctype(db, RB_META_DOMAIN, "RbMetaOne", %({"name": {"type": "string"}}))
         doc = rb_meta_create(db, "RbMetaOne", %({"name": "n"}), nil, {"origin" => JSON::Any.new("seed")})
@@ -291,7 +283,7 @@ describe Facet::Audit::Rollback, tags: "db" do
       end
 
       # restores the cascade subtree on a manual rollback to the delete mutation
-      rb_meta_reset_between
+      reset_spec_state
       with_db do |db|
         parent_dt, child_dt, grand_dt = rb_meta_build_trio(db)
         parent = rb_meta_create(db, parent_dt, %({"name": "P"}))
@@ -312,7 +304,7 @@ describe Facet::Audit::Rollback, tags: "db" do
       end
 
       # does not resurrect a child deleted separately from the parent
-      rb_meta_reset_between
+      reset_spec_state
       with_db do |db|
         parent_dt, child_dt, _grand_dt = rb_meta_build_trio(db)
         parent = rb_meta_create(db, parent_dt, %({"name": "P"}))
@@ -336,7 +328,7 @@ describe Facet::Audit::Rollback, tags: "db" do
       end
 
       # denies the whole restore when one cascade child is not authorized
-      rb_meta_reset_between
+      reset_spec_state
       with_db do |db|
         parent_dt, child_dt, _grand_dt = rb_meta_build_trio(db)
         parent = rb_meta_create(db, parent_dt, %({"name": "P"}))
@@ -358,8 +350,7 @@ describe Facet::Audit::Rollback, tags: "db" do
         )
 
         result = rb_meta_restore(db, parent_dt, parent.projection.id, partial)
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
+        err = expect_service_error(result)
         err.status.should eq 403
         err.message.should eq "rollback refused: your role cannot write a cascade child document"
 
@@ -377,7 +368,7 @@ describe Facet::Audit::Rollback, tags: "db" do
       # tombstoned parent chain) failed the `deleted_at IS NULL` predicate for
       # every caller, including the sole admin.
       # restores the cascade child for a caller with rights on the parent and the child
-      rb_meta_reset_between
+      reset_spec_state
       with_db do |db|
         parent_dt, child_dt, _grand_dt = rb_meta_build_trio(db)
         parent = rb_meta_create(db, parent_dt, %({"name": "P"}))
@@ -414,7 +405,7 @@ describe Facet::Audit::Rollback, tags: "db" do
       # when it is itself a child (a non-root restore). The target row is a
       # tombstone under a live parent.
       # restores a directly-deleted child for a caller with rights on the child and its parent
-      rb_meta_reset_between
+      reset_spec_state
       with_db do |db|
         parent_dt, child_dt, _grand_dt = rb_meta_build_trio(db)
         parent = rb_meta_create(db, parent_dt, %({"name": "P"}))
@@ -474,7 +465,7 @@ describe Facet::Audit::Rollback, tags: "db" do
       end
 
       # locks the full target chain during document rollback
-      rb_meta_reset_between
+      reset_spec_state
       with_db do |db|
         parent_dt, child_dt, grand_dt = rb_meta_build_trio(db)
         parent = rb_meta_create(db, parent_dt, %({"name": "P"}))
@@ -501,7 +492,7 @@ describe Facet::Audit::Rollback, tags: "db" do
       end
 
       # locks cluster parents before it waits for a child
-      rb_meta_reset_between
+      reset_spec_state
       with_db do |db|
         parent_dt, child_dt, grand_dt = rb_meta_build_trio(db)
         parent = rb_meta_create(db, parent_dt, %({"name": "P"}))

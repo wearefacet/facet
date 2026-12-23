@@ -30,7 +30,7 @@ private def setup_doctype_with_poisoned_search(db, domain, doctype, count) : Arr
       "domain_name": {"type": "string"}
     }
   })
-  expect_create_success(Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system))
+  create_doctype_service(db, create_schema)
 
   ids = [] of String
   count.times do |i|
@@ -328,16 +328,14 @@ module Facet::Doctype::Reproject
     it "returns ServiceError 404 when the doctype does not exist" do
       with_db do |db|
         result = Reproject.call(db, "nonexistent.Doctype", workers: 1) { |_| }
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(404)
+        expect_service_error(result, 404)
       end
     end
 
     it "returns ServiceError 400 when the qualified doctype is malformed" do
       with_db do |db|
         result = Reproject.call(db, "noDotSeparator", workers: 1) { |_| }
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(400)
+        expect_service_error(result, 400)
       end
     end
 

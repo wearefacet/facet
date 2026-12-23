@@ -57,25 +57,9 @@ def oauth_post_token(body_string) : HTTP::Client::Response
 end
 
 describe "OAuth — full HTTP flow", tags: ["db", "redis"] do
-  around_each do |example|
-    redis_cleanup
-    Facet::HTTP::AuthHandler.enabled = true
-    Facet::OAuth::OriginCache.reset
-    begin
-      example.run
-    ensure
-      Facet::HTTP::AuthHandler.enabled = false
-      Facet::OAuth::OriginCache.reset
-      redis_cleanup
-    end
-  end
+  around_each { |example| with_oauth_http_auth_handler(example) }
 
-  before_each do
-    with_db do |db|
-      seed_app_doctypes(db)
-      seed_iam_doctypes(db)
-    end
-  end
+  before_each_seed_app_iam
 
   it "runs the OAuth authorization-code flow end to end and enforces its error paths" do
     # happy path: authorize → consent → role election → token → API call constrained by Phase 3
@@ -172,13 +156,9 @@ describe "OAuth — full HTTP flow", tags: ["db", "redis"] do
     # redirects an unauthenticated GET /OAuth/authorize to the login page
     redis_cleanup
     Facet::OAuth::OriginCache.reset
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_state
     with_db do |db|
-      seed_app_doctypes(db)
-      seed_iam_doctypes(db)
+      seed_app_iam_doctypes(db)
     end
     with_db do |db|
       _, client_id = create_test_app(db, "test-app")
@@ -203,13 +183,9 @@ describe "OAuth — full HTTP flow", tags: ["db", "redis"] do
     # rejects `plain` challenge method at authorize (4xx JSON, never redirects)
     redis_cleanup
     Facet::OAuth::OriginCache.reset
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_state
     with_db do |db|
-      seed_app_doctypes(db)
-      seed_iam_doctypes(db)
+      seed_app_iam_doctypes(db)
     end
     with_db do |db|
       _, client_id = create_test_app(db, "test-app")
@@ -232,13 +208,9 @@ describe "OAuth — full HTTP flow", tags: ["db", "redis"] do
     # rejects a redirect_uri mismatch at authorize (4xx JSON, never redirected)
     redis_cleanup
     Facet::OAuth::OriginCache.reset
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_state
     with_db do |db|
-      seed_app_doctypes(db)
-      seed_iam_doctypes(db)
+      seed_app_iam_doctypes(db)
     end
     with_db do |db|
       _, client_id = create_test_app(db, "test-app",
@@ -262,13 +234,9 @@ describe "OAuth — full HTTP flow", tags: ["db", "redis"] do
     # zero usable roles → access_denied on POST /OAuth/authorize (no code issued)
     redis_cleanup
     Facet::OAuth::OriginCache.reset
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_state
     with_db do |db|
-      seed_app_doctypes(db)
-      seed_iam_doctypes(db)
+      seed_app_iam_doctypes(db)
     end
     with_db do |db|
       _, client_id = create_test_app(db, "test-app",
@@ -301,13 +269,9 @@ describe "OAuth — full HTTP flow", tags: ["db", "redis"] do
     # multiple usable roles → consent shows picker; the chosen role lands in the token
     redis_cleanup
     Facet::OAuth::OriginCache.reset
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_state
     with_db do |db|
-      seed_app_doctypes(db)
-      seed_iam_doctypes(db)
+      seed_app_iam_doctypes(db)
     end
     with_db do |db|
       _, client_id = create_test_app(db, "test-app",
@@ -365,13 +329,9 @@ describe "OAuth — full HTTP flow", tags: ["db", "redis"] do
     # code replay fails; wrong verifier fails; mismatched redirect_uri fails at token
     redis_cleanup
     Facet::OAuth::OriginCache.reset
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_state
     with_db do |db|
-      seed_app_doctypes(db)
-      seed_iam_doctypes(db)
+      seed_app_iam_doctypes(db)
     end
     with_db do |db|
       _, client_id = create_test_app(db, "test-app",
@@ -455,13 +415,9 @@ describe "OAuth — full HTTP flow", tags: ["db", "redis"] do
     # CORS: token endpoint echoes the registered origin
     redis_cleanup
     Facet::OAuth::OriginCache.reset
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_state
     with_db do |db|
-      seed_app_doctypes(db)
-      seed_iam_doctypes(db)
+      seed_app_iam_doctypes(db)
     end
     with_db do |db|
       create_test_app(db, "test-app",

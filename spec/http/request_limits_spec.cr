@@ -10,13 +10,6 @@ require "../support/http_helpers"
 HTTPTest.init
 
 # Seeds the `identity.Person` doctype used by the request-limit examples.
-private def seed_request_limits_doctype : Nil
-  with_db do |db|
-    ensure_domain(db, "identity")
-    defn = load_doctype_schema("identity.Person/definition.yml")
-    create_doctype(defn)
-  end
-end
 
 # Calls the API with a JSON request body and returns the response.
 private def request_limits_call(http_method : String, path : String, body : String) : HTTP::Client::Response
@@ -33,7 +26,7 @@ private def request_limits_person(full_name : String, email : String) : String
 end
 
 describe "HTTP request resource limits", tags: "db" do
-  before_each { seed_request_limits_doctype }
+  before_each { seed_count_doctype }
 
   it "accepts a normal create and list request" do
     resp = request_limits_call("POST", "/Api/identity/Person",

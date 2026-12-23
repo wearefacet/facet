@@ -48,8 +48,7 @@ end
 module Facet::Doctype
   describe ReprojectJob, tags: "db" do
     it "re-projects the derived columns and reports the stats" do
-      with_temp_doctype("reprojjob") do |db, domain, dt|
-        ensure_domain(db, domain)
+      with_temp_domain_doctype("reprojjob") do |db, domain, dt|
         create_schema = %({
           "doctype": "#{dt}", "domain": "#{domain}",
           "display_name": "{{ name }}",
@@ -85,8 +84,7 @@ module Facet::Doctype
     end
 
     it "aborts at start when the definition changed after enqueue" do
-      with_temp_doctype("reprojjobstale") do |db, domain, dt|
-        ensure_domain(db, domain)
+      with_temp_domain_doctype("reprojjobstale") do |db, domain, dt|
         create_schema = %({
           "doctype": "#{dt}", "domain": "#{domain}",
           "display_name": "{{ name }}",

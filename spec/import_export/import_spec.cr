@@ -25,17 +25,6 @@ private def create_import_doctype(
     .should be_a(Facet::Document::Create::Result)
 end
 
-private def create_import_doc(db : DB::Connection, domain : String, doctype : String, content : String) : String
-  result = Facet::Document::Create.call(db, domain, doctype, content, Facet::RBAC::AuthContext.system)
-  result.should be_a(Facet::Document::Create::Result)
-  result.as(Facet::Document::Create::Result).projection.id
-end
-
-private def import_doc_exists(db : DB::Connection, domain : String, doctype : String, id : String) : Bool
-  !db.query_one?("SELECT 1 FROM projections WHERE domain = $1 AND doc_type = $2 AND id = $3 AND deleted_at IS NULL",
-    domain, doctype, id, as: Int32).nil?
-end
-
 private def import_doc_content(db : DB::Connection, domain : String, doctype : String, id : String) : JSON::Any
   db.query_one(
     "SELECT content FROM projections WHERE domain = $1 AND doc_type = $2 AND id = $3",
@@ -120,8 +109,8 @@ describe Facet::Document::Import, tags: "db" do
         r.created.should eq(2)
         r.updated.should eq(0)
         r.skipped.should eq(0)
-        import_doc_exists(db, domain, dt, a).should be_true
-        import_doc_exists(db, domain, dt, b).should be_true
+        doc_exists?(db, domain, dt, a).should be_true
+        doc_exists?(db, domain, dt, b).should be_true
       end
     end
   end
@@ -227,7 +216,7 @@ describe Facet::Document::Import, tags: "db" do
         # OLD starts active so the create may store it, then it turns
         # inactive — the import replay keeps the stored ticker.
         Facet::Util::Currency.register({"OLD" => Facet::Util::Currency.new(ticker: "OLD", name: "Old Coin", digits: 2)})
-        existing = create_import_doc(db, domain, dt, %({"price": {"value": "10.00", "currency": "OLD"}}))
+        existing = create_doc_via_service(db, domain, dt, %({"price": {"value": "10.00", "currency": "OLD"}}))
         Facet::Util::Currency.register({"OLD" => Facet::Util::Currency.new(ticker: "OLD", name: "Old Coin", digits: 2, active: false)})
 
         file = %([{"id": "#{existing}", "content": {"price": {"value": "10.00", "currency": "OLD"}}}])
@@ -246,7 +235,7 @@ describe Facet::Document::Import, tags: "db" do
     it "creates absent ids, updates live ids, and counts a no-op row as updated" do
       with_temp_doctype("impupsert", "Contact") do |db, domain, dt|
         create_import_doctype(db, domain, dt, %({"name": {"type": "string"}}))
-        existing = create_import_doc(db, domain, dt, %({"name": "original"}))
+        existing = create_doc_via_service(db, domain, dt, %({"name": "original"}))
 
         new_id = Facet::Util::ScriptHelpers.ulid
         file = %([
@@ -273,7 +262,7 @@ describe Facet::Document::Import, tags: "db" do
     it "skips a tombstoned id and never resurrects it" do
       with_temp_doctype("imptomb", "Contact") do |db, domain, dt|
         create_import_doctype(db, domain, dt, %({"name": {"type": "string"}}))
-        deleted_id = create_import_doc(db, domain, dt, %({"name": "doomed"}))
+        deleted_id = create_doc_via_service(db, domain, dt, %({"name": "doomed"}))
         Facet::Document::Delete.call(db, domain, dt, deleted_id, Facet::RBAC::AuthContext.system)
         import_doc_tombstoned?(db, domain, dt, deleted_id).should be_true
 
@@ -296,7 +285,7 @@ describe Facet::Document::Import, tags: "db" do
       with_temp_doctype("improb", "Contact") do |db, domain, dt|
         create_import_doctype(db, domain, dt,
           %({"name": {"type": "string"}, "price": {"type": "money"}}))
-        updated_id = create_import_doc(db, domain, dt, %({"name": "before"}))
+        updated_id = create_doc_via_service(db, domain, dt, %({"name": "before"}))
 
         new_id = Facet::Util::ScriptHelpers.ulid
         bad_id = Facet::Util::ScriptHelpers.ulid
@@ -317,7 +306,7 @@ describe Facet::Document::Import, tags: "db" do
         failure = result.as(Facet::Document::Import::RowFailure)
         failure.row.should eq(3)
 
-        import_doc_exists(db, domain, dt, new_id).should be_false
+        doc_exists?(db, domain, dt, new_id).should be_false
         import_doc_content(db, domain, dt, updated_id)["name"].as_s.should eq("before")
         db.query_one("SELECT COUNT(*) FROM mutations", as: Int64).should eq(mutations_before)
         event_manager.events_for("FACET:RESOURCE:#{domain}:#{dt}").size.should eq(0)
@@ -347,7 +336,7 @@ describe Facet::Document::Import, tags: "db" do
             "json", file, [a], [true], Facet::RBAC::AuthContext.system)
         end
 
-        import_doc_exists(db, domain, dt, a).should be_false
+        doc_exists?(db, domain, dt, a).should be_false
         db.query_one("SELECT COUNT(*) FROM mutations", as: Int64).should eq(mutations_before)
         event_manager.events_for("FACET:RESOURCE:#{domain}:#{dt}").size.should eq(0)
       end
@@ -358,7 +347,7 @@ describe Facet::Document::Import, tags: "db" do
     it "fails the file with the row named when the caller may not update" do
       with_temp_doctype("imppermiss", "Contact") do |db, domain, dt|
         create_import_doctype(db, domain, dt, %({"name": {"type": "string"}}))
-        existing = create_import_doc(db, domain, dt, %({"name": "original"}))
+        existing = create_doc_via_service(db, domain, dt, %({"name": "original"}))
         create_import_role(db, "import_create_only_role",
           [permission_json("create", "#{domain}.#{dt}")])
 
@@ -392,7 +381,7 @@ describe Facet::Document::Import, tags: "db" do
         create_import_doctype(db, domain, dt, %({"name": {"type": "string"}}), script)
 
         new_id = Facet::Util::ScriptHelpers.ulid
-        existing = create_import_doc(db, domain, dt, %({"name": "before"}))
+        existing = create_doc_via_service(db, domain, dt, %({"name": "before"}))
 
         file = %([
           {"id": "#{new_id}", "content": {"name": "new"}},
@@ -453,7 +442,7 @@ describe Facet::Document::Import, tags: "db" do
     it "mixes created and updated events in file order" do
       with_temp_doctype("impevent2", "Contact") do |db, domain, dt|
         create_import_doctype(db, domain, dt, %({"name": {"type": "string"}}))
-        existing = create_import_doc(db, domain, dt, %({"name": "before"}))
+        existing = create_doc_via_service(db, domain, dt, %({"name": "before"}))
         new_id = Facet::Util::ScriptHelpers.ulid
 
         # The seeding buffers its own fiber-local event; publish and clear
@@ -525,7 +514,7 @@ describe Facet::Document::Import, tags: "db" do
         failure.row.should eq(1)
         failure.field.should eq("id")
         failure.message.should contain("genonly")
-        import_doc_exists(db, domain, dt, "MY-IMP-1").should be_false
+        doc_exists?(db, domain, dt, "MY-IMP-1").should be_false
       end
     end
 
@@ -541,7 +530,7 @@ describe Facet::Document::Import, tags: "db" do
 
         r = result.as(Facet::Document::Import::Result)
         r.created.should eq(1)
-        import_doc_exists(db, domain, dt, "MY-IMP-2").should be_true
+        doc_exists?(db, domain, dt, "MY-IMP-2").should be_true
       end
     end
 
@@ -558,7 +547,7 @@ describe Facet::Document::Import, tags: "db" do
 
         r = result.as(Facet::Document::Import::Result)
         r.created.should eq(1)
-        import_doc_exists(db, domain, dt, pinned).should be_true
+        doc_exists?(db, domain, dt, pinned).should be_true
       end
     end
 
@@ -566,7 +555,7 @@ describe Facet::Document::Import, tags: "db" do
       with_temp_doctype("impge", "Invoice") do |db, domain, dt|
         create_import_doctype(db, domain, dt, %({"name": {"type": "string"}}),
           identifier: %({"template": "INV-{year}-####", "genonly": true}))
-        existing = create_import_doc(db, domain, dt, %({"name": "original"}))
+        existing = create_doc_via_service(db, domain, dt, %({"name": "original"}))
 
         file = %([{"id": "#{existing}", "content": {"name": "changed"}}])
         result = Facet::Document::Import.call(db, domain, dt,
@@ -586,7 +575,7 @@ describe Facet::Document::Import, tags: "db" do
     it "fails the colliding row through the pre-check, naming the field" do
       with_temp_doctype("impuniqpre", "Item") do |db, domain, dt|
         create_import_doctype(db, domain, dt, %({"sku": {"type": "string", "unique": true}}))
-        create_import_doc(db, domain, dt, %({"sku": "DUP-1"}))
+        create_doc_via_service(db, domain, dt, %({"sku": "DUP-1"}))
 
         fresh = Facet::Util::ScriptHelpers.ulid
         file = %([{"content": {"sku": "DUP-1"}}])
@@ -609,7 +598,7 @@ describe Facet::Document::Import, tags: "db" do
     it "maps a database-level violation to the field through the live definition" do
       with_temp_doctype("impuniqmoney", "Item") do |db, domain, dt|
         create_import_doctype(db, domain, dt, %({"price": {"type": "money", "unique": true}}))
-        create_import_doc(db, domain, dt, %({"price": {"value": "9.50", "currency": "USD"}}))
+        create_doc_via_service(db, domain, dt, %({"price": {"value": "9.50", "currency": "USD"}}))
 
         fresh = Facet::Util::ScriptHelpers.ulid
         file = %([{"content": {"price": {"value": "9.50", "currency": "USD"}}}])
@@ -623,7 +612,7 @@ describe Facet::Document::Import, tags: "db" do
         failure.message.should contain("must be unique")
         failure.message.should_not contain("idx_env_")
         failure.message.should_not contain("duplicate key")
-        import_doc_exists(db, domain, dt, fresh).should be_false
+        doc_exists?(db, domain, dt, fresh).should be_false
       end
     end
 
@@ -635,7 +624,7 @@ describe Facet::Document::Import, tags: "db" do
       with_temp_doctype("impuniqleft", "Item") do |db, domain, dt|
         create_import_doctype(db, domain, dt, %({"sku": {"type": "string"}}))
         create_leftover_unique_index(db, domain, dt, "sku", tracking: true)
-        create_import_doc(db, domain, dt, %({"sku": "DUP-1"}))
+        create_doc_via_service(db, domain, dt, %({"sku": "DUP-1"}))
 
         fresh = Facet::Util::ScriptHelpers.ulid
         file = %([{"content": {"sku": "DUP-1"}}])
@@ -649,7 +638,7 @@ describe Facet::Document::Import, tags: "db" do
         failure.message.should contain("must be unique")
         failure.message.should_not contain("idx_env_")
         failure.message.should_not contain("duplicate key")
-        import_doc_exists(db, domain, dt, fresh).should be_false
+        doc_exists?(db, domain, dt, fresh).should be_false
       end
     end
 
@@ -659,7 +648,7 @@ describe Facet::Document::Import, tags: "db" do
       with_temp_doctype("impuniqcat", "Item") do |db, domain, dt|
         create_import_doctype(db, domain, dt, %({"sku": {"type": "string"}}))
         create_leftover_unique_index(db, domain, dt, "sku", tracking: false)
-        create_import_doc(db, domain, dt, %({"sku": "DUP-1"}))
+        create_doc_via_service(db, domain, dt, %({"sku": "DUP-1"}))
 
         fresh = Facet::Util::ScriptHelpers.ulid
         file = %([{"content": {"sku": "DUP-1"}}])

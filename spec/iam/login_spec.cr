@@ -84,9 +84,7 @@ describe Facet::IAM::Login, tags: ["db", "redis"] do
         cookie: false,
       )
 
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(401)
+      err = expect_service_error(result, 401)
       err.message.should eq("Invalid credentials")
 
       # Case: rejects unknown email with generic error
@@ -98,9 +96,7 @@ describe Facet::IAM::Login, tags: ["db", "redis"] do
         cookie: false,
       )
 
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(401)
+      err = expect_service_error(result, 401)
       err.message.should eq("Invalid credentials")
 
       # Case: rejects login for suspended account
@@ -114,9 +110,7 @@ describe Facet::IAM::Login, tags: ["db", "redis"] do
         cookie: false,
       )
 
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(403)
+      err = expect_service_error(result, 403)
       err.message.should eq("Account is suspended")
 
       # Case: rejects login for disabled account
@@ -130,9 +124,7 @@ describe Facet::IAM::Login, tags: ["db", "redis"] do
         cookie: false,
       )
 
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(403)
+      err = expect_service_error(result, 403)
       err.message.should eq("Account is disabled")
 
       # Case: rejects login when the password slot is missing
@@ -163,9 +155,7 @@ describe Facet::IAM::Login, tags: ["db", "redis"] do
         cookie: false,
       )
 
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(401)
+      err = expect_service_error(result, 401)
       err.message.should eq("Invalid credentials")
     end
   end
@@ -278,9 +268,7 @@ describe Facet::IAM::Login, tags: ["db", "redis"] do
         cookie: false,
       )
 
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(403)
+      err = expect_service_error(result, 403)
       err.message.should eq("No role assigned")
     end
   end
@@ -313,9 +301,7 @@ describe Facet::IAM::Login, tags: ["db", "redis"] do
         cookie: false,
       )
 
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(429)
+      err = expect_service_error(result, 429)
       err.message.should eq("Too many attempts. Try again later.")
     end
   end
@@ -341,9 +327,7 @@ describe Facet::IAM::Login, tags: ["db", "redis"] do
         password: "wrong-password",
         cookie: false,
       )
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(429)
+      err = expect_service_error(result, 429)
       err.message.should eq("Too many attempts. Try again later.")
 
       Facet::IAM::LoginThrottle.locked_out?(account_id).should be_true
@@ -480,8 +464,7 @@ describe Facet::IAM::Login, tags: ["db", "redis"] do
         %({"name": "dispatcher", "level": 20, "permissions": []}),
         Facet::RBAC::AuthContext.system,
       )
-      first.should be_a(Facet::Document::Create::Result)
-      first.as(Facet::Document::Create::Result).projection.id.should eq("iam.Roles.dispatcher")
+      expect_create_success(first).projection.id.should eq("iam.Roles.dispatcher")
 
       # The `name` field is `unique: true` — the uniqueness validation
       # fires before the id derivation and answers the 422 detail naming
@@ -491,9 +474,7 @@ describe Facet::IAM::Login, tags: ["db", "redis"] do
         %({"name": "dispatcher", "level": 20, "permissions": []}),
         Facet::RBAC::AuthContext.system,
       )
-      second.should be_a(Facet::ServiceError)
-      err = second.as(Facet::ServiceError)
-      err.status.should eq(422)
+      err = expect_service_error(second, 422)
       # The detail names the failing field and the reason; the top-level
       # message is the generic validation failure.
       detail = err.details.try(&.first?)
@@ -515,9 +496,7 @@ describe Facet::IAM::Login, tags: ["db", "redis"] do
         cookie: false,
       )
 
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(403)
+      err = expect_service_error(result, 403)
       # The account holds a role — the elected one is just not among
       # them, so the message names the election instead of the generic
       # no-roles shape (B-28).
@@ -556,9 +535,7 @@ describe Facet::IAM::Login, tags: ["db", "redis"] do
         cookie: false,
       )
 
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(403)
+      err = expect_service_error(result, 403)
       err.message.should eq("Role not found or disabled")
     end
   end

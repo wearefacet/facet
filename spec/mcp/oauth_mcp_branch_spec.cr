@@ -43,11 +43,7 @@ end
 describe "OAuth MCP branch", tags: ["db", "redis"] do
   before_each { redis_cleanup }
   after_each { redis_cleanup }
-  before_each do
-    with_db do |db|
-      seed_iam_doctypes(db)
-    end
-  end
+  before_each_seed_iam
 
   it "runs authorize → token end to end and mints aud with no app claim" do
     with_db do |db|

@@ -26,12 +26,6 @@ require "../../src/doctype/seed"
 # refuses while another installed package requires a domain the package
 # provides.
 
-def pkg_un_reseed(db)
-  restore_seeded_baseline(db)
-  Facet::Doctype::Seed.ensure_doctype_definition(db, "core", "InstalledPackage")
-  Facet::Doctype::DefinitionStore.cache.clear
-end
-
 # The uninstall fixture: package `pkgone 1.0.0` providing `pkgsrc`
 # (one Widget doctype + view), the `sales` template, the `sales` role,
 # and the `portal` app. Mirrors `install_spec.cr`'s `pkg_envelope_full`.
@@ -211,7 +205,7 @@ module Facet
       describe "plan" do
         it "lists the domains, templates, and apps the teardown removes" do
           with_db do |db|
-            pkg_un_reseed(db)
+            reseed_installed_package(db)
             pkg_un_install(db)
 
             plan = Uninstall.plan(db, "pkgone")
@@ -225,7 +219,7 @@ module Facet
 
         it "answers 404 for a package that is not installed" do
           with_db do |db|
-            pkg_un_reseed(db)
+            reseed_installed_package(db)
 
             plan = Uninstall.plan(db, "nosuch")
             err = plan.should be_a(Facet::ServiceError)
@@ -235,7 +229,7 @@ module Facet
 
         it "answers 409 for an already-uninstalled record" do
           with_db do |db|
-            pkg_un_reseed(db)
+            reseed_installed_package(db)
             pkg_un_install(db)
             Uninstall.call(db, "pkgone").should be_a(Uninstall::Result)
 
@@ -250,7 +244,7 @@ module Facet
       describe "call" do
         it "drops the domains, deletes the templates, detaches the roles, and disables the apps" do
           with_db do |db|
-            pkg_un_reseed(db)
+            reseed_installed_package(db)
             pkg_un_install(db)
 
             result = Uninstall.call(db, "pkgone")
@@ -297,7 +291,7 @@ module Facet
 
         it "recomposes a role that also references a template outside the package" do
           with_db do |db|
-            pkg_un_reseed(db)
+            reseed_installed_package(db)
             pkg_un_install(db)
             pkg_un_compose_mixed_role(db)
 
@@ -324,7 +318,7 @@ module Facet
 
         it "answers 409 on the second uninstall and writes nothing" do
           with_db do |db|
-            pkg_un_reseed(db)
+            reseed_installed_package(db)
             pkg_un_install(db)
             Uninstall.call(db, "pkgone").should be_a(Uninstall::Result)
 
@@ -336,7 +330,7 @@ module Facet
 
         it "answers 404 for a package that is not installed" do
           with_db do |db|
-            pkg_un_reseed(db)
+            reseed_installed_package(db)
 
             result = Uninstall.call(db, "nosuch")
             err = result.should be_a(Facet::ServiceError)
@@ -346,7 +340,7 @@ module Facet
 
         it "tolerates an already-dropped domain as a warning" do
           with_db do |db|
-            pkg_un_reseed(db)
+            reseed_installed_package(db)
             pkg_un_install(db)
 
             # The admin dropped the domain by hand; the uninstall
@@ -369,7 +363,7 @@ module Facet
 
         it "tolerates an already-deleted app as a warning" do
           with_db do |db|
-            pkg_un_reseed(db)
+            reseed_installed_package(db)
             pkg_un_install(db)
 
             Facet::Document::Delete.call(db, "app", "App", "portal",
@@ -385,7 +379,7 @@ module Facet
 
         it "refuses while another installed package requires a provided domain, and succeeds once it uninstalls" do
           with_db do |db|
-            pkg_un_reseed(db)
+            reseed_installed_package(db)
             pkg_un_install(db)
             Facet::Package::Install.call(db, pkg_un_dependent_envelope).should be_a(Facet::Package::Install::Result)
 
@@ -418,7 +412,7 @@ module Facet
 
         it "refuses while a draft branched from a package domain is open, and writes nothing" do
           with_db do |db|
-            pkg_un_reseed(db)
+            reseed_installed_package(db)
             pkg_un_install(db)
 
             draft = Domain::Draft.create_from(db, "pkgsrc", "system:test")

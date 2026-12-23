@@ -57,10 +57,7 @@ describe "GET /Api/core/DocType/:id/check", tags: "db" do
     body["data"]["doctype_id"].as_s.should eq("orders.Widget")
     body["data"]["issues"].as_a.should be_empty
 
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_state
     with_db do |db|
       ensure_domain(db, "orders")
     end
@@ -91,10 +88,7 @@ describe "GET /Api/core/DocType/:id/check", tags: "db" do
     notices.first["category"].as_s.should eq("view")
     notices.first["message"].as_s.should contain("orders.Viewless")
 
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_state
     with_db do |db|
       ensure_domain(db, "orders")
     end
@@ -134,10 +128,7 @@ describe "GET /Api/core/DocType/:id/check", tags: "db" do
     infos = defaults.select { |i| i["severity"].as_s == "info" }
     infos.size.should eq(1)
 
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_state
     with_db do |db|
       ensure_domain(db, "orders")
     end
@@ -172,10 +163,7 @@ describe "GET /Api/core/DocType/:id/check", tags: "db" do
     body = JSON.parse(resp.body)
     body["error"].as_s.should contain("not found")
 
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_state
     with_db do |db|
       ensure_domain(db, "orders")
     end

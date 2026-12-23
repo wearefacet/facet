@@ -59,13 +59,6 @@ require "./support/money_helper"
 # Data tables (mutations, projections) are truncated before examples with
 # the `db` tag. Pure examples skip this cleanup.
 
-# Builds an admin URL pointing to the `postgres` database for management ops.
-private def admin_database_url : String
-  uri = URI.parse(ENV.fetch("DATABASE_URL"))
-  uri.path = "/postgres"
-  uri.to_s
-end
-
 # Builds a DATABASE_URL pointing to a specific database name.
 private def build_database_url(db_name : String) : String
   uri = URI.parse(ENV.fetch("DATABASE_URL"))
@@ -357,23 +350,11 @@ Spec.before_each do
   SpecResourceContext.validate_current!
   truncate_with_retry if SpecResourceContext.database_cleanup?
 
-  # Clear the fiber-local doctype definition cache to prevent tests from
-  # seeing stale definitions (e.g. a doctype definition that was loaded in
-  # a previous example but whose projection was truncated).
-  Facet::Doctype::DefinitionStore.cache.clear
-
-  # The grants registry is a module-level cache — the per-example TRUNCATE
-  # wipes the underlying `core.DomainGrant` rows, so the cached entries
-  # must not serve the next example. Mark stale: the next read rebuilds
-  # from the (now empty) projections table.
-  Facet::Grants::Registry.mark_stale
-
-  # Clear the fiber-local auth context. If a previous example (e.g. the
-  # auth_flow spec) set __auth_context to a Real principal, subsequent
-  # requests would hit WriteEnforcer/ReadEnforcer checks with a stale
-  # restricted role instead of the system bypass AuthContext.system,
-  # producing spurious 403 errors.
-  Fiber.current.auth_context = nil
+  # Clear the fiber-local doctype definition cache, the grants registry
+  # cache, and the fiber-local auth context. The per-example TRUNCATE wipes
+  # the underlying rows, so stale cache entries or a leftover principal
+  # from a previous example must not reach the next one.
+  reset_spec_caches
 
   # Clear the metric collector caches and the active-account touch throttle.
   # The per-example database truncate changes the artifact counts, so a
@@ -630,8 +611,11 @@ require "./support/doctype_helper"
 require "./support/seeded_baseline_helper"
 require "./support/portable_helper"
 require "./support/result_helper"
+require "./support/lua_helper"
+require "./support/index_helper"
 require "./support/wait_helper"
 require "./support/redis_helper"
+require "./support/state_helper"
 require "./support/redis_proxy"
 require "./support/resource_redis_proxy_guard"
 require "./support/event_helper"

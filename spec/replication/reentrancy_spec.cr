@@ -230,7 +230,7 @@ module Facet::Replication
         # Dispatch the source event to the replication handler synchronously.
         # This is what the InProcessManager would do for the A.updated event.
         handler_b = Handler.new(registry)
-        handler_b.call(source_message("doma", "A", "updated", a_id))
+        handler_b.call(event_source_message("doma", "A", "updated", a_id))
 
         # B.replica_x and B.c should both be updated.
         after_b_x, after_b_c = b_fields(db, b_id)
@@ -241,7 +241,7 @@ module Facet::Replication
         # was issued reentrant=true, the InProcessManager delivers it with
         # `headers["reentrant"] = true`. The downstream C handler must skip.
         handler_c = Handler.new(registry)
-        handler_c.call(source_message("domb", "B", "updated", b_id, reentrant: true))
+        handler_c.call(event_source_message("domb", "B", "updated", b_id, reentrant: true))
 
         # C.replica_c is UNCHANGED — the one-hop guarantee held.
         after_c = c_replica(db, c_id)
@@ -275,7 +275,7 @@ module Facet::Replication
         )
 
         handler = Handler.new(registry)
-        handler.call(source_message("doma", "A", "updated", a_id, reentrant: false))
+        handler.call(event_source_message("doma", "A", "updated", a_id, reentrant: false))
 
         # B.replica_x is updated to v3 (compute re-runs, c = derived:v3).
         _, b_c = b_fields(db, b_id)
@@ -320,7 +320,7 @@ module Facet::Replication
         )
 
         handler = Handler.new(registry)
-        handler.call(source_message("doma", "A", "updated", a_id))
+        handler.call(event_source_message("doma", "A", "updated", a_id))
 
         # Look for a B.updated event in the InProcessManager store.
         b_channel = "FACET:RESOURCE:domb:B"

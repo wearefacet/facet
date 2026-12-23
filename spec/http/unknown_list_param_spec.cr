@@ -22,14 +22,6 @@ require "../support/webhook_helper"
 
 HTTPTest.init
 
-private def ulp_seed_person_doctype : Nil
-  with_db do |db|
-    ensure_domain(db, "identity")
-    defn = load_doctype_schema("identity.Person/definition.yml")
-    create_doctype(defn)
-  end
-end
-
 # Seeds a parent doctype with an `items` child relationship plus one
 # parent and one child document — the nested child-list surface.
 private def ulp_seed_pair(db, suffix : String)
@@ -77,15 +69,6 @@ private def ulp_seed_webhook(db) : Nil
           'receiver exploded', 'body', 12, now(), now())
   SQL
   db.exec(sql)
-end
-
-private def ulp_reset_scenario : Nil
-  with_db do |db|
-    db.exec("TRUNCATE #{SeededBaseline::TABLES.join(", ")} RESTART IDENTITY CASCADE")
-  end
-  Facet::Doctype::DefinitionStore.cache.clear
-  Facet::Grants::Registry.mark_stale
-  Fiber.current.auth_context = nil
 end
 
 describe "Unknown list parameters (B-169 remainder)" do
@@ -227,7 +210,7 @@ describe "Unknown list parameters (B-169 remainder)" do
     it "enforces strict list parameters across document, child, audit, history and webhook surfaces" do
 
       # answers 422 on the GET list for an unknown parameter
-      ulp_seed_person_doctype
+      seed_count_doctype
       create_doc_id_http("identity", "Person", %({"full_name": "Ulp One", "email": "ulp-one@test.com", "date_of_birth": "1990-01-01"}))
 
       resp = call_api(HTTP::Request.new("GET", "/Api/identity/Person?bogus=1"))
@@ -235,8 +218,8 @@ describe "Unknown list parameters (B-169 remainder)" do
       JSON.parse(resp.body)["error"].as_s.should contain("Unknown parameter 'bogus'")
 
       # answers 200 on the GET list for known parameters
-      ulp_reset_scenario
-      ulp_seed_person_doctype
+      reset_spec_tables
+      seed_count_doctype
       create_doc_id_http("identity", "Person", %({"full_name": "Ulp Two", "email": "ulp-two@test.com", "date_of_birth": "1990-01-02"}))
 
       resp = call_api(HTTP::Request.new("GET", "/Api/identity/Person?page=1&items=10&sort=-full_name"))
@@ -244,8 +227,8 @@ describe "Unknown list parameters (B-169 remainder)" do
       JSON.parse(resp.body)["data"].as_a.size.should eq(1)
 
       # answers 422 on the GET list body for an unknown key
-      ulp_reset_scenario
-      ulp_seed_person_doctype
+      reset_spec_tables
+      seed_count_doctype
 
       resp = call_api(HTTP::Request.new("GET", "/Api/identity/Person",
         headers: HTTP::Headers{"Content-Type" => "application/json"},
@@ -254,8 +237,8 @@ describe "Unknown list parameters (B-169 remainder)" do
       JSON.parse(resp.body)["error"].as_s.should contain("Unknown parameter 'bogus'")
 
       # answers 422 on the QUERY list for an unknown body key
-      ulp_reset_scenario
-      ulp_seed_person_doctype
+      reset_spec_tables
+      seed_count_doctype
 
       resp = call_api(HTTP::Request.new("QUERY", "/Api/identity/Person",
         headers: HTTP::Headers{"Content-Type" => "application/json"},
@@ -264,8 +247,8 @@ describe "Unknown list parameters (B-169 remainder)" do
       JSON.parse(resp.body)["error"].as_s.should contain("Unknown parameter 'bogus'")
 
       # answers 200 on the QUERY list for known keys
-      ulp_reset_scenario
-      ulp_seed_person_doctype
+      reset_spec_tables
+      seed_count_doctype
       create_doc_id_http("identity", "Person", %({"full_name": "Ulp Three", "email": "ulp-three@test.com", "date_of_birth": "1990-01-03"}))
 
       resp = call_api(HTTP::Request.new("QUERY", "/Api/identity/Person",
@@ -275,7 +258,7 @@ describe "Unknown list parameters (B-169 remainder)" do
       JSON.parse(resp.body)["data"].as_a.size.should eq(1)
 
       # answers 422 and 200 on the child list for strict parameter cases
-      ulp_reset_scenario
+      reset_spec_tables
       with_db do |db|
         parent_dt, parent_id = ulp_seed_pair(db, unique_suffix(6))
 
@@ -295,8 +278,8 @@ describe "Unknown list parameters (B-169 remainder)" do
       end
 
       # answers 422 on the global audit list for a bare unknown key
-      ulp_reset_scenario
-      ulp_seed_person_doctype
+      reset_spec_tables
+      seed_count_doctype
       create_doc_id_http("identity", "Person", %({"full_name": "Ulp Audit", "email": "ulp-audit@test.com", "date_of_birth": "1990-01-05"}))
 
       resp = call_api(HTTP::Request.new("GET", "/Api/Audit?doc_type=Person"))
@@ -304,8 +287,8 @@ describe "Unknown list parameters (B-169 remainder)" do
       JSON.parse(resp.body)["error"].as_s.should contain("Unknown parameter 'doc_type'")
 
       # answers 422 on the global audit GET list for unread keys
-      ulp_reset_scenario
-      ulp_seed_person_doctype
+      reset_spec_tables
+      seed_count_doctype
       # answers 422 on the global audit list for limit
       resp = call_api(HTTP::Request.new("GET", "/Api/Audit?limit=2"))
       assert_http_status(resp, 422)
@@ -333,8 +316,8 @@ describe "Unknown list parameters (B-169 remainder)" do
       JSON.parse(resp.body)["error"].as_s.should contain("Unknown parameter")
 
       # answers 422 on the global audit QUERY for a body key it does not read
-      ulp_reset_scenario
-      ulp_seed_person_doctype
+      reset_spec_tables
+      seed_count_doctype
 
       resp = call_api(HTTP::Request.new("QUERY", "/Api/Audit",
         headers: HTTP::Headers{"Content-Type" => "application/json"},
@@ -343,8 +326,8 @@ describe "Unknown list parameters (B-169 remainder)" do
       JSON.parse(resp.body)["error"].as_s.should contain("Unknown parameter 'select'")
 
       # filters the global audit list through the bracket form
-      ulp_reset_scenario
-      ulp_seed_person_doctype
+      reset_spec_tables
+      seed_count_doctype
       create_doc_id_http("identity", "Person", %({"full_name": "Ulp Filter", "email": "ulp-filter@test.com", "date_of_birth": "1990-01-06"}))
 
       resp = call_api(HTTP::Request.new("GET", "/Api/Audit?filters[doc_type__eq]=Person"))
@@ -355,8 +338,8 @@ describe "Unknown list parameters (B-169 remainder)" do
       rows.map(&.["doc_type"].as_s).uniq!.should eq(["Person"])
 
       # answers 422 on the document history GET for an unknown parameter
-      ulp_reset_scenario
-      ulp_seed_person_doctype
+      reset_spec_tables
+      seed_count_doctype
       doc_id = create_doc_id_http("identity", "Person", %({"full_name": "Ulp Hist Strict", "email": "ulp-hist-strict@test.com", "date_of_birth": "1990-01-07"}))
 
       resp = call_api(HTTP::Request.new("GET", "/Api/identity/Person/#{doc_id}/history?limit=2"))
@@ -364,16 +347,16 @@ describe "Unknown list parameters (B-169 remainder)" do
       JSON.parse(resp.body)["error"].as_s.should contain("Unknown parameter 'limit'")
 
       # keeps include=children working on the document history GET
-      ulp_reset_scenario
-      ulp_seed_person_doctype
+      reset_spec_tables
+      seed_count_doctype
       doc_id = create_doc_id_http("identity", "Person", %({"full_name": "Ulp Hist", "email": "ulp-hist@test.com", "date_of_birth": "1990-01-04"}))
 
       resp = call_api(HTTP::Request.new("GET", "/Api/identity/Person/#{doc_id}/history?include=children"))
       assert_http_status(resp, 200)
 
       # keeps the include body key working on the document history QUERY
-      ulp_reset_scenario
-      ulp_seed_person_doctype
+      reset_spec_tables
+      seed_count_doctype
       doc_id = create_doc_id_http("identity", "Person", %({"full_name": "Ulp Hist Query", "email": "ulp-hist-query@test.com", "date_of_birth": "1990-01-08"}))
 
       resp = call_api(HTTP::Request.new("QUERY", "/Api/identity/Person/#{doc_id}/history",
@@ -382,7 +365,7 @@ describe "Unknown list parameters (B-169 remainder)" do
       assert_http_status(resp, 200)
 
       # answers 422 on the child history GET for an unknown parameter
-      ulp_reset_scenario
+      reset_spec_tables
       with_db do |db|
         parent_dt, parent_id = ulp_seed_pair(db, unique_suffix(6))
         child_id = db.query_one("SELECT id FROM projections WHERE domain = 'ulpdom' AND doc_type LIKE 'UlpChd%' LIMIT 1", as: String)
@@ -393,7 +376,7 @@ describe "Unknown list parameters (B-169 remainder)" do
       end
 
       # answers the webhook-calls GET strict parameter cases
-      ulp_reset_scenario
+      reset_spec_tables
       with_db do |db|
         ulp_seed_webhook(db)
 
@@ -411,7 +394,7 @@ describe "Unknown list parameters (B-169 remainder)" do
       end
 
       # keeps the status body key working on the webhook-calls QUERY
-      ulp_reset_scenario
+      reset_spec_tables
       with_db do |db|
         ulp_seed_webhook(db)
 
@@ -445,7 +428,7 @@ describe "List doctype pre-check and admitted-param shapes (B-366 / B-358)", tag
     JSON.parse(resp.body)["error"].as_s.should contain("Unknown doctype: b366dom.NoSuchDoctype")
 
     # answers 404 on the QUERY door for an unknown doctype with an unknown body key
-    ulp_reset_scenario
+    reset_spec_tables
     resp = call_api(HTTP::Request.new("QUERY", "/Api/b366dom/NoSuchDoctype",
       headers: HTTP::Headers{"Content-Type" => "application/json"},
       body: %({"bogus": 1})))
@@ -453,13 +436,13 @@ describe "List doctype pre-check and admitted-param shapes (B-366 / B-358)", tag
     JSON.parse(resp.body)["error"].as_s.should contain("Unknown doctype: b366dom.NoSuchDoctype")
 
     # answers 404 on the nested child list for an unknown root doctype with garbage parameters
-    ulp_reset_scenario
+    reset_spec_tables
     resp = call_api(HTTP::Request.new("GET", "/Api/b366dom/NoSuchDoctype/some-id/items?bogus=1"))
     assert_http_status(resp, 404)
     JSON.parse(resp.body)["error"].as_s.should contain("Unknown doctype: b366dom.NoSuchDoctype")
 
     # answers 404 on the nested child list for an unknown child relationship with garbage parameters
-    ulp_reset_scenario
+    reset_spec_tables
     with_db do |db|
       parent_dt, parent_id = ulp_seed_pair(db, unique_suffix(6))
 
@@ -469,8 +452,8 @@ describe "List doctype pre-check and admitted-param shapes (B-366 / B-358)", tag
     end
 
     # answers 422 on the GET list for invalid field and select parameters
-    ulp_reset_scenario
-    ulp_seed_person_doctype
+    reset_spec_tables
+    seed_count_doctype
     # answers 422 on the GET list when field rides without an aggregate
     resp = call_api(HTTP::Request.new("GET", "/Api/identity/Person?field=full_name"))
     assert_http_status(resp, 422)
@@ -483,8 +466,8 @@ describe "List doctype pre-check and admitted-param shapes (B-366 / B-358)", tag
     error.should contain("full_name")
 
     # answers 422 on the QUERY list for an unknown select key in the body
-    ulp_reset_scenario
-    ulp_seed_person_doctype
+    reset_spec_tables
+    seed_count_doctype
 
     resp = call_api(HTTP::Request.new("QUERY", "/Api/identity/Person",
       headers: HTTP::Headers{"Content-Type" => "application/json"},
@@ -493,8 +476,8 @@ describe "List doctype pre-check and admitted-param shapes (B-366 / B-358)", tag
     JSON.parse(resp.body)["error"].as_s.should contain("Unknown select key 'ghost'")
 
     # keeps a valid select working on the GET list
-    ulp_reset_scenario
-    ulp_seed_person_doctype
+    reset_spec_tables
+    seed_count_doctype
     create_doc_id_http("identity", "Person", %({"full_name": "Sel One", "email": "sel-one@test.com", "date_of_birth": "1990-01-01"}))
 
     resp = call_api(HTTP::Request.new("GET", "/Api/identity/Person?select=full_name"))

@@ -82,10 +82,7 @@ end
 # Re-establishes the group `before_each` / `after_each` contract between
 # inlined scenarios.
 private def reset_webhook_routes_scenario! : Nil
-  db_truncate_mutations
-  Facet::Doctype::DefinitionStore.cache.clear
-  Facet::Grants::Registry.mark_stale
-  Fiber.current.auth_context = nil
+  reset_spec_state
   with_db do |db|
     db.exec("DELETE FROM background_jobs")
     db.exec("DELETE FROM webhook_calls")

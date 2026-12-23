@@ -9,8 +9,7 @@ require "../../src/rbac"
 module Facet::Document
   describe "Lua document.* helpers", tags: "db" do
     it "supports document.create, document.get, document.list and db connection in script contexts" do
-      with_temp_doctype("dochelpers") do |db, domain, doctype|
-        ensure_domain(db, domain)
+      with_temp_domain_doctype("dochelpers") do |db, domain, doctype|
 
         # 1. Create a simple Task doctype (the child)
         task_doctype = %({"doctype": "Task", "domain": "#{domain}", "fields": {"title": {"type": "string"}, "project": {"type": "string"}}})
@@ -74,8 +73,7 @@ module Facet::Document
       end
 
       # handles document.create failure gracefully
-      with_temp_doctype("docfail") do |db, domain, doctype|
-        ensure_domain(db, domain)
+      with_temp_domain_doctype("docfail") do |db, domain, doctype|
 
         script = <<-LUA
           local export = {}
@@ -103,8 +101,7 @@ module Facet::Document
       end
 
       # allows a create hook to read another document via document.get
-      with_temp_doctype("docget") do |db, domain, doctype|
-        ensure_domain(db, domain)
+      with_temp_domain_doctype("docget") do |db, domain, doctype|
 
         # Create a simple Config doctype
         config_doctype = %({"doctype": "Config", "domain": "#{domain}", "fields": {"key": {"type": "string"}, "value": {"type": "string"}}})
@@ -146,8 +143,7 @@ module Facet::Document
       end
 
       # allows a create hook to list documents via document.list
-      with_temp_doctype("doclist") do |db, domain, doctype|
-        ensure_domain(db, domain)
+      with_temp_domain_doctype("doclist") do |db, domain, doctype|
 
         # Create a simple Note doctype
         note_doctype = %({"doctype": "Note", "domain": "#{domain}", "fields": {"label": {"type": "string"}, "priority": {"type": "integer"}}})
@@ -191,8 +187,7 @@ module Facet::Document
       end
 
       # passes db connection to create and action script contexts
-      with_temp_doctype("docdbconn") do |db, domain, doctype|
-        ensure_domain(db, domain)
+      with_temp_domain_doctype("docdbconn") do |db, domain, doctype|
 
         # Create a "Todo" doctype
         todo_doctype = %({"doctype": "Todo", "domain": "#{domain}", "fields": {"title": {"type": "string"}}})

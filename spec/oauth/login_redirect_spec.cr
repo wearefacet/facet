@@ -33,14 +33,7 @@ def oauth_authorize_unauthenticated(method : String, query_or_body : String) : H
 end
 
 describe "OAuth — unauthenticated authorize login redirect" do
-  around_each do |example|
-    Facet::HTTP::AuthHandler.enabled = true
-    begin
-      example.run
-    ensure
-      Facet::HTTP::AuthHandler.enabled = false
-    end
-  end
+  around_each { |example| with_http_auth_handler(example, redis: false) }
 
   it "GET and POST with no or invalid session redirect to /Login with encoded redirectTo" do
     # GET with no session → 302 to /Login with encoded redirectTo
@@ -90,8 +83,7 @@ describe "OAuth — unauthenticated authorize login redirect" do
 
   it "authenticated request → consent JSON, no redirect", tags: ["db", "redis"] do
     with_db do |db|
-      seed_app_doctypes(db)
-      seed_iam_doctypes(db)
+      seed_app_iam_doctypes(db)
       _, client_id = create_test_app(db, "redirect-app",
         redirect_uris: ["https://app.example.com/cb"],
         grants: [oauth_grant("crm.Contact", [oauth_action("read", required: true)])])

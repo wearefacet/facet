@@ -17,11 +17,7 @@ require "../../support/workspace_test_helpers"
 # - `navigate` validates shape and read access; `show_documents` splits ids
 # into rendered and skipped.
 describe Facet::Assistant::Workspace::Registrar, tags: "db" do
-  before_each do
-    with_db do |db|
-      seed_iam_doctypes(db)
-    end
-  end
+  before_each_seed_iam
 
   # ── Toolset parity ────────────────────────────────────────────────────
 

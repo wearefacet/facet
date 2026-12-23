@@ -227,8 +227,7 @@ describe Facet::Audit, tags: "db" do
         ctx = Facet::RBAC::AuthContext.authenticated(account_id, role)
 
         result = Facet::Audit::List.call(db, auth_context: ctx)
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(403)
+        expect_service_error(result, 403)
       end
     end
 
@@ -262,8 +261,7 @@ describe Facet::Audit, tags: "db" do
         ctx = Facet::RBAC::AuthContext.authenticated("audit_scoped_wildcard", role)
 
         result = Facet::Audit::List.call(db, auth_context: ctx)
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(403)
+        expect_service_error(result, 403)
       end
     end
 
@@ -513,8 +511,7 @@ describe Facet::Audit, tags: "db" do
         ctx = Facet::RBAC::AuthContext.authenticated(other, role)
 
         result = Facet::Audit::List.call(db, domain: DOMAIN, doc_type: "LAuthDoc", doc_id: doc[:id], auth_context: ctx)
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(404)
+        expect_service_error(result, 404)
       end
     end
   end
@@ -525,8 +522,7 @@ describe Facet::Audit, tags: "db" do
     it "returns an error for a non-existent mutation" do
       with_db do |db|
         result = Facet::Audit::Rollback.call(db, "nonexistent", Facet::RBAC::AuthContext.system)
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
+        err = expect_service_error(result)
         err.status.should eq 404
       end
     end
@@ -689,8 +685,7 @@ describe Facet::Audit, tags: "db" do
 
         # No mutation precedes the delete — nothing to restore.
         result = Facet::Audit::Rollback.call(db, del_mut_id, Facet::RBAC::AuthContext.system)
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
+        err = expect_service_error(result)
         err.status.should eq 422
 
         # No snapshot mutation was produced.
@@ -911,8 +906,7 @@ describe Facet::Audit, tags: "db" do
             db, DOMAIN, child_dt, %({"label": "#{label}"}), Facet::RBAC::AuthContext.system,
             meta_overrides: {"parent_id" => JSON::Any.new(parent_id)},
           )
-          cres.should be_a(Facet::Document::Create::Result)
-          cres.as(Facet::Document::Create::Result).projection.id
+          expect_create_success(cres).projection.id
         end
 
         # Delete the parent — one causal cluster.
@@ -1032,8 +1026,7 @@ describe Facet::Audit, tags: "db" do
         # A denied principal authorizes nothing — no root-document right and
         # no per-document right, so the whole undo is refused.
         result = Facet::Audit::Rollback.call(db, root_mut_id, Facet::RBAC::AuthContext.denied, scope: Facet::Audit::Rollback::Scope::Cluster)
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
+        err = expect_service_error(result)
         err.status.should eq 403
         err.message.should eq "rollback refused: your role cannot write every document in the cluster"
 
@@ -1066,8 +1059,7 @@ describe Facet::Audit, tags: "db" do
         ctx = Facet::RBAC::AuthContext.authenticated("cluster_editor", role)
 
         result = Facet::Audit::Rollback.call(db, a_upd, ctx, scope: Facet::Audit::Rollback::Scope::Cluster)
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(403)
+        expect_service_error(result, 403)
         result.as(Facet::ServiceError).message.should contain("cannot write every document in the cluster")
 
         Facet::Mutation::Client.fetch_content(db, DOMAIN, "ClusOnlyRoot", a[:id])["name"].as_s.should eq("changed")
@@ -1102,8 +1094,7 @@ describe Facet::Audit, tags: "db" do
         ctx = Facet::RBAC::AuthContext.authenticated("cluster_updater", role)
 
         result = Facet::Audit::Rollback.call(db, a_upd, ctx, scope: Facet::Audit::Rollback::Scope::Cluster)
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(403)
+        expect_service_error(result, 403)
 
         Facet::Mutation::Client.fetch_content(db, DOMAIN, "ClusUpdKeep", a[:id])["name"].as_s.should eq("changed")
         Facet::Mutation::Client.fetch_projection(db, DOMAIN, "ClusUpdBorn", born_id).deleted_at.should be_nil

@@ -81,22 +81,6 @@ private def create_view(parent_id : String, name : String, title_template : Stri
   end
 end
 
-private def update_view(doc_id : String, patch : String)
-  with_db do |db|
-    Facet::Document::Update.call(db, "core", "CollectionView", doc_id, patch, Facet::RBAC::AuthContext.system)
-  end
-end
-
-# A create result or an explicit test failure.
-private def created_id(result : Facet::Document::Create::Result | Facet::ServiceError) : String
-  case result
-  when Facet::Document::Create::Result
-    result.projection.id
-  else
-    fail "expected the create to succeed: #{result}"
-  end
-end
-
 describe "CollectionView title template write gate", tags: "db" do
   it "gates creates and config-touching updates, and lets a rename-only patch on a stale template through" do
     # rejects a create whose template references an unknown field
@@ -124,16 +108,16 @@ describe "CollectionView title template write gate", tags: "db" do
     # saves a create with a valid template
     parent_id = create_parent_doctype("GateDealC", {"name" => "string", "due" => "date"})
     result = create_view(parent_id, "Timeline", "{{ name }}")
-    created_id(result).should_not be_empty
+    result_created_id(result).should_not be_empty
 
     # rejects a config-touching update whose template references an unknown field
     parent_id = create_parent_doctype("GateDealD", {"name" => "string", "due" => "date"})
-    doc_id = created_id(create_view(parent_id, "ConfigEdit", "{{ name }}"))
+    doc_id = result_created_id(create_view(parent_id, "ConfigEdit", "{{ name }}"))
 
     # `config` replaces on write (F10-02), so the patch carries the whole
     # calendar block — the discriminator included — with the bad template.
     patch = %({"config": {"calendar": {"discriminator": "due", "title_template": "{{ ghost }}"}}})
-    result = update_view(doc_id, patch)
+    result = update_collection_view(doc_id, patch)
     case result
     when Facet::ServiceError
       result.status.should eq(422)
@@ -144,7 +128,7 @@ describe "CollectionView title template write gate", tags: "db" do
 
     # lets a rename-only patch through on a stale template
     parent_id = create_parent_doctype("GateDealE", {"name" => "string", "due" => "date"})
-    doc_id = created_id(create_view(parent_id, "RenameOnly", "{{ name }}"))
+    doc_id = result_created_id(create_view(parent_id, "RenameOnly", "{{ name }}"))
 
     # Simulate the stranded state a parent-doctype field removal produces:
     # the stored template now references a field the definition no longer
@@ -157,7 +141,7 @@ describe "CollectionView title template write gate", tags: "db" do
       )
     end
 
-    result = update_view(doc_id, %({"name": "Renamed"}))
+    result = update_collection_view(doc_id, %({"name": "Renamed"}))
     case result
     when Facet::Document::Update::Result
       # The rename passed.

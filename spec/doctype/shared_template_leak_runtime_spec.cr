@@ -158,10 +158,7 @@ describe "legacy shared-column runtime guard", tags: "db" do
     end
 
     # keeps a safe search corpus matchable while redacting a leaking label
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_state
     with_db do |db|
       domain = "legleglab#{unique_suffix}"
       doctype = "Person"
@@ -206,10 +203,7 @@ describe Facet::Domain::PublishGate, tags: "db" do
     end
 
     # still accepts an unchanged valid draft
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_state
     with_db do |db|
       live = Facet::Doctype::DoctypeDefinition.from_json(%({
         "doctype": "Clean",

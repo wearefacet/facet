@@ -9,15 +9,6 @@ require "../../src/doctype/seed"
 require "../../src/rbac"
 require "../../src/mutation/client"
 
-# Re-seeds the core doctype schema definitions (core.DocType, core.Domain,
-# etc.) after the per-spec TRUNCATE wipes them. `DefinitionStore.fetch`
-# (used by `Document::Update` and `Hooks::Registry`'s neighbours) queries
-# `doc_type='DocType' AND id=<qualified>` — so the schema definitions must
-# exist as `core.DocType` rows. `Seed.seed` is the canonical path.
-private def seed_core_schemas(db)
-  restore_seeded_baseline(db)
-end
-
 # A minimal valid `event` hook script with the required `on_event` export.
 # The registry only inspects `source`/`kind`/`id`, not the script body —
 # but the authoring gate (used by `ensure_domain_with_hooks`) rejects
@@ -28,20 +19,6 @@ EVENT_SCRIPT = "local export = {} function export.on_event(ctx) end return expor
 # export. The registry must skip `schedule` hooks; this script is only
 # here so the authoring gate does not reject the domain carrying it.
 SCHEDULE_SCRIPT = "local export = {} function export.on_schedule(ctx) end return export"
-
-# Persists a `core.Domain` document with the given `hooks` array via the
-# documented document create path, which runs the authoring-time hook
-# validation gate. The domain is marked published (no `draft`) unless
-# `draft: true` is requested. Idempotent on the doc id.
-def ensure_domain_with_hooks(db, domain_id, hooks_json, draft = false)
-  body = %({"hooks": #{hooks_json}#{" , \"draft\": true" if draft}})
-  Facet::Mutation::Client.create(
-    db, "core", "Domain",
-    doc_id: domain_id,
-    content: body,
-    actioner_id: "system:test",
-  )
-end
 
 # Persists a minimal `core.DocType` projection row in the given source
 # domain so the registry's domain-wide hook expansion has a doctype to
@@ -63,7 +40,7 @@ module Facet::Hooks
 
     it "builds event hooks from a published domain" do
       with_db do |db|
-        seed_core_schemas(db)
+        restore_seeded_baseline(db)
         ensure_domain_with_hooks(
           db, "sales",
           %([{"id": "on-contract", "kind": "event", "script": "#{EVENT_SCRIPT}", "source": {"domain": "accountancy", "doc_type": "Contract"}}]),
@@ -81,7 +58,7 @@ module Facet::Hooks
 
     it "excludes hooks declared on a draft domain" do
       with_db do |db|
-        seed_core_schemas(db)
+        restore_seeded_baseline(db)
         ensure_domain_with_hooks(
           db, "_draft-sales",
           %([{"id": "h", "kind": "event", "script": "#{EVENT_SCRIPT}", "source": {"domain": "accountancy"}}]),
@@ -102,7 +79,7 @@ module Facet::Hooks
 
     it "returns the union of specific and domain-wide hooks, specific first" do
       with_db do |db|
-        seed_core_schemas(db)
+        restore_seeded_baseline(db)
         # The domain-wide hook expands into every doctype in its source
         # domain — seed two so the expansion has somewhere to land.
         seed_doctype_in_domain(db, "accountancy", "Contract")
@@ -132,7 +109,7 @@ module Facet::Hooks
 
     it "returns an empty array for an unknown source doctype" do
       with_db do |db|
-        seed_core_schemas(db)
+        restore_seeded_baseline(db)
 
         registry = Registry.new
         registry.build(db)
@@ -143,7 +120,7 @@ module Facet::Hooks
 
     it "returns an empty array for an unqualified source doctype" do
       with_db do |db|
-        seed_core_schemas(db)
+        restore_seeded_baseline(db)
 
         registry = Registry.new
         registry.build(db)
@@ -156,7 +133,7 @@ module Facet::Hooks
 
     it "rebuilds lazily after mark_stale picks up newly-added hooks" do
       with_db do |db|
-        seed_core_schemas(db)
+        restore_seeded_baseline(db)
         registry = Registry.new
         registry.build(db)
         registry.hooks_for("accountancy.Contract").should be_empty
@@ -183,7 +160,7 @@ module Facet::Hooks
 
     it "skips a malformed hooks array and still loads other domains" do
       with_db do |db|
-        seed_core_schemas(db)
+        restore_seeded_baseline(db)
 
         # A domain whose `hooks` value is not an array — `Definition.parse`
         # records a parse error and returns no hooks. The registry logs
@@ -212,7 +189,7 @@ module Facet::Hooks
 
     it "does not index schedule hooks (dispatched by the scheduler)" do
       with_db do |db|
-        seed_core_schemas(db)
+        restore_seeded_baseline(db)
         # The event hook is domain-wide on `accountancy` — seed a doctype
         # so the expansion has somewhere to land.
         seed_doctype_in_domain(db, "accountancy", "Contract")

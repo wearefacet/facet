@@ -98,14 +98,7 @@ end
 # Bumps a doctype to v2 with a migration entry and returns its id.
 private def bump_to_v2_with_migration(db, domain, dt)
   doctype_id = create_v1_doctype(db, domain, dt)
-  script = <<-LUA
-    local export = {}
-    function export.create(ctx) end
-    function export.migrate_from_1(ctx)
-      ctx.root.priority = ctx.root.priority or 'normal'
-    end
-    return export
-  LUA
+  script = LUA_MIGRATE_PRIORITY_OR_DEFAULT
   v2 = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 2, "search": "{{ display_name }}", "fields": {"title": {"type": "string", "required": true}, "priority": {"type": "string"}}, "migrations": {"1": "migrate_from_1"}, "script": #{script.to_json}})
   Facet::Doctype::Update.call(db, doctype_id, v2, Facet::RBAC::AuthContext.system).should be_a(Facet::Doctype::Update::Result)
   doctype_id
@@ -119,12 +112,7 @@ module Facet::Doctype
       with_temp_doctype("mig") do |db, domain, dt|
         doctype_id = create_v1_doctype(db, domain, dt)
 
-        script = <<-LUA
-          local export = {}
-          function export.create(ctx) end
-          function export.migrate_from_1(ctx) end
-          return export
-        LUA
+        script = LUA_CREATE_EMPTY_MIGRATION
 
         new_defn = v2_defn_json(domain, dt, script)
 
@@ -144,12 +132,7 @@ module Facet::Doctype
       with_temp_doctype("mig") do |db, domain, dt|
         doctype_id = create_v1_doctype(db, domain, dt)
 
-        script = <<-LUA
-          local export = {}
-          function export.create(ctx) end
-          function export.migrate_from_1(ctx) end
-          return export
-        LUA
+        script = LUA_CREATE_EMPTY_MIGRATION
 
         new_defn = v2_defn_json(domain, dt, script)
         result = Update.call(db, doctype_id, new_defn, Facet::RBAC::AuthContext.system)
@@ -211,11 +194,7 @@ module Facet::Doctype
         doctype_id = create_v1_doctype(db, domain, dt)
 
         # Same version 1, just add a description field
-        script = <<-LUA
-          local export = {}
-          function export.create(ctx) end
-          return export
-        LUA
+        script = LUA_EMPTY_CREATE
         same_v1 = %({
           "doctype": "#{dt}",
           "domain": "#{domain}",
@@ -381,14 +360,7 @@ module Facet::Doctype
 
         # The editor's PUT body: same version, migrations omitted (the
         # guard forbids them), script and fields echoed in full.
-        script = <<-LUA
-          local export = {}
-          function export.create(ctx) end
-          function export.migrate_from_1(ctx)
-            ctx.root.priority = ctx.root.priority or 'normal'
-          end
-          return export
-        LUA
+        script = LUA_MIGRATE_PRIORITY_OR_DEFAULT
         same_v2 = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 2, "search": "{{ display_name }}", "fields": {"title": {"type": "string", "required": true}, "priority": {"type": "string"}, "note": {"type": "string"}}, "script": #{script.to_json}})
 
         result = Update.call(db, doctype_id, same_v2, Facet::RBAC::AuthContext.system)
@@ -413,14 +385,7 @@ module Facet::Doctype
         # `display_name`, PUT it back. The body carries the stored
         # `migrations` map unchanged — it declares nothing new, so it is
         # not a violation.
-        script = <<-LUA
-          local export = {}
-          function export.create(ctx) end
-          function export.migrate_from_1(ctx)
-            ctx.root.priority = ctx.root.priority or 'normal'
-          end
-          return export
-        LUA
+        script = LUA_MIGRATE_PRIORITY_OR_DEFAULT
         echoed = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 2, "display_name": "{{ title }}", "search": "{{ display_name }}", "fields": {"title": {"type": "string", "required": true}, "priority": {"type": "string"}}, "migrations": {"1": "migrate_from_1"}, "script": #{script.to_json}})
 
         result = Update.call(db, doctype_id, echoed, Facet::RBAC::AuthContext.system)
@@ -467,12 +432,7 @@ module Facet::Doctype
         # `priority` is dropped (a real field change) while the body still
         # echoes the stored migrations map. The actionable reason is the
         # field removal; the message must name it.
-        script = <<-LUA
-          local export = {}
-          function export.create(ctx) end
-          function export.migrate_from_1(ctx) end
-          return export
-        LUA
+        script = LUA_CREATE_EMPTY_MIGRATION
         dropped = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 2, "search": "{{ display_name }}", "fields": {"title": {"type": "string", "required": true}}, "migrations": {"1": "migrate_from_1"}, "script": #{script.to_json}})
 
         result = Update.call(db, doctype_id, dropped, Facet::RBAC::AuthContext.system)
@@ -512,11 +472,7 @@ module Facet::Doctype
       with_temp_doctype("mig") do |db, domain, dt|
         doctype_id = bump_to_v2_with_migration(db, domain, dt)
 
-        script = <<-LUA
-          local export = {}
-          function export.create(ctx) end
-          return export
-        LUA
+        script = LUA_EMPTY_CREATE
         same_v2 = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 2, "search": "{{ display_name }}", "fields": {"title": {"type": "string", "required": true}, "priority": {"type": "string"}}, "script": #{script.to_json}})
 
         result = Update.call(db, doctype_id, same_v2, Facet::RBAC::AuthContext.system)
@@ -560,11 +516,7 @@ module Facet::Doctype
       with_temp_doctype("mig") do |db, domain, dt|
         doctype_id = bump_to_v2_with_migration(db, domain, dt)
 
-        script = <<-LUA
-          local export = {}
-          function export.create(ctx) end
-          return export
-        LUA
+        script = LUA_EMPTY_CREATE
         forced = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 2, "search": "{{ display_name }}", "fields": {"title": {"type": "string", "required": true}}, "script": #{script.to_json}, "$force": true})
 
         result = Update.call(db, doctype_id, forced, Facet::RBAC::AuthContext.system)
@@ -583,9 +535,7 @@ module Facet::Doctype
       with_temp_doctype("mig") do |db, domain, dt|
         doctype_id = create_v1_fields_doctype(db, domain, dt, %({"meta": {"type": "object", "properties": {"city": {"type": "string"}}}}))
         result = Update.call(db, doctype_id, same_v1_body(domain, dt, %({"meta": {"type": "object", "properties": {}}})), Facet::RBAC::AuthContext.system)
-        result.should be_a(Facet::ServiceError)
-        error = result.as(Facet::ServiceError)
-        error.status.should eq(422)
+        error = expect_service_error(result, 422)
         error.message.should contain("data shape")
         error.message.should contain("field 'meta' property 'city' removed")
       end
@@ -594,9 +544,7 @@ module Facet::Doctype
       with_temp_doctype("mig") do |db, domain, dt|
         doctype_id = create_v1_fields_doctype(db, domain, dt, %({"meta": {"type": "object", "properties": {"city": {"type": "string"}}}}))
         result = Update.call(db, doctype_id, same_v1_body(domain, dt, %({"meta": {"type": "object", "properties": {"city": {"type": "integer"}}}})), Facet::RBAC::AuthContext.system)
-        result.should be_a(Facet::ServiceError)
-        error = result.as(Facet::ServiceError)
-        error.status.should eq(422)
+        error = expect_service_error(result, 422)
         error.message.should contain("data shape")
         error.message.should contain("field 'meta' property 'city' type string → integer")
       end
@@ -605,9 +553,7 @@ module Facet::Doctype
       with_temp_doctype("mig") do |db, domain, dt|
         doctype_id = create_v1_fields_doctype(db, domain, dt, %({"tag": {"type": "string", "collection": false}}))
         result = Update.call(db, doctype_id, same_v1_body(domain, dt, %({"tag": {"type": "string", "collection": true}})), Facet::RBAC::AuthContext.system)
-        result.should be_a(Facet::ServiceError)
-        error = result.as(Facet::ServiceError)
-        error.status.should eq(422)
+        error = expect_service_error(result, 422)
         error.message.should contain("data shape")
         error.message.should contain("field 'tag' collection false → true")
       end
@@ -616,9 +562,7 @@ module Facet::Doctype
       with_temp_doctype("mig") do |db, domain, dt|
         doctype_id = create_v1_fields_doctype(db, domain, dt, %({"name": {"type": "string"}}))
         result = Update.call(db, doctype_id, same_v1_body(domain, dt, %({"name": {"type": "string", "required": true}})), Facet::RBAC::AuthContext.system)
-        result.should be_a(Facet::ServiceError)
-        error = result.as(Facet::ServiceError)
-        error.status.should eq(422)
+        error = expect_service_error(result, 422)
         error.message.should contain("data shape")
         error.message.should contain("field 'name' required false → true")
       end
@@ -627,9 +571,7 @@ module Facet::Doctype
       with_temp_doctype("mig") do |db, domain, dt|
         doctype_id = create_v1_fields_doctype(db, domain, dt, %({"name": {"type": "string", "required": true}}))
         result = Update.call(db, doctype_id, same_v1_body(domain, dt, %({"name": {"type": "string"}})), Facet::RBAC::AuthContext.system)
-        result.should be_a(Facet::ServiceError)
-        error = result.as(Facet::ServiceError)
-        error.status.should eq(422)
+        error = expect_service_error(result, 422)
         error.message.should contain("data shape")
         error.message.should contain("field 'name' required true → false")
       end
@@ -638,9 +580,7 @@ module Facet::Doctype
       with_temp_doctype("mig") do |db, domain, dt|
         doctype_id = create_v1_fields_doctype(db, domain, dt, %({"name": {"type": "string"}}))
         result = Update.call(db, doctype_id, same_v1_body(domain, dt, %({"name": {"type": "string", "unique": true}})), Facet::RBAC::AuthContext.system)
-        result.should be_a(Facet::ServiceError)
-        error = result.as(Facet::ServiceError)
-        error.status.should eq(422)
+        error = expect_service_error(result, 422)
         error.message.should contain("data shape")
         error.message.should contain("field 'name' unique false → true")
       end
@@ -649,9 +589,7 @@ module Facet::Doctype
       with_temp_doctype("mig") do |db, domain, dt|
         doctype_id = create_v1_fields_doctype(db, domain, dt, %({"age": {"type": "integer", "min": 0}}))
         result = Update.call(db, doctype_id, same_v1_body(domain, dt, %({"age": {"type": "integer", "min": 18}})), Facet::RBAC::AuthContext.system)
-        result.should be_a(Facet::ServiceError)
-        error = result.as(Facet::ServiceError)
-        error.status.should eq(422)
+        error = expect_service_error(result, 422)
         error.message.should contain("data shape")
         error.message.should contain("field 'age' min/max/pattern changed")
       end
@@ -660,9 +598,7 @@ module Facet::Doctype
       with_temp_doctype("mig") do |db, domain, dt|
         doctype_id = create_v1_fields_doctype(db, domain, dt, %({"age": {"type": "integer", "max": 100}}))
         result = Update.call(db, doctype_id, same_v1_body(domain, dt, %({"age": {"type": "integer", "max": 200}})), Facet::RBAC::AuthContext.system)
-        result.should be_a(Facet::ServiceError)
-        error = result.as(Facet::ServiceError)
-        error.status.should eq(422)
+        error = expect_service_error(result, 422)
         error.message.should contain("data shape")
         error.message.should contain("field 'age' min/max/pattern changed")
       end
@@ -671,9 +607,7 @@ module Facet::Doctype
       with_temp_doctype("mig") do |db, domain, dt|
         doctype_id = create_v1_fields_doctype(db, domain, dt, %({"code": {"type": "string", "pattern": "^[a-z]+$"}}))
         result = Update.call(db, doctype_id, same_v1_body(domain, dt, %({"code": {"type": "string", "pattern": "^[A-Z]+$"}})), Facet::RBAC::AuthContext.system)
-        result.should be_a(Facet::ServiceError)
-        error = result.as(Facet::ServiceError)
-        error.status.should eq(422)
+        error = expect_service_error(result, 422)
         error.message.should contain("data shape")
         error.message.should contain("field 'code' min/max/pattern changed")
       end
@@ -682,9 +616,7 @@ module Facet::Doctype
       with_temp_doctype("mig") do |db, domain, dt|
         doctype_id = create_v1_fields_doctype(db, domain, dt, %({"code": {"type": "string", "pattern": "x", "pattern_flags": "i"}}))
         result = Update.call(db, doctype_id, same_v1_body(domain, dt, %({"code": {"type": "string", "pattern": "x", "pattern_flags": "m"}})), Facet::RBAC::AuthContext.system)
-        result.should be_a(Facet::ServiceError)
-        error = result.as(Facet::ServiceError)
-        error.status.should eq(422)
+        error = expect_service_error(result, 422)
         error.message.should contain("data shape")
         error.message.should contain("field 'code' min/max/pattern changed")
       end
@@ -693,9 +625,7 @@ module Facet::Doctype
       with_temp_doctype("mig") do |db, domain, dt|
         doctype_id = create_v1_fields_doctype(db, domain, dt, %({"status": {"type": "enum", "values": [{"key": "a"}, {"key": "b"}]}}))
         result = Update.call(db, doctype_id, same_v1_body(domain, dt, %({"status": {"type": "enum", "values": [{"key": "a"}]}})), Facet::RBAC::AuthContext.system)
-        result.should be_a(Facet::ServiceError)
-        error = result.as(Facet::ServiceError)
-        error.status.should eq(422)
+        error = expect_service_error(result, 422)
         error.message.should contain("data shape")
         error.message.should contain("field 'status' enum keys changed")
       end
@@ -704,9 +634,7 @@ module Facet::Doctype
       with_temp_doctype("mig") do |db, domain, dt|
         doctype_id = create_v1_fields_doctype(db, domain, dt, %({"owner": {"type": "reference", "doctype": "hr.Employee"}}))
         result = Update.call(db, doctype_id, same_v1_body(domain, dt, %({"owner": {"type": "reference", "doctype": "hr.Contractor"}})), Facet::RBAC::AuthContext.system)
-        result.should be_a(Facet::ServiceError)
-        error = result.as(Facet::ServiceError)
-        error.status.should eq(422)
+        error = expect_service_error(result, 422)
         error.message.should contain("data shape")
         error.message.should contain("field 'owner' reference target hr.Employee → hr.Contractor")
       end
@@ -715,9 +643,7 @@ module Facet::Doctype
       with_temp_doctype("mig") do |db, domain, dt|
         doctype_id = create_v1_fields_doctype(db, domain, dt, %({"owner": {"type": "reference", "doctype": "hr.Employee"}}))
         result = Update.call(db, doctype_id, same_v1_body(domain, dt, %({"owner": {"type": "reference", "doctype": "hr.Employee", "owned": true}})), Facet::RBAC::AuthContext.system)
-        result.should be_a(Facet::ServiceError)
-        error = result.as(Facet::ServiceError)
-        error.status.should eq(422)
+        error = expect_service_error(result, 422)
         error.message.should contain("data shape")
         error.message.should contain("field 'owner' owned / on_source_delete / replicate / filter changed")
       end
@@ -726,9 +652,7 @@ module Facet::Doctype
       with_temp_doctype("mig") do |db, domain, dt|
         doctype_id = create_v1_fields_doctype(db, domain, dt, %({"owner": {"type": "reference", "doctype": "hr.Employee"}, "owner_name": {"type": "string", "replicate": {"via": "owner", "field": "name"}, "on_source_delete": "keep"}}))
         result = Update.call(db, doctype_id, same_v1_body(domain, dt, %({"owner": {"type": "reference", "doctype": "hr.Employee"}, "owner_name": {"type": "string", "replicate": {"via": "owner", "field": "name"}, "on_source_delete": "unset"}})), Facet::RBAC::AuthContext.system)
-        result.should be_a(Facet::ServiceError)
-        error = result.as(Facet::ServiceError)
-        error.status.should eq(422)
+        error = expect_service_error(result, 422)
         error.message.should contain("data shape")
         error.message.should contain("field 'owner_name' owned / on_source_delete / replicate / filter changed")
       end
@@ -737,9 +661,7 @@ module Facet::Doctype
       with_temp_doctype("mig") do |db, domain, dt|
         doctype_id = create_v1_fields_doctype(db, domain, dt, %({"owner": {"type": "reference", "doctype": "hr.Employee"}, "owner_name": {"type": "string", "replicate": {"via": "owner", "field": "name"}}}))
         result = Update.call(db, doctype_id, same_v1_body(domain, dt, %({"owner": {"type": "reference", "doctype": "hr.Employee"}, "owner_name": {"type": "string", "replicate": {"via": "owner", "field": "surname"}}})), Facet::RBAC::AuthContext.system)
-        result.should be_a(Facet::ServiceError)
-        error = result.as(Facet::ServiceError)
-        error.status.should eq(422)
+        error = expect_service_error(result, 422)
         error.message.should contain("data shape")
         error.message.should contain("field 'owner_name' owned / on_source_delete / replicate / filter changed")
       end
@@ -748,9 +670,7 @@ module Facet::Doctype
       with_temp_doctype("mig") do |db, domain, dt|
         doctype_id = create_v1_fields_doctype(db, domain, dt, %({"owner": {"type": "reference", "doctype": "hr.Employee", "filter": {"status_eq": "active"}}}))
         result = Update.call(db, doctype_id, same_v1_body(domain, dt, %({"owner": {"type": "reference", "doctype": "hr.Employee", "filter": {"status_eq": "inactive"}}})), Facet::RBAC::AuthContext.system)
-        result.should be_a(Facet::ServiceError)
-        error = result.as(Facet::ServiceError)
-        error.status.should eq(422)
+        error = expect_service_error(result, 422)
         error.message.should contain("data shape")
         error.message.should contain("field 'owner' owned / on_source_delete / replicate / filter changed")
       end
@@ -759,9 +679,7 @@ module Facet::Doctype
       with_temp_doctype("mig") do |db, domain, dt|
         doctype_id = create_v1_fields_doctype(db, domain, dt, %({}), %(, "children": {"events": {"doctype": "Event"}}))
         result = Update.call(db, doctype_id, same_v1_body(domain, dt, %({})), Facet::RBAC::AuthContext.system)
-        result.should be_a(Facet::ServiceError)
-        error = result.as(Facet::ServiceError)
-        error.status.should eq(422)
+        error = expect_service_error(result, 422)
         error.message.should contain("data shape")
         error.message.should contain("children: entry 'events' removed")
       end
@@ -770,9 +688,7 @@ module Facet::Doctype
       with_temp_doctype("mig") do |db, domain, dt|
         doctype_id = create_v1_fields_doctype(db, domain, dt, %({}), %(, "children": {"events": {"doctype": "Event"}}))
         result = Update.call(db, doctype_id, same_v1_body(domain, dt, %({}), %(, "children": {"events": {"doctype": "Activity"}})), Facet::RBAC::AuthContext.system)
-        result.should be_a(Facet::ServiceError)
-        error = result.as(Facet::ServiceError)
-        error.status.should eq(422)
+        error = expect_service_error(result, 422)
         error.message.should contain("data shape")
         error.message.should contain("children: entry 'events' changed")
       end
@@ -781,9 +697,7 @@ module Facet::Doctype
       with_temp_doctype("mig") do |db, domain, dt|
         doctype_id = create_v1_fields_doctype(db, domain, dt, %({}), %(, "children": {"events": {"doctype": "Event"}}))
         result = Update.call(db, doctype_id, same_v1_body(domain, dt, %({}), %(, "children": {"events": {"doctype": "Event", "collection": false}})), Facet::RBAC::AuthContext.system)
-        result.should be_a(Facet::ServiceError)
-        error = result.as(Facet::ServiceError)
-        error.status.should eq(422)
+        error = expect_service_error(result, 422)
         error.message.should contain("data shape")
         error.message.should contain("children: entry 'events' changed")
       end
@@ -792,9 +706,7 @@ module Facet::Doctype
       with_temp_doctype("mig") do |db, domain, dt|
         doctype_id = create_v1_fields_doctype(db, domain, dt, %({}))
         result = Update.call(db, doctype_id, same_v1_body(domain, dt, %({}), %(, "member_of": "Company")), Facet::RBAC::AuthContext.system)
-        result.should be_a(Facet::ServiceError)
-        error = result.as(Facet::ServiceError)
-        error.status.should eq(422)
+        error = expect_service_error(result, 422)
         error.message.should contain("data shape")
         error.message.should contain("member_of: none → Company")
       end
@@ -876,12 +788,7 @@ module Facet::Doctype
 
         # Version 1, but existing is also 1 — wait, we need a scenario where
         # the new version is lower than the current. Let's create a v2 doctype first.
-        script = <<-LUA
-          local export = {}
-          function export.create(ctx) end
-          function export.migrate_from_1(ctx) end
-          return export
-        LUA
+        script = LUA_CREATE_EMPTY_MIGRATION
         v2 = %({
           "doctype": "#{dt}",
           "domain": "#{domain}",
@@ -911,11 +818,7 @@ module Facet::Doctype
       with_temp_doctype("mig") do |db, domain, dt|
         doctype_id = create_v1_doctype(db, domain, dt)
 
-        script = <<-LUA
-          local export = {}
-          function export.create(ctx) end
-          return export
-        LUA
+        script = LUA_EMPTY_CREATE
         v3 = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 3, "search": "{{ display_name }}", "fields": {"title": {"type": "string", "required": true}}, "migrations": {"1": "migrate_from_1", "2": "migrate_from_2"}, "script": #{script.to_json}})
 
         result = Update.call(db, doctype_id, v3, Facet::RBAC::AuthContext.system)
@@ -935,12 +838,7 @@ module Facet::Doctype
       with_temp_doctype("mig") do |db, domain, dt|
         doctype_id = create_v1_doctype(db, domain, dt)
 
-        script = <<-LUA
-          local export = {}
-          function export.create(ctx) end
-          function export.migrate_from_1(ctx) end
-          return export
-        LUA
+        script = LUA_CREATE_EMPTY_MIGRATION
         wrong_name = %({"doctype": "DifferentDoc", "domain": "#{domain}", "schema_version": 2, "search": "{{ display_name }}", "fields": {"title": {"type": "string", "required": true}}, "migrations": {"1": "migrate_from_1"}, "script": #{script.to_json}})
 
         result = Update.call(db, doctype_id, wrong_name, Facet::RBAC::AuthContext.system)
@@ -958,12 +856,7 @@ module Facet::Doctype
       with_temp_doctype("mig") do |db, domain, dt|
         doctype_id = create_v1_doctype(db, domain, dt)
 
-        script = <<-LUA
-          local export = {}
-          function export.create(ctx) end
-          function export.migrate_from_1(ctx) end
-          return export
-        LUA
+        script = LUA_CREATE_EMPTY_MIGRATION
         wrong_domain = %({"doctype": "#{dt}", "domain": "xdomain", "schema_version": 2, "search": "{{ display_name }}", "fields": {"title": {"type": "string", "required": true}}, "migrations": {"1": "migrate_from_1"}, "script": #{script.to_json}})
 
         result = Update.call(db, doctype_id, wrong_domain, Facet::RBAC::AuthContext.system)
@@ -1009,9 +902,7 @@ module Facet::Doctype
       with_temp_doctype("mig") do |db, domain, dt|
         doctype_id = create_v1_doctype(db, domain, dt)
         result = Update.call(db, doctype_id, "this is not json", Facet::RBAC::AuthContext.system)
-        result.should be_a(Facet::ServiceError)
-        error = result.as(Facet::ServiceError)
-        error.status.should eq(422)
+        error = expect_service_error(result, 422)
         error.message.should contain("Invalid JSON body")
       end
 
@@ -1019,9 +910,7 @@ module Facet::Doctype
       with_temp_doctype("mig") do |db, domain, dt|
         doctype_id = create_v1_doctype(db, domain, dt)
         result = Update.call(db, doctype_id, %("x"), Facet::RBAC::AuthContext.system)
-        result.should be_a(Facet::ServiceError)
-        error = result.as(Facet::ServiceError)
-        error.status.should eq(422)
+        error = expect_service_error(result, 422)
         error.message.should eq("Invalid JSON body — the request body must be a JSON object")
       end
 
@@ -1029,9 +918,7 @@ module Facet::Doctype
       with_temp_doctype("mig") do |db, domain, dt|
         doctype_id = create_v1_doctype(db, domain, dt)
         result = Update.call(db, doctype_id, %([1, 2]), Facet::RBAC::AuthContext.system)
-        result.should be_a(Facet::ServiceError)
-        error = result.as(Facet::ServiceError)
-        error.status.should eq(422)
+        error = expect_service_error(result, 422)
         error.message.should eq("Invalid JSON body — the request body must be a JSON object")
       end
     end
@@ -1043,11 +930,7 @@ module Facet::Doctype
         doctype_id = create_v1_doctype(db, domain, dt)
 
         # Script that declares migrate_from_1 in migrations but doesn't define the function
-        bad_script = <<-LUA
-          local export = {}
-          function export.create(ctx) end
-          return export
-        LUA
+        bad_script = LUA_EMPTY_CREATE
         bad_defn = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 2, "search": "{{ display_name }}", "fields": {"title": {"type": "string", "required": true}}, "migrations": {"1": "migrate_from_1"}, "script": #{bad_script.to_json}})
 
         result = Update.call(db, doctype_id, bad_defn, Facet::RBAC::AuthContext.system)

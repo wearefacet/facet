@@ -22,14 +22,6 @@ def event_script(export_name : String) : String
   LUA
 end
 
-def schedule_script(export_name : String) : String
-  <<-LUA
-    local export = {}
-    function export.#{export_name}(ctx) end
-    return export
-  LUA
-end
-
 module Facet::Hooks
   describe Validator do
     # ── Happy paths ────────────────────────────────────────────────────
@@ -50,7 +42,7 @@ module Facet::Hooks
         "id"       => "nightly",
         "kind"     => "schedule",
         "schedule" => "0 0 * * *",
-        "script"   => schedule_script("on_schedule"),
+        "script"   => event_script("on_schedule"),
       }])
       errors = Validator.validate(hooks)
       errors.should be_empty
@@ -62,7 +54,7 @@ module Facet::Hooks
           "id"       => "step",
           "kind"     => "schedule",
           "schedule" => cron,
-          "script"   => schedule_script("on_schedule"),
+          "script"   => event_script("on_schedule"),
         }])
         errors = Validator.validate(hooks)
         errors.should be_empty, "expected '#{cron}' to be accepted, got: #{errors.map(&.message)}"
@@ -74,7 +66,7 @@ module Facet::Hooks
         "id"       => "list",
         "kind"     => "schedule",
         "schedule" => "0,30 * * * *",
-        "script"   => schedule_script("on_schedule"),
+        "script"   => event_script("on_schedule"),
       }])
       errors = Validator.validate(hooks)
       errors.should be_empty
@@ -85,7 +77,7 @@ module Facet::Hooks
         "id"       => "range",
         "kind"     => "schedule",
         "schedule" => "0 9-17 * * 1-5",
-        "script"   => schedule_script("on_schedule"),
+        "script"   => event_script("on_schedule"),
       }])
       errors = Validator.validate(hooks)
       errors.should be_empty
@@ -262,7 +254,7 @@ module Facet::Hooks
         "id"       => "macro",
         "kind"     => "schedule",
         "schedule" => "@daily",
-        "script"   => schedule_script("on_schedule"),
+        "script"   => event_script("on_schedule"),
       }])
       errors = Validator.validate(hooks)
       errors.any?(&.message.includes?("not in the supported form")).should be_true
@@ -273,7 +265,7 @@ module Facet::Hooks
         "id"       => "six-field",
         "kind"     => "schedule",
         "schedule" => "0 0 0 * * *",
-        "script"   => schedule_script("on_schedule"),
+        "script"   => event_script("on_schedule"),
       }])
       errors = Validator.validate(hooks)
       errors.any?(&.message.includes?("not in the supported form")).should be_true
@@ -284,7 +276,7 @@ module Facet::Hooks
         "id"       => "four-field",
         "kind"     => "schedule",
         "schedule" => "0 0 * *",
-        "script"   => schedule_script("on_schedule"),
+        "script"   => event_script("on_schedule"),
       }])
       errors = Validator.validate(hooks)
       errors.any?(&.message.includes?("not in the supported form")).should be_true
@@ -295,7 +287,7 @@ module Facet::Hooks
         "id"       => "w-mod",
         "kind"     => "schedule",
         "schedule" => "0 0 15W * *",
-        "script"   => schedule_script("on_schedule"),
+        "script"   => event_script("on_schedule"),
       }])
       errors = Validator.validate(hooks)
       errors.any?(&.message.includes?("not in the supported form")).should be_true
@@ -306,7 +298,7 @@ module Facet::Hooks
         "id"       => "l-mod",
         "kind"     => "schedule",
         "schedule" => "0 0 L * *",
-        "script"   => schedule_script("on_schedule"),
+        "script"   => event_script("on_schedule"),
       }])
       errors = Validator.validate(hooks)
       errors.any?(&.message.includes?("not in the supported form")).should be_true

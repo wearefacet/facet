@@ -22,27 +22,10 @@ private def register_scripted_doctype(
   expect_create_success(result)
 end
 
-private def create_leave_request(db, domain : String, doctype : String, body : String = %({"title": "Summer leave", "status": "pending"})) : String
-  result = Facet::Document::Create.call(db, domain, doctype, body, Facet::RBAC::AuthContext.system)
-  expect_create_success(result).projection.id
-end
-
-private def notification_count(db) : Int64
-  db.query_one("SELECT count(*) FROM notifications", as: Int64)
-end
-
-private def auth_context(db, account_id : String, role_id : String) : Facet::RBAC::AuthContext
-  role_content = Facet::IAM::Helpers.find_role_content(db, role_id).not_nil!
-  active_role = Facet::RBAC::ActiveRole.from_projection_content(role_content)
-  Facet::RBAC::AuthContext.authenticated(account_id, active_role)
-end
-
 private def reset_lua_notification_state
   db_truncate_mutations
   with_db(&.exec("TRUNCATE notifications"))
-  Facet::Doctype::DefinitionStore.cache.clear
-  Facet::Grants::Registry.mark_stale
-  Fiber.current.auth_context = nil
+  reset_spec_caches
 end
 
 describe "Lua notification.send helper", tags: "db" do
@@ -55,8 +38,7 @@ describe "Lua notification.send helper", tags: "db" do
 
   it "sends notifications, resolves refs, drains transactions, and validates failures" do
     # sends a notification with actions from a create hook
-    with_temp_doctype("luanota") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype("luanota") do |db, domain, doctype|
       account_id = create_test_account(db, email: "prod-#{unique_suffix}@example.com")
       doc_ref = "hr.LeaveRequest.#{Facet::Util::ScriptHelpers.ulid}"
       script = <<-LUA
@@ -117,8 +99,7 @@ describe "Lua notification.send helper", tags: "db" do
 
     # resolves doc_ref = nil from a create hook to the created document
     reset_lua_notification_state
-    with_temp_doctype("luanoth") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype("luanoth") do |db, domain, doctype|
       account_id = create_test_account(db, email: "self-#{unique_suffix}@example.com")
       script = <<-LUA
         local export = {}
@@ -146,8 +127,7 @@ describe "Lua notification.send helper", tags: "db" do
 
     # sends from an action hook with doc_ref nil resolved to the actioned document
     reset_lua_notification_state
-    with_temp_doctype("luanotb") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype("luanotb") do |db, domain, doctype|
       account_id = create_test_account(db, email: "prod-#{unique_suffix}@example.com")
       script = <<-LUA
         local export = {}
@@ -165,7 +145,7 @@ describe "Lua notification.send helper", tags: "db" do
         return export
       LUA
       register_scripted_doctype(db, domain, doctype, script)
-      doc_id = create_leave_request(db, domain, doctype)
+      doc_id = create_doc_via_service(db, domain, doctype, %({"title": "Summer leave", "status": "pending"}))
 
       action_result = Facet::Document::Action.call(db, domain, doctype, doc_id, "notify")
       action_result.should be_a(Facet::Document::Action::Result)
@@ -187,8 +167,7 @@ describe "Lua notification.send helper", tags: "db" do
 
     # splits an explicit qualified doc_ref into the domain, doc_type, and doc_id columns
     reset_lua_notification_state
-    with_temp_doctype("luanotc") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype("luanotc") do |db, domain, doctype|
       account_id = create_test_account(db, email: "ref-#{unique_suffix}@example.com")
       doc_ref = "hr.LeaveRequest.#{Facet::Util::ScriptHelpers.ulid}"
       script = <<-LUA
@@ -199,7 +178,7 @@ describe "Lua notification.send helper", tags: "db" do
         return export
       LUA
       register_scripted_doctype(db, domain, doctype, script, actions: %({}))
-      create_leave_request(db, domain, doctype)
+      create_doc_via_service(db, domain, doctype, %({"title": "Summer leave", "status": "pending"}))
 
       notification_count(db).should eq(1)
       _, n_domain, n_doc_type, n_doc_id = db.query_one(
@@ -213,8 +192,7 @@ describe "Lua notification.send helper", tags: "db" do
 
     # rejects a bare doc_ref without the domain.Doctype prefix
     reset_lua_notification_state
-    with_temp_doctype("luanotd") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype("luanotd") do |db, domain, doctype|
       account_id = create_test_account(db, email: "bare-#{unique_suffix}@example.com")
       script = <<-LUA
         local export = {}
@@ -235,8 +213,7 @@ describe "Lua notification.send helper", tags: "db" do
 
     # lets pcall catch an unknown account_id at send time and commits the parent mutation
     reset_lua_notification_state
-    with_temp_doctype("luanotd") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype("luanotd") do |db, domain, doctype|
       bogus_account = Facet::Util::ScriptHelpers.ulid
       doc_ref = "#{domain}.#{doctype}.#{Facet::Util::ScriptHelpers.ulid}"
       script = <<-LUA
@@ -261,8 +238,7 @@ describe "Lua notification.send helper", tags: "db" do
 
     # leaves no row when the hook sends and then fails the operation
     reset_lua_notification_state
-    with_temp_doctype("luanoti") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype("luanoti") do |db, domain, doctype|
       account_id = create_test_account(db, email: "ghost-#{unique_suffix}@example.com")
       doc_ref = "hr.LeaveRequest.#{Facet::Util::ScriptHelpers.ulid}"
       script = <<-LUA
@@ -318,8 +294,7 @@ describe "Lua notification.send helper", tags: "db" do
 
     # strips a qualified iam.Account prefix from the account_id
     reset_lua_notification_state
-    with_temp_doctype("luanote") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype("luanote") do |db, domain, doctype|
       account_id = create_test_account(db, email: "qual-#{unique_suffix}@example.com")
       doc_ref = "hr.LeaveRequest.#{Facet::Util::ScriptHelpers.ulid}"
       script = <<-LUA
@@ -330,7 +305,7 @@ describe "Lua notification.send helper", tags: "db" do
         return export
       LUA
       register_scripted_doctype(db, domain, doctype, script, actions: %({}))
-      create_leave_request(db, domain, doctype)
+      create_doc_via_service(db, domain, doctype, %({"title": "Summer leave", "status": "pending"}))
 
       row_account = db.query_one("SELECT account_id FROM notifications", as: String)
       row_account.should eq(account_id)
@@ -338,8 +313,7 @@ describe "Lua notification.send helper", tags: "db" do
 
     # dispatches an invoked action on the notification's source document
     reset_lua_notification_state
-    with_temp_doctype("luanotf") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype("luanotf") do |db, domain, doctype|
       account_id = create_test_account(db, email: "disp-#{unique_suffix}@example.com")
       script = <<-LUA
         local export = {}
@@ -356,12 +330,12 @@ describe "Lua notification.send helper", tags: "db" do
         return export
       LUA
       register_scripted_doctype(db, domain, doctype, script)
-      doc_id = create_leave_request(db, domain, doctype)
+      doc_id = create_doc_via_service(db, domain, doctype, %({"title": "Summer leave", "status": "pending"}))
       action_result = Facet::Document::Action.call(db, domain, doctype, doc_id, "notify")
       action_result.should be_a(Facet::Document::Action::Result)
 
       notif_id = db.query_one("SELECT id FROM notifications", as: String)
-      auth = auth_context(db, account_id, "iam.Roles.admin")
+      auth = auth_context_for_role(db, account_id, "iam.Roles.admin")
       outcome = Facet::Notification::InvokeAction.invoke_action(db, account_id, notif_id, "approve", auth)
 
       # The dispatch target is the document the notification points at —
@@ -373,8 +347,7 @@ describe "Lua notification.send helper", tags: "db" do
 
     # raises a Lua error at send time for reserved __-prefixed action keys
     reset_lua_notification_state
-    with_temp_doctype("luanotg") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype("luanotg") do |db, domain, doctype|
       account_id = create_test_account(db, email: "rsv-#{unique_suffix}@example.com")
       doc_ref = "hr.LeaveRequest.#{Facet::Util::ScriptHelpers.ulid}"
       script = <<-LUA
@@ -397,8 +370,7 @@ describe "Lua notification.send helper", tags: "db" do
 
     # surfaces an uncaught send-time validation failure as a 422 script refusal
     reset_lua_notification_state
-    with_temp_doctype("luanoth") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype("luanoth") do |db, domain, doctype|
       account_id = create_test_account(db, email: "uncaught-#{unique_suffix}@example.com")
       doc_ref = "hr.LeaveRequest.#{Facet::Util::ScriptHelpers.ulid}"
       script = <<-LUA
@@ -411,9 +383,7 @@ describe "Lua notification.send helper", tags: "db" do
       register_scripted_doctype(db, domain, doctype, script, actions: %({}))
 
       result = Facet::Document::Create.call(db, domain, doctype, %({"title": "T"}), Facet::RBAC::AuthContext.system)
-      result.should be_a(Facet::ServiceError)
-      error = result.as(Facet::ServiceError)
-      error.status.should eq(422)
+      error = expect_service_error(result, 422)
       error.message.should contain("Notification title is required")
       detail = error.details.try(&.first?)
       detail.should_not be_nil
@@ -425,8 +395,7 @@ describe "Lua notification.send helper", tags: "db" do
 
     # surfaces an uncaught send-time validation failure from a named action as a 422 refusal
     reset_lua_notification_state
-    with_temp_doctype("luanotj") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype("luanotj") do |db, domain, doctype|
       account_id = create_test_account(db, email: "uncaught-a-#{unique_suffix}@example.com")
       script = <<-LUA
         local export = {}
@@ -438,12 +407,10 @@ describe "Lua notification.send helper", tags: "db" do
         return export
       LUA
       register_scripted_doctype(db, domain, doctype, script)
-      doc_id = create_leave_request(db, domain, doctype)
+      doc_id = create_doc_via_service(db, domain, doctype, %({"title": "Summer leave", "status": "pending"}))
 
       action_result = Facet::Document::Action.call(db, domain, doctype, doc_id, "notify")
-      action_result.should be_a(Facet::ServiceError)
-      error = action_result.as(Facet::ServiceError)
-      error.status.should eq(422)
+      error = expect_service_error(action_result, 422)
       error.message.should contain("Notification kind is required")
       detail = error.details.try(&.first?)
       detail.should_not be_nil

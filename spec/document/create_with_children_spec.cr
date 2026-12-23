@@ -11,8 +11,7 @@ require "../support/composition_helper"
 
 describe Facet::Document::CreateWithChildren, tags: "db" do
   it "creates a parent document with children atomically" do
-    with_temp_doctype("cwcbasic") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype("cwcbasic") do |db, domain, doctype|
 
       # Create parent doctype with a child relationship
       child_dt = "#{doctype}Child"
@@ -46,8 +45,7 @@ describe Facet::Document::CreateWithChildren, tags: "db" do
   end
 
   it "creates a plain document when body has no $content key (backward compat)" do
-    with_temp_doctype("cwcplain") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype("cwcplain") do |db, domain, doctype|
       defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"name": {"type": "string"}}})
       Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system)
 
@@ -60,44 +58,34 @@ describe Facet::Document::CreateWithChildren, tags: "db" do
   end
 
   it "returns 422 for invalid JSON body" do
-    with_temp_doctype("cwcjson") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype("cwcjson") do |db, domain, doctype|
       result = Facet::Document::CreateWithChildren.call(db, domain, doctype, "not json", Facet::RBAC::AuthContext.system)
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(422)
+      err = expect_service_error(result, 422)
       err.message.should contain("Invalid JSON")
     end
   end
 
   it "returns 422 when $content is not a JSON object" do
-    with_temp_doctype("cwccont") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype("cwccont") do |db, domain, doctype|
       result = Facet::Document::CreateWithChildren.call(db, domain, doctype, %({"$content": "not-an-object"}), Facet::RBAC::AuthContext.system)
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(422)
+      err = expect_service_error(result, 422)
       err.message.should contain("'$content' must be a JSON object")
     end
   end
 
   it "returns 422 for unknown child relationship" do
-    with_temp_doctype("cwcunk") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype("cwcunk") do |db, domain, doctype|
       defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"name": {"type": "string"}}})
       Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system)
 
       result = Facet::Document::CreateWithChildren.call(db, domain, doctype, %({"$content": {"name": "P"}, "$children": {"unknown_rel": [{"label": "X"}]}}), Facet::RBAC::AuthContext.system)
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(422)
+      err = expect_service_error(result, 422)
       err.message.should contain("Unknown child relationship")
     end
   end
 
   it "returns 422 when a child body is not a JSON object" do
-    with_temp_doctype("cwcchild") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype("cwcchild") do |db, domain, doctype|
       child_dt = "#{doctype}Child"
       parent_defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "aggregate_root": true, "search": "{{ display_name }}", "fields": {"name": {"type": "string"}}, "children": {"items": {"doctype": "#{child_dt}", "collection": true}}})
       Facet::Document::Create.call(db, "core", "DocType", parent_defn, Facet::RBAC::AuthContext.system)
@@ -105,16 +93,13 @@ describe Facet::Document::CreateWithChildren, tags: "db" do
       Facet::Document::Create.call(db, "core", "DocType", child_defn, Facet::RBAC::AuthContext.system)
 
       result = Facet::Document::CreateWithChildren.call(db, domain, doctype, %({"$content": {"name": "P"}, "$children": {"items": ["not-an-object"]}}), Facet::RBAC::AuthContext.system)
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(422)
+      err = expect_service_error(result, 422)
       err.message.should contain("must be a JSON object")
     end
   end
 
   it "returns 422 when $children value is not an array" do
-    with_temp_doctype("cwcrel") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype("cwcrel") do |db, domain, doctype|
       child_dt = "#{doctype}Child"
       parent_defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "aggregate_root": true, "search": "{{ display_name }}", "fields": {"name": {"type": "string"}}, "children": {"items": {"doctype": "#{child_dt}", "collection": true}}})
       Facet::Document::Create.call(db, "core", "DocType", parent_defn, Facet::RBAC::AuthContext.system)
@@ -122,9 +107,7 @@ describe Facet::Document::CreateWithChildren, tags: "db" do
       Facet::Document::Create.call(db, "core", "DocType", child_defn, Facet::RBAC::AuthContext.system)
 
       result = Facet::Document::CreateWithChildren.call(db, domain, doctype, %({"$content": {"name": "P"}, "$children": {"items": "not-an-array"}}), Facet::RBAC::AuthContext.system)
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(422)
+      err = expect_service_error(result, 422)
       err.message.should contain("must be an array")
     end
   end
@@ -132,16 +115,13 @@ describe Facet::Document::CreateWithChildren, tags: "db" do
   it "returns 404 when the parent doctype does not exist" do
     with_db do |db|
       result = Facet::Document::CreateWithChildren.call(db, "nonexistent", "Unknown", %({"$content": {"name": "P"}}), Facet::RBAC::AuthContext.system)
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(404)
+      err = expect_service_error(result, 404)
       err.message.should contain("Unknown doctype")
     end
   end
 
   it "returns error when a child fails validation" do
-    with_temp_doctype("cwcroll") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype("cwcroll") do |db, domain, doctype|
       child_dt = "#{doctype}Child"
       parent_defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "aggregate_root": true, "search": "{{ display_name }}", "fields": {"name": {"type": "string"}}, "children": {"items": {"doctype": "#{child_dt}", "collection": true}}})
       Facet::Document::Create.call(db, "core", "DocType", parent_defn, Facet::RBAC::AuthContext.system)
@@ -153,16 +133,13 @@ describe Facet::Document::CreateWithChildren, tags: "db" do
       # Second child is missing required field — should error
       body = %({"$content": {"name": "Parent"}, "$children": {"items": [{"label": "Valid"}, {"label_missing": true}]}})
       result = Facet::Document::CreateWithChildren.call(db, domain, doctype, body, Facet::RBAC::AuthContext.system)
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(422)
+      err = expect_service_error(result, 422)
       err.message.should contain("Failed to create child")
     end
   end
 
   it "does not require parent read when no child rows are created" do
-    with_temp_doctype("cwcempty") do |db, domain, root|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype("cwcempty") do |db, domain, root|
       child = "#{root}Item"
       grand = "#{root}Note"
       composition_define_trio(db, domain, root, child, grand)
@@ -185,8 +162,7 @@ describe Facet::Document::CreateWithChildren, tags: "db" do
 
   describe "compound read authorization" do
     it "rejects a compound parent with no read grant and rolls back parent and children" do
-      with_temp_doctype("cmpread") do |db, domain, root|
-        ensure_domain(db, domain)
+      with_temp_domain_doctype("cmpread") do |db, domain, root|
         child = "#{root}Item"
         grand = "#{root}Note"
         composition_define_trio(db, domain, root, child, grand)
@@ -197,16 +173,14 @@ describe Facet::Document::CreateWithChildren, tags: "db" do
         ])
         body = %({"$content": {"name": "P", "owner_id": "alice"}, "$children": {"items": [{"label": "C", "owner_id": "alice"}]}})
         result = Facet::Document::CreateWithChildren.call(db, domain, root, body, ctx)
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(403)
+        expect_service_error(result, 403)
         composition_count(db, domain, root).should eq(0)
         composition_count(db, domain, child).should eq(0)
       end
     end
 
     it "authorizes read on a new parent row scope and rolls back on failure" do
-      with_temp_doctype("cmpscope") do |db, domain, root|
-        ensure_domain(db, domain)
+      with_temp_domain_doctype("cmpscope") do |db, domain, root|
         child = "#{root}Item"
         grand = "#{root}Note"
         composition_define_trio(db, domain, root, child, grand)
@@ -218,16 +192,14 @@ describe Facet::Document::CreateWithChildren, tags: "db" do
         ])
         body = %({"$content": {"name": "P", "owner_id": "bob"}, "$children": {"items": [{"label": "C", "owner_id": "alice"}]}})
         result = Facet::Document::CreateWithChildren.call(db, domain, root, body, ctx)
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(404)
+        expect_service_error(result, 404)
         composition_count(db, domain, root).should eq(0)
         composition_count(db, domain, child).should eq(0)
       end
     end
 
     it "creates nested compound rows when every new parent is readable and every level is allowed" do
-      with_temp_doctype("cmpok") do |db, domain, root|
-        ensure_domain(db, domain)
+      with_temp_domain_doctype("cmpok") do |db, domain, root|
         child = "#{root}Item"
         grand = "#{root}Note"
         composition_define_trio(db, domain, root, child, grand)
@@ -259,8 +231,7 @@ describe Facet::Document::CreateWithChildren, tags: "db" do
     end
 
     it "authorizes read on a new nested parent and rolls back the complete operation" do
-      with_temp_doctype("cmpnested") do |db, domain, root|
-        ensure_domain(db, domain)
+      with_temp_domain_doctype("cmpnested") do |db, domain, root|
         child = "#{root}Item"
         grand = "#{root}Note"
         composition_define_trio(db, domain, root, child, grand)
@@ -283,8 +254,7 @@ describe Facet::Document::CreateWithChildren, tags: "db" do
           }
         })
         result = Facet::Document::CreateWithChildren.call(db, domain, root, body, ctx)
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(403)
+        expect_service_error(result, 403)
         composition_count(db, domain, root).should eq(0)
         composition_count(db, domain, child).should eq(0)
         composition_count(db, domain, grand).should eq(0)

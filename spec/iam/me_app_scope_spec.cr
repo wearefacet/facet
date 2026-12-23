@@ -31,38 +31,19 @@ private def me_app_scope_reset_scenario : Nil
   with_db do |db|
     db.exec(SeededBaseline::TRUNCATE_SQL)
   end
-  Facet::Doctype::DefinitionStore.cache.clear
-  Facet::Grants::Registry.mark_stale
-  Fiber.current.auth_context = nil
+  reset_spec_caches
   Facet::OAuth::OriginCache.reset
   Facet::MetricsCollectors.reset!
   redis_cleanup
   with_db do |db|
-    seed_app_doctypes(db)
-    seed_iam_doctypes(db)
+    seed_app_iam_doctypes(db)
   end
 end
 
 describe "GET /Api/iam/me — app-scoped manifest", tags: ["db", "redis"] do
-  around_each do |example|
-    redis_cleanup
-    Facet::HTTP::AuthHandler.enabled = true
-    Facet::OAuth::OriginCache.reset
-    begin
-      example.run
-    ensure
-      Facet::HTTP::AuthHandler.enabled = false
-      Facet::OAuth::OriginCache.reset
-      redis_cleanup
-    end
-  end
+  around_each { |example| with_oauth_http_auth_handler(example) }
 
-  before_each do
-    with_db do |db|
-      seed_app_doctypes(db)
-      seed_iam_doctypes(db)
-    end
-  end
+  before_each_seed_app_iam
 
   it "serves effective scopes to app tokens, folds carve-outs and keeps the session role manifest" do
     # serves the effective scope to an app token: only the granted doctypes, no wildcard fallback
@@ -199,12 +180,4 @@ describe "GET /Api/iam/me — app-scoped manifest", tags: ["db", "redis"] do
       body["channel"].as_s.should eq("session")
     end
   end
-end
-
-# Signs a test access token for the `/Api/iam/me` cookie flow — the same
-# construction `iam_integration_spec` uses, scoped to this file.
-private def me_token(account_id : String, role : String) : String
-  pem_key = Facet::IAM::TokenEmitter.signing_key
-  payload, _exp = Facet::IAM::JWT.build_access_payload(account_id, "fake-sid", role)
-  Facet::IAM::JWT.sign(payload, pem_key, "facet-1")
 end

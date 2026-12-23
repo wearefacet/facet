@@ -18,12 +18,6 @@ require "../../../src/mutation/client"
 # the mutation rows), the Phase A all-or-nothing refusal, the Phase B
 # failure plus `--resume` convergence to the clean-run end state, and the
 # merge document cap.
-private def reset_import_bulk_state
-  db_truncate_mutations
-  Facet::Doctype::DefinitionStore.cache.clear
-  Facet::Grants::Registry.mark_stale
-  Fiber.current.auth_context = nil
-end
 
 describe Facet::Domain::Portable::Import, tags: "db" do
   describe "bulk documents (two-phase)" do
@@ -68,7 +62,7 @@ describe Facet::Domain::Portable::Import, tags: "db" do
       end
 
       # refuses a Phase A schema violation and writes nothing (all-or-nothing)
-      reset_import_bulk_state
+      reset_spec_state
       path = File.join(Dir.tempdir, "facet-portable-bulk-spec-#{Random::Secure.hex(8)}")
       Dir.mkdir_p(path)
       begin
@@ -108,7 +102,7 @@ describe Facet::Domain::Portable::Import, tags: "db" do
       end
 
       # refuses an in-bundle duplicate under a unique field in Phase A
-      reset_import_bulk_state
+      reset_spec_state
       with_db do |db|
         bundle : Facet::Domain::Portable::Archive::Bundle?
         portable_reseed_core(db)
@@ -138,7 +132,7 @@ describe Facet::Domain::Portable::Import, tags: "db" do
       end
 
       # resumes a failed Phase B and converges to the clean-run end state
-      reset_import_bulk_state
+      reset_spec_state
       with_db do |db|
         bundle : Facet::Domain::Portable::Archive::Bundle?
         portable_reseed_core(db)
@@ -196,7 +190,7 @@ describe Facet::Domain::Portable::Import, tags: "db" do
       end
 
       # refuses a merge import above the document cap
-      reset_import_bulk_state
+      reset_spec_state
       with_db do |db|
         bundle : Facet::Domain::Portable::Archive::Bundle?
         portable_reseed_core(db)
@@ -219,7 +213,7 @@ describe Facet::Domain::Portable::Import, tags: "db" do
       end
 
       # writes byte-identical projections to the per-row path
-      reset_import_bulk_state
+      reset_spec_state
       with_db do |db|
         bundle : Facet::Domain::Portable::Archive::Bundle?
         portable_reseed_core(db)
@@ -248,37 +242,6 @@ end
 
 # Seeds a domain whose `Widget` doctype carries a unique string field and
 # three rows. The resume and in-bundle-duplicate specs import it.
-private def seed_unique_widget_domain(db, name : String)
-  Facet::Mutation::Client.create(
-    db, "core", "Domain",
-    doc_id: name,
-    content: %({"description": "unique test #{name}", "color": "#abc123"}),
-    actioner_id: "system:test",
-  )
-  Facet::Mutation::Client.create(
-    db, "core", "DocType",
-    doc_id: "#{name}.Widget",
-    content: %({
-      "doctype": "Widget",
-      "domain": "#{name}",
-      "schema_version": 1,
-      "display_name": "{{ reg_no }}",
-      "fields": {
-        "reg_no": {"type": "string", "unique": true}
-      }
-    }),
-    meta: %({"parent_id": "#{name}"}),
-    actioner_id: "system:test",
-  )
-  {"1" => "A-001", "2" => "B-002", "3" => "C-003"}.each do |n, reg|
-    Facet::Mutation::Client.create(
-      db, name, "Widget",
-      doc_id: "#{name}.Widget.#{n}",
-      content: %({"reg_no": "#{reg}"}),
-      actioner_id: "system:test",
-    )
-  end
-end
 
 # The live rows of one domain's Widget doctype, as (relative id, content)
 # pairs in id order — the shape the resume spec compares against the

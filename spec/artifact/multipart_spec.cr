@@ -59,26 +59,14 @@ private def multipart_request(method : String, path : String, content_json : Str
   HTTP::Request.new(method, path, headers, io.to_s)
 end
 
-private def truncate_multipart_tables
-  with_db &.exec("TRUNCATE mutations, projections, artifact_references, artifact_grants, artifact_owners, artifacts RESTART IDENTITY CASCADE")
-end
-
 # Clean slate between inlined scenarios of one merged example.
 private def multipart_reset_truncate : Nil
-  truncate_multipart_tables
-  Facet::Doctype::DefinitionStore.cache.clear
-  Facet::Grants::Registry.mark_stale
-  Fiber.current.auth_context = nil
+  truncate_artifact_and_document_tables
+  reset_spec_caches
 end
 
 # Inline Lua script so the doctype can declare actions if needed.
-MP_PUBLISH_SCRIPT = <<-LUA
-  local export = {}
-  function export.publish_artifact(ctx, args)
-    return ctx.root
-  end
-  return export
-LUA
+MP_PUBLISH_SCRIPT = LUA_PUBLISH_ARTIFACT_RETURN_ROOT
 
 # Builds a doctype with a `file` field. Optional parts are an `items` array
 # and an `owner_id` field with a `mine` scope. Returns `{doctype, doc_id}`.
@@ -185,8 +173,7 @@ private def create_multipart_document(db, doctype : String, content_json : Strin
   result = Facet::Document::Create.call(
     db, DOMAIN_MP, doctype, content_json, Facet::RBAC::AuthContext.system,
   )
-  result.should be_a(Facet::Document::Create::Result)
-  result.as(Facet::Document::Create::Result).projection.id
+  expect_create_success(result).projection.id
 end
 
 private def create_multipart_tombstone(db, doctype : String) : String
@@ -241,7 +228,7 @@ private def multipart_patch(
 end
 
 describe "Artifact multipart intake", tags: "db" do
-  before_each { truncate_multipart_tables }
+  before_each { truncate_artifact_and_document_tables }
 
   it "creates a document with a file part, substitutes array paths and rejects oversized or non-file parts" do
     # creates a document with a file part and records an owner row
@@ -464,9 +451,7 @@ describe "Artifact multipart intake", tags: "db" do
 
       result = Facet::Artifact::Multipart.parse(env, max_part_bytes: 1024_i64)
 
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(413)
+      err = expect_service_error(result, 413)
       err.message.should contain("maximum allowed size")
       counting.bytes_read.should be < 10_000_i64
       multipart_tempfile_count.should eq(before)
@@ -483,8 +468,7 @@ describe "Artifact multipart intake", tags: "db" do
 
       result = Facet::Artifact::Multipart.parse(env, max_content_bytes: 512_i64)
 
-      result.should be_a(Facet::ServiceError)
-      result.as(Facet::ServiceError).status.should eq(413)
+      expect_service_error(result, 413)
       multipart_tempfile_count.should eq(before)
 
       # cleans up spooled file tempfiles when the '$content' part is missing
@@ -498,8 +482,7 @@ describe "Artifact multipart intake", tags: "db" do
 
       result = Facet::Artifact::Multipart.parse(env)
 
-      result.should be_a(Facet::ServiceError)
-      result.as(Facet::ServiceError).status.should eq(422)
+      expect_service_error(result, 422)
       multipart_tempfile_count.should eq(before)
 
       # rejects a multipart request whose total body exceeds the request cap
@@ -512,8 +495,7 @@ describe "Artifact multipart intake", tags: "db" do
       result = Facet::Artifact::Multipart.parse(
         env, max_part_bytes: 100_000_i64, max_content_bytes: 1024_i64)
 
-      result.should be_a(Facet::ServiceError)
-      result.as(Facet::ServiceError).status.should eq(413)
+      expect_service_error(result, 413)
       multipart_tempfile_count.should eq(before)
 
       # rejects many tiny file parts once the part cap is reached and cleans up tempfiles
@@ -531,9 +513,7 @@ describe "Artifact multipart intake", tags: "db" do
 
       result = Facet::Artifact::Multipart.parse(env, max_file_parts: 8)
 
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(413)
+      err = expect_service_error(result, 413)
       err.message.should contain("file part count")
       multipart_tempfile_count.should eq(before)
 
@@ -551,8 +531,7 @@ describe "Artifact multipart intake", tags: "db" do
 
       result = Facet::Artifact::Multipart.parse(env)
 
-      result.should be_a(Facet::ServiceError)
-      result.as(Facet::ServiceError).status.should eq(413)
+      expect_service_error(result, 413)
       multipart_tempfile_count.should eq(before)
 
       # returns 422 for malformed multipart framing and cleans up earlier tempfiles
@@ -564,9 +543,7 @@ describe "Artifact multipart intake", tags: "db" do
 
       result = Facet::Artifact::Multipart.parse(env)
 
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(422)
+      err = expect_service_error(result, 422)
       err.message.should contain("Invalid multipart body")
       multipart_tempfile_count.should eq(before)
     end

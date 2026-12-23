@@ -203,10 +203,7 @@ describe "core.DocumentView" do
       data["parent_doctype"].as_s.should eq(doctype_id)
 
       # lists views for a doctype
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       doctype_id = create_test_doctype_id
 
       create_view_via_http(doctype_id, "view")
@@ -218,10 +215,7 @@ describe "core.DocumentView" do
       body["data"].as_a.size.should eq(2)
 
       # reads a specific view
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       doctype_id = create_test_doctype_id
       result = create_view_via_http(doctype_id, "card")
       view_meta = result[:data]["meta"]
@@ -234,10 +228,7 @@ describe "core.DocumentView" do
       body["data"]["parent_doctype"].as_s.should eq(doctype_id)
 
       # updates a view
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       doctype_id = create_test_doctype_id
       result = create_view_via_http(doctype_id, "inline")
       view_meta = result[:data]["meta"]
@@ -248,10 +239,7 @@ describe "core.DocumentView" do
       assert_http_status(response, 200)
 
       # deletes a view
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       doctype_id = create_test_doctype_id
       result = create_view_via_http(doctype_id, "quickView")
       view_meta = result[:data]["meta"]
@@ -299,10 +287,7 @@ describe "core.DocumentView" do
       assert_http_status(create_view_via_http(doctype_id, "form")[:resp], 201)
 
       # rejects creating a view with a duplicate kind for the same doctype
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       doctype_id = create_test_doctype_id
       assert_http_status(create_view_via_http(doctype_id, "view")[:resp], 201)
 
@@ -312,10 +297,7 @@ describe "core.DocumentView" do
       details.as_a.any? { |d| d["message"].as_s.downcase.includes?("duplicate") }.should be_true
 
       # allows the same kind for different doctypes
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       doctype_id1 = create_test_doctype_id
       doctype_id2 = create_test_doctype_id
 
@@ -323,10 +305,7 @@ describe "core.DocumentView" do
       assert_http_status(create_view_via_http(doctype_id2, "view")[:resp], 201)
 
       # rejects updating a view to a kind that conflicts with another view
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       doctype_id = create_test_doctype_id
 
       result1 = create_view_via_http(doctype_id, "view")
@@ -368,10 +347,7 @@ describe "core.DocumentView" do
       details.any? { |d| d["code"].as_s == "template" && d["message"].as_s.includes?("type") }.should be_true
 
       # refuses an input bound to an unknown field on the nested create
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       doctype_id = create_test_doctype_id
       template = %({"type": "input", "field": "ghost_field"})
       result = create_view_via_http(doctype_id, "form", template)
@@ -381,10 +357,7 @@ describe "core.DocumentView" do
       details.any? { |d| d["code"].as_s == "template" && d["message"].as_s.includes?("ghost_field") }.should be_true
 
       # refuses duplicate relation column keys on the nested create
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       doctype_id = create_test_doctype_id
       result = create_view_via_http(doctype_id, "view", duplicate_columns_template)
       assert_http_status(result[:resp], 422)
@@ -393,10 +366,7 @@ describe "core.DocumentView" do
       details.any? { |d| d["code"].as_s == "template" && d["message"].as_s.includes?("duplicate relation column") }.should be_true
 
       # refuses an unknown node type on the nested create
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       doctype_id = create_test_doctype_id
       result = create_view_via_http(doctype_id, "view", unknown_node_template)
       assert_http_status(result[:resp], 422)
@@ -405,10 +375,7 @@ describe "core.DocumentView" do
       details.any? { |d| d["code"].as_s == "template" && d["message"].as_s.includes?("unknown template node type 'root'") }.should be_true
 
       # refuses the filed repro: bare-string, keyless, and duplicate relation columns
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       doctype_id = create_test_doctype_id
       template = %({"type": "relation", "label": "R", "doctype": "other.Thing", "source": {"kind": "children", "rel": "things"}, "columns": ["bare-str-col", {"label": "nokey"}, {"key": "f_string", "label": "A"}, {"key": "f_string", "label": "B"}]})
       result = create_view_via_http(doctype_id, "view", template)
@@ -420,10 +387,7 @@ describe "core.DocumentView" do
       details.any? { |d| d["message"].as_s.includes?("duplicate relation column") }.should be_true
 
       # refuses a malformed template on the flat PATCH
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       doctype_id = create_test_doctype_id
       created = create_view_via_http(doctype_id, "view")
       assert_http_status(created[:resp], 201)
@@ -435,10 +399,7 @@ describe "core.DocumentView" do
       details.any? { |d| d["code"].as_s == "template" }.should be_true
 
       # refuses a malformed template on the nested PATCH
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       doctype_id = create_test_doctype_id
       created = create_view_via_http(doctype_id, "view")
       assert_http_status(created[:resp], 201)
@@ -450,10 +411,7 @@ describe "core.DocumentView" do
       details.any? { |d| d["code"].as_s == "template" }.should be_true
 
       # stores a valid template on the flat PATCH and accepts a patch that does not touch the template
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       doctype_id = create_test_doctype_id
       created = create_view_via_http(doctype_id, "view", %({"type": "section", "label": "Main", "children": []}))
       assert_http_status(created[:resp], 201)
@@ -466,10 +424,7 @@ describe "core.DocumentView" do
       data["template"]["type"].as_s.should eq("section")
 
       # replaces the stored template on write instead of merging it (F10-02)
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       doctype_id = create_test_doctype_id
       stored = %({"type": "section", "label": "Old", "children": [{"type": "label", "value": "Stale"}]})
       created = create_view_via_http(doctype_id, "quickView", stored)

@@ -22,11 +22,7 @@ require "../support/agent_tools_helper"
 #   subsequent `get_document`.
 # - Write tools are visible only to a role holding a write grant.
 describe "AgentTools::Write", tags: "db" do
-  before_each do
-    with_db do |db|
-      seed_iam_doctypes(db)
-    end
-  end
+  before_each_seed_iam
 
   it "creates, validates, updates, deletes, attributes and stamps cause on writes, and hides write tools from readers" do
     with_db do |db|
@@ -66,7 +62,7 @@ describe "AgentTools::Write", tags: "db" do
       defn = %({"doctype": "#{unique_doctype}", "domain": "mcpwrite", "aggregate_root": true, "search": "{{ display_name }}",
                 "fields": {"name": {"type": "string", "required": true, "unique": true}}})
       Facet::Doctype::DefinitionStore.invalidate("mcpwrite.#{unique_doctype}")
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system))
+      create_doctype_service(db, defn)
       ctx = build_context(db, "iam.Roles.editor")
 
       call_tool(ctx, "create_document", %({"domain": "mcpwrite", "doctype": "#{unique_doctype}", "content": {"name": "Growth"}}))
@@ -274,7 +270,7 @@ describe "AgentTools::Write", tags: "db" do
         expect_raises(Facet::AgentTools::RbacDenied) do
           call_tool(write_child_context(perms), "create_document", write_grandchild_args(domain, grand, child_id))
         end
-        write_child_count(db, domain, grand).should eq(0)
+        child_doctype_count(db, domain, grand).should eq(0)
 
         # rejects a grandchild when an ancestor row is out of scope
         domain = "mcpwrite"
@@ -284,7 +280,7 @@ describe "AgentTools::Write", tags: "db" do
         expect_raises(Facet::AgentTools::NotFound) do
           call_tool(write_child_context(perms), "create_document", write_grandchild_args(domain, grand, child_id))
         end
-        write_child_count(db, domain, grand).should eq(0)
+        child_doctype_count(db, domain, grand).should eq(0)
 
         # rejects a grandchild when the stored parent link breaks the chain
         domain = "mcpwrite"
@@ -298,7 +294,7 @@ describe "AgentTools::Write", tags: "db" do
         expect_raises(Facet::AgentTools::NotFound) do
           call_tool(ctx, "create_document", write_grandchild_args(domain, grand, child_id))
         end
-        write_child_count(db, domain, grand).should eq(0)
+        child_doctype_count(db, domain, grand).should eq(0)
 
         # requires the create grant at every level
         domain = "mcpwrite"
@@ -313,7 +309,7 @@ describe "AgentTools::Write", tags: "db" do
         expect_raises(Facet::AgentTools::RbacDenied) do
           call_tool(write_child_context(no_leaf_create), "create_document", write_grandchild_args(domain, grand, child_id))
         end
-        write_child_count(db, domain, grand).should eq(0)
+        child_doctype_count(db, domain, grand).should eq(0)
 
         # applies the app-grant ceiling to every required leg
         domain = "mcpwrite"
@@ -336,7 +332,7 @@ describe "AgentTools::Write", tags: "db" do
         expect_raises(Facet::AgentTools::RbacDenied) do
           call_tool(no_child_read, "create_document", write_grandchild_args(domain, grand, child_id))
         end
-        write_child_count(db, domain, grand).should eq(0)
+        child_doctype_count(db, domain, grand).should eq(0)
       end
     end
   end
@@ -353,7 +349,7 @@ private def write_child_chain_fixture(db, domain : String, owner : String = "ali
   grand_def = %({"doctype": "#{grand}", "domain": "#{domain}", "aggregate_root": false, "member_of": "#{child}", "fields": {"body": {"type": "string"}}})
   {root => root_def, child => child_def, grand => grand_def}.each do |doctype, defn|
     Facet::Doctype::DefinitionStore.invalidate("#{domain}.#{doctype}")
-    expect_create_success(Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system))
+    create_doctype_service(db, defn)
   end
   root_id = create_doc_via_service(db, domain, root, %({"name": "Root", "owner_id": "#{owner}"}))
   child_id = create_child_doc_via_service(db, domain, child, root_id, %({"label": "Child", "owner_id": "#{owner}"}))
@@ -382,10 +378,4 @@ end
 
 private def write_grandchild_args(domain : String, doctype : String, parent_id : String) : String
   %({"domain": "#{domain}", "doctype": "#{doctype}", "content": {"body": "N"}, "parent_id": "#{parent_id}"})
-end
-
-private def write_child_count(db, domain : String, doctype : String) : Int64
-  db.query_one(
-    "SELECT count(*) FROM projections WHERE domain = $1 AND doc_type = $2 AND deleted_at IS NULL",
-    domain, doctype, as: Int64)
 end

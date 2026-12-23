@@ -22,19 +22,6 @@ private def build_pending(
   )
 end
 
-private def notification_count(db) : Int64
-  db.query_one("SELECT count(*) FROM notifications", as: Int64)
-end
-
-# Re-establishes the group `before_each` contract between inlined scenarios.
-private def reset_notification_queue_scenario! : Nil
-  db_truncate_mutations
-  Facet::Doctype::DefinitionStore.cache.clear
-  Facet::Grants::Registry.mark_stale
-  Fiber.current.auth_context = nil
-  with_db(&.exec("TRUNCATE notifications"))
-end
-
 describe Facet::Notification::Queue, tags: "db" do
   before_each do
     # The global per-example truncate covers `mutations` / `projections`
@@ -79,7 +66,7 @@ describe Facet::Notification::Queue, tags: "db" do
         queue[1].kind.should eq("k2")
       end
 
-      reset_notification_queue_scenario!
+      reset_notification_scenario!
 
       # rejects invalid entries without staging or inserting
       with_db do |db|
@@ -173,7 +160,7 @@ describe Facet::Notification::Queue, tags: "db" do
         rows[1][3].should eq(second_ref.split('.')[2])
       end
 
-      reset_notification_queue_scenario!
+      reset_notification_scenario!
 
       # logs and drops a failing entry; later entries still insert
       with_db do |db|
@@ -201,7 +188,7 @@ describe Facet::Notification::Queue, tags: "db" do
         rows[0][1].should eq("will_pass")
       end
 
-      reset_notification_queue_scenario!
+      reset_notification_scenario!
 
       # does nothing for an empty queue and resolves nil doc_ref to self coordinates
       with_db do |db|

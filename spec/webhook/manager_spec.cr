@@ -12,10 +12,7 @@ require "../../src/mutation/client"
 require "../../src/jobs"
 
 private def webhook_manager_spec_reset : Nil
-  db_truncate_mutations
-  Facet::Doctype::DefinitionStore.cache.clear
-  Facet::Grants::Registry.mark_stale
-  Fiber.current.auth_context = nil
+  reset_spec_state
   redis_cleanup
   with_db(&.exec("DELETE FROM background_jobs"))
   Facet::Jobs::Manager.instance.try(&.stop)

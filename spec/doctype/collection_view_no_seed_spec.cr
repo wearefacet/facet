@@ -66,13 +66,6 @@ private def fetch_views(doctype_id : String) : Array(JSON::Any)
   end
 end
 
-private def reset_collection_view_seed_state
-  db_truncate_mutations
-  Facet::Doctype::DefinitionStore.cache.clear
-  Facet::Grants::Registry.mark_stale
-  Fiber.current.auth_context = nil
-end
-
 describe "No default CollectionView seed", tags: "db" do
   it "creates no CollectionView on create or re-seed, and keeps only user-created views" do
     # creates no CollectionView child alongside the doctype
@@ -80,7 +73,7 @@ describe "No default CollectionView seed", tags: "db" do
     fetch_views(doctype_id).should be_empty
 
     # creates no views for viewless doctypes on re-seed
-    reset_collection_view_seed_state
+    reset_spec_state
     doctype_id = create_simple_doctype("WidgetB", {"name" => "string"})
 
     with_db do |db|
@@ -90,7 +83,7 @@ describe "No default CollectionView seed", tags: "db" do
     fetch_views(doctype_id).should be_empty
 
     # keeps a user-created view across a re-seed
-    reset_collection_view_seed_state
+    reset_spec_state
     doctype_id = create_simple_doctype("WidgetC", {"name" => "string"})
 
     with_db do |db|
@@ -108,7 +101,7 @@ describe "No default CollectionView seed", tags: "db" do
     views.first["name"].as_s.should eq("Mine")
 
     # never resurrects the last deleted view
-    reset_collection_view_seed_state
+    reset_spec_state
     doctype_id = create_simple_doctype("WidgetD", {"name" => "string"})
 
     with_db do |db|

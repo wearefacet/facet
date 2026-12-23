@@ -84,34 +84,3 @@ end
 
 # Seeds a domain whose `Widget` doctype carries a unique string field and
 # three rows — the same shape the import bulk specs import.
-private def seed_unique_widget_domain(db, name : String)
-  Facet::Mutation::Client.create(
-    db, "core", "Domain",
-    doc_id: name,
-    content: %({"description": "unique test #{name}", "color": "#abc123"}),
-    actioner_id: "system:test",
-  )
-  Facet::Mutation::Client.create(
-    db, "core", "DocType",
-    doc_id: "#{name}.Widget",
-    content: %({
-      "doctype": "Widget",
-      "domain": "#{name}",
-      "schema_version": 1,
-      "display_name": "{{ reg_no }}",
-      "fields": {
-        "reg_no": {"type": "string", "unique": true}
-      }
-    }),
-    meta: %({"parent_id": "#{name}"}),
-    actioner_id: "system:test",
-  )
-  {"1" => "A-001", "2" => "B-002", "3" => "C-003"}.each do |n, reg|
-    Facet::Mutation::Client.create(
-      db, name, "Widget",
-      doc_id: "#{name}.Widget.#{n}",
-      content: %({"reg_no": "#{reg}"}),
-      actioner_id: "system:test",
-    )
-  end
-end

@@ -35,12 +35,7 @@ require "../support/oauth_helper"
 describe "OAuth::Token", tags: ["db", "redis"] do
   before_each { redis_cleanup }
   after_each { redis_cleanup }
-  before_each do
-    with_db do |db|
-      seed_app_doctypes(db)
-      seed_iam_doctypes(db)
-    end
-  end
+  before_each_seed_app_iam
 
   it "issues an app JWT and stores request metadata on its session" do
     with_db do |db|

@@ -297,8 +297,7 @@ describe "RBAC::FieldVisibility", tags: "db" do
   # ── Pipeline: create / update ───────────────────────────────────────
 
   it "enforces invisible field access across create, update, actions, rollback, and trusted hooks" do
-    with_temp_doctype("fvcr") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype("fvcr") do |db, domain, doctype|
       fields = %({
         "name": {"type": "string"},
         "ssn": {"type": "string", "tags": ["confidential"]}
@@ -313,9 +312,7 @@ describe "RBAC::FieldVisibility", tags: "db" do
       ctx = Facet::RBAC::AuthContext.authenticated("fv", role)
 
       result = Facet::Document::Create.call(db, domain, doctype, %({"name": "a", "ssn": "x"}), ctx)
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(403)
+      err = expect_service_error(result, 403)
       detail = err.details.try(&.first?)
       detail.should_not be_nil
       detail.as(Facet::ValidationError).message.should contain("ssn")
@@ -326,12 +323,8 @@ describe "RBAC::FieldVisibility", tags: "db" do
   # from a 422 — a bad value on an invisible field answers the same 403 as
   # any other write into it, on create and update alike.
     # answers 403, not a format 422, for a bad value on an invisible secret field (B-325)
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
-    with_temp_doctype("fvsec") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    reset_spec_state
+    with_temp_domain_doctype("fvsec") do |db, domain, doctype|
       fields = %({
         "name": {"type": "string"},
         "salary": {"type": "secret", "mode": "hash", "tags": ["confidential"]}
@@ -351,26 +344,19 @@ describe "RBAC::FieldVisibility", tags: "db" do
       # Create: the plaintext value on the invisible field answers 403
       # before secret format validation could answer 422.
       created = Facet::Document::Create.call(db, domain, doctype, %({"name": "a", "salary": "120000"}), ctx)
-      created.should be_a(Facet::ServiceError)
-      err = created.as(Facet::ServiceError)
-      err.status.should eq(403)
+      err = expect_service_error(created, 403)
       err.message.should contain("invisible field")
 
       # Update: the same ordering on the patch path.
       doc = Facet::Document::Create.call(db, domain, doctype, %({"name": "a"}), Facet::RBAC::AuthContext.system)
         .as(Facet::Document::Create::Result)
       denied = Facet::Document::Update.call(db, domain, doctype, doc.projection.id, %({"salary": "120000"}), ctx)
-      denied.should be_a(Facet::ServiceError)
-      denied.as(Facet::ServiceError).status.should eq(403)
+      expect_service_error(denied, 403)
     end
 
     # refuses an invisible update write, explicit null included, and allows visible edits
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
-    with_temp_doctype("fvup") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    reset_spec_state
+    with_temp_domain_doctype("fvup") do |db, domain, doctype|
       fields = %({
         "name": {"type": "string"},
         "salary": {"type": "integer", "tags": ["confidential"]}
@@ -393,12 +379,10 @@ describe "RBAC::FieldVisibility", tags: "db" do
 
       # A write into the invisible field refuses (403), value or null.
       denied = Facet::Document::Update.call(db, domain, doctype, doc_id, %({"salary": 5}), ctx)
-      denied.should be_a(Facet::ServiceError)
-      denied.as(Facet::ServiceError).status.should eq(403)
+      expect_service_error(denied, 403)
 
       nulled = Facet::Document::Update.call(db, domain, doctype, doc_id, %({"salary": null}), ctx)
-      nulled.should be_a(Facet::ServiceError)
-      nulled.as(Facet::ServiceError).status.should eq(403)
+      expect_service_error(nulled, 403)
 
       # A visible-only edit passes.
       ok = Facet::Document::Update.call(db, domain, doctype, doc_id, %({"name": "b"}), ctx)
@@ -406,12 +390,8 @@ describe "RBAC::FieldVisibility", tags: "db" do
     end
 
     # keeps the GET → edit → PUT round trip safe
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
-    with_temp_doctype("fvrt") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    reset_spec_state
+    with_temp_domain_doctype("fvrt") do |db, domain, doctype|
       fields = %({
         "name": {"type": "string"},
         "salary": {"type": "integer", "tags": ["confidential"]}
@@ -450,12 +430,8 @@ describe "RBAC::FieldVisibility", tags: "db" do
   # ── Pipeline: action / rollback ─────────────────────────────────────
 
     # refuses an action that changes an invisible field and allows a visible-only action
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
-    with_temp_doctype("fvact") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    reset_spec_state
+    with_temp_domain_doctype("fvact") do |db, domain, doctype|
       script = <<-LUA
         local export = {}
         function export.create(ctx) end
@@ -486,20 +462,15 @@ describe "RBAC::FieldVisibility", tags: "db" do
       doc_id = doc.projection.id
 
       denied = Facet::Document::Action.call(db, domain, doctype, doc_id, "touch_secret", "{}", ctx)
-      denied.should be_a(Facet::ServiceError)
-      denied.as(Facet::ServiceError).status.should eq(403)
+      expect_service_error(denied, 403)
 
       ok = Facet::Document::Action.call(db, domain, doctype, doc_id, "touch_visible", "{}", ctx)
       ok.should be_a(Facet::Document::Action::Result)
     end
 
     # refuses a rollback that rewinds an invisible value even when the target mutation touched only a visible field
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
-    with_temp_doctype("fvrb") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    reset_spec_state
+    with_temp_domain_doctype("fvrb") do |db, domain, doctype|
       fields = %({
         "name": {"type": "string"},
         "salary": {"type": "integer", "tags": ["confidential"]}
@@ -534,17 +505,12 @@ describe "RBAC::FieldVisibility", tags: "db" do
       name_update = history.items.reverse_each.find { |m| m.action == "update" }.should_not be_nil
 
       result = Facet::Audit::Rollback.call(db, name_update.id, ctx)
-      result.should be_a(Facet::ServiceError)
-      result.as(Facet::ServiceError).status.should eq(403)
+      expect_service_error(result, 403)
     end
 
     # allows a rollback with unchanged invisible content and a visible-only actual diff
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
-    with_temp_doctype("fvrb2") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    reset_spec_state
+    with_temp_domain_doctype("fvrb2") do |db, domain, doctype|
       fields = %({
         "name": {"type": "string"},
         "salary": {"type": "integer", "tags": ["confidential"]}
@@ -579,12 +545,8 @@ describe "RBAC::FieldVisibility", tags: "db" do
     end
 
     # refuses an action that changes an invisible money member and allows a visible one
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
-    with_temp_doctype("fvmoney") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    reset_spec_state
+    with_temp_domain_doctype("fvmoney") do |db, domain, doctype|
       script = <<-LUA
         local export = {}
         function export.create(ctx) end
@@ -617,20 +579,15 @@ describe "RBAC::FieldVisibility", tags: "db" do
       doc_id = doc.projection.id
 
       denied = Facet::Document::Action.call(db, domain, doctype, doc_id, "bump_hidden", "{}", ctx)
-      denied.should be_a(Facet::ServiceError)
-      denied.as(Facet::ServiceError).status.should eq(403)
+      expect_service_error(denied, 403)
 
       ok = Facet::Document::Action.call(db, domain, doctype, doc_id, "bump_visible", "{}", ctx)
       ok.should be_a(Facet::Document::Action::Result)
     end
 
     # refuses a rollback that rewinds an invisible money member and allows a visible one
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
-    with_temp_doctype("fvrbs") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    reset_spec_state
+    with_temp_domain_doctype("fvrbs") do |db, domain, doctype|
       fields = %({
         "name": {"type": "string"},
         "fee": {"type": "money", "currency": "EUR", "tags": ["confidential"]},
@@ -666,8 +623,7 @@ describe "RBAC::FieldVisibility", tags: "db" do
       rename = history.items.reverse_each.find { |m| m.action == "update" }.should_not be_nil
 
       denied = Facet::Audit::Rollback.call(db, rename.id, ctx)
-      denied.should be_a(Facet::ServiceError)
-      denied.as(Facet::ServiceError).status.should eq(403)
+      expect_service_error(denied, 403)
 
       # The same rewind on the visible money member passes.
       doc2 = Facet::Document::Create.call(db, domain, doctype, content, sys).as(Facet::Document::Create::Result)
@@ -688,12 +644,8 @@ describe "RBAC::FieldVisibility", tags: "db" do
   # ── Trusted lifecycle writes ────────────────────────────────────────
 
     # lets defaults, computed values, replication, and hooks populate invisible fields
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
-    with_temp_doctype("fvhook") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    reset_spec_state
+    with_temp_domain_doctype("fvhook") do |db, domain, doctype|
       script = <<-LUA
         local export = {}
         function export.create(ctx) ctx.root.salary = 777 end

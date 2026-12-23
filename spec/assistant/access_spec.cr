@@ -63,13 +63,6 @@ private def principal_as(account_id : String, role_id : String) : Facet::RBAC::A
   Facet::RBAC::AuthContext.authenticated(account_id, role)
 end
 
-private def reset_assistant_access_state
-  db_truncate_mutations
-  Facet::Doctype::DefinitionStore.cache.clear
-  Facet::Grants::Registry.mark_stale
-  Fiber.current.auth_context = nil
-end
-
 describe Facet::Assistant::Access do
   describe "allowed_for_role?", tags: "db" do
     it "reads the channel list off the named role and fails closed on a missing role" do
@@ -85,7 +78,7 @@ describe Facet::Assistant::Access do
         Facet::Assistant::Access.allowed_for_role?(db, "iam.Roles.absent").should be_false
 
         # fails closed on a missing role projection
-        reset_assistant_access_state
+        reset_spec_state
         Facet::Assistant::Access.allowed_for_role?(db, "iam.Roles.gone").should be_false
       end
     end
@@ -98,14 +91,14 @@ describe Facet::Assistant::Access do
         Facet::Assistant::Access.allowed?(db, Facet::RBAC::AuthContext.system).should be_true
 
         # follows the active role
-        reset_assistant_access_state
+        reset_spec_state
         create_access_role(db, "held", {"connectivity" => JSON.parse(%(["assistant"]))})
         account_id = create_access_account(db, ["iam.Roles.held"])
 
         Facet::Assistant::Access.allowed?(db, principal_as(account_id, "held")).should be_true
 
         # denies when only a non-active held role enables the assistant
-        reset_assistant_access_state
+        reset_spec_state
         create_access_role(db, "inactive_on", {"connectivity" => JSON.parse(%(["assistant"]))})
         create_access_role(db, "active_off", {"connectivity" => JSON.parse(%([]))})
         account_id = create_access_account(db, ["iam.Roles.inactive_on", "iam.Roles.active_off"])
@@ -114,16 +107,16 @@ describe Facet::Assistant::Access do
         Facet::Assistant::Access.allowed?(db, principal_as(account_id, "active_off")).should be_false
 
         # fails closed on a dangling active role
-        reset_assistant_access_state
+        reset_spec_state
         account_id = create_access_account(db, [] of String)
         Facet::Assistant::Access.allowed?(db, principal_as(account_id, "gone")).should be_false
 
         # fails closed on the anonymous principal
-        reset_assistant_access_state
+        reset_spec_state
         Facet::Assistant::Access.allowed?(db, Facet::RBAC::AuthContext.denied).should be_false
 
         # fails closed on a preview principal (no active role loaded)
-        reset_assistant_access_state
+        reset_spec_state
         Facet::Assistant::Access.allowed?(
           db, Facet::RBAC::AuthContext.preview("acct_preview", "_draft")
         ).should be_false
@@ -166,7 +159,7 @@ describe Facet::Assistant::Access do
         Facet::Assistant::Access.effective_budget(db, account_id).should eq(5000)
 
         # treats a zero budget as a real value, not as unset
-        reset_assistant_access_state
+        reset_spec_state
         create_access_role(db, "zero", {
           "connectivity"           => JSON.parse(%(["assistant"])),
           "assistant_token_budget" => JSON::Any.new(0_i64),
@@ -176,7 +169,7 @@ describe Facet::Assistant::Access do
         Facet::Assistant::Access.effective_budget(db, account_id).should eq(0)
 
         # goes unlimited when an enabling role has an unset budget
-        reset_assistant_access_state
+        reset_spec_state
         create_access_role(db, "budgeted", {
           "connectivity"           => JSON.parse(%(["assistant"])),
           "assistant_token_budget" => JSON::Any.new(5000_i64),
@@ -187,7 +180,7 @@ describe Facet::Assistant::Access do
         Facet::Assistant::Access.effective_budget(db, account_id).should be_nil
 
         # ignores budgets of non-enabling roles
-        reset_assistant_access_state
+        reset_spec_state
         create_access_role(db, "off_rich", {
           "connectivity"           => JSON.parse(%([])),
           "assistant_token_budget" => JSON::Any.new(999999_i64),
@@ -201,7 +194,7 @@ describe Facet::Assistant::Access do
         Facet::Assistant::Access.effective_budget(db, account_id).should eq(100)
 
         # aggregates over the roles array plus default_role
-        reset_assistant_access_state
+        reset_spec_state
         create_access_role(db, "defgen", {
           "connectivity"           => JSON.parse(%(["assistant"])),
           "assistant_token_budget" => JSON::Any.new(250_i64),
@@ -211,13 +204,13 @@ describe Facet::Assistant::Access do
         Facet::Assistant::Access.effective_budget(db, account_id).should eq(250)
 
         # returns nil for an account that holds no roles
-        reset_assistant_access_state
+        reset_spec_state
         account_id = create_access_account(db, [] of String)
 
         Facet::Assistant::Access.effective_budget(db, account_id).should be_nil
 
         # treats a dangling role reference as contributing nothing
-        reset_assistant_access_state
+        reset_spec_state
         account_id = create_access_account(db, ["iam.Roles.gone"])
 
         Facet::Assistant::Access.effective_budget(db, account_id).should be_nil

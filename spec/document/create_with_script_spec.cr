@@ -38,13 +38,6 @@ def cwss_create_domain_with_context_sets(db, context_sets_json = %({}))
   domain
 end
 
-private def reset_document_create_script_state
-  db_truncate_mutations
-  Facet::Doctype::DefinitionStore.cache.clear
-  Facet::Grants::Registry.mark_stale
-  Fiber.current.auth_context = nil
-end
-
 module Facet::Document
   describe "Script integration", tags: "db" do
     # ── Create with script ───────────────────────────────────────────
@@ -66,7 +59,7 @@ module Facet::Document
         end
 
         # creates a document when export.create() passes
-        reset_document_create_script_state
+        reset_spec_state
         with_db do |db|
           dt = "T#{unique_suffix(8)}"
           script = <<-LUA
@@ -85,7 +78,7 @@ module Facet::Document
         end
 
         # mutates the document via ctx.root in the create hook
-        reset_document_create_script_state
+        reset_spec_state
         with_db do |db|
           dt = "T#{unique_suffix(8)}"
           script = <<-LUA
@@ -109,7 +102,7 @@ module Facet::Document
         end
 
         # rejects creation when the script calls ctx.error()
-        reset_document_create_script_state
+        reset_spec_state
         with_db do |db|
           dt = "T#{unique_suffix(8)}"
           script = <<-LUA
@@ -131,7 +124,7 @@ module Facet::Document
         end
 
         # answers 422 with the Lua message when the create hook raises an uncaught Lua error (B-131)
-        reset_document_create_script_state
+        reset_spec_state
         with_db do |db|
           dt = "T#{unique_suffix(8)}"
           script = <<-LUA
@@ -151,21 +144,10 @@ module Facet::Document
         end
 
         # rejects creation with multiple script errors
-        reset_document_create_script_state
+        reset_spec_state
         with_db do |db|
           dt = "T#{unique_suffix(8)}"
-          script = <<-LUA
-            local export = {}
-            function export.create(ctx)
-              if ctx.root.quantity <= 0 then
-                ctx.error('quantity must be > 0')
-              end
-              if ctx.root.title == nil or ctx.root.title == '' then
-                ctx.error('title is required')
-              end
-            end
-            return export
-          LUA
+          script = LUA_VALIDATE_QUANTITY_AND_TITLE
           fields = %({"title": {"type": "string", "required": true}, "quantity": {"type": "integer"}})
           defn_schema = %({"doctype": "#{dt}", "domain": "sc", "fields": #{fields}, "script": #{script.to_json}})
           create_doctype(Facet::Doctype::DoctypeDefinition.from_json(defn_schema))
@@ -177,7 +159,7 @@ module Facet::Document
         end
 
         # runs schema validation before script validation
-        reset_document_create_script_state
+        reset_spec_state
         with_db do |db|
           dt = "T#{unique_suffix(8)}"
           script = <<-LUA
@@ -199,7 +181,7 @@ module Facet::Document
         end
 
         # exposes document fields via ctx.root to the script
-        reset_document_create_script_state
+        reset_spec_state
         with_db do |db|
           dt = "T#{unique_suffix(8)}"
           script = <<-LUA
@@ -223,7 +205,7 @@ module Facet::Document
         end
 
         # rejects doctype registration with a Lua syntax error in the script
-        reset_document_create_script_state
+        reset_spec_state
         with_db do |_|
           dt = "T#{unique_suffix(8)}"
           script = "local export = {}; @@@ invalid @@@; return export"
@@ -285,7 +267,7 @@ return export).to_json}
         end
 
         # does not force author_id for an unrestricted creator
-        reset_document_create_script_state
+        reset_spec_state
         with_db do |db|
           ensure_domain(db, "crm")
           dt = "Project2"
@@ -329,7 +311,7 @@ return export).to_json}
         end
 
         # exposes resolved context_sets for the caller's domain
-        reset_document_create_script_state
+        reset_spec_state
         with_db do |db|
           # Define a `my_teams` context set on a fresh domain.
           domain = cwss_create_domain_with_context_sets(db, %({
@@ -397,7 +379,7 @@ return export).to_json}
         end
 
         # exposes a system actor table for system-context create calls
-        reset_document_create_script_state
+        reset_spec_state
         with_db do |db|
           ensure_domain(db, "crm")
           dt = "Project4"
@@ -421,7 +403,7 @@ return export).to_json}
         end
 
         # fixture: production.Project script forces owner_id from ctx.actor (mine scope)
-        reset_document_create_script_state
+        reset_spec_state
         with_db do |db|
           ensure_domain(db, "production")
           # Load the fixture definition + its co-located script.lua.
@@ -449,7 +431,7 @@ return export).to_json}
         end
 
         # fixture: production.Project script leaves owner_id alone for an unrestricted creator
-        reset_document_create_script_state
+        reset_spec_state
         with_db do |db|
           ensure_domain(db, "production")
           defn = build_doctype_definition("production.Project/definition.yml", "production.Project/script.lua")
@@ -476,7 +458,7 @@ return export).to_json}
         end
 
         # fixture: production.Project script leaves owner_id alone for system-context create
-        reset_document_create_script_state
+        reset_spec_state
         with_db do |db|
           ensure_domain(db, "production")
           defn = build_doctype_definition("production.Project/definition.yml", "production.Project/script.lua")

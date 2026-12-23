@@ -58,90 +58,63 @@ module Facet::RBAC
       end
 
       # keeps the root '/' as-is
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db do |db|
         create_ou_account(db, "ou_root", {"organizational_unit" => "/"})
         fetch_ou(db, "ou_root").should eq("/")
       end
 
       # appends the trailing slash
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db do |db|
         create_ou_account(db, "ou_trail", {"organizational_unit" => "/engineering"})
         fetch_ou(db, "ou_trail").should eq("/engineering/")
       end
 
       # prepends the leading slash
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db do |db|
         create_ou_account(db, "ou_lead", {"organizational_unit" => "engineering/"})
         fetch_ou(db, "ou_lead").should eq("/engineering/")
       end
 
       # prepends and appends when both are missing
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db do |db|
         create_ou_account(db, "ou_bare", {"organizational_unit" => "engineering"})
         fetch_ou(db, "ou_bare").should eq("/engineering/")
       end
 
       # collapses duplicate trailing slashes
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db do |db|
         create_ou_account(db, "ou_dup", {"organizational_unit" => "/engineering//"})
         fetch_ou(db, "ou_dup").should eq("/engineering/")
       end
 
       # collapses a leading duplicate slash
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db do |db|
         create_ou_account(db, "ou_duplead", {"organizational_unit" => "//engineering/"})
         fetch_ou(db, "ou_duplead").should eq("/engineering/")
       end
 
       # leaves the inner path untouched
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db do |db|
         create_ou_account(db, "ou_inner", {"organizational_unit" => "/engineering//backend/"})
         fetch_ou(db, "ou_inner").should eq("/engineering//backend/")
       end
 
       # collapses an empty string to the root
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db do |db|
         create_ou_account(db, "ou_empty", {"organizational_unit" => ""})
         fetch_ou(db, "ou_empty").should eq("/")
       end
 
       # rejects a non-string value
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db do |db|
         ensure_domain(db, "iam")
         create_doctype_from_data("iam.Account/definition.yml")
@@ -171,10 +144,7 @@ module Facet::RBAC
       end
 
       # normalizes on update as well
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db do |db|
         create_ou_account(db, "ou_upd", {"organizational_unit" => "/"})
         result = Facet::Document::Update.call(

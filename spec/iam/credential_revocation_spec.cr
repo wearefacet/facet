@@ -94,8 +94,7 @@ describe "IAM credential revocation on password write", tags: ["db", "redis"] do
       # The durably recorded password change still refuses the old refresh
       # token once Redis is reachable again, and deletes the stale session.
       refresh = Facet::IAM::Refresh.call(db, "#{sid}.#{rid}")
-      refresh.should be_a(Facet::ServiceError)
-      refresh.as(Facet::ServiceError).status.should eq(401)
+      expect_service_error(refresh, 401)
       Facet::IAM::RedisSession.load(sid).should be_nil
     end
   end
@@ -112,8 +111,7 @@ describe "IAM credential revocation on password write", tags: ["db", "redis"] do
         mode: "hash", set_by: account_id)
 
       result = Facet::IAM::Refresh.call(db, login.refresh_token, cookie: false)
-      result.should be_a(Facet::ServiceError)
-      result.as(Facet::ServiceError).status.should eq(401)
+      expect_service_error(result, 401)
       Facet::IAM::RedisSession.load(login.session_id).should be_nil
     end
   end
@@ -137,8 +135,7 @@ describe "IAM credential revocation on password write", tags: ["db", "redis"] do
 
       result = Facet::IAM::SessionEmit.call(db, account_id, "iam.Roles.admin", false,
         password_version: old_version)
-      result.should be_a(Facet::ServiceError)
-      result.as(Facet::ServiceError).status.should eq(401)
+      expect_service_error(result, 401)
       Facet::IAM::RedisSession.list_account_sessions(account_id).should be_empty
     end
   end
@@ -169,8 +166,7 @@ describe "IAM credential revocation on password write", tags: ["db", "redis"] do
           "password_version", old_version.to_s)
         r.expire("challenge:#{challenge_id}", 300)
         result = Facet::IAM::Challenge.call(db, challenge_id, code)
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(401)
+        expect_service_error(result, 401)
       end
     end
   end
@@ -201,8 +197,7 @@ describe "IAM credential revocation on password write", tags: ["db", "redis"] do
             "password_version", old_version.to_s)
           r.expire("enroll:#{enroll.enroll_token}", 300)
           result = Facet::IAM::Enroll.verify(db, enroll.enroll_token, code)
-          result.should be_a(Facet::ServiceError)
-          result.as(Facet::ServiceError).status.should eq(401)
+          expect_service_error(result, 401)
           r.exists("enroll:#{enroll.enroll_token}").should eq(0)
         end
       end

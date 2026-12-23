@@ -57,18 +57,7 @@ module Facet::Document
         end
 
         # collects multiple errors from create()
-        script = <<-LUA
-          local export = {}
-          function export.create(ctx)
-            if ctx.root.quantity <= 0 then
-              ctx.error('quantity must be > 0')
-            end
-            if ctx.root.title == nil or ctx.root.title == '' then
-              ctx.error('title is required')
-            end
-          end
-          return export
-        LUA
+        script = LUA_VALIDATE_QUANTITY_AND_TITLE
         ScriptContext::Create.new(script, JSON.parse(%({"quantity": 0, "title": ""}))) do |ctx|
           errors = ctx.run.map(&.message)
           errors.should contain("quantity must be > 0")
@@ -546,15 +535,7 @@ module Facet::Document
         end
 
         # rejects update when script calls ctx.error()
-        script = <<-LUA
-          local export = {}
-          function export.update(ctx)
-            if ctx.root.status == 'archived' then
-              ctx.error('cannot update archived documents')
-            end
-          end
-          return export
-        LUA
+        script = LUA_UPDATE_BLOCK_ARCHIVED
         ScriptContext::Update.new(script, JSON.parse(%({"status": "archived"}))) do |ctx|
           ctx.run.map(&.message).should eq(["cannot update archived documents"])
         end

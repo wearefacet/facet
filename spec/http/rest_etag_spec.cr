@@ -18,13 +18,6 @@ HTTPTest.init
 # (this file must also stay runnable on its own via
 # `crystal spec spec/http/rest_etag_spec.cr`).
 
-# Performs a GET with optional request headers (used to send `If-None-Match`).
-def rest_etag_get(path : String, headers : Hash(String, String) = {} of String => String) : HTTP::Client::Response
-  h = HTTP::Headers.new
-  headers.each { |k, v| h[k] = v }
-  call_api(HTTP::Request.new("GET", path, headers: h))
-end
-
 def rest_etag_patch_nested(domain : String, root_doctype : String, root_id : String, rel_name : String, child_id : String, json_body : String) : HTTP::Client::Response
   call_api(HTTP::Request.new("PATCH", "/Api/#{domain}/#{root_doctype}/#{root_id}/#{rel_name}/#{child_id}", body: json_body))
 end
@@ -204,7 +197,7 @@ describe "HTTP ETag — nested child single reads", tags: "db" do
     first = read_nested_http("etagrest", "Customer", customer_id, "contacts", contact_id)
     etag = first.headers["ETag"]
 
-    second = rest_etag_get("/Api/etagrest/Customer/#{customer_id}/contacts/#{contact_id}", {"If-None-Match" => etag})
+    second = get_with_headers("/Api/etagrest/Customer/#{customer_id}/contacts/#{contact_id}", {"If-None-Match" => etag})
     assert_http_status(second, 304)
     second.body.should eq("")
     second.headers["ETag"]?.should eq(etag)
@@ -215,7 +208,7 @@ describe "HTTP ETag — nested child single reads", tags: "db" do
     customer_id = rest_etag_create_customer!("EtagCust3")
     contact_id = rest_etag_create_contact!(customer_id, "EtagContact3")
 
-    resp = rest_etag_get("/Api/etagrest/Customer/#{customer_id}/contacts/#{contact_id}", {"If-None-Match" => "\"stale-value\""})
+    resp = get_with_headers("/Api/etagrest/Customer/#{customer_id}/contacts/#{contact_id}", {"If-None-Match" => "\"stale-value\""})
     assert_http_status(resp, 200)
     resp.body.size.should be > 0
   end
@@ -243,7 +236,7 @@ describe "HTTP ETag — nested child single reads", tags: "db" do
     raw = first.headers["ETag"].gsub(/^"|"$/, "")
     weak = "W/\"#{raw}\""
 
-    second = rest_etag_get("/Api/etagrest/Customer/#{customer_id}/contacts/#{contact_id}", {"If-None-Match" => weak})
+    second = get_with_headers("/Api/etagrest/Customer/#{customer_id}/contacts/#{contact_id}", {"If-None-Match" => weak})
     assert_http_status(second, 304)
   end
 end
@@ -273,7 +266,7 @@ describe "HTTP ETag — nested child collection reads", tags: "db" do
     first = list_nested_http("etagrest", "Customer", customer_id, "contacts")
     etag = first.headers["ETag"]
 
-    second = rest_etag_get("/Api/etagrest/Customer/#{customer_id}/contacts", {"If-None-Match" => etag})
+    second = get_with_headers("/Api/etagrest/Customer/#{customer_id}/contacts", {"If-None-Match" => etag})
     assert_http_status(second, 304)
     second.body.should eq("")
     second.headers["ETag"]?.should eq(etag)
@@ -286,7 +279,7 @@ describe "HTTP ETag — nested child collection reads", tags: "db" do
     assert_http_status(first, 200)
     etag = first.headers["ETag"]
 
-    second = rest_etag_get("/Api/etagrest/Customer/#{customer_id}/contacts", {"If-None-Match" => etag})
+    second = get_with_headers("/Api/etagrest/Customer/#{customer_id}/contacts", {"If-None-Match" => etag})
     assert_http_status(second, 304)
   end
 
@@ -337,7 +330,7 @@ describe "HTTP ETag — nested child collection reads", tags: "db" do
 
     etag_a = list_nested_http("etagrest", "Customer", customer_a, "contacts").headers["ETag"]
 
-    resp_b = rest_etag_get("/Api/etagrest/Customer/#{customer_b}/contacts", {"If-None-Match" => etag_a})
+    resp_b = get_with_headers("/Api/etagrest/Customer/#{customer_b}/contacts", {"If-None-Match" => etag_a})
     assert_http_status(resp_b, 200)
     resp_b.body.size.should be > 0
   end
@@ -350,15 +343,15 @@ describe "HTTP ETag — nested child collection reads", tags: "db" do
     assert_http_status(data_resp, 200)
     data_resp.headers["ETag"]?.should_not be_nil
 
-    count_resp = rest_etag_get("/Api/etagrest/Customer/#{customer_id}/contacts?aggregate=count")
+    count_resp = get_with_headers("/Api/etagrest/Customer/#{customer_id}/contacts?aggregate=count")
     assert_http_status(count_resp, 200)
     count_resp.headers["ETag"]?.should_not be_nil
     data_resp.headers["ETag"].should_not eq(count_resp.headers["ETag"])
 
     # The count ETag revalidates a count request but not a data request.
-    again = rest_etag_get("/Api/etagrest/Customer/#{customer_id}/contacts?aggregate=count", {"If-None-Match" => count_resp.headers["ETag"]})
+    again = get_with_headers("/Api/etagrest/Customer/#{customer_id}/contacts?aggregate=count", {"If-None-Match" => count_resp.headers["ETag"]})
     assert_http_status(again, 304)
-    cross = rest_etag_get("/Api/etagrest/Customer/#{customer_id}/contacts", {"If-None-Match" => count_resp.headers["ETag"]})
+    cross = get_with_headers("/Api/etagrest/Customer/#{customer_id}/contacts", {"If-None-Match" => count_resp.headers["ETag"]})
     assert_http_status(cross, 200)
   end
 
@@ -482,7 +475,7 @@ describe "HTTP ETag — sidecar collection reads", tags: "db" do
     first = list_nested_http("etagrest", "Note", note_id, "comments")
     etag = first.headers["ETag"]
 
-    second = rest_etag_get("/Api/etagrest/Note/#{note_id}/comments", {"If-None-Match" => etag})
+    second = get_with_headers("/Api/etagrest/Note/#{note_id}/comments", {"If-None-Match" => etag})
     assert_http_status(second, 304)
     second.body.should eq("")
     second.headers["ETag"]?.should eq(etag)
@@ -535,7 +528,7 @@ describe "HTTP ETag — sidecar collection reads", tags: "db" do
 
     etag_a = list_nested_http("etagrest", "Note", note_a, "comments").headers["ETag"]
 
-    resp_b = rest_etag_get("/Api/etagrest/Note/#{note_b}/comments", {"If-None-Match" => etag_a})
+    resp_b = get_with_headers("/Api/etagrest/Note/#{note_b}/comments", {"If-None-Match" => etag_a})
     assert_http_status(resp_b, 200)
     resp_b.body.size.should be > 0
   end
@@ -551,7 +544,7 @@ describe "HTTP ETag — sidecar collection reads", tags: "db" do
     # cache short-circuit — `If-None-Match: *` must not buy a 304. No read
     # permission on the host doctype at all answers the class-level 403.
     Fiber.current.auth_context = rest_etag_no_access_ctx
-    denied = rest_etag_get("/Api/etagrest/Note/#{note_id}/comments", {"If-None-Match" => "*"})
+    denied = get_with_headers("/Api/etagrest/Note/#{note_id}/comments", {"If-None-Match" => "*"})
     assert_http_status(denied, 403)
   end
 end

@@ -77,19 +77,6 @@ class HotChangeMockLLM
   end
 end
 
-# Pins one assistant settings path on the singleton (the same save an
-# admin makes through the document route).
-private def pin_setting(db, patch : String) : Nil
-  Facet::Doctype::Seed.ensure_doctype(db, "core", "SystemSettings")
-  result = Facet::Document::Update.call(
-    db, "core", "SystemSettings", Facet::SystemSettings::DOC_ID,
-    patch,
-    Facet::RBAC::AuthContext.system,
-  )
-  result.should be_a(Facet::Document::Update::Result)
-  Facet::SystemSettings.mark_stale
-end
-
 private def new_conversation(db, session_suffix : String) : String
   result = Facet::Assistant::Conversation.create(
     db,

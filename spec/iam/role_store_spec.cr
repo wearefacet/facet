@@ -238,10 +238,7 @@ describe Facet::IAM::RoleStore, tags: "db" do
       cached.not_nil!["name"].as_s.should eq("viewer")
     end
 
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_state
     Facet::IAM::RoleStore.cache = Facet::IAM::RoleStore::PassThrough.new
 
     # invalidate evicts the configured cache so the next fetch reloads
@@ -259,10 +256,7 @@ describe Facet::IAM::RoleStore, tags: "db" do
       Facet::IAM::RoleStore.fetch(db, "iam.Roles.viewer").should be_nil
     end
 
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_state
     Facet::IAM::RoleStore.cache = Facet::IAM::RoleStore::PassThrough.new
 
     # loads current database content after expiry

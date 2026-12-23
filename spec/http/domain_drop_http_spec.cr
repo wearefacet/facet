@@ -45,10 +45,7 @@ def drop_via_api(id : String) : HTTP::Client::Response
 end
 
 private def reset_domain_drop_http_state
-  db_truncate_mutations
-  Facet::Doctype::DefinitionStore.cache.clear
-  Facet::Grants::Registry.mark_stale
-  Fiber.current.auth_context = nil
+  reset_spec_state
   with_db { |db| seed_live_domain_with_data(db) }
   Facet::Event::Publisher.flush
   Facet::Doctype::DefinitionStore.cache.clear

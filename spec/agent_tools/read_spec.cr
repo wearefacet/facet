@@ -9,19 +9,6 @@ require "../../src/agent_tools"
 require "../support/doctype_helper"
 require "../support/agent_tools_helper"
 
-private def mb28_with_caps(rows : Int32, bytes : Int32, & : -> Nil) : Nil
-  original = Facet::Config.instance
-  begin
-    Facet::Config.instance = Facet::Config.new(
-      artifact_grant_secret: "test-secret",
-      mcp: Facet::Config::MCPConfig.new(max_result_rows: rows, max_response_bytes: bytes),
-    )
-    yield
-  ensure
-    Facet::Config.instance = original
-  end
-end
-
 # Read tool group (MCP tools plan, step 4).
 #
 # Acceptance:
@@ -39,11 +26,7 @@ end
 #   not contribute.
 # - All three are visible only to a role with a read grant.
 describe "AgentTools::Read", tags: "db" do
-  before_each do
-    with_db do |db|
-      seed_iam_doctypes(db)
-    end
-  end
+  before_each_seed_iam
 
   it "lists documents of a doctype" do
     with_db do |db|
@@ -1017,7 +1000,7 @@ describe "AgentTools::Read", tags: "db" do
         end
         ctx = build_context(db, "iam.Roles.viewer")
 
-        mb28_with_caps(2, 1_000_000) do
+        with_mcp_caps(2, 1_000_000) do
           actual = [] of String
           cursor : String? = nil
           pages = 0
@@ -1039,7 +1022,7 @@ describe "AgentTools::Read", tags: "db" do
           end
         end
 
-        mb28_with_caps(4, 1_000_000) do
+        with_mcp_caps(4, 1_000_000) do
           exact = call_tool(ctx, "search_documents", %({"query": "Zephyr", "items": 5}))
           exact["data"].as_a.size.should eq(4)
           exact["meta"]["next_cursor"].raw.should be_nil
@@ -1071,7 +1054,7 @@ describe "AgentTools::Read", tags: "db" do
         tuple_order.first.should eq("a")
         qualified_order.first.should eq("a-.#{a_doctype}")
 
-        mb28_with_caps(1, 1_000_000) do
+        with_mcp_caps(1, 1_000_000) do
           actual = [] of String
           cursor : String? = nil
           pages = 0

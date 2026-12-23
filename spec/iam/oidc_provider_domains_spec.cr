@@ -50,8 +50,7 @@ describe "iam.OIDCProvider auto_provision / domains coupling", tags: "db" do
   it "refuses auto_provision with an empty domains list on create" do
     with_db do |db|
       result = create_oidc_provider(db, "dead-jit", [] of String, true)
-      result.should be_a(Facet::ServiceError)
-      error = result.as(Facet::ServiceError)
+      error = expect_service_error(result)
       error.details.try(&.any?(&.message.includes?("auto_provision requires at least one email domain"))).should be_true
     end
   end

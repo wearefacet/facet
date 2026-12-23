@@ -29,8 +29,7 @@ end
 describe Facet::IAM::AppLauncher, tags: "db" do
   before_each do
     with_db do |db|
-      seed_app_doctypes(db)
-      seed_iam_doctypes(db)
+      seed_app_iam_doctypes(db)
       seed_test_roles(db)
     end
   end

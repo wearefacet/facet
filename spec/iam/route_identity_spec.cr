@@ -53,24 +53,12 @@ end
 
 private def route_identity_reset_between : Nil
   redis_cleanup
-  db_truncate_mutations
-  Facet::Doctype::DefinitionStore.cache.clear
-  Facet::Grants::Registry.mark_stale
-  Fiber.current.auth_context = nil
+  reset_spec_state
   with_db { |db| seed_iam_doctypes(db) }
 end
 
 describe "IAM route identity comes from the verified context (S1)", tags: ["db", "redis"] do
-  around_each do |example|
-    redis_cleanup
-    Facet::HTTP::AuthHandler.enabled = true
-    begin
-      example.run
-    ensure
-      Facet::HTTP::AuthHandler.enabled = false
-      redis_cleanup
-    end
-  end
+  around_each { |example| with_http_auth_handler(example) }
 
   before_each do
     with_db { |db| seed_iam_doctypes(db) }

@@ -25,12 +25,6 @@ def webhook_body(source_doctype : String, extra : String = "") : String
 end
 
 # Clean slate between inlined scenarios of one merged example.
-private def registry_reset_scenario : Nil
-  db_truncate_mutations
-  Facet::Doctype::DefinitionStore.cache.clear
-  Facet::Grants::Registry.mark_stale
-  Fiber.current.auth_context = nil
-end
 
 module Facet::Webhook
   describe Registry, tags: "db" do
@@ -59,7 +53,7 @@ module Facet::Webhook
       end
 
       # returns an empty array for an unknown source doctype
-      registry_reset_scenario
+      reset_spec_state
       with_db do |db|
         create_webhook(db, "wh-1", webhook_body("accountancy.Contract"))
 
@@ -77,7 +71,7 @@ module Facet::Webhook
       # that token form directly — `webhook_body` writes raw content, the
       # same shape `fetch_webhooks` reads back.
       # keys a reference-token source_doctype under the bare qualified doctype
-      registry_reset_scenario
+      reset_spec_state
       with_db do |db|
         create_webhook(db, "wh-ref", webhook_body("core.DocType.accountancy.Contract"))
 
@@ -96,7 +90,7 @@ module Facet::Webhook
       end
 
       # strips the token prefix when the source is core.DocType itself
-      registry_reset_scenario
+      reset_spec_state
       with_db do |db|
         # Watching `core.DocType` persists as `core.DocType.core.DocType`.
         create_webhook(db, "wh-dt", webhook_body("core.DocType.core.DocType"))
@@ -111,7 +105,7 @@ module Facet::Webhook
       # ── Lazy rebuild on stale flag ──────────────────────────────────────
 
       # rebuilds lazily after mark_stale picks up newly-added webhooks
-      registry_reset_scenario
+      reset_spec_state
       with_db do |db|
         registry = Registry.new
         registry.build(db)
@@ -159,7 +153,7 @@ module Facet::Webhook
       # ── Tombstoned webhooks are excluded ────────────────────────────────
 
       # excludes tombstoned (deleted) webhooks
-      registry_reset_scenario
+      reset_spec_state
       with_db do |db|
         create_webhook(db, "wh-gone", webhook_body("accountancy.Contract"))
         Facet::Mutation::Client.delete(db, "core", "Webhook", "wh-gone", actioner_id: "system:test")
@@ -173,7 +167,7 @@ module Facet::Webhook
       # ── Fail-closed on a corrupt row ────────────────────────────────────
 
       # skips a row without source_doctype and still loads the rest
-      registry_reset_scenario
+      reset_spec_state
       with_db do |db|
         # Corrupt row: no source_doctype. A real create can never produce
         # it (the field is required) — this stages a corrupt projection
@@ -192,7 +186,7 @@ module Facet::Webhook
       # ── events shape ────────────────────────────────────────────────────
 
       # treats a non-array events value as match-all
-      registry_reset_scenario
+      reset_spec_state
       with_db do |db|
         create_webhook(db, "wh-bad", webhook_body("accountancy.Contract", ", \"events\": \"created\""))
 
@@ -203,7 +197,7 @@ module Facet::Webhook
       end
 
       # keeps an empty events array as match-none (binding loads, handler filters)
-      registry_reset_scenario
+      reset_spec_state
       with_db do |db|
         create_webhook(db, "wh-none", webhook_body("accountancy.Contract", ", \"events\": []"))
 
@@ -220,7 +214,7 @@ module Facet::Webhook
       # ── Draft isolation ─────────────────────────────────────────────────
 
       # skips webhooks whose source doctype is in a draft domain
-      registry_reset_scenario
+      reset_spec_state
       with_db do |db|
         create_webhook(db, "wh-draft", webhook_body("_draft.Thing"))
         create_webhook(db, "wh-live", webhook_body("accountancy.Contract"))

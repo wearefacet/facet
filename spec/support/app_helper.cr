@@ -80,6 +80,12 @@ def seed_iam_doctypes(db : DB::Connection) : Nil
   seed_iam_domain_row(db)
 end
 
+# Seeds the app and IAM doctype rows together.
+def seed_app_iam_doctypes(db : DB::Connection) : Nil
+  seed_app_doctypes(db)
+  seed_iam_doctypes(db)
+end
+
 # Returns true if the `core.DocType` row for the given qualified id
 # already exists and is not deleted. Mirrors Doctype::Seed.doctype_exists?.
 private def doctype_row_exists?(db : DB::Connection, qualified : String) : Bool
@@ -141,4 +147,44 @@ def seed_facet_cli_app(db : DB::Connection) : Facet::Mutation::Client::Projectio
     db, "app", "App", content, Facet::RBAC::AuthContext.system, doc_id: "facet-cli")
   result.should be_a(Facet::Document::Create::Result)
   result.as(Facet::Document::Create::Result).projection
+end
+
+# Creates one active `app.App` projection with a required read grant on
+# `target`.
+def create_active_app_with_read_grant(db, app_id : String, target : String, name : String = "Test App") : Nil
+  content = JSON::Any.new({
+    "slug"   => JSON::Any.new(app_id),
+    "name"   => JSON::Any.new(name),
+    "status" => JSON::Any.new("active"),
+    "grants" => JSON::Any.new([
+      JSON::Any.new({
+        "target"  => JSON::Any.new(target),
+        "actions" => JSON::Any.new([
+          JSON::Any.new({
+            "name"     => JSON::Any.new("read"),
+            "required" => JSON::Any.new(true),
+          }),
+        ]),
+      }),
+    ]),
+  })
+  Facet::Mutation::Client.create(db, "app", "App", doc_id: app_id, content: content.to_json, actioner_id: "system")
+end
+
+# Declares a `before_each` hook that seeds the app and IAM doctypes.
+macro before_each_seed_app_iam
+  before_each do
+    with_db do |db|
+      seed_app_iam_doctypes(db)
+    end
+  end
+end
+
+# Declares a `before_each` hook that seeds the IAM doctypes.
+macro before_each_seed_iam
+  before_each do
+    with_db do |db|
+      seed_iam_doctypes(db)
+    end
+  end
 end

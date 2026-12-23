@@ -50,10 +50,7 @@ module Facet::Doctype
       end
 
       # renders every definition row whose staging path could know the template
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db do |db|
         Facet::Doctype::Seed.seed(db)
 
@@ -77,10 +74,7 @@ module Facet::Doctype
       end
 
       # keeps a definition row matching through the generic list filter
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db do |db|
         Facet::Doctype::Seed.seed(db)
 
@@ -94,10 +88,7 @@ module Facet::Doctype
       end
 
       # stages from the stored core.DocType definition, not the seeded one
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db do |db|
         Facet::Doctype::Seed.seed(db)
 
@@ -117,10 +108,7 @@ module Facet::Doctype
       end
 
       # seeds core.DocType ahead of its siblings so every row reaches the stored definition
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db do |db|
         Facet::Doctype::Seed.seed(db)
 
@@ -138,10 +126,7 @@ module Facet::Doctype
       end
 
       # renders rows whose seed does not parse as a definition
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db do |db|
         # `core.Domain`'s seed uses an unregistered field type (`"type": "any"`),
         # so it cannot parse as a DoctypeDefinition. That no longer decides
@@ -161,10 +146,7 @@ module Facet::Doctype
       end
 
       # leaves no live definition row with a NULL corpus
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db do |db|
         Facet::Doctype::Seed.seed(db)
 
@@ -184,10 +166,7 @@ module Facet::Doctype
       end
 
       # renders fixture-imported definition rows end to end
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db do |db|
         Facet::Doctype::Seed.seed(db)
         Facet::Doctype::DefinitionStore.cache.clear

@@ -45,10 +45,7 @@ describe "Doctype definition wrong-type keys (B-12)", tags: "db" do
       end
 
       # answers 422 (not 500) on the update path for a wrong-typed key
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       ensure_domain(db, "b12dom")
       valid = create_doctype_http(doctype_body(%("fields": {"name": {"type": "string"}})))
       assert_http_status(valid, 201)

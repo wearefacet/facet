@@ -67,11 +67,6 @@ private def fwd_login_event(db, event : String) : JSON::Any?
     event, as: JSON::Any)
 end
 
-private def fwd_seed_login_event(db) : Nil
-  Facet::Doctype::Seed.ensure_doctype(db, "iam", "LoginEvent")
-  Facet::Doctype::DefinitionStore.cache.clear
-end
-
 private def fwd_create_document(db, domain, doctype) : String
   Facet::Document::Create.call(db, domain, doctype, %({"name": "a", "salary": 1}),
     Facet::RBAC::AuthContext.system)
@@ -81,7 +76,7 @@ end
 describe "F03-N2 — refused action field write audit", tags: "db" do
   it "writes a field_write_denied LoginEvent for a browser-session refusal" do
     with_temp_doctype("fwdact") do |db, domain, doctype|
-      fwd_seed_login_event(db)
+      seed_login_event_doctype(db)
       fwd_doctype(db, domain, doctype)
 
       role = fwd_role(domain, doctype)
@@ -89,8 +84,7 @@ describe "F03-N2 — refused action field write audit", tags: "db" do
       doc_id = fwd_create_document(db, domain, doctype)
 
       denied = Facet::Document::Action.call(db, domain, doctype, doc_id, "touch_secret", "{}", ctx)
-      denied.should be_a(Facet::ServiceError)
-      denied.as(Facet::ServiceError).status.should eq(403)
+      expect_service_error(denied, 403)
 
       event = fwd_login_event(db, "field_write_denied").should_not be_nil
       content = event.not_nil!
@@ -103,7 +97,7 @@ describe "F03-N2 — refused action field write audit", tags: "db" do
 
   it "carries the app id when an app-scoped caller is refused" do
     with_temp_doctype("fwdapp") do |db, domain, doctype|
-      fwd_seed_login_event(db)
+      seed_login_event_doctype(db)
       fwd_doctype(db, domain, doctype)
 
       role = fwd_role(domain, doctype)
@@ -111,8 +105,7 @@ describe "F03-N2 — refused action field write audit", tags: "db" do
       doc_id = fwd_create_document(db, domain, doctype)
 
       denied = Facet::Document::Action.call(db, domain, doctype, doc_id, "touch_secret", "{}", ctx)
-      denied.should be_a(Facet::ServiceError)
-      denied.as(Facet::ServiceError).status.should eq(403)
+      expect_service_error(denied, 403)
 
       event = fwd_login_event(db, "field_write_denied").should_not be_nil
       event.not_nil!["app"].as_s.should eq("fwd-app")
@@ -121,7 +114,7 @@ describe "F03-N2 — refused action field write audit", tags: "db" do
 
   it "writes no field_write_denied LoginEvent when the action touches only visible fields" do
     with_temp_doctype("fwdok") do |db, domain, doctype|
-      fwd_seed_login_event(db)
+      seed_login_event_doctype(db)
       fwd_doctype(db, domain, doctype)
 
       role = fwd_role(domain, doctype)
@@ -137,7 +130,7 @@ describe "F03-N2 — refused action field write audit", tags: "db" do
 
   it "keeps the field_write_denied LoginEvent when the caller's transaction rolls back" do
     with_temp_doctype("fwdroll") do |db, domain, doctype|
-      fwd_seed_login_event(db)
+      seed_login_event_doctype(db)
       fwd_doctype(db, domain, doctype)
 
       role = fwd_role(domain, doctype)
@@ -150,8 +143,7 @@ describe "F03-N2 — refused action field write audit", tags: "db" do
       denied = Facet::Database.with_transaction(db) do |txn|
         Facet::Document::Action.call(txn, domain, doctype, doc_id, "touch_secret", "{}", ctx)
       end
-      denied.should be_a(Facet::ServiceError)
-      denied.as(Facet::ServiceError).status.should eq(403)
+      expect_service_error(denied, 403)
 
       event = fwd_login_event(db, "field_write_denied").should_not be_nil
       event.not_nil!["account_id"].as_s.should eq("alice")

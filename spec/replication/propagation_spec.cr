@@ -185,11 +185,6 @@ def rename_propagation_source(db, source_domain : String, source_doctype : Strin
   raise "source update failed: #{res.inspect}" unless res.is_a?(Facet::Document::Update::Result)
 end
 
-def propagation_replica(db, consumer_domain : String, consumer_doctype : String, consumer_id : String, replica_field : String) : JSON::Any?
-  Facet::Mutation::Client.fetch_content(db, consumer_domain, consumer_doctype, consumer_id)
-    .as_h[replica_field]?
-end
-
 # Polls `predicate` (evaluated on a fresh pooled connection each round) until
 # it returns true or the timeout elapses. The bus is async across Redis, and
 # a subscriber created by the sync fiber waits up to one sync interval. Each
@@ -232,7 +227,7 @@ describe "Replication source-update propagation (real event bus)" do
       Facet::Event::Publisher.flush
 
       reached = wait_for_propagation do |db|
-        propagation_replica(db, source_domain, consumer_doctype, consumer_id.not_nil!, "person_name") ==
+        replica_field_value(db, source_domain, consumer_doctype, consumer_id.not_nil!, "person_name") ==
           JSON::Any.new("Renamed Source Person")
       end
 
@@ -240,10 +235,7 @@ describe "Replication source-update propagation (real event bus)" do
     end
 
     # propagates a source rename across domains through an active grant
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_state
     pending skip_msg unless replication_test_redis_available?
 
     with_propagation_manager do |_manager|
@@ -266,7 +258,7 @@ describe "Replication source-update propagation (real event bus)" do
       Facet::Event::Publisher.flush
 
       reached = wait_for_propagation do |db|
-        propagation_replica(db, consumer_domain, consumer_doctype, consumer_id.not_nil!, "customer_name") ==
+        replica_field_value(db, consumer_domain, consumer_doctype, consumer_id.not_nil!, "customer_name") ==
           JSON::Any.new("Renamed Source Person")
       end
 
@@ -274,10 +266,7 @@ describe "Replication source-update propagation (real event bus)" do
     end
 
     # clears the replica when the source is deleted (on_source_delete unset)
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_state
     pending skip_msg unless replication_test_redis_available?
 
     with_propagation_manager do |_manager|
@@ -303,7 +292,7 @@ describe "Replication source-update propagation (real event bus)" do
       Facet::Event::Publisher.flush
 
       cleared = wait_for_propagation do |db|
-        value = propagation_replica(db, source_domain, consumer_doctype, consumer_id.not_nil!, "person_name")
+        value = replica_field_value(db, source_domain, consumer_doctype, consumer_id.not_nil!, "person_name")
         value.nil? || value.raw.nil?
       end
 
@@ -311,10 +300,7 @@ describe "Replication source-update propagation (real event bus)" do
     end
 
     # converges by replaying the retained stream when the consumer group is created after the events
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_state
     pending skip_msg unless replication_test_redis_available?
 
     with_propagation_manager do |_manager|
@@ -340,7 +326,7 @@ describe "Replication source-update propagation (real event bus)" do
       Facet::Event::Publisher.flush
 
       reached = wait_for_propagation do |db|
-        propagation_replica(db, source_domain, consumer_doctype, consumer_id.not_nil!, "person_name") ==
+        replica_field_value(db, source_domain, consumer_doctype, consumer_id.not_nil!, "person_name") ==
           JSON::Any.new("Renamed Source Person")
       end
       reached.should be_true
@@ -373,10 +359,7 @@ describe "Replication source-update propagation (real event bus)" do
     end
 
     # propagates to a consumer whose source channel was added to an already-subscribed domain
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_state
     pending skip_msg unless replication_test_redis_available?
 
     suffix = unique_suffix
@@ -411,7 +394,7 @@ describe "Replication source-update propagation (real event bus)" do
       Facet::Event::Publisher.flush
 
       reached = wait_for_propagation do |db|
-        propagation_replica(db, source_domain, runtime_consumer, consumer_id.not_nil!, "person_name") ==
+        replica_field_value(db, source_domain, runtime_consumer, consumer_id.not_nil!, "person_name") ==
           JSON::Any.new("Renamed Source Person")
       end
 

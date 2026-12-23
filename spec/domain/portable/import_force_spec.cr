@@ -26,10 +26,6 @@ require "../../../src/rbac"
 # doctype entry, mirroring a hand-authored bundle.
 
 # Re-registers the core doctypes the global truncation wiped.
-def force_reseed_core(db)
-  restore_seeded_baseline(db)
-  Facet::Doctype::DefinitionStore.cache.clear
-end
 
 # Seeds a live domain `name` with one doctype `Widget` at v1 carrying the
 # `name` and `color` string fields. No views, no documents — the force
@@ -131,9 +127,7 @@ end
 
 # Asserts the generic same-version data-shape rejection naming `label`.
 def force_expect_shape_rejection(result, label)
-  result.should be_a(Facet::ServiceError)
-  err = result.as(Facet::ServiceError)
-  err.status.should eq(422)
+  err = expect_service_error(result, 422)
   err.message.should contain("data shape")
   err.message.should contain(label)
 end
@@ -141,7 +135,7 @@ end
 describe "Domain::Portable::Import $force", tags: "db" do
   it "rejects a same-version field removal without $force" do
     with_db do |db|
-      force_reseed_core(db)
+      restore_seeded_baseline(db)
       force_seed_source_domain(db, "forcesrc")
 
       bundle = Facet::Domain::Portable::Export.call(db, "forcesrc")
@@ -155,9 +149,7 @@ describe "Domain::Portable::Import $force", tags: "db" do
       }))
 
       result = Facet::Domain::Portable::Import.call(db, tampered, merge: true)
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(422)
+      err = expect_service_error(result, 422)
       err.message.should contain("same-version edit cannot remove fields")
       err.message.should contain("color")
 
@@ -170,7 +162,7 @@ describe "Domain::Portable::Import $force", tags: "db" do
 
   it "permits a same-version field removal with $force" do
     with_db do |db|
-      force_reseed_core(db)
+      restore_seeded_baseline(db)
       force_seed_source_domain(db, "forcesrc")
 
       bundle = Facet::Domain::Portable::Export.call(db, "forcesrc")
@@ -198,7 +190,7 @@ describe "Domain::Portable::Import $force", tags: "db" do
 
   it "rejects a same-version type change without $force" do
     with_db do |db|
-      force_reseed_core(db)
+      restore_seeded_baseline(db)
       force_seed_source_domain(db, "forcesrc")
 
       bundle = Facet::Domain::Portable::Export.call(db, "forcesrc")
@@ -215,16 +207,14 @@ describe "Domain::Portable::Import $force", tags: "db" do
       }))
 
       result = Facet::Domain::Portable::Import.call(db, tampered, merge: true)
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(422)
+      err = expect_service_error(result, 422)
       err.message.should contain("same-version edit cannot change type of field 'color'")
     end
   end
 
   it "permits a same-version type change with $force" do
     with_db do |db|
-      force_reseed_core(db)
+      restore_seeded_baseline(db)
       force_seed_source_domain(db, "forcesrc")
 
       bundle = Facet::Domain::Portable::Export.call(db, "forcesrc")
@@ -253,7 +243,7 @@ describe "Domain::Portable::Import $force", tags: "db" do
 
   it "still rejects migrations on a same-version edit with $force" do
     with_db do |db|
-      force_reseed_core(db)
+      restore_seeded_baseline(db)
       force_seed_source_domain(db, "forcesrc")
 
       bundle = Facet::Domain::Portable::Export.call(db, "forcesrc")
@@ -272,16 +262,14 @@ describe "Domain::Portable::Import $force", tags: "db" do
       }))
 
       result = Facet::Domain::Portable::Import.call(db, tampered, merge: true)
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(422)
+      err = expect_service_error(result, 422)
       err.message.should contain("same-version edit must not include migrations")
     end
   end
 
   it "still rejects a version decrease with $force" do
     with_db do |db|
-      force_reseed_core(db)
+      restore_seeded_baseline(db)
       force_seed_source_domain(db, "forcesrc")
 
       bundle = Facet::Domain::Portable::Export.call(db, "forcesrc")
@@ -310,16 +298,14 @@ describe "Domain::Portable::Import $force", tags: "db" do
       }))
 
       result = Facet::Domain::Portable::Import.call(db, tampered, merge: true)
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(422)
+      err = expect_service_error(result, 422)
       err.message.should contain("schema_version cannot decrease")
     end
   end
 
   it "still rejects a version jump past +1 with $force" do
     with_db do |db|
-      force_reseed_core(db)
+      restore_seeded_baseline(db)
       force_seed_source_domain(db, "forcesrc")
 
       bundle = Facet::Domain::Portable::Export.call(db, "forcesrc")
@@ -337,9 +323,7 @@ describe "Domain::Portable::Import $force", tags: "db" do
       }))
 
       result = Facet::Domain::Portable::Import.call(db, tampered, merge: true)
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(422)
+      err = expect_service_error(result, 422)
       err.message.should contain("must be exactly 2")
     end
   end
@@ -348,7 +332,7 @@ describe "Domain::Portable::Import $force", tags: "db" do
 
   it "rejects a same-version nested property removal without $force" do
     with_db do |db|
-      force_reseed_core(db)
+      restore_seeded_baseline(db)
       force_seed_rich_domain(db, "forcerich")
 
       result = force_merge_with(db, %({
@@ -374,7 +358,7 @@ describe "Domain::Portable::Import $force", tags: "db" do
 
   it "rejects a same-version collection flip without $force" do
     with_db do |db|
-      force_reseed_core(db)
+      restore_seeded_baseline(db)
       force_seed_rich_domain(db, "forcerich")
 
       result = force_merge_with(db, %({
@@ -400,7 +384,7 @@ describe "Domain::Portable::Import $force", tags: "db" do
 
   it "rejects a same-version constraint change without $force" do
     with_db do |db|
-      force_reseed_core(db)
+      restore_seeded_baseline(db)
       force_seed_rich_domain(db, "forcerich")
 
       result = force_merge_with(db, %({
@@ -426,7 +410,7 @@ describe "Domain::Portable::Import $force", tags: "db" do
 
   it "rejects a same-version enum key removal without $force" do
     with_db do |db|
-      force_reseed_core(db)
+      restore_seeded_baseline(db)
       force_seed_rich_domain(db, "forcerich")
 
       result = force_merge_with(db, %({
@@ -452,7 +436,7 @@ describe "Domain::Portable::Import $force", tags: "db" do
 
   it "rejects a same-version reference target change without $force" do
     with_db do |db|
-      force_reseed_core(db)
+      restore_seeded_baseline(db)
       force_seed_rich_domain(db, "forcerich")
 
       result = force_merge_with(db, %({
@@ -478,7 +462,7 @@ describe "Domain::Portable::Import $force", tags: "db" do
 
   it "rejects a same-version children removal and member_of change without $force" do
     with_db do |db|
-      force_reseed_core(db)
+      restore_seeded_baseline(db)
       force_seed_rich_domain(db, "forcerich")
 
       result = force_merge_with(db, %({
@@ -498,9 +482,7 @@ describe "Domain::Portable::Import $force", tags: "db" do
         "member_of": "Group"
       }))
       changes = ["children: entry 'events' removed", "member_of: Company → Group"]
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(422)
+      err = expect_service_error(result, 422)
       err.message.should contain("data shape")
       changes.each { |label| err.message.should contain(label) }
     end
@@ -508,7 +490,7 @@ describe "Domain::Portable::Import $force", tags: "db" do
 
   it "permits every gated data-shape class with $force and never stores the flag" do
     with_db do |db|
-      force_reseed_core(db)
+      restore_seeded_baseline(db)
       force_seed_rich_domain(db, "forcerich")
 
       result = force_merge_with(db, %({
@@ -541,7 +523,7 @@ describe "Domain::Portable::Import $force", tags: "db" do
 
   it "keeps additive edits legal without $force through the merge branch" do
     with_db do |db|
-      force_reseed_core(db)
+      restore_seeded_baseline(db)
       force_seed_rich_domain(db, "forcerich")
 
       result = force_merge_with(db, %({
@@ -571,7 +553,7 @@ describe "Domain::Portable::Import $force", tags: "db" do
 
   it "never stores $force; a re-exported bundle is round-trip clean" do
     with_db do |db|
-      force_reseed_core(db)
+      restore_seeded_baseline(db)
       force_seed_source_domain(db, "forcesrc")
 
       bundle = Facet::Domain::Portable::Export.call(db, "forcesrc")

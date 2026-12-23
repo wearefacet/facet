@@ -56,10 +56,7 @@ describe "Rollback 404 window message singular/plural (B-199)", tags: "db" do
 
       # window #{days} reads '#{days} #{plural}' on the global route
       unless first_scenario
-        db_truncate_mutations
-        Facet::Doctype::DefinitionStore.cache.clear
-        Facet::Grants::Registry.mark_stale
-        Fiber.current.auth_context = nil
+        reset_spec_state
       end
       first_scenario = false
 
@@ -81,10 +78,7 @@ describe "Rollback 404 window message singular/plural (B-199)", tags: "db" do
       end
 
       # window #{days} reads '#{days} #{plural}' on the document-scoped route
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
 
       with_db do |db|
         ensure_settings_doc(db)

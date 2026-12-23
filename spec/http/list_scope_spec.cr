@@ -11,12 +11,6 @@ HTTPTest.init
 
 # Performs a GET with arbitrary request headers — mirrors the helper in
 # `etag_spec.cr` for `If-None-Match` revalidation.
-private def get_with_headers(path : String, headers : Hash(String, String) = {} of String => String) : HTTP::Client::Response
-  h = HTTP::Headers.new
-  headers.each { |k, v| h[k] = v }
-  request = HTTP::Request.new("GET", path, headers: h)
-  call_api(request)
-end
 
 # Seeds a doctype whose definition declares one named scope (`emea`) over a
 # scalar field, plus an integer field for the aggregate case.
@@ -45,10 +39,7 @@ private def create_region_doc(region : String, amount : Int32) : String
 end
 
 private def scope_reset_for_scenario : Nil
-  db_truncate_mutations
-  Facet::Doctype::DefinitionStore.cache.clear
-  Facet::Grants::Registry.mark_stale
-  Fiber.current.auth_context = nil
+  reset_spec_state
   seed_scope_doctype
 end
 

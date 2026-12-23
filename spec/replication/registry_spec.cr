@@ -131,34 +131,8 @@ def register_employee_with_replicate(db, *, on_source_delete : String = "keep")
   )
 end
 
-# Rewrites hr.Employee WITHOUT the replicate field (destructive edit —
-# `$force: true`, the same-version guard rejects field removal without it).
-# The next registry build returns zero bindings. Requires hr.Employee to
-# already exist.
-def remove_replicate_field(db)
-  employee_no_replica = %({
-    "$force": true,
-    "doctype": "Employee",
-    "domain": "hr",
-    "schema_version": 1,
-    "aggregate_root": true, "search": "{{ display_name }}",
-    "fields": {
-      "job_title": {"type": "string", "required": true},
-      "person":    {"type": "reference", "doctype": "identity.Person", "required": true}
-    }
-  })
-  res = Facet::Doctype::Update.call(db, "hr.Employee", employee_no_replica, Facet::RBAC::AuthContext.system)
-  res.should be_a(Facet::Doctype::Update::Result)
-end
-
 # Re-establishes the per-example database and cache contract between
 # inlined scenarios.
-private def reset_replication_registry_scenario! : Nil
-  db_truncate_mutations
-  Facet::Doctype::DefinitionStore.cache.clear
-  Facet::Grants::Registry.mark_stale
-  Fiber.current.auth_context = nil
-end
 
 module Facet::Replication
   describe Registry, tags: "db" do
@@ -187,7 +161,7 @@ module Facet::Replication
         b.on_source_delete.should eq("keep")
       end
 
-      reset_replication_registry_scenario!
+      reset_spec_state
 
       # indexes bindings by source doctype
       with_db do |db|
@@ -200,7 +174,7 @@ module Facet::Replication
         registry.source_doctypes.should_not contain("hr.Employee")
       end
 
-      reset_replication_registry_scenario!
+      reset_spec_state
 
       # lists distinct consuming domains
       with_db do |db|
@@ -212,7 +186,7 @@ module Facet::Replication
         registry.consumer_domains.should contain("hr")
       end
 
-      reset_replication_registry_scenario!
+      reset_spec_state
 
       # skips bindings for consuming domains that are not enabled
       with_db do |db|
@@ -225,7 +199,7 @@ module Facet::Replication
         registry.consumer_domains.should be_empty
       end
 
-      reset_replication_registry_scenario!
+      reset_spec_state
 
       # fails closed (skips + logs) when grant is missing
       with_db do |db|
@@ -240,7 +214,7 @@ module Facet::Replication
         registry.source_doctypes.should be_empty
       end
 
-      reset_replication_registry_scenario!
+      reset_spec_state
 
       # skips bindings when grant exists but does not cover the field
       with_db do |db|
@@ -257,7 +231,7 @@ module Facet::Replication
         registry.bindings_for("identity.Person").should be_empty
       end
 
-      reset_replication_registry_scenario!
+      reset_spec_state
 
       # accepts wildcard grants
       with_db do |db|
@@ -275,7 +249,7 @@ module Facet::Replication
         registry.bindings_for("identity.Person").size.should eq(1)
       end
 
-      reset_replication_registry_scenario!
+      reset_spec_state
 
       # rebuilds bindings on each call to #build
       with_db do |db|
@@ -290,7 +264,7 @@ module Facet::Replication
         registry.bindings_for("identity.Person").size.should eq(initial_count)
       end
 
-      reset_replication_registry_scenario!
+      reset_spec_state
 
       # picks up new bindings after registry refresh
       with_db do |db|
@@ -313,7 +287,7 @@ module Facet::Replication
         registry.bindings_for("identity.Person").size.should eq(1)
       end
 
-      reset_replication_registry_scenario!
+      reset_spec_state
 
       # respects on_source_delete = unset
       with_db do |db|
@@ -347,7 +321,7 @@ module Facet::Replication
         bindings[0].consumer_domain.should eq("hr")
       end
 
-      reset_replication_registry_scenario!
+      reset_spec_state
 
       # rebuilds from the DB after mark_stale picks up new edges
       with_db do |db|
@@ -371,7 +345,7 @@ module Facet::Replication
         registry.bindings_for("identity.Person").size.should eq(1)
       end
 
-      reset_replication_registry_scenario!
+      reset_spec_state
 
       # coalesces a flock of mark_stale calls into a single rebuild
       with_db do |db|
@@ -401,7 +375,7 @@ module Facet::Replication
         end
       end
 
-      reset_replication_registry_scenario!
+      reset_spec_state
 
       # does not rebuild when not stale
       with_db do |db|
@@ -426,7 +400,7 @@ module Facet::Replication
         registry.bindings_for("identity.Person").should be_empty
       end
 
-      reset_replication_registry_scenario!
+      reset_spec_state
 
       # rebuilds on read when the staleness bound expires (fanout lost)
       with_db do |db|

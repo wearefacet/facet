@@ -82,10 +82,7 @@ end
 # ── Specs ────────────────────────────────────────────────────────────────
 
 private def stage_reset_and_setup : Nil
-  db_truncate_mutations
-  Facet::Doctype::DefinitionStore.cache.clear
-  Facet::Grants::Registry.mark_stale
-  Fiber.current.auth_context = nil
+  reset_spec_state
   with_db do |db|
     stage_create_doctype(db)
   end

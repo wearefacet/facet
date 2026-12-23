@@ -89,3 +89,29 @@ def cleanup_device_redis : Nil
     end
   end
 end
+
+# Returns the TTL of a Redis key (or -2 when the key does not exist).
+def mb_redis_ttl(key : String) : Int64
+  ttl = -2_i64
+  with_redis do |redis|
+    result = redis.ttl(key)
+    ttl = result if result.is_a?(Int64)
+  end
+  ttl
+end
+
+# Returns true when the Redis key exists.
+def mb_redis_exists?(key : String) : Bool
+  exists = false
+  with_redis do |redis|
+    result = redis.exists(key)
+    exists = result.is_a?(Int64) && result > 0
+  end
+  exists
+end
+
+# Removes the TTL from a Redis key.
+def mb_persist(redis : ::Redis::Client, key : String) : Nil
+  redis.eval("return redis.call('PERSIST', KEYS[1])", keys: [key], args: [] of String)
+  nil
+end

@@ -34,24 +34,6 @@ end
 # what was written. The DevAdapter prints emails to stdout, so this captures
 # the delivered email body. (File-local twin of the helper in invite_spec.cr
 # — declared private so both definitions can coexist in one suite run.)
-private def capture_stdout(&) : String
-  STDOUT.flush
-  saved_fd = LibC.dup(STDOUT.fd)
-  path = File.tempname("spec_email", ".txt")
-  file = File.open(path, "w")
-  LibC.dup2(file.fd, STDOUT.fd)
-  begin
-    yield
-    STDOUT.flush
-  ensure
-    LibC.dup2(saved_fd, STDOUT.fd)
-    LibC.close(saved_fd)
-    file.close
-  end
-  body = File.read(path)
-  File.delete(path) rescue nil
-  body
-end
 
 # Runs a real reset request and pulls the raw token out of the printed
 # dev-adapter email — the store keeps only the digest, so the mail body
@@ -71,10 +53,7 @@ end
 private def reset_ttl_reset_between : Nil
   redis_cleanup
   Facet::BaseEmail.reset_configuration!
-  db_truncate_mutations
-  Facet::Doctype::DefinitionStore.cache.clear
-  Facet::Grants::Registry.mark_stale
-  Fiber.current.auth_context = nil
+  reset_spec_state
   Facet::SystemSettings.reset_cache!
 end
 
@@ -119,8 +98,7 @@ describe "PasswordReset TTL from config (B-142)", tags: ["db", "redis"] do
         expired.should be_nil
 
         refused = Facet::IAM::PasswordReset.confirm(db, token, "new-password-1")
-        refused.should be_a(Facet::ServiceError)
-        refused.as(Facet::ServiceError).status.should eq(401)
+        expect_service_error(refused, 401)
       end
     end
     # stays one-shot within the window: first confirm resets, second refuses
@@ -137,8 +115,7 @@ describe "PasswordReset TTL from config (B-142)", tags: ["db", "redis"] do
 
         # The row is gone — a replay of the same link is refused.
         replay = Facet::IAM::PasswordReset.confirm(db, token, "another-password-1")
-        replay.should be_a(Facet::ServiceError)
-        replay.as(Facet::ServiceError).status.should eq(401)
+        expect_service_error(replay, 401)
 
         # And the new credential works.
         login = Facet::IAM::Login.call(db, email: "ttl-once@example.com",

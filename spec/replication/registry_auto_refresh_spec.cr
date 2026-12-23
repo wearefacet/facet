@@ -174,29 +174,6 @@ def register_replicate_pair_via_api(db, *, on_source_delete : String = "keep")
   res2.should be_a(Facet::Doctype::Create::Result)
 end
 
-# Removes the hr.Employee doctype's `person_full_name` replicate field by
-# updating the definition. Used to test that *removal* of an edge is picked
-# up by the registry refresh.
-#
-# Passes `$force: true` because removing a field on a same-version update
-# is a destructive edit that the same-version guard rejects without it —
-# the test is exercising registry refresh, not the guard.
-def remove_replicate_field_via_api(db)
-  employee_no_replica = %({
-    "$force": true,
-    "doctype": "Employee",
-    "domain": "hr",
-    "schema_version": 1,
-    "aggregate_root": true, "search": "{{ display_name }}",
-    "fields": {
-      "job_title": {"type": "string", "required": true},
-      "person":    {"type": "reference", "doctype": "identity.Person", "required": true}
-    }
-  })
-  res = Facet::Doctype::Update.call(db, "hr.Employee", employee_no_replica, Facet::RBAC::AuthContext.system)
-  res.should be_a(Facet::Doctype::Update::Result)
-end
-
 # ── Specs ───────────────────────────────────────────────────────────────────
 
 describe "Replication registry auto-refresh on doctype mutations" do
@@ -257,7 +234,7 @@ describe "Replication registry auto-refresh on doctype mutations" do
 
         # Update the consumer doctype to drop its replicate field.
         Facet::Database.with_transaction do |db|
-          remove_replicate_field_via_api(db)
+          remove_replicate_field(db)
         end
         Facet::Event::Publisher.flush
 

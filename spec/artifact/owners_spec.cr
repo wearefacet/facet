@@ -13,6 +13,7 @@ require "../../src/document/copy"
 require "../../src/doctype"
 require "../../src/mutation/client"
 require "../../src/rbac"
+require "../support/http_helper"
 
 # Step 5 of the artifact system: owner-append flows.
 #
@@ -30,10 +31,6 @@ require "../../src/rbac"
 #      actor can read (silent skip otherwise, fabricated ids skipped).
 
 DOMAIN_OWN = "artown"
-
-def truncate_owners_tables
-  with_db &.exec("TRUNCATE mutations, projections, artifact_references, artifact_grants, artifact_owners, artifacts RESTART IDENTITY CASCADE")
-end
 
 def setup_owners_doctype(db, domain, doctype)
   ensure_domain(db, domain)
@@ -65,14 +62,10 @@ def setup_owners_note_doctype(db, domain, tags : Array(String)? = nil)
   ).should be_a(Facet::Document::Create::Result)
 end
 
-def owners_png_bytes : Bytes
-  Base64.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAvCBxjw=")
-end
-
 # Uploads a file into a document and returns `{artifact_id, doc_id}`.
 def upload_into(db, domain, doctype, doc_id)
   result = Facet::Artifact::Uploader.upload(
-    db, IO::Memory.new(owners_png_bytes), "a.png",
+    db, IO::Memory.new(tiny_png_bytes), "a.png",
     Facet::RBAC::AuthContext.system,
     domain, doctype, doc_id, "file", nil,
   )
@@ -81,7 +74,7 @@ def upload_into(db, domain, doctype, doc_id)
 end
 
 describe Facet::Artifact::Owners, tags: "db" do
-  before_each { truncate_owners_tables }
+  before_each { truncate_artifact_and_document_tables }
 
   describe ".append" do
     it "is idempotent — a duplicate append collapses to a no-op" do
@@ -195,8 +188,7 @@ describe Facet::Artifact::Owners, tags: "db" do
             actioner_id: "bob",
             auth_context: bob,
           )
-          result.should be_a(Facet::ServiceError)
-          result.as(Facet::ServiceError).status.should eq(403)
+          expect_service_error(result, 403)
 
           # No dst document was created (the copy rolled back).
           count = txn.query_one(

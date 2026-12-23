@@ -3,10 +3,6 @@
 
 require "./spec_helper"
 
-private def current_pid(db : DB::Connection) : Int32
-  db.query_one("SELECT pg_backend_pid()", as: Int32)
-end
-
 # The canonical millisecond value lives in `pg_settings.setting`;
 # `SHOW statement_timeout` renders units (e.g. "5s"), which would make
 # the assertions config-value-dependent.

@@ -69,12 +69,6 @@ private def create_doctype_scoped!(domain, doctype, member_of, fields_json, scop
   JSON.parse(resp.body)["meta"]["id"].as_s
 end
 
-# GETs a child-list path with an arbitrary query string (the shared
-# `list_nested_http` helper takes no query parameters).
-private def child_list(path : String) : HTTP::Client::Response
-  call_api(HTTP::Request.new("GET", path))
-end
-
 private def setup_customer_domain!
   resp = create_domain_http("childtest")
   assert_http_status(resp, 201)
@@ -622,7 +616,7 @@ describe "child list filters", tags: "db" do
     inv = create_doc_id_http("childtest", "Invoice", j(%({"label": "INV-1"})))
     create_child_doc_id_http("childtest", "Invoice", inv, "lines", j(%({"label": "alpha", "qty": 2})))
     create_child_doc_id_http("childtest", "Invoice", inv, "lines", j(%({"label": "beta", "qty": 4})))
-    resp = child_list("/Api/childtest/Invoice/#{inv}/lines?filters[label__eq]=alpha")
+    resp = get_with_headers("/Api/childtest/Invoice/#{inv}/lines?filters[label__eq]=alpha")
     assert_http_status(resp, 200)
     body = parse_body(resp)
     rows = body["data"].as_a
@@ -634,7 +628,7 @@ describe "child list filters", tags: "db" do
     inv = create_doc_id_http("childtest", "Invoice", j(%({"label": "INV-2"})))
     create_child_doc_id_http("childtest", "Invoice", inv, "lines", j(%({"label": "alpha", "qty": 2})))
     create_child_doc_id_http("childtest", "Invoice", inv, "lines", j(%({"label": "beta", "qty": 4})))
-    resp = child_list("/Api/childtest/Invoice/#{inv}/lines?aggregate=sum&field=qty&filters[label__eq]=alpha")
+    resp = get_with_headers("/Api/childtest/Invoice/#{inv}/lines?aggregate=sum&field=qty&filters[label__eq]=alpha")
     assert_http_status(resp, 200)
     body = parse_body(resp)
     body["data"]["value"].as_i.should eq(2)
@@ -645,21 +639,21 @@ describe "child list filters", tags: "db" do
     # Case: answers 422 for an unknown filter field
     inv = create_doc_id_http("childtest", "Invoice", j(%({"label": "INV-3"})))
     create_child_doc_id_http("childtest", "Invoice", inv, "lines", j(%({"label": "alpha", "qty": 2})))
-    resp = child_list("/Api/childtest/Invoice/#{inv}/lines?filters[zzz__eq]=1")
+    resp = get_with_headers("/Api/childtest/Invoice/#{inv}/lines?filters[zzz__eq]=1")
     assert_http_status(resp, 422)
     assert_error_contains(resp, "unknown filter field")
 
     # Case: answers 422 for an unsupported operator
     inv = create_doc_id_http("childtest", "Invoice", j(%({"label": "INV-4"})))
     create_child_doc_id_http("childtest", "Invoice", inv, "lines", j(%({"label": "alpha", "qty": 2})))
-    resp = child_list("/Api/childtest/Invoice/#{inv}/lines?filters[qty__blah]=1")
+    resp = get_with_headers("/Api/childtest/Invoice/#{inv}/lines?filters[qty__blah]=1")
     assert_http_status(resp, 422)
     assert_error_contains(resp, "is not served for field")
 
     # Case: answers 422 for a non-array value on an array-valued operator (B-41 parity)
     inv = create_doc_id_http("childtest", "Invoice", j(%({"label": "INV-5"})))
     create_child_doc_id_http("childtest", "Invoice", inv, "lines", j(%({"label": "alpha", "qty": 2})))
-    resp = child_list("/Api/childtest/Invoice/#{inv}/lines?filters[qty__in]=2")
+    resp = get_with_headers("/Api/childtest/Invoice/#{inv}/lines?filters[qty__in]=2")
     assert_http_status(resp, 422)
     assert_error_contains(resp, "json array")
 
@@ -668,20 +662,20 @@ describe "child list filters", tags: "db" do
     create_child_doc_id_http("childtest", "Invoice", inv, "lines", j(%({"label": "one", "qty": 1})))
     create_child_doc_id_http("childtest", "Invoice", inv, "lines", j(%({"label": "two", "qty": 2})))
     create_child_doc_id_http("childtest", "Invoice", inv, "lines", j(%({"label": "three", "qty": 3})))
-    page1 = child_list("/Api/childtest/Invoice/#{inv}/lines?items=1&page=1")
+    page1 = get_with_headers("/Api/childtest/Invoice/#{inv}/lines?items=1&page=1")
     assert_http_status(page1, 200)
     p1 = parse_body(page1)
     p1["data"].as_a.size.should eq(1)
     p1["meta"]["count"].as_i.should eq(3)
     p1["meta"]["more"].as_bool.should be_false
-    page2 = child_list("/Api/childtest/Invoice/#{inv}/lines?items=1&page=2")
+    page2 = get_with_headers("/Api/childtest/Invoice/#{inv}/lines?items=1&page=2")
     assert_http_status(page2, 200)
     p2 = parse_body(page2)
     p2["data"].as_a.size.should eq(1)
     p2["data"].as_a.first["data"]["label"].as_s.should_not eq(p1["data"].as_a.first["data"]["label"].as_s)
     p2["meta"]["count"].as_i.should eq(2)
     p2["meta"]["more"].as_bool.should be_false
-    page4 = child_list("/Api/childtest/Invoice/#{inv}/lines?items=1&page=4")
+    page4 = get_with_headers("/Api/childtest/Invoice/#{inv}/lines?items=1&page=4")
     assert_http_status(page4, 200)
     p4 = parse_body(page4)
     p4["data"].as_a.size.should eq(0)
@@ -692,24 +686,24 @@ describe "child list filters", tags: "db" do
     inv = create_doc_id_http("childtest", "Invoice", j(%({"label": "INV-NEXT"})))
     create_child_doc_id_http("childtest", "Invoice", inv, "lines", j(%({"label": "one", "qty": 1})))
     create_child_doc_id_http("childtest", "Invoice", inv, "lines", j(%({"label": "two", "qty": 2})))
-    first = child_list("/Api/childtest/Invoice/#{inv}/lines?items=1&page=1")
+    first = get_with_headers("/Api/childtest/Invoice/#{inv}/lines?items=1&page=1")
     assert_http_status(first, 200)
     first_body = parse_body(first)
     first_body["data"].as_a.size.should eq(1)
     first_body["meta"]["count"].as_i.should eq(2)
     first_body["meta"]["more"].as_bool.should be_false
     first_body["meta"]["has_next_page"].as_bool.should be_true
-    second = child_list("/Api/childtest/Invoice/#{inv}/lines?items=1&page=2")
+    second = get_with_headers("/Api/childtest/Invoice/#{inv}/lines?items=1&page=2")
     assert_http_status(second, 200)
     second_body = parse_body(second)
     second_body["data"].as_a.size.should eq(1)
     second_body["meta"]["count"].as_i.should eq(1)
     second_body["meta"]["more"].as_bool.should be_false
     second_body["meta"]["has_next_page"].as_bool.should be_false
-    exact = child_list("/Api/childtest/Invoice/#{inv}/lines?items=2")
+    exact = get_with_headers("/Api/childtest/Invoice/#{inv}/lines?items=2")
     assert_http_status(exact, 200)
     parse_body(exact)["meta"]["has_next_page"].as_bool.should be_false
-    count = child_list("/Api/childtest/Invoice/#{inv}/lines?aggregate=count")
+    count = get_with_headers("/Api/childtest/Invoice/#{inv}/lines?aggregate=count")
     assert_http_status(count, 200)
     count_body = parse_body(count)
     count_body["data"].as_a.should be_empty
@@ -722,11 +716,11 @@ describe "child list filters", tags: "db" do
     create_child_doc_id_http("childtest", "Invoice", inv, "lines", j(%({"label": "b", "qty": 2})))
     create_child_doc_id_http("childtest", "Invoice", inv, "lines", j(%({"label": "c", "qty": 3})))
     create_child_doc_id_http("childtest", "Invoice", inv, "lines", j(%({"label": "a", "qty": 1})))
-    asc = child_list("/Api/childtest/Invoice/#{inv}/lines?sort=qty")
+    asc = get_with_headers("/Api/childtest/Invoice/#{inv}/lines?sort=qty")
     assert_http_status(asc, 200)
     labels = parse_body(asc)["data"].as_a.map(&.["data"]["label"].as_s)
     labels.should eq(%w[a b c])
-    desc = child_list("/Api/childtest/Invoice/#{inv}/lines?sort=-qty")
+    desc = get_with_headers("/Api/childtest/Invoice/#{inv}/lines?sort=-qty")
     assert_http_status(desc, 200)
     labels = parse_body(desc)["data"].as_a.map(&.["data"]["label"].as_s)
     labels.should eq(%w[c b a])
@@ -734,7 +728,7 @@ describe "child list filters", tags: "db" do
     # Case: answers 422 for an unsortable or unknown sort field
     inv = create_doc_id_http("childtest", "Invoice", j(%({"label": "INV-S2"})))
     create_child_doc_id_http("childtest", "Invoice", inv, "lines", j(%({"label": "a", "qty": 1})))
-    resp = child_list("/Api/childtest/Invoice/#{inv}/lines?sort=ghost")
+    resp = get_with_headers("/Api/childtest/Invoice/#{inv}/lines?sort=ghost")
     assert_http_status(resp, 422)
     assert_error_contains(resp, "ghost")
   end
@@ -744,7 +738,7 @@ describe "child list filters", tags: "db" do
     create_child_doc_id_http("childtest", "Invoice", inv, "lines", j(%({"label": "alpha", "qty": 2})))
     create_child_doc_id_http("childtest", "Invoice", inv, "lines", j(%({"label": "beta", "qty": 4})))
 
-    first = child_list("/Api/childtest/Invoice/#{inv}/lines?filters[label__eq]=alpha")
+    first = get_with_headers("/Api/childtest/Invoice/#{inv}/lines?filters[label__eq]=alpha")
     assert_http_status(first, 200)
     etag = first.headers["ETag"]
 
@@ -774,14 +768,14 @@ describe "child list filters", tags: "db" do
       create_child_doc_id_http("childtest", "Invoice", inv, "lines", j(%({"label": "line-#{i}", "qty": #{i}})))
     end
 
-    resp = child_list("/Api/childtest/Invoice/#{inv}/lines")
+    resp = get_with_headers("/Api/childtest/Invoice/#{inv}/lines")
     assert_http_status(resp, 200)
     body = parse_body(resp)
     body["data"].as_a.size.should eq(100)
     body["meta"]["count"].as_i.should eq(101)
 
     # Page 2 carries the remainder.
-    page2 = child_list("/Api/childtest/Invoice/#{inv}/lines?page=2")
+    page2 = get_with_headers("/Api/childtest/Invoice/#{inv}/lines?page=2")
     assert_http_status(page2, 200)
     parse_body(page2)["data"].as_a.size.should eq(1)
   end
@@ -790,18 +784,18 @@ describe "child list filters", tags: "db" do
     inv = create_doc_id_http("childtest", "Invoice", j(%({"label": "INV-T"})))
     line = create_child_doc_id_http("childtest", "Invoice", inv, "lines", j(%({"label": "gone", "qty": 1})))
 
-    live = child_list("/Api/childtest/Invoice/#{inv}/lines")
+    live = get_with_headers("/Api/childtest/Invoice/#{inv}/lines")
     assert_http_status(live, 200)
     parse_body(live)["data"].as_a.size.should eq(1)
 
     del = call_api(HTTP::Request.new("DELETE", "/Api/childtest/Invoice/#{inv}/lines/#{line}"))
     assert_http_status(del, 204)
 
-    after = child_list("/Api/childtest/Invoice/#{inv}/lines")
+    after = get_with_headers("/Api/childtest/Invoice/#{inv}/lines")
     assert_http_status(after, 200)
     parse_body(after)["data"].as_a.size.should eq(0)
 
-    trash = child_list("/Api/childtest/Invoice/#{inv}/lines?deleted=true")
+    trash = get_with_headers("/Api/childtest/Invoice/#{inv}/lines?deleted=true")
     assert_http_status(trash, 200)
     trash_body = parse_body(trash)
     trash_body["data"].as_a.size.should eq(1)
@@ -813,23 +807,23 @@ describe "child list filters", tags: "db" do
     inv = create_doc_id_http("childtest", "Invoice", j(%({"label": "INV-SC"})))
     create_child_doc_id_http("childtest", "Invoice", inv, "lines", j(%({"label": "small", "qty": 2})))
     create_child_doc_id_http("childtest", "Invoice", inv, "lines", j(%({"label": "big", "qty": 9})))
-    scoped = child_list("/Api/childtest/Invoice/#{inv}/lines?scope=small")
+    scoped = get_with_headers("/Api/childtest/Invoice/#{inv}/lines?scope=small")
     assert_http_status(scoped, 200)
     rows = parse_body(scoped)["data"].as_a
     rows.size.should eq(1)
     rows.first["data"]["label"].as_s.should eq("small")
-    unknown = child_list("/Api/childtest/Invoice/#{inv}/lines?scope=ghost")
+    unknown = get_with_headers("/Api/childtest/Invoice/#{inv}/lines?scope=ghost")
     assert_http_status(unknown, 422)
     assert_error_contains(unknown, "ghost")
 
     # Case: projects the child list with select and answers 422 for an unknown key
     inv = create_doc_id_http("childtest", "Invoice", j(%({"label": "INV-SEL"})))
     create_child_doc_id_http("childtest", "Invoice", inv, "lines", j(%({"label": "alpha", "qty": 2})))
-    sel = child_list("/Api/childtest/Invoice/#{inv}/lines?select=label")
+    sel = get_with_headers("/Api/childtest/Invoice/#{inv}/lines?select=label")
     assert_http_status(sel, 200)
     row = parse_body(sel)["data"].as_a.first
     row["data"].as_h.keys.should eq(["label"])
-    bad = child_list("/Api/childtest/Invoice/#{inv}/lines?select=ghost")
+    bad = get_with_headers("/Api/childtest/Invoice/#{inv}/lines?select=ghost")
     assert_http_status(bad, 422)
     assert_error_contains(bad, "ghost")
   end

@@ -15,12 +15,6 @@ require "uri"
 
 DOCUMENT_LINKS_BACKFILL_DB = "facet_test_doclinks_#{Process.pid}"
 
-private def doclinks_admin_url : String
-  uri = URI.parse(ENV.fetch("DATABASE_URL"))
-  uri.path = "/postgres"
-  uri.to_s
-end
-
 private def doclinks_scratch_url : String
   uri = URI.parse(ENV.fetch("DATABASE_URL"))
   uri.path = "/#{DOCUMENT_LINKS_BACKFILL_DB}"
@@ -28,7 +22,7 @@ private def doclinks_scratch_url : String
 end
 
 private def doclinks_drop_scratch : Nil
-  DB.open(doclinks_admin_url) do |db|
+  DB.open(admin_database_url) do |db|
     db.exec(
       "SELECT pg_terminate_backend(pg_stat_activity.pid) " \
       "FROM pg_stat_activity " \
@@ -40,7 +34,7 @@ private def doclinks_drop_scratch : Nil
 end
 
 private def doclinks_create_scratch : Nil
-  DB.open(doclinks_admin_url) do |db|
+  DB.open(admin_database_url) do |db|
     db.exec(%(CREATE DATABASE "#{DOCUMENT_LINKS_BACKFILL_DB}"))
   end
 end

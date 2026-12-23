@@ -40,12 +40,7 @@ describe "OAuth::Cors", tags: ["db", "redis"] do
     end
   end
 
-  before_each do
-    with_db do |db|
-      seed_app_doctypes(db)
-      seed_iam_doctypes(db)
-    end
-  end
+  before_each_seed_app_iam
 
   describe "OPTIONS /OAuth/token preflight" do
     it "handles registered, unregistered, and missing origins" do
@@ -167,14 +162,7 @@ describe "OAuth::Cors", tags: ["db", "redis"] do
   end
 
   describe "actual GET /OAuth/client-info response (B-22)" do
-    around_each do |example|
-      Facet::HTTP::AuthHandler.enabled = true
-      begin
-        example.run
-      ensure
-        Facet::HTTP::AuthHandler.enabled = false
-      end
-    end
+    around_each { |example| with_http_auth_handler(example, redis: false) }
 
     it "mirrors Access-Control-Allow-Origin when Origin is registered" do
       with_db do |db|

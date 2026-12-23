@@ -21,8 +21,7 @@ describe "Document::Mention" do
 
   it "notifies mentions on any doctype and carries app origin for app-scoped writes", tags: "db" do
     # notifies a mention in any longtext field of any doctype
-    with_temp_doctype("mentions") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype("mentions") do |db, domain, doctype|
       ensure_domain(db, "iam")
       db.exec("TRUNCATE notifications")
 
@@ -64,12 +63,8 @@ describe "Document::Mention" do
     end
 
     # names the app on the origin when an app writes the mention
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
-    with_temp_doctype("mentionsapp") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    reset_spec_state
+    with_temp_domain_doctype("mentionsapp") do |db, domain, doctype|
       ensure_domain(db, "iam")
       db.exec("TRUNCATE notifications")
 

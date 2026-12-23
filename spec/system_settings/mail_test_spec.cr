@@ -23,13 +23,6 @@ require "json"
 
 HTTPTest.init
 
-private def role_context(db, role_id : String, account_id : String = "acct_" + Facet::Util::ScriptHelpers.ulid[0..10]) : Facet::RBAC::AuthContext
-  content = Facet::IAM::RoleStore.fetch(db, role_id)
-  raise "seeded role #{role_id} missing" if content.nil?
-  role = Facet::RBAC::ActiveRole.from_projection_content(content.as(JSON::Any))
-  Facet::RBAC::AuthContext.authenticated(account_id, role)
-end
-
 private def pin_mail(db, patch : String) : Nil
   result = Facet::Document::Update.call(
     db, "core", "SystemSettings", Facet::SystemSettings::DOC_ID,
@@ -48,9 +41,7 @@ end
 private def mail_reset_scenario : Nil
   with_db do |db|
     db.exec(SeededBaseline::TRUNCATE_SQL)
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_caches
     Facet::Doctype::Seed.ensure_doctype(db, "core", "SystemSettings")
   end
   Facet::SystemSettings.reset_cache!
@@ -61,9 +52,7 @@ end
 private def mail_http_reset_scenario : Nil
   with_db do |db|
     db.exec(SeededBaseline::TRUNCATE_SQL)
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_caches
     %w[core.DocType core.Domain core.SystemSettings].each do |dir|
       domain, doctype = dir.split(".", 2)
       Facet::Doctype::Seed.ensure_doctype(db, domain, doctype)

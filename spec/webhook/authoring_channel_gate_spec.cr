@@ -93,10 +93,7 @@ module Facet
       end
 
       # creates the webhook when the role carries the channel (201)
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db do |db|
         ensure_seed_roles_with_dependencies(db)
         Facet::Doctype::Seed.ensure_doctype(db, "iam", "LoginEvent")

@@ -9,19 +9,6 @@ require "../../src/agent_tools"
 require "../support/doctype_helper"
 require "../support/agent_tools_helper"
 
-private def mb27_with_caps(rows : Int32, bytes : Int32, & : -> Nil) : Nil
-  original = Facet::Config.instance
-  begin
-    Facet::Config.instance = Facet::Config.new(
-      artifact_grant_secret: "test-secret",
-      mcp: Facet::Config::MCPConfig.new(max_result_rows: rows, max_response_bytes: bytes),
-    )
-    yield
-  ensure
-    Facet::Config.instance = original
-  end
-end
-
 # History tool group (MCP tools plan, step 6).
 #
 # Acceptance:
@@ -33,11 +20,7 @@ end
 #   document that points to another (a `reference` field populated).
 # - A denied read on the target surfaces as `NotFound` (non-disclosing).
 describe "AgentTools::History", tags: "db" do
-  before_each do
-    with_db do |db|
-      seed_iam_doctypes(db)
-    end
-  end
+  before_each_seed_iam
 
   it "lists the mutation history of one document (newest first)" do
     with_db do |db|
@@ -261,7 +244,7 @@ describe "AgentTools::History", tags: "db" do
         Facet::Document::Create.call(db, domain, task_dt, %({"name": "T1", "team": "#{team.id}"}), Facet::RBAC::AuthContext.system)
         ctx = build_context(db, "iam.Roles.viewer")
 
-        mb27_with_caps(1, 1_000_000) do
+        with_mcp_caps(1, 1_000_000) do
           first = call_tool(ctx, "get_backrefs", %({"domain": "#{domain}", "doctype": "#{team_dt}", "doc_id": "#{team.id}"}))
           cursor = first["meta"]["next_cursor"].as_s
           second = call_tool(ctx, "get_backrefs", %({"domain": "#{domain}", "doctype": "#{team_dt}", "doc_id": "#{team.id}", "cursor": #{cursor.to_json}}))

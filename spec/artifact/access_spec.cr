@@ -37,16 +37,10 @@ DOMAIN_ACCESS = "artaccess"
 
 # Truncates every artifact table so each spec starts empty. The global
 # per-test TRUNCATE in spec_helper.cr does not touch the artifact tables.
-private def truncate_artifact_tables
-  with_db &.exec("TRUNCATE artifact_references, artifact_grants, artifact_owners, artifacts RESTART IDENTITY CASCADE")
-end
 
 private def reset_artifact_access_state
   truncate_artifact_tables
-  db_truncate_mutations
-  Facet::Doctype::DefinitionStore.cache.clear
-  Facet::Grants::Registry.mark_stale
-  Fiber.current.auth_context = nil
+  reset_spec_state
 end
 
 # Builds and persists a doctype with a `file` field carrying the supplied

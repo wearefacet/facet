@@ -13,6 +13,7 @@ require "../../src/mutation/client"
 require "../../src/rbac"
 require "digest/sha256"
 require "json"
+require "../support/http_helper"
 
 # Step 4 of the artifact system: signed capability URLs (grants).
 #
@@ -46,19 +47,10 @@ DOMAIN_GRANTS = "artgrants"
 
 # Truncates every artifact table + projections/mutations so each spec
 # starts from a known-empty state.
-def truncate_grants_tables
-  with_db &.exec("TRUNCATE mutations, projections, artifact_references, artifact_grants, artifact_owners, artifacts RESTART IDENTITY CASCADE")
-end
 
 # Inline Lua script so the doctype declares `publish_artifact` and the
 # ScriptValidator accepts the export.
-PUBLISH_SCRIPT = <<-LUA
-  local export = {}
-  function export.publish_artifact(ctx, args)
-    return ctx.root
-  end
-  return export
-LUA
+PUBLISH_SCRIPT = LUA_PUBLISH_ARTIFACT_RETURN_ROOT
 
 # Builds a doctype with:
 #   - a `file` field carrying the supplied sensitivity tags.
@@ -109,11 +101,6 @@ def grants_auth(db, account_id, role_id, doctype, with_publish = false,
   Facet::RBAC::AuthContext.authenticated(account_id, role)
 end
 
-# Tiny transparent PNG used as upload bytes for grant tests.
-def grant_png_bytes : Bytes
-  Base64.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAvCBxjw=")
-end
-
 # Drives `Uploader.upload` to seed an artifact + owner row bound to a
 # specific document. Returns `{artifact_id, path, owner_id}`.
 #
@@ -121,7 +108,7 @@ end
 # spec needs two uploads to produce *distinct* artifacts — identical bytes
 # dedup to the same `artifacts` row, so `find_owner_rows(...).first` would
 # return the first (earliest-created) owner row regardless of `doc_id`.
-def upload_grant_fixture(db, doctype, doc_id, bytes : Bytes = grant_png_bytes)
+def upload_grant_fixture(db, doctype, doc_id, bytes : Bytes = tiny_png_bytes)
   result = Facet::Artifact::Uploader.upload(
     db, IO::Memory.new(bytes), "asset.png",
     Facet::RBAC::AuthContext.system,
@@ -134,7 +121,7 @@ def upload_grant_fixture(db, doctype, doc_id, bytes : Bytes = grant_png_bytes)
 end
 
 describe Facet::Artifact::Grants, tags: "db" do
-  before_each { truncate_grants_tables }
+  before_each { truncate_artifact_and_document_tables }
 
   # ── 1. ephemeral mint ──────────────────────────────────────────────────
 
@@ -374,7 +361,7 @@ describe Facet::Artifact::Grants, tags: "db" do
       # get its own owner row bound to its own document.
       art_a, _path_a, owner_a = upload_grant_fixture(db, "Asset", doc_a)
       art_b, _path_b, owner_b = upload_grant_fixture(db, "Asset", doc_b,
-        bytes: grant_png_bytes + Bytes.new(1))
+        bytes: tiny_png_bytes + Bytes.new(1))
 
       # alice may read artifact A (her $self predicate binds because
       # doc_a.owner == iam.Account.alice).

@@ -1239,8 +1239,7 @@ describe "iam.OIDCProvider pipeline", tags: "db" do
 
       result = Facet::Document::Create.call(db, "iam", "OIDCProvider", content.to_json,
         Facet::RBAC::AuthContext.system)
-      result.should be_a(Facet::ServiceError)
-      error = result.as(Facet::ServiceError)
+      error = expect_service_error(result)
       error.details.try(&.any?(&.message.includes?("*.localhost"))).should be_true
     end
   end
@@ -1268,8 +1267,7 @@ describe "iam.OIDCProvider pipeline", tags: "db" do
       doc_id = seed_oidc_provider(db, name: "fixed-name")
       result = Facet::Document::Update.call(db, "iam", "OIDCProvider", doc_id,
         %({"name": "renamed"}), Facet::RBAC::AuthContext.system)
-      result.should be_a(Facet::ServiceError)
-      error = result.as(Facet::ServiceError)
+      error = expect_service_error(result)
       error.details.try(&.any?(&.message.includes?("immutable"))).should be_true
     end
   end
@@ -1329,8 +1327,7 @@ describe "iam.OIDCProvider pipeline", tags: "db" do
         %({"name": "recycled", "issuer": "https://evil.example.test", "client_id": "cid",
            "client_secret": "sh_#{"A" * 26}", "default_role": "iam.Roles.admin"}),
         Facet::RBAC::AuthContext.system)
-      result.should be_a(Facet::ServiceError)
-      error = result.as(Facet::ServiceError)
+      error = expect_service_error(result)
       error.details.try(&.any?(&.message.includes?("deleted provider"))).should be_true
     end
   end

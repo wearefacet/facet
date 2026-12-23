@@ -407,10 +407,7 @@ describe "CRM integration", tags: "redis" do
         read_data["data"]["probability_default"].as_i.should eq(10)
 
         # creates a Prospect with default status 'lead' and a replicated name
-        db_truncate_mutations
-        Facet::Doctype::DefinitionStore.cache.clear
-        Facet::Grants::Registry.mark_stale
-        Fiber.current.auth_context = nil
+        reset_spec_state
         redis_cleanup
         setup_crm_doctypes
         company_id = create_doc_id_http("crm", "Company", %({"name": "Prospect Inc"}))
@@ -423,10 +420,7 @@ describe "CRM integration", tags: "redis" do
         data["data"]["name"].as_s.should eq("Prospect Inc")
 
         # creates a Customer with default status 'active' and a replicated name
-        db_truncate_mutations
-        Facet::Doctype::DefinitionStore.cache.clear
-        Facet::Grants::Registry.mark_stale
-        Fiber.current.auth_context = nil
+        reset_spec_state
         redis_cleanup
         setup_crm_doctypes
         company_id = create_doc_id_http("crm", "Company", %({"name": "Customer Inc"}))
@@ -439,10 +433,7 @@ describe "CRM integration", tags: "redis" do
         data["data"]["name"].as_s.should eq("Customer Inc")
 
         # rejects a duplicate company name
-        db_truncate_mutations
-        Facet::Doctype::DefinitionStore.cache.clear
-        Facet::Grants::Registry.mark_stale
-        Fiber.current.auth_context = nil
+        reset_spec_state
         redis_cleanup
         setup_crm_doctypes
         # Company.name carries the unique constraint the replica fields used
@@ -454,10 +445,7 @@ describe "CRM integration", tags: "redis" do
         assert_http_status(resp2, 422)
 
         # updates a Prospect via PATCH
-        db_truncate_mutations
-        Facet::Doctype::DefinitionStore.cache.clear
-        Facet::Grants::Registry.mark_stale
-        Fiber.current.auth_context = nil
+        reset_spec_state
         redis_cleanup
         setup_crm_doctypes
         company_id = create_doc_id_http("crm", "Company", %({"name": "Prospect Co"}))
@@ -473,10 +461,7 @@ describe "CRM integration", tags: "redis" do
         content["name"].as_s.should eq("Prospect Co")
 
         # deletes a Prospect soft
-        db_truncate_mutations
-        Facet::Doctype::DefinitionStore.cache.clear
-        Facet::Grants::Registry.mark_stale
-        Fiber.current.auth_context = nil
+        reset_spec_state
         redis_cleanup
         setup_crm_doctypes
         company_id = create_doc_id_http("crm", "Company", %({"name": "Doomed Co"}))
@@ -489,10 +474,7 @@ describe "CRM integration", tags: "redis" do
         assert_http_status(read_resp, 410)
 
         # lists documents with pagination
-        db_truncate_mutations
-        Facet::Doctype::DefinitionStore.cache.clear
-        Facet::Grants::Registry.mark_stale
-        Fiber.current.auth_context = nil
+        reset_spec_state
         redis_cleanup
         setup_crm_doctypes
         company_id = create_doc_id_http("crm", "Company", %({"name": "Pagination Co"}))
@@ -506,10 +488,7 @@ describe "CRM integration", tags: "redis" do
         list_data["data"].as_a.size.should eq(2)
 
         # filters documents by field value
-        db_truncate_mutations
-        Facet::Doctype::DefinitionStore.cache.clear
-        Facet::Grants::Registry.mark_stale
-        Fiber.current.auth_context = nil
+        reset_spec_state
         redis_cleanup
         setup_crm_doctypes
         create_document_http("crm", "PipelineStage", %({"name": "Prospecting", "order": 1}))
@@ -546,10 +525,7 @@ describe "CRM integration", tags: "redis" do
         meta["parent_id"].as_s.should eq(company_id)
 
         # lists child CompanyMemberships under a Company
-        db_truncate_mutations
-        Facet::Doctype::DefinitionStore.cache.clear
-        Facet::Grants::Registry.mark_stale
-        Fiber.current.auth_context = nil
+        reset_spec_state
         redis_cleanup
         setup_crm_doctypes
         company_id = create_doc_id_http("crm", "Company", %({"name": "Multi Contact Co"}))
@@ -567,10 +543,7 @@ describe "CRM integration", tags: "redis" do
         list_data["meta"]["count"].as_i.should eq(2)
 
         # creates a Deal as a root document referencing a Company
-        db_truncate_mutations
-        Facet::Doctype::DefinitionStore.cache.clear
-        Facet::Grants::Registry.mark_stale
-        Fiber.current.auth_context = nil
+        reset_spec_state
         redis_cleanup
         setup_crm_doctypes
         stage_id = create_doc_id_http("crm", "PipelineStage", %({"name": "Prospecting", "order": 1}))
@@ -586,10 +559,7 @@ describe "CRM integration", tags: "redis" do
         content["company_id"].as_s.should eq("crm.Company.#{company_id}")
 
         # creates a Deal referencing a Customer's Company
-        db_truncate_mutations
-        Facet::Doctype::DefinitionStore.cache.clear
-        Facet::Grants::Registry.mark_stale
-        Fiber.current.auth_context = nil
+        reset_spec_state
         redis_cleanup
         setup_crm_doctypes
         stage_id = create_doc_id_http("crm", "PipelineStage", %({"name": "Prospecting", "order": 1}))
@@ -604,10 +574,7 @@ describe "CRM integration", tags: "redis" do
         content["status"].as_s.should eq("open")
 
         # creates an Activity referencing a Deal and lists it by deal_id filter
-        db_truncate_mutations
-        Facet::Doctype::DefinitionStore.cache.clear
-        Facet::Grants::Registry.mark_stale
-        Fiber.current.auth_context = nil
+        reset_spec_state
         redis_cleanup
         setup_crm_doctypes
         stage_id = create_doc_id_http("crm", "PipelineStage", %({"name": "Dev", "order": 1}))
@@ -636,10 +603,7 @@ describe "CRM integration", tags: "redis" do
       # The Company -> CompanyMembership edge is the only owned-composition
       # link in the new model; the membership carries the contact reference.
         # sets meta.parent_id on child documents
-        db_truncate_mutations
-        Facet::Doctype::DefinitionStore.cache.clear
-        Facet::Grants::Registry.mark_stale
-        Fiber.current.auth_context = nil
+        reset_spec_state
         redis_cleanup
         setup_crm_doctypes
         company_id = create_doc_id_http("crm", "Company", %({"name": "Parent Test"}))
@@ -656,10 +620,7 @@ describe "CRM integration", tags: "redis" do
       # under another. (The inverse N-N direction -- "memberships of a contact"
       # -- is filtered via the contact__eq query filter, not the parent route.)
         # prevents child leakage between parents
-        db_truncate_mutations
-        Facet::Doctype::DefinitionStore.cache.clear
-        Facet::Grants::Registry.mark_stale
-        Fiber.current.auth_context = nil
+        reset_spec_state
         redis_cleanup
         setup_crm_doctypes
         company_a_id = create_doc_id_http("crm", "Company", %({"name": "Parent A"}))
@@ -697,10 +658,7 @@ describe "CRM integration", tags: "redis" do
       # Company is needed (unlike Contact, which is an aggregate root and
       # owns no membership rows).
         # cascade-deletes CompanyMembership children when Company is deleted
-        db_truncate_mutations
-        Facet::Doctype::DefinitionStore.cache.clear
-        Facet::Grants::Registry.mark_stale
-        Fiber.current.auth_context = nil
+        reset_spec_state
         redis_cleanup
         setup_crm_doctypes
         company_id = create_doc_id_http("crm", "Company", %({"name": "Cascade Co"}))
@@ -794,10 +752,7 @@ describe "CRM integration", tags: "redis" do
         deal_content["company_id"].as_s.should eq("crm.Company.#{company_id}")
 
         # convert rejects if prospect is already converted
-        db_truncate_mutations
-        Facet::Doctype::DefinitionStore.cache.clear
-        Facet::Grants::Registry.mark_stale
-        Fiber.current.auth_context = nil
+        reset_spec_state
         redis_cleanup
         setup_crm_doctypes
         company_id = create_doc_id_http("crm", "Company", %({"name": "OnceOnly Co"}))
@@ -830,10 +785,7 @@ describe "CRM integration", tags: "redis" do
         content["actual_close_date"].as_s.should eq("2025-06-15")
 
         # win on a deal referencing a Prospect converts the Prospect to Customer
-        db_truncate_mutations
-        Facet::Doctype::DefinitionStore.cache.clear
-        Facet::Grants::Registry.mark_stale
-        Fiber.current.auth_context = nil
+        reset_spec_state
         redis_cleanup
         setup_crm_doctypes
         # Set up a Company, a Prospect referencing it, a contact and a deal.
@@ -879,10 +831,7 @@ describe "CRM integration", tags: "redis" do
         contact_content["email"].as_s.should eq("winconv@test.com")
 
         # lose closes a deal as lost with reason and soft-deletes its activities
-        db_truncate_mutations
-        Facet::Doctype::DefinitionStore.cache.clear
-        Facet::Grants::Registry.mark_stale
-        Fiber.current.auth_context = nil
+        reset_spec_state
         redis_cleanup
         setup_crm_doctypes
         stage_id = create_doc_id_http("crm", "PipelineStage", %({"name": "Qualification", "order": 2}))
@@ -913,10 +862,7 @@ describe "CRM integration", tags: "redis" do
         assert_http_status(get_document_http("crm", "Activity", untouched), 200)
 
         # win rejects if deal is not open
-        db_truncate_mutations
-        Facet::Doctype::DefinitionStore.cache.clear
-        Facet::Grants::Registry.mark_stale
-        Fiber.current.auth_context = nil
+        reset_spec_state
         redis_cleanup
         setup_crm_doctypes
         stage_id = create_doc_id_http("crm", "PipelineStage", %({"name": "Late", "order": 9}))
@@ -929,10 +875,7 @@ describe "CRM integration", tags: "redis" do
         assert_http_status(action_resp, 422)
 
         # move_stage advances the deal to a new stage
-        db_truncate_mutations
-        Facet::Doctype::DefinitionStore.cache.clear
-        Facet::Grants::Registry.mark_stale
-        Fiber.current.auth_context = nil
+        reset_spec_state
         redis_cleanup
         setup_crm_doctypes
         stage1_id = create_doc_id_http("crm", "PipelineStage", %({"name": "Qualification", "order": 1}))
@@ -948,10 +891,7 @@ describe "CRM integration", tags: "redis" do
         content["stage_id"].as_s.should eq("crm.PipelineStage.#{stage2_id}")
 
         # move_stage rejects moving to the same stage
-        db_truncate_mutations
-        Facet::Doctype::DefinitionStore.cache.clear
-        Facet::Grants::Registry.mark_stale
-        Fiber.current.auth_context = nil
+        reset_spec_state
         redis_cleanup
         setup_crm_doctypes
         stage_id = create_doc_id_http("crm", "PipelineStage", %({"name": "Same", "order": 1}))
@@ -978,10 +918,7 @@ describe "CRM integration", tags: "redis" do
         content["completed"].as_bool.should be_true
 
         # complete rejects a non-task activity
-        db_truncate_mutations
-        Facet::Doctype::DefinitionStore.cache.clear
-        Facet::Grants::Registry.mark_stale
-        Fiber.current.auth_context = nil
+        reset_spec_state
         redis_cleanup
         setup_crm_doctypes
         activity_id = create_doc_id_http("crm", "Activity", %({"type": "note", "subject": "Just a note", "datetime": "2025-06-01T00:00:00Z"}))
@@ -1023,10 +960,7 @@ describe "CRM integration", tags: "redis" do
         end
 
         # deal win action stamps the event name as cause.event on the action update
-        db_truncate_mutations
-        Facet::Doctype::DefinitionStore.cache.clear
-        Facet::Grants::Registry.mark_stale
-        Fiber.current.auth_context = nil
+        reset_spec_state
         redis_cleanup
         setup_crm_doctypes
         stage_id = create_doc_id_http("crm", "PipelineStage", %({"name": "WinMeta", "order": 1}))
@@ -1067,10 +1001,7 @@ describe "CRM integration", tags: "redis" do
         content["weighted_value"].as_f.should eq(75000.0)
 
         # Contact full_name is computed from first_name and last_name
-        db_truncate_mutations
-        Facet::Doctype::DefinitionStore.cache.clear
-        Facet::Grants::Registry.mark_stale
-        Fiber.current.auth_context = nil
+        reset_spec_state
         redis_cleanup
         setup_crm_doctypes
         contact_id = create_doc_id_http("crm", "Contact", %({"first_name": "Jane", "last_name": "Doe", "email": "jane@computed.com"}))
@@ -1080,10 +1011,7 @@ describe "CRM integration", tags: "redis" do
         content["full_name"].as_s.should eq("Jane Doe")
 
         # Activity preview is first 200 chars of body
-        db_truncate_mutations
-        Facet::Doctype::DefinitionStore.cache.clear
-        Facet::Grants::Registry.mark_stale
-        Fiber.current.auth_context = nil
+        reset_spec_state
         redis_cleanup
         setup_crm_doctypes
         body_text = "A" * 500
@@ -1176,10 +1104,7 @@ describe "CRM integration", tags: "redis" do
       list_data["data"].as_a.first["data"]["name"].as_s.should eq("Acme Corp")
 
       # answers 422 for a suffixed search filter key (search__match)
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       redis_cleanup
       setup_crm_doctypes
       # The bare `search` key is the only production of the filter grammar;

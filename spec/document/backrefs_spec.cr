@@ -21,11 +21,7 @@ require "../support/agent_tools_helper"
 # - The target read gate is one non-disclosing `NotFound` (missing or denied).
 # - `capped` reports honestly when the result set reaches the limit.
 describe Facet::Document::Backrefs, tags: "db" do
-  before_each do
-    with_db do |db|
-      seed_iam_doctypes(db)
-    end
-  end
+  before_each_seed_iam
 
   it "finds referencing documents across doctypes in one call" do
     with_db do |db|
@@ -209,8 +205,7 @@ describe Facet::Document::Backrefs, tags: "db" do
       ctx = build_context(db, "iam.Roles.viewer")
 
       result = Facet::Document::Backrefs.call(db, ctx, domain, team_dt, "absent")
-      result.should be_a(Facet::ServiceError)
-      result.as(Facet::ServiceError).status.should eq(404)
+      expect_service_error(result, 404)
     end
   end
 
@@ -234,8 +229,7 @@ describe Facet::Document::Backrefs, tags: "db" do
       ctx = Facet::RBAC::AuthContext.authenticated(create_test_account(db), role)
 
       result = Facet::Document::Backrefs.call(db, ctx, domain, team_dt, team.id)
-      result.should be_a(Facet::ServiceError)
-      result.as(Facet::ServiceError).status.should eq(403)
+      expect_service_error(result, 403)
     end
   end
 

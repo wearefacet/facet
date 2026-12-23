@@ -87,9 +87,7 @@ describe Facet::IAM::MFA, tags: ["db", "redis"] do
         account_id = create_test_account(db)
 
         result = Facet::IAM::MFA.setup(db, account_id, "test@example.com")
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(422)
+        err = expect_service_error(result, 422)
         err.message.should eq("MFA is disabled on this server")
       end
     ensure
@@ -133,9 +131,7 @@ describe Facet::IAM::MFA, tags: ["db", "redis"] do
         Facet::IAM::MFA.setup(db, account_id, "test@example.com")
 
         result = Facet::IAM::MFA.verify(db, account_id, "000000")
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(401)
+        err = expect_service_error(result, 401)
         err.message.should eq("Invalid code")
       end
     end
@@ -145,8 +141,7 @@ describe Facet::IAM::MFA, tags: ["db", "redis"] do
         account_id = create_test_account(db)
 
         result = Facet::IAM::MFA.verify(db, account_id, "123456")
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
+        err = expect_service_error(result)
         err.message.should eq("No MFA secret configured. Run setup first.")
       end
     end
@@ -184,9 +179,7 @@ describe Facet::IAM::MFA, tags: ["db", "redis"] do
 
         # Re-presenting the same code is rejected as a replay.
         result2 = Facet::IAM::MFA.verify(db, account_id, code)
-        result2.should be_a(Facet::ServiceError)
-        err = result2.as(Facet::ServiceError)
-        err.status.should eq(401)
+        err = expect_service_error(result2, 401)
         err.message.should eq("Code already used")
       end
     end
@@ -200,24 +193,18 @@ describe Facet::IAM::MFA, tags: ["db", "redis"] do
         # First 4 attempts return 401 "Invalid code".
         4.times do
           result = Facet::IAM::MFA.verify(db, account_id, "000000")
-          result.should be_a(Facet::ServiceError)
-          err = result.as(Facet::ServiceError)
-          err.status.should eq(401)
+          err = expect_service_error(result, 401)
           err.message.should eq("Invalid code")
         end
 
         # 5th attempt exhausts the counter and returns 429.
         result5 = Facet::IAM::MFA.verify(db, account_id, "000000")
-        result5.should be_a(Facet::ServiceError)
-        err5 = result5.as(Facet::ServiceError)
-        err5.status.should eq(429)
+        err5 = expect_service_error(result5, 429)
         err5.message.should contain("Too many attempts")
 
         # Subsequent calls are short-circuited by the brute-force guard.
         result6 = Facet::IAM::MFA.verify(db, account_id, "000000")
-        result6.should be_a(Facet::ServiceError)
-        err6 = result6.as(Facet::ServiceError)
-        err6.status.should eq(429)
+        err6 = expect_service_error(result6, 429)
       end
     end
 
@@ -263,8 +250,7 @@ describe Facet::IAM::MFA, tags: ["db", "redis"] do
         codes.size.should eq(Facet::IAM::BackupCodes::COUNT)
 
         replay = Facet::IAM::MFA.verify(db, account_id, code)
-        replay.should be_a(Facet::ServiceError)
-        replay.as(Facet::ServiceError).status.should eq(401)
+        expect_service_error(replay, 401)
 
         Facet::Secrets.reveal(db, doc_ref, "mfa").should eq(pending_secret)
         Facet::Secrets.reveal(db, doc_ref, "mfa_pending").should be_nil

@@ -17,29 +17,6 @@ HTTPTest.init
 
 # ── Local helpers (private: file-scoped) ─────────────────────────────────
 
-private def regression_seed_comment_doctype : Nil
-  with_db do |db|
-    ensure_domain(db, "core")
-    dir = File.join(__DIR__, "..", "..", "data", "seeds", "core.Comment")
-    content = regression_comment_seed_definition_with_script(dir)
-    Facet::Doctype::DefinitionStore.cache.clear
-    result = Facet::Document::Create.call(db, "core", "DocType", content, Facet::RBAC::AuthContext.system)
-    raise "sidecar doctype seed failed: #{result}" unless result.is_a?(Facet::Document::Create::Result)
-  end
-end
-
-private def regression_comment_seed_definition_with_script(dir : String) : String
-  definition_path = File.join(dir, "definition.yml")
-  yaml = YAML.parse(File.read(definition_path))
-  parsed = Facet::Doctype::YamlHelper.to_json_any(yaml)
-
-  script_path = File.join(dir, "script.lua")
-  if File.exists?(script_path)
-    parsed.as_h["script"] = JSON::Any.new(File.read(script_path))
-  end
-  parsed.to_json
-end
-
 private def regression_create_host_doctype_with_comments_sidecar!(host_domain : String, host_doctype : String) : Nil
   create_domain_http(host_domain)
   body = %({
@@ -103,10 +80,6 @@ private def regression_create_child_host_doctype_with_comments_sidecar!(
   end
 end
 
-private def regression_create_host_document!(host_domain : String, host_doctype : String, name : String) : String
-  create_doc_id_http(host_domain, host_doctype, %({"name": #{name.to_json}}))
-end
-
 private def regression_role_ctx(db : DB::Connection, role_id : String, account_id : String) : Facet::RBAC::AuthContext
   role_content = Facet::IAM::Helpers.find_role_content(db, role_id).not_nil!
   role = Facet::RBAC::ActiveRole.from_projection_content(role_content)
@@ -116,7 +89,7 @@ end
 # ── Tests ────────────────────────────────────────────────────────────────
 
 private def regression_setup : Nil
-  regression_seed_comment_doctype
+  seed_comment_doctype
   seed_test_roles(with_db { |db| db })
   Fiber.current.auth_context = Facet::RBAC::AuthContext.system
 end
@@ -126,9 +99,7 @@ private def regression_reset_scenario : Nil
   with_db do |db|
     db.exec(SeededBaseline::TRUNCATE_SQL)
   end
-  Facet::Doctype::DefinitionStore.cache.clear
-  Facet::Grants::Registry.mark_stale
-  Fiber.current.auth_context = nil
+  reset_spec_caches
   regression_setup
 end
 
@@ -140,7 +111,7 @@ describe "Sidecar access regression", tags: "db" do
   it "returns 404 for single read, list and ETag revalidation after the host is deleted" do
     # returns 404 for single read and list after the host is deleted, even with an unrestricted read grant
     regression_create_host_doctype_with_comments_sidecar!("hr", "Employee")
-    host_id = regression_create_host_document!("hr", "Employee", "Alice")
+    host_id = create_host_document("hr", "Employee", "Alice")
     comment_id = create_child_doc_id_http("hr", "Employee", host_id, "comments", %({"body": "orphan text"}))
 
     deleted = delete_document_http("hr", "Employee", host_id)
@@ -166,7 +137,7 @@ describe "Sidecar access regression", tags: "db" do
     # returns 404 instead of 304 for a matching sidecar list ETag after the host is deleted
     regression_reset_scenario
     regression_create_host_doctype_with_comments_sidecar!("hr", "Employee")
-    host_id = regression_create_host_document!("hr", "Employee", "Alice")
+    host_id = create_host_document("hr", "Employee", "Alice")
     create_child_doc_id_http("hr", "Employee", host_id, "comments", %({"body": "cached"}))
 
     viewer = with_db { |db| regression_role_ctx(db, "iam.Roles.viewer", "01REGRESSIONETAG") }

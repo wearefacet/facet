@@ -52,18 +52,8 @@ HTTPTest.init
 
 DOMAIN_ROUTES = "artroutes"
 
-def truncate_routes_tables
-  with_db &.exec("TRUNCATE mutations, projections, artifact_references, artifact_grants, artifact_owners, artifacts RESTART IDENTITY CASCADE")
-end
-
 # Inline Lua script so the doctype declares `publish_artifact`.
-ROUTES_PUBLISH_SCRIPT = <<-LUA
-  local export = {}
-  function export.publish_artifact(ctx, args)
-    return ctx.root
-  end
-  return export
-LUA
+ROUTES_PUBLISH_SCRIPT = LUA_PUBLISH_ARTIFACT_RETURN_ROOT
 
 def setup_routes_doctype(db, doctype = "Asset", with_publish = true)
   ensure_domain(db, DOMAIN_ROUTES)
@@ -99,10 +89,6 @@ def routes_auth(db, account_id, role_id, doctype, with_publish = false)
   Facet::RBAC::AuthContext.authenticated(account_id, role)
 end
 
-def routes_png_bytes : Bytes
-  Base64.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAvCBxjw=")
-end
-
 # Builds a `multipart/form-data` body with a single `file` part carrying the
 # given bytes. The boundary is the literal `facet` — the request headers in
 # the tests pair this with `Content-Type: multipart/form-data; boundary=facet`.
@@ -116,7 +102,7 @@ def multipart_with_file(name : String, filename : String, bytes : Bytes) : Strin
   end
 end
 
-def upload_routes_fixture(db, doctype, doc_id, bytes : Bytes = routes_png_bytes)
+def upload_routes_fixture(db, doctype, doc_id, bytes : Bytes = tiny_png_bytes)
   result = Facet::Artifact::Uploader.upload(
     db, IO::Memory.new(bytes), "asset.png",
     Facet::RBAC::AuthContext.system,
@@ -195,10 +181,10 @@ ensure
 end
 
 describe "Artifact HTTP routes", tags: "db" do
-  before_each { truncate_routes_tables }
+  before_each { truncate_artifact_and_document_tables }
 
   it "POST /Api/core/artifacts rejects system uploads with 403" do
-    body = multipart_with_file("file", "upload.png", routes_png_bytes)
+    body = multipart_with_file("file", "upload.png", tiny_png_bytes)
     request = HTTP::Request.new("POST", "/Api/core/artifacts",
       headers: HTTP::Headers{"Content-Type" => "multipart/form-data; boundary=facet"},
       body: body)
@@ -228,7 +214,7 @@ describe "Artifact HTTP routes", tags: "db" do
       auth = routes_auth(db, "alice", "alice_role", doctype)
     end
 
-    body = multipart_with_file("file", "upload.png", routes_png_bytes)
+    body = multipart_with_file("file", "upload.png", tiny_png_bytes)
     request = HTTP::Request.new("POST", "/Api/core/artifacts",
       headers: HTTP::Headers{"Content-Type" => "multipart/form-data; boundary=facet"},
       body: body)
@@ -262,7 +248,7 @@ describe "Artifact HTTP routes", tags: "db" do
       auth = routes_auth(db, "alice", "alice_role", doctype)
     end
 
-    body = multipart_with_file("file", "upload.png", routes_png_bytes)
+    body = multipart_with_file("file", "upload.png", tiny_png_bytes)
     first = call_api_as(
       HTTP::Request.new("POST", "/Api/core/artifacts",
         headers: HTTP::Headers{"Content-Type" => "multipart/form-data; boundary=facet"},
@@ -275,7 +261,7 @@ describe "Artifact HTTP routes", tags: "db" do
     second = call_api_as(
       HTTP::Request.new("POST", "/Api/core/artifacts",
         headers: HTTP::Headers{"Content-Type" => "multipart/form-data; boundary=facet"},
-        body: multipart_with_file("file", "upload.png", routes_png_bytes)),
+        body: multipart_with_file("file", "upload.png", tiny_png_bytes)),
       auth,
     )
     assert_http_status(second, 201)
@@ -381,7 +367,7 @@ describe "Artifact HTTP routes", tags: "db" do
       doctype, _doc_id = setup_routes_doctype(db)
       auth = routes_auth(db, "alice", "alice_role", doctype)
       result = Facet::Artifact::Uploader.upload(
-        db, IO::Memory.new(routes_png_bytes), "upload.png", auth,
+        db, IO::Memory.new(tiny_png_bytes), "upload.png", auth,
         domain: Facet::Artifact::Store::ACCOUNT_OWNER_DOMAIN,
         doc_type: Facet::Artifact::Store::ACCOUNT_OWNER_DOC_TYPE,
         doc_id: auth.account_id,
@@ -407,7 +393,7 @@ describe "Artifact HTTP routes", tags: "db" do
       alice = routes_auth(db, "alice", "alice_role", doctype)
       bob = routes_auth(db, "bob", "bob_role", doctype)
       result = Facet::Artifact::Uploader.upload(
-        db, IO::Memory.new(routes_png_bytes), "upload.png", alice,
+        db, IO::Memory.new(tiny_png_bytes), "upload.png", alice,
         domain: Facet::Artifact::Store::ACCOUNT_OWNER_DOMAIN,
         doc_type: Facet::Artifact::Store::ACCOUNT_OWNER_DOC_TYPE,
         doc_id: alice.account_id,
@@ -508,7 +494,7 @@ describe "Artifact HTTP routes", tags: "db" do
         response.headers["Content-Security-Policy"].should contain("default-src 'none'")
         response.headers["Content-Disposition"].should contain("inline")
         response.headers["Content-Type"].should eq("image/png")
-        response.body.bytesize.should eq(routes_png_bytes.size)
+        response.body.bytesize.should eq(tiny_png_bytes.size)
       end
     end
 
@@ -524,7 +510,7 @@ describe "Artifact HTTP routes", tags: "db" do
         request = HTTP::Request.new("GET", path, headers: headers)
         response = call_api(request)
         assert_http_status(response, 206)
-        response.headers["Content-Range"].should eq("bytes 0-3/#{routes_png_bytes.size}")
+        response.headers["Content-Range"].should eq("bytes 0-3/#{tiny_png_bytes.size}")
         response.body.bytesize.should eq(4)
       end
     end
@@ -577,7 +563,7 @@ describe "Artifact HTTP routes", tags: "db" do
     # The gateway path occasionally sets `Fiber.current.auth_context = nil` to
     # simulate an anonymous app-origin request. Restore the system default so
     # the next example starts from a known state.
-    before_each { truncate_routes_tables; Fiber.current.auth_context = nil }
+    before_each { truncate_artifact_and_document_tables; Fiber.current.auth_context = nil }
     after_each { Fiber.current.auth_context = nil }
     # Phase A: cookie / bearer path.
     it "returns 302 with a signed serve URL for a reader" do
@@ -654,7 +640,7 @@ describe "Artifact HTTP routes", tags: "db" do
         s_request = HTTP::Request.new("GET", path)
         s_response = call_api(s_request)
         assert_http_status(s_response, 200)
-        s_response.body.bytesize.should eq(routes_png_bytes.size)
+        s_response.body.bytesize.should eq(tiny_png_bytes.size)
       end
     end
 
@@ -868,7 +854,7 @@ describe "Artifact HTTP routes", tags: "db" do
         s_request = HTTP::Request.new("GET", path)
         s_response = call_api(s_request)
         assert_http_status(s_response, 200)
-        s_response.body.bytesize.should eq(routes_png_bytes.size)
+        s_response.body.bytesize.should eq(tiny_png_bytes.size)
       end
     end
 
@@ -903,7 +889,7 @@ describe "Artifact HTTP routes", tags: "db" do
         # Standalone upload: the only owner row is Alice's `_account` row.
         alice = routes_auth(db, "alice", "alice_role", doctype)
         result = Facet::Artifact::Uploader.upload(
-          db, IO::Memory.new(routes_png_bytes), "upload.png", alice,
+          db, IO::Memory.new(tiny_png_bytes), "upload.png", alice,
           domain: Facet::Artifact::Store::ACCOUNT_OWNER_DOMAIN,
           doc_type: Facet::Artifact::Store::ACCOUNT_OWNER_DOC_TYPE,
           doc_id: alice.account_id,

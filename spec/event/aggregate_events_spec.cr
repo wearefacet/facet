@@ -22,8 +22,8 @@ def register_agg_pair(db, child_defn_extra = "") : {String, String}
   child_defn = %({"doctype": "#{child}", "domain": "#{AGG_DOMAIN}", "aggregate_root": false, "member_of": "#{parent}", "fields": {"name": {"type": "string"}}#{child_defn_extra}})
   Facet::Doctype::DefinitionStore.invalidate("#{AGG_DOMAIN}.#{parent}")
   Facet::Doctype::DefinitionStore.invalidate("#{AGG_DOMAIN}.#{child}")
-  expect_create_success(Facet::Document::Create.call(db, "core", "DocType", parent_defn, Facet::RBAC::AuthContext.system))
-  expect_create_success(Facet::Document::Create.call(db, "core", "DocType", child_defn, Facet::RBAC::AuthContext.system))
+  create_doctype_service(db, parent_defn)
+  create_doctype_service(db, child_defn)
   {parent, child}
 end
 
@@ -53,7 +53,7 @@ def create_agg_root_doctype(db) : String
   doctype = "R#{unique_suffix}"
   defn = %({"doctype": "#{doctype}", "domain": "#{AGG_DOMAIN}", "aggregate_root": true, "search": "{{ display_name }}", "fields": {"name": {"type": "string"}}})
   Facet::Doctype::DefinitionStore.invalidate("#{AGG_DOMAIN}.#{doctype}")
-  expect_create_success(Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system))
+  create_doctype_service(db, defn)
   doctype
 end
 

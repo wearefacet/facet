@@ -85,38 +85,18 @@ end
 # Re-establishes the group `before_each` and `around_each` contract between
 # inlined scenarios.
 private def reset_app_audit_login_event_scenario! : Nil
-  db_truncate_mutations
-  Facet::Doctype::DefinitionStore.cache.clear
-  Facet::Grants::Registry.mark_stale
-  Fiber.current.auth_context = nil
+  reset_spec_state
   Facet::OAuth::OriginCache.reset
   redis_cleanup
   with_db do |db|
-    seed_app_doctypes(db)
-    seed_iam_doctypes(db)
+    seed_app_iam_doctypes(db)
   end
 end
 
 describe "App System Phase 6 — audit + observability", tags: ["db", "redis"] do
-  around_each do |example|
-    redis_cleanup
-    Facet::HTTP::AuthHandler.enabled = true
-    Facet::OAuth::OriginCache.reset
-    begin
-      example.run
-    ensure
-      Facet::HTTP::AuthHandler.enabled = false
-      Facet::OAuth::OriginCache.reset
-      redis_cleanup
-    end
-  end
+  around_each { |example| with_oauth_http_auth_handler(example) }
 
-  before_each do
-    with_db do |db|
-      seed_app_doctypes(db)
-      seed_iam_doctypes(db)
-    end
-  end
+  before_each_seed_app_iam
 
   # ── 1. Mutation attribution ─────────────────────────────────────────────
 
@@ -263,8 +243,7 @@ describe "App System Phase 6 — audit + observability", tags: ["db", "redis"] d
         ctx = Facet::RBAC::AuthContext.app_scoped("alice", r, grant, app_id)
 
         result = Facet::Document::Create.call(db, "crm", "Secret", %({"name":"s1"}), ctx)
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(403)
+        expect_service_error(result, 403)
 
         ev = p6_last_login_event(db, "layer1_denied", app: app_id)
         ev.should_not be_nil

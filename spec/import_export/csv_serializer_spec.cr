@@ -15,12 +15,6 @@ require "../support/money_helper"
 alias CsvSerializer = Facet::ImportExport::CsvSerializer
 alias DoctypeDefinition = Facet::Doctype::DoctypeDefinition
 
-# A System caller sees every field — the header then lists all declared
-# fields, which is what the round-trip checks below expect.
-private def system_context : Facet::RBAC::AuthContext
-  Facet::RBAC::AuthContext.system
-end
-
 # Builds a doctype definition with the given fields JSON (definition order
 # is the order of the JSON object's keys).
 private def make_defn(fields_json : String) : DoctypeDefinition
@@ -41,13 +35,13 @@ describe Facet::ImportExport::CsvSerializer do
         "alpha": {"type": "integer"},
         "mid":   {"type": "boolean"}
       }))
-      CsvSerializer.header(defn, system_context).should eq(["id", "zeta", "alpha", "mid"])
+      CsvSerializer.header(defn, system_auth_context).should eq(["id", "zeta", "alpha", "mid"])
       # keeps server-managed fields in the header (export-only)
       defn = make_defn(%({
         "title": {"type": "string"},
         "audit": {"type": "data"}
       }))
-      CsvSerializer.header(defn, system_context).should eq(["id", "title", "audit"])
+      CsvSerializer.header(defn, system_auth_context).should eq(["id", "title", "audit"])
       # omits a field the caller cannot see (tag-masked)
       defn = make_defn(%({
         "title":  {"type": "string"},
@@ -81,8 +75,8 @@ describe Facet::ImportExport::CsvSerializer do
         "site": "https://example.com",
         "tint": "#3366ff"
       }))
-      row = CsvSerializer.encode_row("doc-1", content, defn, system_context)
-      decoded = CsvSerializer.decode_row(CsvSerializer.header(defn, system_context), row, defn)[:content]
+      row = CsvSerializer.encode_row("doc-1", content, defn, system_auth_context)
+      decoded = CsvSerializer.decode_row(CsvSerializer.header(defn, system_auth_context), row, defn)[:content]
       row[1].should eq("Widget A")
       row[2].should eq("multi\nline")
       row[3].should eq("open")
@@ -92,8 +86,8 @@ describe Facet::ImportExport::CsvSerializer do
         "title": {"type": "string"},
         "count": {"type": "integer"}
       }))
-      row = CsvSerializer.encode_row("doc-1", JSON.parse(%({"title": null})), defn, system_context)
-      decoded = CsvSerializer.decode_row(CsvSerializer.header(defn, system_context), row, defn)[:content]
+      row = CsvSerializer.encode_row("doc-1", JSON.parse(%({"title": null})), defn, system_auth_context)
+      decoded = CsvSerializer.decode_row(CsvSerializer.header(defn, system_auth_context), row, defn)[:content]
       row[1].should eq("")
       row[2].should eq("")
       decoded["title"].raw.nil?.should be_true
@@ -105,8 +99,8 @@ describe Facet::ImportExport::CsvSerializer do
         "count": {"type": "integer"},
         "span":  {"type": "duration"}
       }))
-      row = CsvSerializer.encode_row("doc-1", JSON.parse(%({"count": 42, "span": 3600})), defn, system_context)
-      decoded = CsvSerializer.decode_row(CsvSerializer.header(defn, system_context), row, defn)[:content]
+      row = CsvSerializer.encode_row("doc-1", JSON.parse(%({"count": 42, "span": 3600})), defn, system_auth_context)
+      decoded = CsvSerializer.decode_row(CsvSerializer.header(defn, system_auth_context), row, defn)[:content]
       row[1].should eq("42")
       row[2].should eq("3600")
       decoded["count"].as_i64.should eq(42)
@@ -116,8 +110,8 @@ describe Facet::ImportExport::CsvSerializer do
         "active": {"type": "boolean"},
         "locked": {"type": "boolean"}
       }))
-      row = CsvSerializer.encode_row("doc-1", JSON.parse(%({"active": true, "locked": false})), defn, system_context)
-      decoded = CsvSerializer.decode_row(CsvSerializer.header(defn, system_context), row, defn)[:content]
+      row = CsvSerializer.encode_row("doc-1", JSON.parse(%({"active": true, "locked": false})), defn, system_auth_context)
+      decoded = CsvSerializer.decode_row(CsvSerializer.header(defn, system_auth_context), row, defn)[:content]
       row[1].should eq("true")
       row[2].should eq("false")
       decoded["active"].as_bool.should be_true
@@ -132,8 +126,8 @@ describe Facet::ImportExport::CsvSerializer do
       row = CsvSerializer.encode_row("doc-1", JSON.parse(%({
         "born": "2001-02-03",
         "seen": "2026-01-15T10:30:00Z"
-      })), defn, system_context)
-      decoded = CsvSerializer.decode_row(CsvSerializer.header(defn, system_context), row, defn)[:content]
+      })), defn, system_auth_context)
+      decoded = CsvSerializer.decode_row(CsvSerializer.header(defn, system_auth_context), row, defn)[:content]
       row[1].should eq("2001-02-03")
       row[2].should eq("2026-01-15T10:30:00Z")
       decoded["born"].as_s.should eq("2001-02-03")
@@ -146,8 +140,8 @@ describe Facet::ImportExport::CsvSerializer do
       row = CsvSerializer.encode_row("doc-1", JSON.parse(%({
         "company": "demo.Company.01HXXXXXXXXXXXXXXX",
         "avatar": "01JZZZZZZZZZZZZZZZZZZZZZZZ"
-      })), defn, system_context)
-      decoded = CsvSerializer.decode_row(CsvSerializer.header(defn, system_context), row, defn)[:content]
+      })), defn, system_auth_context)
+      decoded = CsvSerializer.decode_row(CsvSerializer.header(defn, system_auth_context), row, defn)[:content]
       row[1].should eq("demo.Company.01HXXXXXXXXXXXXXXX")
       row[2].should eq("01JZZZZZZZZZZZZZZZZZZZZZZZ")
       decoded["company"].as_s.should eq("demo.Company.01HXXXXXXXXXXXXXXX")
@@ -162,8 +156,8 @@ describe Facet::ImportExport::CsvSerializer do
       row = CsvSerializer.encode_row("doc-1", JSON.parse(%({
         "window": {"start": "2026-01-01T08:00:00Z", "end": "2026-01-02T08:00:00Z"},
         "days":   {"start": "2026-01-01", "end": "2026-01-05"}
-      })), defn, system_context)
-      decoded = CsvSerializer.decode_row(CsvSerializer.header(defn, system_context), row, defn)[:content]
+      })), defn, system_auth_context)
+      decoded = CsvSerializer.decode_row(CsvSerializer.header(defn, system_auth_context), row, defn)[:content]
       row[1].should eq(%({"start":"2026-01-01T08:00:00Z","end":"2026-01-02T08:00:00Z"}))
       decoded["window"].as_h["start"].as_s.should eq("2026-01-01T08:00:00Z")
       decoded["days"].as_h["end"].as_s.should eq("2026-01-05")
@@ -177,8 +171,8 @@ describe Facet::ImportExport::CsvSerializer do
         "meta": {"a": 1, "b": [true, null]},
         "tags": ["x", "y"],
         "props": {"k": "v"}
-      })), defn, system_context)
-      decoded = CsvSerializer.decode_row(CsvSerializer.header(defn, system_context), row, defn)[:content]
+      })), defn, system_auth_context)
+      decoded = CsvSerializer.decode_row(CsvSerializer.header(defn, system_auth_context), row, defn)[:content]
       row[1].should eq(%({"a":1,"b":[true,null]}))
       row[2].should eq(%(["x","y"]))
       row[3].should eq(%({"k":"v"}))
@@ -197,8 +191,8 @@ describe Facet::ImportExport::CsvSerializer do
         "wild": {"anything": [1, 2]},
         "marker": {"mode": "hash", "version": 1, "set_at": "2026-01-01T00:00:00Z"},
         "handle": "sh_01HZZZZZZZZZZZZZZZZZZZZZZZ"
-      })), defn, system_context)
-      decoded = CsvSerializer.decode_row(CsvSerializer.header(defn, system_context), row, defn)[:content]
+      })), defn, system_auth_context)
+      decoded = CsvSerializer.decode_row(CsvSerializer.header(defn, system_auth_context), row, defn)[:content]
       row[1].should eq(%({"anything":[1,2]}))
       row[2].should eq(%({"mode":"hash","version":1,"set_at":"2026-01-01T00:00:00Z"}))
       row[3].should eq("sh_01HZZZZZZZZZZZZZZZZZZZZZZZ")
@@ -209,8 +203,8 @@ describe Facet::ImportExport::CsvSerializer do
       defn = make_defn(%({
         "labels": {"type": "string", "collection": true}
       }))
-      row = CsvSerializer.encode_row("doc-1", JSON.parse(%({"labels": ["a", "b"]})), defn, system_context)
-      decoded = CsvSerializer.decode_row(CsvSerializer.header(defn, system_context), row, defn)[:content]
+      row = CsvSerializer.encode_row("doc-1", JSON.parse(%({"labels": ["a", "b"]})), defn, system_auth_context)
+      decoded = CsvSerializer.decode_row(CsvSerializer.header(defn, system_auth_context), row, defn)[:content]
       row[1].should eq(%(["a","b"]))
       decoded["labels"].as_a.map(&.as_s).should eq(["a", "b"])
     end
@@ -228,19 +222,19 @@ describe Facet::ImportExport::CsvSerializer do
       # writes and decodes money cells
       # writes the stored value verbatim after the ticker
       defn = make_defn(%({"price": {"type": "money"}}))
-      row = CsvSerializer.encode_row("doc-1", JSON.parse(%({"price": {"value": "12.50", "currency": "EUR"}})), defn, system_context)
-      CsvSerializer.decode_row(CsvSerializer.header(defn, system_context), row, defn)
+      row = CsvSerializer.encode_row("doc-1", JSON.parse(%({"price": {"value": "12.50", "currency": "EUR"}})), defn, system_auth_context)
+      CsvSerializer.decode_row(CsvSerializer.header(defn, system_auth_context), row, defn)
       row[1].should eq("EUR 12.50")
       # decodes a currency-prefixed cell to the structured object
-      row = CsvSerializer.encode_row("doc-1", JSON.parse(%({"price": {"value": "1.0", "currency": "USD"}})), defn, system_context)
-      decoded = CsvSerializer.decode_row(CsvSerializer.header(defn, system_context), row, defn)[:content]
+      row = CsvSerializer.encode_row("doc-1", JSON.parse(%({"price": {"value": "1.0", "currency": "USD"}})), defn, system_auth_context)
+      decoded = CsvSerializer.decode_row(CsvSerializer.header(defn, system_auth_context), row, defn)[:content]
       decoded["price"].as_h["value"].as_s.should eq("1.0")
       decoded["price"].as_h["currency"].as_s.should eq("USD")
 
       # rejects invalid money cells with the field named
       register_seed_currencies
       defn = make_defn(%({"price": {"type": "money"}}))
-      header = CsvSerializer.header(defn, system_context)
+      header = CsvSerializer.header(defn, system_auth_context)
       # rejects a bare amount with the field named
       expect_raises(CsvSerializer::RowError, "price") do
         CsvSerializer.decode_row(header, ["doc-1", "1.0"], defn)
@@ -333,48 +327,48 @@ describe Facet::ImportExport::CsvSerializer do
       # prefixes a text cell that starts with a formula trigger
       defn = make_defn(%({"notes": {"type": "longtext"}}))
       # prefixes a text cell that starts with a formula trigger: = trigger
-      row = CsvSerializer.encode_row("doc-1", JSON.parse(%({"notes": "=cmd|calc"})), defn, system_context)
-      CsvSerializer.decode_row(CsvSerializer.header(defn, system_context), row, defn)
+      row = CsvSerializer.encode_row("doc-1", JSON.parse(%({"notes": "=cmd|calc"})), defn, system_auth_context)
+      CsvSerializer.decode_row(CsvSerializer.header(defn, system_auth_context), row, defn)
       row[1].should eq("'=cmd|calc")
       # + trigger
-      row = CsvSerializer.encode_row("doc-1", JSON.parse(%({"notes": "+1 2"})), defn, system_context)
-      CsvSerializer.decode_row(CsvSerializer.header(defn, system_context), row, defn)
+      row = CsvSerializer.encode_row("doc-1", JSON.parse(%({"notes": "+1 2"})), defn, system_auth_context)
+      CsvSerializer.decode_row(CsvSerializer.header(defn, system_auth_context), row, defn)
       row[1].should eq("'+1 2")
       # - trigger
-      row = CsvSerializer.encode_row("doc-1", JSON.parse(%({"notes": "-2 = "})), defn, system_context)
-      CsvSerializer.decode_row(CsvSerializer.header(defn, system_context), row, defn)
+      row = CsvSerializer.encode_row("doc-1", JSON.parse(%({"notes": "-2 = "})), defn, system_auth_context)
+      CsvSerializer.decode_row(CsvSerializer.header(defn, system_auth_context), row, defn)
       row[1].should eq("'-2 = ")
       # @ trigger
-      row = CsvSerializer.encode_row("doc-1", JSON.parse(%({"notes": "@x"})), defn, system_context)
-      CsvSerializer.decode_row(CsvSerializer.header(defn, system_context), row, defn)
+      row = CsvSerializer.encode_row("doc-1", JSON.parse(%({"notes": "@x"})), defn, system_auth_context)
+      CsvSerializer.decode_row(CsvSerializer.header(defn, system_auth_context), row, defn)
       row[1].should eq("'@x")
       # tab trigger
-      row = CsvSerializer.encode_row("doc-1", JSON.parse(%({"notes": "\\ttab"})), defn, system_context)
-      CsvSerializer.decode_row(CsvSerializer.header(defn, system_context), row, defn)
+      row = CsvSerializer.encode_row("doc-1", JSON.parse(%({"notes": "\\ttab"})), defn, system_auth_context)
+      CsvSerializer.decode_row(CsvSerializer.header(defn, system_auth_context), row, defn)
       row[1].should eq("'\ttab")
 
       # decodes guarded, plain, and quoted text cells
       # strips the guard prefix on decode, so the round trip keeps the stored value
       defn = make_defn(%({"notes": {"type": "longtext"}}))
-      row = CsvSerializer.encode_row("doc-1", JSON.parse(%({"notes": "=cmd|calc"})), defn, system_context)
-      decoded = CsvSerializer.decode_row(CsvSerializer.header(defn, system_context), row, defn)[:content]
+      row = CsvSerializer.encode_row("doc-1", JSON.parse(%({"notes": "=cmd|calc"})), defn, system_auth_context)
+      decoded = CsvSerializer.decode_row(CsvSerializer.header(defn, system_auth_context), row, defn)[:content]
       decoded["notes"].as_s.should eq("=cmd|calc")
       # leaves a plain text cell untouched
       defn = make_defn(%({"notes": {"type": "string"}}))
-      row = CsvSerializer.encode_row("doc-1", JSON.parse(%({"notes": "Widget A"})), defn, system_context)
-      decoded = CsvSerializer.decode_row(CsvSerializer.header(defn, system_context), row, defn)[:content]
+      row = CsvSerializer.encode_row("doc-1", JSON.parse(%({"notes": "Widget A"})), defn, system_auth_context)
+      decoded = CsvSerializer.decode_row(CsvSerializer.header(defn, system_auth_context), row, defn)[:content]
       row[1].should eq("Widget A")
       decoded["notes"].as_s.should eq("Widget A")
       # does not double-prefix a stored text that itself starts with a quote; decode strips the one leading quote (the documented trade)
-      row = CsvSerializer.encode_row("doc-1", JSON.parse(%({"notes": "'quoted"})), defn, system_context)
-      decoded = CsvSerializer.decode_row(CsvSerializer.header(defn, system_context), row, defn)[:content]
+      row = CsvSerializer.encode_row("doc-1", JSON.parse(%({"notes": "'quoted"})), defn, system_auth_context)
+      decoded = CsvSerializer.decode_row(CsvSerializer.header(defn, system_auth_context), row, defn)[:content]
       row[1].should eq("'quoted")
       decoded["notes"].as_s.should eq("quoted")
 
       # does not guard the numeric path (a negative integer stays bare)
       defn = make_defn(%({"count": {"type": "integer"}}))
-      row = CsvSerializer.encode_row("doc-1", JSON.parse(%({"count": -5})), defn, system_context)
-      decoded = CsvSerializer.decode_row(CsvSerializer.header(defn, system_context), row, defn)[:content]
+      row = CsvSerializer.encode_row("doc-1", JSON.parse(%({"count": -5})), defn, system_auth_context)
+      decoded = CsvSerializer.decode_row(CsvSerializer.header(defn, system_auth_context), row, defn)[:content]
       row[1].should eq("-5")
       decoded["count"].as_i64.should eq(-5)
 
@@ -389,10 +383,10 @@ describe Facet::ImportExport::CsvSerializer do
       # survives the CSV text layer: the builder writes the guarded cell raw, the parse keeps it, decode strips it
       defn = make_defn(%({"notes": {"type": "string"}}))
       content = JSON.parse(%({"notes": "=cmd|calc"}))
-      row = CsvSerializer.encode_row("doc-1", content, defn, system_context)
+      row = CsvSerializer.encode_row("doc-1", content, defn, system_auth_context)
 
       csv = CSV.build do |builder|
-        builder.row(CsvSerializer.header(defn, system_context))
+        builder.row(CsvSerializer.header(defn, system_auth_context))
         builder.row(row)
       end
       parsed = CSV.parse(csv)
@@ -415,10 +409,10 @@ describe Facet::ImportExport::CsvSerializer do
         "notes": "line1\\nline2, with, commas",
         "meta": {"k": "v, {w}"}
       }))
-      row = CsvSerializer.encode_row("doc-1", content, defn, system_context)
+      row = CsvSerializer.encode_row("doc-1", content, defn, system_auth_context)
 
       csv = CSV.build do |builder|
-        builder.row(CsvSerializer.header(defn, system_context))
+        builder.row(CsvSerializer.header(defn, system_auth_context))
         builder.row(row)
       end
       parsed = CSV.parse(csv)

@@ -8,39 +8,6 @@ require "../support/http_helper"
 
 HTTPTest.init
 
-# A server-shaped connection-closure error (SQLSTATE 57P01,
-# `admin_shutdown`) with no constraint fields, built from the wire fields
-# the server sends. Terminating a live backend to produce the error is a
-# kernel race — the socket can close before the client reads the error
-# frame, and the pool then answers `DB::PoolRetryAttemptsExceeded` — so
-# the classification specs build the error directly.
-private def admin_shutdown_error : PQ::PQError
-  PQ::PQError.new([
-    PQ::Frame::ErrorResponse::Field.new(:severity, "FATAL", 'S'.ord.to_u8),
-    PQ::Frame::ErrorResponse::Field.new(:code, "57P01", 'C'.ord.to_u8),
-    PQ::Frame::ErrorResponse::Field.new(:message, "terminating connection due to administrator command", 'M'.ord.to_u8),
-  ])
-end
-
-# A real `DB::ConnectionLost` — the class the driver raises when a pooled
-# connection dies mid-statement (the server restarted under the request).
-# It wraps the socket `IO::Error` and carries no SQLSTATE. Built on a
-# throwaway standalone connection so the singleton spec pool is untouched:
-# the constructor closes the connection it wraps, and the pool discards a
-# closed resource on release.
-private def lost_connection_error : DB::ConnectionLost
-  raised = nil
-  db = db_open
-  begin
-    db.using_connection do |conn|
-      raised = DB::ConnectionLost.new(conn, cause: IO::EOFError.new("connection lost"))
-    end
-  ensure
-    db.close
-  end
-  raised.not_nil!
-end
-
 describe Facet::HTTP::Helpers do
   describe ".json_error" do
     it "returns a JSON string with error message" do

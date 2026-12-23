@@ -6,17 +6,6 @@ require "../support/webhook_helper"
 require "../support/iam_helper"
 require "../../src/rbac"
 
-# Ownership scoping on core.Webhook (B-76 arbitration): non-admin roles hold
-# create unrestricted and read/update/delete through the `mine` named scope
-# (`account_id == $self`); admin keeps the plain wildcard. The examples
-# drive the RBAC enforcers and the document list exactly as the HTTP routes
-# do, with role shapes that mirror the seeded editor line block.
-# The webhook content as stored on the projection.
-def webhook_content_of(db, doc_id : String) : Hash(String, JSON::Any)
-  content = Facet::Mutation::Client.fetch_content(db, "core", "Webhook", doc_id)
-  content.as_h.not_nil!
-end
-
 # The editor-shaped auth context: blanket grants with core.Webhook carved
 # out of the management actions, plus the $mine-scoped lines. Mirrors the
 # seeded editor line block.
@@ -103,7 +92,7 @@ module Facet
       with_db do |db|
         ctx = webhook_editor_auth("acc_alice")
         create_webhook_as(db, ctx, "wh_alice")
-        content = webhook_content_of(db, "wh_alice")
+        content = webhook_content(db, "wh_alice")
         content["account_id"]?.try(&.as_s).should eq("iam.Account.acc_alice")
       end
     end

@@ -30,26 +30,6 @@ end
 
 # ── Spec helpers ─────────────────────────────────────────────────────────────
 
-# Persists a doctype definition with the given fields (and optional scopes).
-private def create_export_doctype(
-  db : DB::Connection,
-  domain : String,
-  doctype : String,
-  fields : String,
-  scopes : String = "{}",
-) : Nil
-  ensure_domain(db, domain)
-  schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": #{fields}, "scopes": #{scopes}})
-  Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system)
-    .should be_a(Facet::Document::Create::Result)
-end
-
-private def create_export_doc(db : DB::Connection, domain : String, doctype : String, content : String) : String
-  result = Facet::Document::Create.call(db, domain, doctype, content, Facet::RBAC::AuthContext.system)
-  result.should be_a(Facet::Document::Create::Result)
-  result.as(Facet::Document::Create::Result).projection.id
-end
-
 private def export_row_bytes(db : DB::Connection, doc_id : String) : Int64
   db.query_one("SELECT id, content, meta FROM projections WHERE id = $1", args: [doc_id]) do |rs|
     id = rs.read(String)
@@ -114,12 +94,12 @@ private def scoped_fixture(db, domain, doctype, owner_labels : Array({String, St
   create_role_projection(db, "exp_scope_role", [permission_json("read", "#{domain}.#{doctype}", "$mine")])
   create_account_projection(db, "exp_owner_a", ["exp_scope_role"])
 
-  create_export_doctype(db, domain, doctype,
+  create_doctype_with_scopes(db, domain, doctype,
     %({"owner": {"type": "reference", "doctype": "iam.Account"}, "label": {"type": "string", "filters": ["equality"]}}),
     %({"mine": {"where": {"owner": "$self"}}}))
 
   ids = owner_labels.map do |owner, label|
-    create_export_doc(db, domain, doctype, %({"owner": "#{owner}", "label": "#{label}"}))
+    create_doc_via_service(db, domain, doctype, %({"owner": "#{owner}", "label": "#{label}"}))
   end
 
   {context: caller_with_role(db, "exp_owner_a", "exp_scope_role"), ids: ids}
@@ -138,9 +118,9 @@ describe Facet::Document::Export, tags: "db" do
   describe "format shapes" do
     it "writes a CSV header row then one data row per document, in id order" do
       with_temp_doctype("expbasic") do |db, domain, dt|
-        create_export_doctype(db, domain, dt, %({"label": {"type": "string"}, "amount": {"type": "integer"}}))
-        id1 = create_export_doc(db, domain, dt, %({"label": "first", "amount": 1}))
-        id2 = create_export_doc(db, domain, dt, %({"label": "second"}))
+        create_doctype_with_scopes(db, domain, dt, %({"label": {"type": "string"}, "amount": {"type": "integer"}}))
+        id1 = create_doc_via_service(db, domain, dt, %({"label": "first", "amount": 1}))
+        id2 = create_doc_via_service(db, domain, dt, %({"label": "second"}))
 
         text = run_export(db, domain, dt, "csv")
         rows = CSV.parse(text)
@@ -156,8 +136,8 @@ describe Facet::Document::Export, tags: "db" do
 
     it "writes JSON rows with id, content, and meta (created_at, updated_at, schema_version)" do
       with_temp_doctype("expjson") do |db, domain, dt|
-        create_export_doctype(db, domain, dt, %({"label": {"type": "string"}}))
-        doc_id = create_export_doc(db, domain, dt, %({"label": "hello"}))
+        create_doctype_with_scopes(db, domain, dt, %({"label": {"type": "string"}}))
+        doc_id = create_doc_via_service(db, domain, dt, %({"label": "hello"}))
 
         data = JSON.parse(run_export(db, domain, dt, "json")).as_a
         data.size.should eq(1)
@@ -175,7 +155,7 @@ describe Facet::Document::Export, tags: "db" do
 
     it "exports an empty doctype: CSV header-only file, JSON []" do
       with_temp_doctype("expempty") do |db, domain, dt|
-        create_export_doctype(db, domain, dt, %({"label": {"type": "string"}}))
+        create_doctype_with_scopes(db, domain, dt, %({"label": {"type": "string"}}))
 
         CSV.parse(run_export(db, domain, dt, "csv")).should eq([["id", "label"]])
         run_export(db, domain, dt, "json").should eq("[]")
@@ -205,16 +185,15 @@ describe Facet::Document::Export, tags: "db" do
 
     it "answers 403 for a denied caller, not an empty file" do
       with_temp_doctype("expdenied") do |db, domain, dt|
-        create_export_doctype(db, domain, dt, %({"label": {"type": "string"}}))
-        create_export_doc(db, domain, dt, %({"label": "x"}))
+        create_doctype_with_scopes(db, domain, dt, %({"label": {"type": "string"}}))
+        create_doc_via_service(db, domain, dt, %({"label": "x"}))
 
         # A caller with no read grant on the doctype at all is denied the
         # resource class — the same 403 the list endpoint answers. An
         # export file that is silently empty would hide the
         # misconfiguration.
         result = Facet::Document::Export.call(db, domain, dt, "csv", auth_context: Facet::RBAC::AuthContext.denied)
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(403)
+        expect_service_error(result, 403)
       end
     end
 
@@ -224,9 +203,9 @@ describe Facet::Document::Export, tags: "db" do
         create_account_projection(db, "exp_mask_account", ["exp_mask_role"])
         ctx = caller_with_role(db, "exp_mask_account", "exp_mask_role")
 
-        create_export_doctype(db, domain, dt,
+        create_doctype_with_scopes(db, domain, dt,
           %({"label": {"type": "string"}, "salary": {"type": "integer", "tags": ["confidential"]}}))
-        doc_id = create_export_doc(db, domain, dt, %({"label": "x", "salary": 99}))
+        doc_id = create_doc_via_service(db, domain, dt, %({"label": "x", "salary": 99}))
 
         rows = CSV.parse(run_export(db, domain, dt, "csv", auth_context: ctx))
         rows.first.should eq(["id", "label"]) # the invisible field is omitted from the header
@@ -249,22 +228,20 @@ describe Facet::Document::Export, tags: "db" do
         create_account_projection(db, "exp_vis_account", ["exp_vis_role"])
         ctx = caller_with_role(db, "exp_vis_account", "exp_vis_role")
 
-        create_export_doctype(db, domain, dt,
+        create_doctype_with_scopes(db, domain, dt,
           %({"label": {"type": "string"}, "salary": {"type": "integer", "tags": ["confidential"]}}))
-        create_export_doc(db, domain, dt, %({"label": "x", "salary": 99}))
+        create_doc_via_service(db, domain, dt, %({"label": "x", "salary": 99}))
 
         # A hidden field in the filter narrows the set — the oracle the fix
         # closes. The export must refuse it rather than run it.
         filter_err = Export.call(db, domain, dt, "csv",
           filters: {"salary__gte" => JSON::Any.new(1_i64)}, auth_context: ctx)
-        filter_err.should be_a(Facet::ServiceError)
-        filter_err.as(Facet::ServiceError).status.should eq(403)
+        expect_service_error(filter_err, 403)
 
         # A hidden field in the sort leaks the order — same refusal.
         sort_err = Export.call(db, domain, dt, "csv",
           sort: ["-salary"], auth_context: ctx)
-        sort_err.should be_a(Facet::ServiceError)
-        sort_err.as(Facet::ServiceError).status.should eq(403)
+        expect_service_error(sort_err, 403)
       end
     end
   end
@@ -292,13 +269,11 @@ describe Facet::Document::Export, tags: "db" do
 
     it "surface a malformed money filter as 422" do
       with_temp_doctype("expmoney") do |db, domain, dt|
-        create_export_doctype(db, domain, dt, %({"price": {"type": "money", "filters": ["comparison"]}}))
+        create_doctype_with_scopes(db, domain, dt, %({"price": {"type": "money", "filters": ["comparison"]}}))
 
         result = Export.call(db, domain, dt, "csv",
           filters: {"price__gte" => JSON::Any.new("XXX 100")})
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(422)
+        err = expect_service_error(result, 422)
         err.message.to_s.should contain("XXX")
       end
     end
@@ -307,8 +282,8 @@ describe Facet::Document::Export, tags: "db" do
   describe "batching" do
     it "keeps id ordering across batch boundaries" do
       with_temp_doctype("expbatch") do |db, domain, dt|
-        create_export_doctype(db, domain, dt, %({"label": {"type": "string"}}))
-        ids = Array.new(5) { create_export_doc(db, domain, dt, %({"label": "x"})) }
+        create_doctype_with_scopes(db, domain, dt, %({"label": {"type": "string"}}))
+        ids = Array.new(5) { create_doc_via_service(db, domain, dt, %({"label": "x"})) }
 
         rows = CSV.parse(run_export(db, domain, dt, "csv", batch_size: 2))
         rows.size.should eq(6)
@@ -320,9 +295,9 @@ describe Facet::Document::Export, tags: "db" do
   describe "view export — column selection" do
     it "writes the requested columns as the header and one cell per column, in order" do
       with_temp_doctype("expview") do |db, domain, dt|
-        create_export_doctype(db, domain, dt,
+        create_doctype_with_scopes(db, domain, dt,
           %({"label": {"type": "string"}, "amount": {"type": "integer"}, "price": {"type": "money"}, "active": {"type": "boolean"}}))
-        id = create_export_doc(db, domain, dt,
+        id = create_doc_via_service(db, domain, dt,
           %({"label": "first", "amount": 7, "price": {"value": "1.5", "currency": "USD"}, "active": true}))
 
         text = run_export(db, domain, dt, "csv",
@@ -343,8 +318,8 @@ describe Facet::Document::Export, tags: "db" do
 
     it "carries the id column when the caller names it" do
       with_temp_doctype("expviewid") do |db, domain, dt|
-        create_export_doctype(db, domain, dt, %({"label": {"type": "string"}}))
-        id = create_export_doc(db, domain, dt, %({"label": "x"}))
+        create_doctype_with_scopes(db, domain, dt, %({"label": {"type": "string"}}))
+        id = create_doc_via_service(db, domain, dt, %({"label": "x"}))
 
         rows = CSV.parse(run_export(db, domain, dt, "csv", columns: ["id", "label"]))
         rows.first.should eq(["id", "label"])
@@ -354,8 +329,8 @@ describe Facet::Document::Export, tags: "db" do
 
     it "renders timestamp cells in the export timezone as YYYY-MM-DD HH:MM:SS" do
       with_temp_doctype("expviewtz") do |db, domain, dt|
-        create_export_doctype(db, domain, dt, %({"label": {"type": "string"}}))
-        create_export_doc(db, domain, dt, %({"label": "x"}))
+        create_doctype_with_scopes(db, domain, dt, %({"label": {"type": "string"}}))
+        create_doc_via_service(db, domain, dt, %({"label": "x"}))
 
         rows = CSV.parse(run_export(db, domain, dt, "csv",
           columns: ["label", "created_at", "updated_at"], timezone: "Europe/Paris"))
@@ -366,8 +341,8 @@ describe Facet::Document::Export, tags: "db" do
 
     it "shifts a datetime field cell into the export timezone; a malformed stored value stays verbatim" do
       with_temp_doctype("expviewdt") do |db, domain, dt|
-        create_export_doctype(db, domain, dt, %({"when": {"type": "datetime"}}))
-        create_export_doc(db, domain, dt, %({"when": "2025-06-15T10:30:00+02:00"}))
+        create_doctype_with_scopes(db, domain, dt, %({"when": {"type": "datetime"}}))
+        create_doc_via_service(db, domain, dt, %({"when": "2025-06-15T10:30:00+02:00"}))
 
         rows = CSV.parse(run_export(db, domain, dt, "csv", columns: ["when"], timezone: "Europe/Paris"))
         rows[1][0].should eq("2025-06-15 10:30:00")
@@ -380,8 +355,8 @@ describe Facet::Document::Export, tags: "db" do
 
     it "answers an empty cell for an unknown column key (the route validates; this is the defensive fallback)" do
       with_temp_doctype("expviewunk") do |db, domain, dt|
-        create_export_doctype(db, domain, dt, %({"label": {"type": "string"}}))
-        create_export_doc(db, domain, dt, %({"label": "x"}))
+        create_doctype_with_scopes(db, domain, dt, %({"label": {"type": "string"}}))
+        create_doc_via_service(db, domain, dt, %({"label": "x"}))
 
         rows = CSV.parse(run_export(db, domain, dt, "csv", columns: ["label", "ghost"]))
         rows.first.should eq(["label", "ghost"])
@@ -392,23 +367,20 @@ describe Facet::Document::Export, tags: "db" do
 
     it "answers 422 for columns with a non-csv format" do
       with_temp_doctype("expviewjson") do |db, domain, dt|
-        create_export_doctype(db, domain, dt, %({"label": {"type": "string"}}))
+        create_doctype_with_scopes(db, domain, dt, %({"label": {"type": "string"}}))
 
         result = Export.call(db, domain, dt, "json", columns: ["label"])
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(422)
+        err = expect_service_error(result, 422)
         err.message.to_s.should contain("csv")
       end
     end
 
     it "answers 422 for an unloadable timezone" do
       with_temp_doctype("expviewbadtz") do |db, domain, dt|
-        create_export_doctype(db, domain, dt, %({"label": {"type": "string"}}))
+        create_doctype_with_scopes(db, domain, dt, %({"label": {"type": "string"}}))
 
         result = Export.call(db, domain, dt, "csv", columns: ["label"], timezone: "Mars/Olympus")
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(422)
+        expect_service_error(result, 422)
       end
     end
   end
@@ -416,12 +388,12 @@ describe Facet::Document::Export, tags: "db" do
   describe "view export — sort" do
     it "orders the run by the requested sort, across batch boundaries" do
       with_temp_doctype("expsorted") do |db, domain, dt|
-        create_export_doctype(db, domain, dt, %({"label": {"type": "string"}, "amount": {"type": "integer"}}))
-        create_export_doc(db, domain, dt, %({"label": "a", "amount": 30}))
-        create_export_doc(db, domain, dt, %({"label": "b", "amount": 10}))
-        create_export_doc(db, domain, dt, %({"label": "c", "amount": 20}))
-        create_export_doc(db, domain, dt, %({"label": "d"})) # null amount — NULLS LAST on ASC
-        create_export_doc(db, domain, dt, %({"label": "e", "amount": 5}))
+        create_doctype_with_scopes(db, domain, dt, %({"label": {"type": "string"}, "amount": {"type": "integer"}}))
+        create_doc_via_service(db, domain, dt, %({"label": "a", "amount": 30}))
+        create_doc_via_service(db, domain, dt, %({"label": "b", "amount": 10}))
+        create_doc_via_service(db, domain, dt, %({"label": "c", "amount": 20}))
+        create_doc_via_service(db, domain, dt, %({"label": "d"})) # null amount — NULLS LAST on ASC
+        create_doc_via_service(db, domain, dt, %({"label": "e", "amount": 5}))
 
         rows = CSV.parse(run_export(db, domain, dt, "csv",
           columns: ["label"], sort: ["amount"], batch_size: 2))
@@ -440,9 +412,9 @@ describe Facet::Document::Export, tags: "db" do
 
     it "answers 422 for a sort entry the definition cannot serve (B-158)" do
       with_temp_doctype("expsortdrop") do |db, domain, dt|
-        create_export_doctype(db, domain, dt,
+        create_doctype_with_scopes(db, domain, dt,
           %({"label": {"type": "string"}, "blob": {"type": "object"}}))
-        3.times { |i| create_export_doc(db, domain, dt, %({"label": "x#{i}", "blob": {"k": #{i}}})) }
+        3.times { |i| create_doc_via_service(db, domain, dt, %({"label": "x#{i}", "blob": {"k": #{i}}})) }
 
         # An unknown field refuses the run instead of silently keeping
         # id order.
@@ -470,11 +442,11 @@ describe Facet::Document::Export, tags: "db" do
         create_account_projection(db, "exp_vmask_owner", ["exp_vmask_role"])
         ctx = caller_with_role(db, "exp_vmask_owner", "exp_vmask_role")
 
-        create_export_doctype(db, domain, dt,
+        create_doctype_with_scopes(db, domain, dt,
           %({"owner": {"type": "reference", "doctype": "iam.Account"}, "label": {"type": "string"}, "salary": {"type": "integer", "tags": ["confidential"]}}),
           %({"mine": {"where": {"owner": "$self"}}}))
-        create_export_doc(db, domain, dt, %({"owner": "iam.Account.exp_vmask_owner", "label": "mine", "salary": 99}))
-        create_export_doc(db, domain, dt, %({"owner": "iam.Account.exp_vmask_other", "label": "theirs", "salary": 1}))
+        create_doc_via_service(db, domain, dt, %({"owner": "iam.Account.exp_vmask_owner", "label": "mine", "salary": 99}))
+        create_doc_via_service(db, domain, dt, %({"owner": "iam.Account.exp_vmask_other", "label": "theirs", "salary": 1}))
 
         rows = CSV.parse(run_export(db, domain, dt, "csv",
           columns: ["label", "salary"], auth_context: ctx))
@@ -489,8 +461,8 @@ describe Facet::Document::Export, tags: "db" do
   describe "purity" do
     it "touches mutations not at all and emits no document events" do
       with_temp_doctype("expnowrite") do |db, domain, dt|
-        create_export_doctype(db, domain, dt, %({"label": {"type": "string"}}))
-        2.times { create_export_doc(db, domain, dt, %({"label": "x"})) }
+        create_doctype_with_scopes(db, domain, dt, %({"label": {"type": "string"}}))
+        2.times { create_doc_via_service(db, domain, dt, %({"label": "x"})) }
 
         before = db.query_one("SELECT COUNT(*) FROM mutations", as: Int64)
 
@@ -511,9 +483,9 @@ describe Facet::Document::Export, tags: "db" do
   describe "byte budgets" do
     it "keeps id order without gaps when small batches reach the byte cap" do
       with_temp_doctype("expbytes") do |db, domain, dt|
-        create_export_doctype(db, domain, dt, %({"label": {"type": "string"}}))
+        create_doctype_with_scopes(db, domain, dt, %({"label": {"type": "string"}}))
         ids = Array.new(5) do |i|
-          create_export_doc(db, domain, dt, %({"label": "#{"x" * (20 + i * 10)}"}))
+          create_doc_via_service(db, domain, dt, %({"label": "#{"x" * (20 + i * 10)}"}))
         end
 
         rows = CSV.parse(run_export(db, domain, dt, "csv",
@@ -524,13 +496,13 @@ describe Facet::Document::Export, tags: "db" do
 
     it "keeps sorted order when small batches reach the byte cap" do
       with_temp_doctype("expbytesort") do |db, domain, dt|
-        create_export_doctype(db, domain, dt,
+        create_doctype_with_scopes(db, domain, dt,
           %({"label": {"type": "string"}, "amount": {"type": "integer"}}))
-        create_export_doc(db, domain, dt, %({"label": "a", "amount": 30}))
-        create_export_doc(db, domain, dt, %({"label": "b", "amount": 10}))
-        create_export_doc(db, domain, dt, %({"label": "c", "amount": 20}))
-        create_export_doc(db, domain, dt, %({"label": "d"}))
-        create_export_doc(db, domain, dt, %({"label": "e", "amount": 5}))
+        create_doc_via_service(db, domain, dt, %({"label": "a", "amount": 30}))
+        create_doc_via_service(db, domain, dt, %({"label": "b", "amount": 10}))
+        create_doc_via_service(db, domain, dt, %({"label": "c", "amount": 20}))
+        create_doc_via_service(db, domain, dt, %({"label": "d"}))
+        create_doc_via_service(db, domain, dt, %({"label": "e", "amount": 5}))
 
         rows = CSV.parse(run_export(db, domain, dt, "csv",
           columns: ["label"], sort: ["amount"],
@@ -541,8 +513,8 @@ describe Facet::Document::Export, tags: "db" do
 
     it "decodes each row once when one row fills each id-order batch" do
       with_temp_doctype("expdecode") do |db, domain, dt|
-        create_export_doctype(db, domain, dt, %({"label": {"type": "string"}}))
-        ids = Array.new(4) { create_export_doc(db, domain, dt, %({"label": "same"})) }
+        create_doctype_with_scopes(db, domain, dt, %({"label": {"type": "string"}}))
+        ids = Array.new(4) { create_doc_via_service(db, domain, dt, %({"label": "same"})) }
         row_bytes = export_row_bytes(db, ids.first)
 
         Export.reset_spec_row_decodes
@@ -556,10 +528,10 @@ describe Facet::Document::Export, tags: "db" do
 
     it "decodes each row once when one row fills each sorted batch" do
       with_temp_doctype("expdecodesort") do |db, domain, dt|
-        create_export_doctype(db, domain, dt,
+        create_doctype_with_scopes(db, domain, dt,
           %({"label": {"type": "string"}, "amount": {"type": "integer"}}))
         ids = [40, 10, 30, 20].map do |amount|
-          create_export_doc(db, domain, dt, %({"label": "same", "amount": #{amount}}))
+          create_doc_via_service(db, domain, dt, %({"label": "same", "amount": #{amount}}))
         end
         row_bytes = export_row_bytes(db, ids.first)
 
@@ -575,14 +547,12 @@ describe Facet::Document::Export, tags: "db" do
 
     it "refuses one row over the hard byte limit with its id named" do
       with_temp_doctype("exprowbytes") do |db, domain, dt|
-        create_export_doctype(db, domain, dt, %({"label": {"type": "string"}}))
-        doc_id = create_export_doc(db, domain, dt, %({"label": "#{"x" * 500}"}))
+        create_doctype_with_scopes(db, domain, dt, %({"label": {"type": "string"}}))
+        doc_id = create_doc_via_service(db, domain, dt, %({"label": "#{"x" * 500}"}))
 
         result = Export.call(db, domain, dt, "json",
           batch_size: 2, batch_bytes: 128_i64, max_row_bytes: 128_i64)
-        result.should be_a(Facet::ServiceError)
-        error = result.as(Facet::ServiceError)
-        error.status.should eq(422)
+        error = expect_service_error(result, 422)
         error.message.to_s.should contain("per-row limit")
         error.message.to_s.should contain(doc_id)
       end
@@ -590,10 +560,9 @@ describe Facet::Document::Export, tags: "db" do
 
     it "refuses a non-positive byte budget before reading rows" do
       with_temp_doctype("expbadbytes") do |db, domain, dt|
-        create_export_doctype(db, domain, dt, %({"label": {"type": "string"}}))
+        create_doctype_with_scopes(db, domain, dt, %({"label": {"type": "string"}}))
         result = Export.call(db, domain, dt, "csv", batch_bytes: 0_i64)
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(422)
+        expect_service_error(result, 422)
         result.as(Facet::ServiceError).message.to_s.should contain("batch_bytes")
       end
     end
@@ -602,19 +571,17 @@ describe Facet::Document::Export, tags: "db" do
   describe "input validation" do
     it "answers 422 for an unknown format" do
       with_temp_doctype("expformat") do |db, domain, dt|
-        create_export_doctype(db, domain, dt, %({"label": {"type": "string"}}))
+        create_doctype_with_scopes(db, domain, dt, %({"label": {"type": "string"}}))
 
         result = Export.call(db, domain, dt, "yaml")
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(422)
+        expect_service_error(result, 422)
       end
     end
 
     it "answers 404 for an unknown doctype" do
       with_db do |db|
         result = Export.call(db, "expnone", "Nobody", "csv")
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(404)
+        expect_service_error(result, 404)
       end
     end
   end

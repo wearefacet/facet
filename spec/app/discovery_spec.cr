@@ -35,25 +35,11 @@ HTTPTest.init
 # See `doc/backend/app-system.md` → Discovery for the contract and the
 # served behaviour.
 describe "GET /Api/iam/apps/:slug/discovery", tags: ["db", "redis"] do
-  around_each do |example|
-    redis_cleanup
-    Facet::HTTP::AuthHandler.enabled = true
-    Facet::OAuth::OriginCache.reset
-    Facet::App::DiscoveryCache.reset
-    begin
-      example.run
-    ensure
-      Facet::HTTP::AuthHandler.enabled = false
-      Facet::OAuth::OriginCache.reset
-      Facet::App::DiscoveryCache.reset
-      redis_cleanup
-    end
-  end
+  around_each { |example| with_oauth_http_auth_handler(example, discovery_cache: true) }
 
   before_each do
     with_db do |db|
-      seed_app_doctypes(db)
-      seed_iam_doctypes(db)
+      seed_app_iam_doctypes(db)
       seed_discovery_crm(db)
     end
   end
@@ -1147,15 +1133,12 @@ private def discovery_reset_scenario : Nil
   with_db do |db|
     db.exec(SeededBaseline::TRUNCATE_SQL)
   end
-  Facet::Doctype::DefinitionStore.cache.clear
-  Facet::Grants::Registry.mark_stale
-  Fiber.current.auth_context = nil
+  reset_spec_caches
   Facet::App::DiscoveryCache.reset
   Facet::OAuth::OriginCache.reset
   redis_cleanup
   with_db do |db|
-    seed_app_doctypes(db)
-    seed_iam_doctypes(db)
+    seed_app_iam_doctypes(db)
     seed_discovery_crm(db)
   end
 end

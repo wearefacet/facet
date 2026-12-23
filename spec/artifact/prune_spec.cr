@@ -40,10 +40,6 @@ require "json"
 
 DOMAIN_PRUNE = "artprune"
 
-def truncate_prune_tables
-  with_db &.exec("TRUNCATE mutations, projections, artifact_references, artifact_grants, artifact_owners, artifacts RESTART IDENTITY CASCADE")
-end
-
 # Inserts an `artifacts` row directly (no shrine put — prune operates on
 # the DB rows). `created_at` defaults to 31 days ago so the row is past the
 # standard 30-day prune window — callers that want to exercise the
@@ -106,13 +102,11 @@ end
 
 private def prune_reset(db)
   db.exec("TRUNCATE mutations, projections, artifact_references, artifact_grants, artifact_owners, artifacts RESTART IDENTITY CASCADE")
-  Facet::Doctype::DefinitionStore.cache.clear
-  Facet::Grants::Registry.mark_stale
-  Fiber.current.auth_context = nil
+  reset_spec_caches
 end
 
 describe Facet::Artifact::Prune, tags: "db" do
-  before_each { truncate_prune_tables }
+  before_each { truncate_artifact_and_document_tables }
 
   describe ".each_eligible_id" do
     it "walks every eligibility rule across windows, owners and references" do

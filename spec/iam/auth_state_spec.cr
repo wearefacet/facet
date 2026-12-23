@@ -61,10 +61,7 @@ private def auth_state_setup : Nil
 end
 
 private def auth_state_reset : Nil
-  db_truncate_mutations
-  Facet::Doctype::DefinitionStore.cache.clear
-  Facet::Grants::Registry.mark_stale
-  Fiber.current.auth_context = nil
+  reset_spec_state
   auth_state_setup
 end
 

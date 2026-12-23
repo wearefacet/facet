@@ -350,24 +350,3 @@ end
 # Helper: writes a hooks array onto a `core.Domain` document, bypassing
 # the authoring gate (the focus here is lifecycle, not authoring — which
 # `authoring_gate_spec.cr` exercises).
-private def upsert_domain_with_hooks(db, owning_domain, hooks_array : Array)
-  exists = db.query_one?(
-    "SELECT 1 FROM projections WHERE domain='core' AND doc_type='Domain' AND id=$1 AND deleted_at IS NULL",
-    owning_domain,
-    as: Int32,
-  )
-  body = {"hooks" => hooks_array}.to_json
-  if exists.nil?
-    Facet::Mutation::Client.create(
-      db, "core", "Domain",
-      doc_id: owning_domain,
-      content: body,
-      actioner_id: "system:test",
-    )
-  else
-    Facet::Mutation::Client.update(
-      db, "core", "Domain", owning_domain,
-      diff_json: %({"set": [{"path": ["hooks"], "value": #{hooks_array.to_json}}]}),
-    )
-  end
-end

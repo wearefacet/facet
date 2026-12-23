@@ -47,9 +47,7 @@ private def pd_reset_scenario : Nil
   with_db do |db|
     db.exec(SeededBaseline::TRUNCATE_SQL)
   end
-  Facet::Doctype::DefinitionStore.cache.clear
-  Facet::Grants::Registry.mark_stale
-  Fiber.current.auth_context = nil
+  reset_spec_caches
 end
 
 private def pd_draft(db, content = "{}")
@@ -338,9 +336,7 @@ describe Facet::Domain::Publish do
         pd_doctype(db, draft, "Status", %({"name": {"type": "string"}}))
 
         result = pd_publish(db, draft, "orders", documents: pd_selection(["Nope"]))
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(422)
+        err = expect_service_error(result, 422)
         err.message.should contain("Nope")
         err.message.should contain("not defined in draft")
       end
@@ -406,9 +402,7 @@ describe Facet::Domain::Publish do
           pd_doc(db, draft, "Order", "#{draft}.Order.9", %({"name": "draft order"}))
 
           result = pd_publish(db, draft, "orders", overwrite: true, documents: pd_selection(["Order"]))
-          result.should be_a(Facet::ServiceError)
-          err = result.as(Facet::ServiceError)
-          err.status.should eq(422)
+          err = expect_service_error(result, 422)
           err.message.should contain("already exists on the target")
           err.message.should contain("orders.Order")
 

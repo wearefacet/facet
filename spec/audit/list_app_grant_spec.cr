@@ -42,8 +42,7 @@ private def seed_audit_target(db, domain : String, doctype : String, name : Stri
   schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"name": {"type": "string"}}})
   Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system)
   result = Facet::Document::Create.call(db, domain, doctype, %({"name": "#{name}"}), Facet::RBAC::AuthContext.system)
-  result.should be_a(Facet::Document::Create::Result)
-  result.as(Facet::Document::Create::Result).projection.id
+  expect_create_success(result).projection.id
 end
 
 # The bug shape: a wildcard-read role ceiling-limited by a narrow grant.
@@ -65,8 +64,7 @@ describe "Audit::List global mode under an app-scoped identity", tags: "db" do
       ctx = wildcard_read_ctx_with_narrow_grant
 
       result = Facet::Audit::List.call(db, auth_context: ctx)
-      result.should be_a(Facet::ServiceError)
-      result.as(Facet::ServiceError).status.should eq(403)
+      expect_service_error(result, 403)
     end
   end
 
@@ -78,8 +76,7 @@ describe "Audit::List global mode under an app-scoped identity", tags: "db" do
 
       result = Facet::Audit::List.call(
         db, filters: {"domain__eq" => JSON::Any.new("crm")}, auth_context: ctx)
-      result.should be_a(Facet::ServiceError)
-      result.as(Facet::ServiceError).status.should eq(403)
+      expect_service_error(result, 403)
     end
   end
 
@@ -96,8 +93,7 @@ describe "Audit::List global mode under an app-scoped identity", tags: "db" do
       ctx = app_audit_ctx(r, grant)
 
       result = Facet::Audit::List.call(db, auth_context: ctx)
-      result.should be_a(Facet::ServiceError)
-      result.as(Facet::ServiceError).status.should eq(403)
+      expect_service_error(result, 403)
     end
   end
 

@@ -35,13 +35,6 @@ def create_person_doc(db, full_name = "Alice Liddell")
   {id: person_id, content: content}
 end
 
-private def syncp_reset_between : Nil
-  db_truncate_mutations
-  Facet::Doctype::DefinitionStore.cache.clear
-  Facet::Grants::Registry.mark_stale
-  Fiber.current.auth_context = nil
-end
-
 module Facet::Replication
   describe SyncPull, tags: "db" do
     # ── Tests ───────────────────────────────────────────────────────
@@ -60,7 +53,7 @@ module Facet::Replication
         result.as_h["person_full_name"]?.try(&.as_s).should eq("Alice Liddell")
       end
       # leaves replica null when source is deleted (create path)
-      syncp_reset_between
+      reset_spec_state
       with_db do |db|
         employee_defn = setup_sync_pull(db)
         # Use a non-existent source id.
@@ -72,7 +65,7 @@ module Facet::Replication
         result.as_h["person_full_name"]?.should be_nil
       end
       # pulls the new source field value when `via` changed (update path)
-      syncp_reset_between
+      reset_spec_state
       with_db do |db|
         employee_defn = setup_sync_pull(db)
         # Create the original source then a second source; the update
@@ -90,7 +83,7 @@ module Facet::Replication
         result.as_h["person_full_name"]?.try(&.as_s).should eq("Bob Builder")
       end
       # does not touch replica when unrelated `via` field changed
-      syncp_reset_between
+      reset_spec_state
       with_db do |db|
         employee_defn = setup_sync_pull(db)
         person = create_person_doc(db, "Alice Liddell")
@@ -105,7 +98,7 @@ module Facet::Replication
         result.as_h["person_full_name"]?.try(&.as_s).should eq("Alice Liddell")
       end
       # leaves replica untouched when via value is null
-      syncp_reset_between
+      reset_spec_state
       with_db do |db|
         employee_defn = setup_sync_pull(db)
 
@@ -117,7 +110,7 @@ module Facet::Replication
         result.as_h["person_full_name"]?.should be_nil
       end
       # leaves replica null when the source field is no longer declared
-      syncp_reset_between
+      reset_spec_state
       with_db do |db|
         employee_defn = setup_sync_pull(db)
         # Create the source while `full_name` is still declared, so the
@@ -147,7 +140,7 @@ module Facet::Replication
         result.as_h["person_full_name"]?.should be_nil
       end
       # leaves replica null when the source field is a secret (B-164)
-      syncp_reset_between
+      reset_spec_state
       with_db do |db|
         # Source doctype whose token field is a secret.
         create_simple_doctype(db, "identity", "Vault", %({

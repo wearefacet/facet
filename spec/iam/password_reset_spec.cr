@@ -151,9 +151,7 @@ describe Facet::IAM::PasswordReset, tags: ["db", "redis"] do
         create_test_account(db, email: "reset@example.com")
 
         result = Facet::IAM::PasswordReset.confirm(db, "totally-fake-token", "new-password-1")
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(401)
+        err = expect_service_error(result, 401)
 
         # Case: rejects an expired token
         redis_cleanup
@@ -162,9 +160,7 @@ describe Facet::IAM::PasswordReset, tags: ["db", "redis"] do
         expire_reset_token(db, account_id)
 
         result = Facet::IAM::PasswordReset.confirm(db, reset_token, "new-password-1")
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(401)
+        err = expect_service_error(result, 401)
       end
     end
 
@@ -174,9 +170,7 @@ describe Facet::IAM::PasswordReset, tags: ["db", "redis"] do
         reset_token = mint_reset_token(db, account_id)
 
         result = Facet::IAM::PasswordReset.confirm(db, reset_token, "short")
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(422)
+        err = expect_service_error(result, 422)
 
         # Token should still be usable — short-password is a client error,
         # not a consumption event.
@@ -194,9 +188,7 @@ describe Facet::IAM::PasswordReset, tags: ["db", "redis"] do
         r1.should be_a(Facet::IAM::PasswordReset::Confirmed)
 
         r2 = Facet::IAM::PasswordReset.confirm(db, reset_token, "another-password-1")
-        r2.should be_a(Facet::ServiceError)
-        err = r2.as(Facet::ServiceError)
-        err.status.should eq(401)
+        err = expect_service_error(r2, 401)
       end
     end
 
@@ -329,9 +321,7 @@ describe Facet::IAM::PasswordReset, tags: ["db", "redis"] do
         reset_token = mint_reset_token(db, account_id)
 
         result = Facet::IAM::PasswordReset.confirm(db, reset_token, "new-password-1")
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(403)
+        err = expect_service_error(result, 403)
         err.message.should eq("Account is disabled")
 
         Facet::Secrets.verify(db, "iam.Account.#{account_id}", "password", "old-password-1").should be_true
@@ -350,8 +340,7 @@ describe Facet::IAM::PasswordReset, tags: ["db", "redis"] do
         reset_token = mint_reset_token(db, account_id)
 
         result = Facet::IAM::PasswordReset.confirm(db, reset_token, "new-password-1")
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(403)
+        expect_service_error(result, 403)
 
         status = db.query_one(
           "SELECT content->>'status' FROM projections WHERE id = $1",
@@ -371,8 +360,7 @@ describe Facet::IAM::PasswordReset, tags: ["db", "redis"] do
                 "WHERE domain = 'iam' AND doc_type = 'Account' AND id = $1", account_id)
 
         result = Facet::IAM::PasswordReset.confirm(db, reset_token, "new-password-1")
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(401)
+        expect_service_error(result, 401)
         Facet::Secrets.verify(db, "iam.Account.#{account_id}", "password", "test-password").should be_true
         Facet::Secrets.verify(db, "iam.Account.#{account_id}", "password", "new-password-1").should be_false
       end

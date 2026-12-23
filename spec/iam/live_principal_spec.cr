@@ -31,10 +31,7 @@ describe Facet::IAM::LivePrincipal, tags: "db" do
     end
 
     # rejects a disabled account and an account with no status
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_state
     with_db do |db|
       disabled_id = create_test_account(db, email: "live-disabled@example.com",
         status: "disabled", roles: ["iam.Roles.editor"], default_role: "iam.Roles.editor")
@@ -56,10 +53,7 @@ describe Facet::IAM::LivePrincipal, tags: "db" do
     end
 
     # rejects a missing account
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_state
     with_db do |db|
       expect_raises(Facet::IAM::LivePrincipal::Invalid, /no longer exists/) do
         Facet::IAM::LivePrincipal.live_account!(db, "account_missing")

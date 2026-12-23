@@ -38,9 +38,7 @@ module Facet::Replication
         })
 
         result = Facet::Doctype::Create.call(db, "core", "DocType", body, Facet::RBAC::AuthContext.system)
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(422)
+        err = expect_service_error(result, 422)
         err.message.should contain("Replication validation failed")
         err.details.not_nil!.any? { |d| d.message.includes?("vault_token") && d.message.includes?("secret") }.should be_true
       end
@@ -70,9 +68,7 @@ module Facet::Replication
         })
 
         result = Facet::Doctype::Update.call(db, "hr.Employee", body, Facet::RBAC::AuthContext.system)
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(422)
+        err = expect_service_error(result, 422)
         err.message.should contain("Replication validation failed")
       end
     end
@@ -97,9 +93,7 @@ module Facet::Replication
         # at authoring (F02-01) — `qualified_doctype` never expands it, so
         # the field would refuse every value at write time.
         result = Facet::Doctype::Create.call(db, "core", "DocType", body, Facet::RBAC::AuthContext.system)
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(422)
+        err = expect_service_error(result, 422)
         err.message.should contain("Doctype validation failed")
         err.details.not_nil!.any? { |d| d.message.includes?("bare reference target 'Vault'") }.should be_true
 
@@ -142,9 +136,7 @@ module Facet::Replication
         })
 
         result = Facet::Doctype::Create.call(db, "core", "DocType", body, Facet::RBAC::AuthContext.system)
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(422)
+        err = expect_service_error(result, 422)
         err.message.should contain("Replication validation failed")
         err.details.not_nil!.any? { |d| d.message.includes?("person_full_name") && d.message.includes?("pay") }.should be_true
 
@@ -180,9 +172,7 @@ module Facet::Replication
         })
 
         result = Facet::Doctype::Update.call(db, "hr.Employee", body, Facet::RBAC::AuthContext.system)
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(422)
+        err = expect_service_error(result, 422)
         err.message.should contain("Replication validation failed")
       end
     end
@@ -254,9 +244,7 @@ module Facet::Replication
         })
 
         result = Facet::Doctype::Create.call(db, "core", "DocType", body, Facet::RBAC::AuthContext.system)
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(422)
+        err = expect_service_error(result, 422)
         err.message.should contain("Replication validation failed")
         err.details.not_nil!.any? { |d| d.message.includes?("person_name") && d.message.includes?("is itself a replicated field") }.should be_true
       end
@@ -288,9 +276,7 @@ module Facet::Replication
         })
 
         result = Facet::Doctype::Create.call(db, "core", "DocType", body, Facet::RBAC::AuthContext.system)
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(422)
+        err = expect_service_error(result, 422)
         err.message.should contain("Replication validation failed")
       end
     end

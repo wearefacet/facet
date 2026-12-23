@@ -11,8 +11,7 @@ require "../../src/rbac"
 describe Facet::Document::Create, tags: "db" do
   describe "body id guard" do
     it "rejects a body id on a non-Domain create" do
-      with_temp_doctype("bidplain") do |db, domain, doctype|
-        ensure_domain(db, domain)
+      with_temp_domain_doctype("bidplain") do |db, domain, doctype|
         defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"title": {"type": "string", "required": true}}})
         Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system)
 
@@ -28,8 +27,7 @@ describe Facet::Document::Create, tags: "db" do
     end
 
     it "rejects an unknown top-level key on a compound body and persists nothing" do
-      with_temp_doctype("bidcompound") do |db, domain, doctype|
-        ensure_domain(db, domain)
+      with_temp_domain_doctype("bidcompound") do |db, domain, doctype|
         child_dt = "#{doctype}Kid"
         parent_defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "aggregate_root": true, "search": "{{ display_name }}", "fields": {"name": {"type": "string"}}, "children": {"items": {"doctype": "#{child_dt}", "collection": true}}})
         Facet::Document::Create.call(db, "core", "DocType", parent_defn, Facet::RBAC::AuthContext.system)
@@ -69,8 +67,7 @@ describe Facet::Document::Create, tags: "db" do
     end
 
     it "rejects a doctype that declares the reserved id field" do
-      with_temp_doctype("bidfield") do |db, domain, doctype|
-        ensure_domain(db, domain)
+      with_temp_domain_doctype("bidfield") do |db, domain, doctype|
         defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"id": {"type": "string"}, "title": {"type": "string", "required": true}}})
         result = Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system)
         err = expect_create_error(result, status: 422)
@@ -79,8 +76,7 @@ describe Facet::Document::Create, tags: "db" do
     end
 
     it "rejects a body id on a compound child body" do
-      with_temp_doctype("bidchild") do |db, domain, doctype|
-        ensure_domain(db, domain)
+      with_temp_domain_doctype("bidchild") do |db, domain, doctype|
         child_dt = "#{doctype}Kid"
         parent_defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "aggregate_root": true, "search": "{{ display_name }}", "fields": {"name": {"type": "string"}}, "children": {"items": {"doctype": "#{child_dt}", "collection": true}}})
         Facet::Document::Create.call(db, "core", "DocType", parent_defn, Facet::RBAC::AuthContext.system)
@@ -89,9 +85,7 @@ describe Facet::Document::Create, tags: "db" do
 
         body = %({"$content": {"name": "Parent"}, "$children": {"items": [{"id": "kid-1", "label": "Child A"}]}})
         result = Facet::Document::CreateWithChildren.call(db, domain, doctype, body, Facet::RBAC::AuthContext.system)
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(422)
+        err = expect_service_error(result, 422)
         err.message.should contain("Failed to create child 'items'")
         err.message.should contain("Document validation failed")
       end
@@ -102,8 +96,7 @@ end
 describe Facet::Document::Update, tags: "db" do
   describe "server-owned keys guard" do
     it "rejects a patch carrying each server-owned key and leaves the document unchanged" do
-      with_temp_doctype("bidupd") do |db, domain, doctype|
-        ensure_domain(db, domain)
+      with_temp_domain_doctype("bidupd") do |db, domain, doctype|
         defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"title": {"type": "string", "required": true}}})
         Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system)
 
@@ -136,8 +129,7 @@ describe Facet::Document::Update, tags: "db" do
     end
 
     it "rejects a doctype that declares the reserved id field" do
-      with_temp_doctype("bidupdfield") do |db, domain, doctype|
-        ensure_domain(db, domain)
+      with_temp_domain_doctype("bidupdfield") do |db, domain, doctype|
         defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"id": {"type": "string"}, "title": {"type": "string", "required": true}}})
         result = Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system)
         err = expect_create_error(result, status: 422)
@@ -146,8 +138,7 @@ describe Facet::Document::Update, tags: "db" do
     end
 
     it "accepts a normal patch" do
-      with_temp_doctype("bidupdplain") do |db, domain, doctype|
-        ensure_domain(db, domain)
+      with_temp_domain_doctype("bidupdplain") do |db, domain, doctype|
         defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"title": {"type": "string", "required": true}}})
         Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system)
 
@@ -160,8 +151,7 @@ describe Facet::Document::Update, tags: "db" do
     end
 
     it "accepts a nested id key inside a declared field" do
-      with_temp_doctype("bidupdnest") do |db, domain, doctype|
-        ensure_domain(db, domain)
+      with_temp_domain_doctype("bidupdnest") do |db, domain, doctype|
         defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"title": {"type": "string", "required": true}, "extra": {"type": "any"}}})
         Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system)
 

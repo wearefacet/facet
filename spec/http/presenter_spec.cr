@@ -14,10 +14,6 @@ HTTPTest.init
 # responses and agent-tool mutation results present content through the
 # shared presenter, so invisible fields never reach the wire. Read results
 # are already masked — presentation is idempotent.
-private def presenter_seed(db)
-  restore_seeded_baseline(db)
-  Facet::Doctype::DefinitionStore.cache.clear
-end
 
 private def presenter_role(tags : Array(String), domain : String, doctype : String)
   presenter_role_with_child(tags, domain, doctype, nil)
@@ -60,7 +56,7 @@ end
 describe "Document::Presenter on write responses", tags: "db" do
   it "masks create responses over HTTP" do
     with_temp_doctype("presp") do |db, domain, doctype|
-      presenter_seed(db)
+      restore_seeded_baseline(db)
       presenter_doctype(db, domain, doctype)
       # The masked caller cannot submit invisible content (the write guard
       # refuses it), so the masked create response is exercised by the
@@ -83,7 +79,7 @@ describe "Document::Presenter on write responses", tags: "db" do
 
   it "masks update and action responses, and a wildcard-tag caller sees raw values" do
     with_temp_doctype("presu") do |db, domain, doctype|
-      presenter_seed(db)
+      restore_seeded_baseline(db)
       presenter_doctype(db, domain, doctype)
       sys = Facet::RBAC::AuthContext.system
 
@@ -122,7 +118,7 @@ describe "Document::Presenter on write responses", tags: "db" do
 
   it "masks rollback and restore responses over HTTP" do
     with_temp_doctype("presr") do |db, domain, doctype|
-      presenter_seed(db)
+      restore_seeded_baseline(db)
       presenter_doctype(db, domain, doctype)
       sys = Facet::RBAC::AuthContext.system
 
@@ -151,7 +147,7 @@ describe "Document::Presenter on write responses", tags: "db" do
 
   it "masks agent-tool mutation results (MCP shape)" do
     with_temp_doctype("presm") do |db, domain, doctype|
-      presenter_seed(db)
+      restore_seeded_baseline(db)
       presenter_doctype(db, domain, doctype)
       ctx_auth = presenter_role(["default"], domain, doctype)
 
@@ -181,7 +177,7 @@ describe "Document::Presenter on write responses", tags: "db" do
 
   it "keeps state/mid metadata unchanged and masks compound children with their own definition" do
     with_temp_doctype("presc") do |db, domain, parent|
-      presenter_seed(db)
+      restore_seeded_baseline(db)
       ensure_domain(db, domain)
 
       # Parent with an invisible field, child with its own invisible field.

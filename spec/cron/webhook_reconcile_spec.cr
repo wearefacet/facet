@@ -57,9 +57,7 @@ private def reset_webhook_reconcile_state
   Facet::Webhook::Manager.reset!
   db_truncate_mutations
   with_db(&.exec("DELETE FROM background_jobs"))
-  Facet::Doctype::DefinitionStore.cache.clear
-  Facet::Grants::Registry.mark_stale
-  Fiber.current.auth_context = nil
+  reset_spec_caches
   redis_cleanup
   Facet::Jobs::Manager.instance = Facet::Jobs::Manager.new
   Facet::Webhook::Manager.instance = Facet::Webhook::Manager.new(

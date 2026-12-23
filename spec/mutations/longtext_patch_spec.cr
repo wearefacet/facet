@@ -45,13 +45,6 @@ def long_body(lines : Int32) : String
   end
 end
 
-private def reset_longtext_patch_state
-  db_truncate_mutations
-  Facet::Doctype::DefinitionStore.cache.clear
-  Facet::Grants::Registry.mark_stale
-  Fiber.current.auth_context = nil
-end
-
 describe "Mutation longtext patch", tags: "db" do
   it "patches, falls back, rolls back, normalizes and rejects stale longtext updates" do
     # emits a patch set-entry for a small edit in a long longtext
@@ -78,7 +71,7 @@ describe "Mutation longtext patch", tags: "db" do
     end
 
     # falls back to a plain value when the longtext change is small enough
-    reset_longtext_patch_state
+    reset_spec_state
     short_body = "hello"
     with_longtext_doc(short_body) do |db, doctype, doc_id, _|
       patch = %({"body": "world"})
@@ -98,7 +91,7 @@ describe "Mutation longtext patch", tags: "db" do
     end
 
     # rolls back a patched longtext update via Audit::Rollback
-    reset_longtext_patch_state
+    reset_spec_state
     body = long_body(80)
     with_longtext_doc(body) do |db, doctype, doc_id, _|
       edited = body.gsub("this is paragraph 40", "this is paragraph 40 (revised)")
@@ -121,7 +114,7 @@ describe "Mutation longtext patch", tags: "db" do
     end
 
     # normalizes \r\n to \n on create and update of longtext
-    reset_longtext_patch_state
+    reset_spec_state
     body_with_crlf = "first line\r\nsecond line\r\nthird line"
     with_longtext_doc(body_with_crlf) do |db, doctype, doc_id, _|
       # Create normalization
@@ -138,7 +131,7 @@ describe "Mutation longtext patch", tags: "db" do
     end
 
     # raises (rolls back the mutation) when a patch context line is stale
-    reset_longtext_patch_state
+    reset_spec_state
     body = long_body(50)
     with_longtext_doc(body) do |db, doctype, doc_id, _|
       # Compute a patch against the current body, then break the body before

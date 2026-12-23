@@ -535,8 +535,7 @@ describe "Document write locking", tags: "db" do
     end
 
     # locks the root ancestor before the immediate parent during child create
-    with_temp_doctype("lock") do |db, domain, root|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype("lock") do |db, domain, root|
       child = "#{root}Item"
       grand = "#{root}Note"
       composition_define_trio(db, domain, root, child, grand)
@@ -802,8 +801,7 @@ describe "Document root-first write locking", tags: "db" do
         racer.exec("COMMIT")
 
         outcome = write_lock_receive(done, "the reparented nested update")
-        outcome.should be_a(Facet::ServiceError)
-        outcome.as(Facet::ServiceError).status.should eq(404)
+        expect_service_error(outcome, 404)
         projection = Facet::Mutation::Client.fetch_projection(db, domain, fixture.grand, grand_id)
         projection.content["body"].as_s.should eq("Note")
       ensure

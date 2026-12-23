@@ -36,18 +36,6 @@ private class FakeClock
   end
 end
 
-# Wait helper：cooperatively yields until `cond` returns true or the timeout
-# elapses. Mirrors `Index::Manager.wait_for_pending_fibers` semantics.
-private def wait_until(timeout : Time::Span = 5.seconds, &cond : -> Bool) : Bool
-  deadline = Time.utc + timeout
-  loop do
-    return true if cond.call
-    return false if Time.utc >= deadline
-    Fiber.yield
-    sleep 10.milliseconds
-  end
-end
-
 describe Facet::Cron::Scheduler do
   it "registers, sorts, replaces, unregisters, fires, isolates failures, logs, and advances tasks" do
     # computes next_run and registers a task

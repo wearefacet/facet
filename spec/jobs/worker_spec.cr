@@ -191,16 +191,6 @@ private class SpecLiveness
   end
 end
 
-private def wait_until(timeout : Time::Span = 5.seconds, &cond : -> Bool) : Bool
-  deadline = Time.utc + timeout
-  loop do
-    return true if cond.call
-    return false if Time.utc >= deadline
-    Fiber.yield
-    sleep 10.milliseconds
-  end
-end
-
 # Lets pending loop/job fibers run to a quiet point without asserting
 # anything. Used to drain an in-flight tick before a stop-related assert.
 private def enqueue_row(db : DB::Connection, kind : String = "test", *, max_attempts : Int32? = nil, backoff : Array(Int32)? = nil, run_after : Time? = nil) : String
@@ -261,9 +251,7 @@ private def worker_reset_scenario : Nil
     db.exec("DELETE FROM background_jobs")
     db.exec("DELETE FROM webhook_calls")
   end
-  Facet::Doctype::DefinitionStore.cache.clear
-  Facet::Grants::Registry.mark_stale
-  Fiber.current.auth_context = nil
+  reset_spec_caches
   Facet::MetricsCollectors.reset!
   WorkerSpecState.reset
   Facet::Metrics.reset

@@ -42,8 +42,7 @@ describe "Database.with_transaction error rollback", tags: "db" do
   end
 
   it "rolls back a compound create when a child fails validation" do
-    with_temp_doctype("txnerr") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype("txnerr") do |db, domain, doctype|
       child_dt = "#{doctype}Child"
       parent_defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "aggregate_root": true, "search": "{{ display_name }}", "fields": {"name": {"type": "string"}}, "children": {"items": {"doctype": "#{child_dt}", "collection": true}}})
       Facet::Document::Create.call(db, "core", "DocType", parent_defn, Facet::RBAC::AuthContext.system)
@@ -54,9 +53,7 @@ describe "Database.with_transaction error rollback", tags: "db" do
       result = Facet::Database.with_transaction do |txn|
         Facet::Document::CreateWithChildren.call(txn, domain, doctype, body, Facet::RBAC::AuthContext.system)
       end
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(422)
+      err = expect_service_error(result, 422)
 
       # The parent and the valid first child never reached the store.
       # The doctype rows live in the core domain, so a domain count of
@@ -69,8 +66,7 @@ describe "Database.with_transaction error rollback", tags: "db" do
   end
 
   it "discards the buffered events of a failed compound create" do
-    with_temp_doctype("txnevt") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype("txnevt") do |db, domain, doctype|
       child_dt = "#{doctype}Child"
       parent_defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "aggregate_root": true, "search": "{{ display_name }}", "fields": {"name": {"type": "string"}}, "children": {"items": {"doctype": "#{child_dt}", "collection": true}}})
       Facet::Document::Create.call(db, "core", "DocType", parent_defn, Facet::RBAC::AuthContext.system)
@@ -259,8 +255,7 @@ describe "Database.with_transaction error rollback", tags: "db" do
   end
 
   it "commits a successful compound create" do
-    with_temp_doctype("txnok") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype("txnok") do |db, domain, doctype|
       child_dt = "#{doctype}Child"
       parent_defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "aggregate_root": true, "search": "{{ display_name }}", "fields": {"name": {"type": "string"}}, "children": {"items": {"doctype": "#{child_dt}", "collection": true}}})
       Facet::Document::Create.call(db, "core", "DocType", parent_defn, Facet::RBAC::AuthContext.system)

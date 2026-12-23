@@ -20,10 +20,7 @@ describe "Mutation::Retention", tags: "db" do
     end
 
     # prefers the runtime pin over the file value
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_state
     Facet::SystemSettings.reset_cache!
     with_db do |db|
       ensure_settings_doc(db)
@@ -36,10 +33,7 @@ describe "Mutation::Retention", tags: "db" do
     end
 
     # applies the per-doctype override over a non-zero base
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_state
     Facet::SystemSettings.reset_cache!
     cfg = Facet::Config.instance
     cfg.mutations.retention_overrides["retentionspec.Widget"] = 7

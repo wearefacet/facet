@@ -9,18 +9,6 @@ require "../../src/event/message"
 # Mirrors `spec/replication/handler_spec.cr`'s `source_message` helper —
 # builds a message in the wire shape that the `Event::Manager` would
 # hand the handler. The `reentrant:` flag is the one-hop gate (decision 5).
-def hooks_source_message(domain, doc_type, event_name, source_id, *, reentrant = false) : Facet::Event::Message
-  headers = {
-    "domain"   => JSON::Any.new(domain),
-    "doc_type" => JSON::Any.new(doc_type),
-    "event"    => JSON::Any.new(event_name),
-  }
-  headers["reentrant"] = JSON::Any.new(true) if reentrant
-  Facet::Event::Message.new(
-    content: JSON::Any.new({"id" => JSON::Any.new(source_id)}),
-    headers: headers,
-  )
-end
 
 # Writes a hook onto a `core.Domain` document by bypassing the authoring
 # gate (used in tests that focus on the runtime dispatch path, not the
@@ -33,27 +21,6 @@ end
 # responsible for ensuring embedded Lua script strings are JSON-escaped;
 # the cleanest way is to build the array via `Array#to_json` so Crystal
 # escapes `"` and `\n` automatically.
-def upsert_domain_with_hook(db, owning_domain, hooks_array : Array)
-  exists = db.query_one?(
-    "SELECT 1 FROM projections WHERE domain='core' AND doc_type='Domain' AND id=$1 AND deleted_at IS NULL",
-    owning_domain,
-    as: Int32,
-  )
-  body = {"hooks" => hooks_array}.to_json
-  if exists.nil?
-    Facet::Mutation::Client.create(
-      db, "core", "Domain",
-      doc_id: owning_domain,
-      content: body,
-      actioner_id: "system:test",
-    )
-  else
-    Facet::Mutation::Client.update(
-      db, "core", "Domain", owning_domain,
-      diff_json: %({"set": [{"path": ["hooks"], "value": #{hooks_array.to_json}}]}),
-    )
-  end
-end
 
 # Builds an event-hook entry hash. `events` is an optional event-name
 # whitelist used by the `source_events` filter.
@@ -126,18 +93,6 @@ HOOK_THAT_REPORTS_KEYS = <<-LUA
   end
   return export
 LUA
-
-def note_bodies(db, owning_domain) : Array(String)
-  db.query_all(
-    <<-SQL,
-      SELECT content->>'body' FROM projections
-      WHERE domain=$1 AND doc_type='Note' AND deleted_at IS NULL
-        AND content ? 'body'
-    SQL
-    owning_domain,
-    as: String
-  )
-end
 
 # Builds the wire shape of an aggregate child_changed frame keyed to the
 # parent, with the child pointer in the payload.
@@ -219,7 +174,7 @@ module Facet::Hooks
 
         # Owning domain + its hook.
         grant_hook_source(db, "accountancy", "sales", ["Contract"])
-        upsert_domain_with_hook(db, "sales", [event_hook_entry("h", HOOK_THAT_WRITES_MARKER, "accountancy", "Contract")])
+        upsert_domain_with_hooks(db, "sales", [event_hook_entry("h", HOOK_THAT_WRITES_MARKER, "accountancy", "Contract")])
         # Consumer Note doctype so document.create lands.
         Facet::Mutation::Client.create(
           db, "core", "DocType", doc_id: "sales.Note",
@@ -231,7 +186,7 @@ module Facet::Hooks
         registry.build(db)
         handler = Handler.new(registry)
 
-        handler.call(hooks_source_message("accountancy", "Contract", "updated", "src-1", reentrant: true))
+        handler.call(event_source_message("accountancy", "Contract", "updated", "src-1", reentrant: true))
 
         note_bodies(db, "sales").should be_empty
       end
@@ -244,7 +199,7 @@ module Facet::Hooks
         restore_seeded_baseline(db)
 
         grant_hook_source(db, "accountancy", "sales", ["Contract"])
-        upsert_domain_with_hook(db, "sales", [event_hook_entry("h", HOOK_THAT_WRITES_MARKER, "accountancy", "Contract")])
+        upsert_domain_with_hooks(db, "sales", [event_hook_entry("h", HOOK_THAT_WRITES_MARKER, "accountancy", "Contract")])
         Facet::Mutation::Client.create(
           db, "core", "DocType", doc_id: "sales.Note",
           content: %({"doctype": "Note", "domain": "sales", "fields": {"body": {"type": "string"}}}),
@@ -255,7 +210,7 @@ module Facet::Hooks
         registry.build(db)
         handler = Handler.new(registry)
 
-        handler.call(hooks_source_message("accountancy", "Contract", "updated", "src-1"))
+        handler.call(event_source_message("accountancy", "Contract", "updated", "src-1"))
 
         bodies = note_bodies(db, "sales")
         bodies.size.should eq(1)
@@ -270,7 +225,7 @@ module Facet::Hooks
         restore_seeded_baseline(db)
         seed_contract_source(db, "accountancy", "c-1")
         clear_grants(db)
-        upsert_domain_with_hook(db, "sales", [event_hook_entry("h", HOOK_THAT_WRITES_MARKER, "accountancy", "Contract")])
+        upsert_domain_with_hooks(db, "sales", [event_hook_entry("h", HOOK_THAT_WRITES_MARKER, "accountancy", "Contract")])
         seed_note_doctype(db)
 
         registry = Registry.new
@@ -280,8 +235,8 @@ module Facet::Hooks
         backend = ::Log::MemoryBackend.new
         ::Log.builder.bind("facet.hooks.handler", :warn, backend)
         begin
-          handler.call(hooks_source_message("accountancy", "Contract", "updated", "c-1"))
-          handler.call(hooks_source_message("accountancy", "Contract", "updated", "c-1"))
+          handler.call(event_source_message("accountancy", "Contract", "updated", "c-1"))
+          handler.call(event_source_message("accountancy", "Contract", "updated", "c-1"))
 
           # The gate refuses both fires: no marker Note lands, and the
           # refusal is one WARN, not silence and not one line per fire.
@@ -296,7 +251,7 @@ module Facet::Hooks
           # re-arms the warning for the still-gated hook.
           registry.mark_stale
           registry.build(db)
-          handler.call(hooks_source_message("accountancy", "Contract", "updated", "c-1"))
+          handler.call(event_source_message("accountancy", "Contract", "updated", "c-1"))
 
           warns = backend.entries.select { |e| e.severity.warn? && e.message =~ /no active grant/ }
           warns.size.should eq(2)
@@ -312,7 +267,7 @@ module Facet::Hooks
       with_db do |db|
         restore_seeded_baseline(db)
         grant_hook_source(db, "accountancy", "sales", ["Contract"])
-        upsert_domain_with_hook(db, "sales", [event_hook_entry("h", HOOK_THAT_WRITES_MARKER, "accountancy", "Contract")])
+        upsert_domain_with_hooks(db, "sales", [event_hook_entry("h", HOOK_THAT_WRITES_MARKER, "accountancy", "Contract")])
         Facet::Mutation::Client.create(
           db, "core", "DocType", doc_id: "sales.Note",
           content: %({"doctype": "Note", "domain": "sales", "fields": {"body": {"type": "string"}}}),
@@ -323,7 +278,7 @@ module Facet::Hooks
         registry.build(db)
         handler = Handler.new(registry)
 
-        handler.call(hooks_source_message("accountancy", "Invoice", "updated", "src-1"))
+        handler.call(event_source_message("accountancy", "Invoice", "updated", "src-1"))
 
         note_bodies(db, "sales").should be_empty
       end
@@ -335,7 +290,7 @@ module Facet::Hooks
       with_db do |db|
         restore_seeded_baseline(db)
         grant_hook_source(db, "accountancy", "sales", ["Contract"])
-        upsert_domain_with_hook(db, "sales", [event_hook_entry("h", HOOK_FILTERED_TO_CREATED, "accountancy", "Contract", ["created"])])
+        upsert_domain_with_hooks(db, "sales", [event_hook_entry("h", HOOK_FILTERED_TO_CREATED, "accountancy", "Contract", ["created"])])
         Facet::Mutation::Client.create(
           db, "core", "DocType", doc_id: "sales.Note",
           content: %({"doctype": "Note", "domain": "sales", "fields": {"body": {"type": "string"}}}),
@@ -347,11 +302,11 @@ module Facet::Hooks
         handler = Handler.new(registry)
 
         # An `updated` event does not match the `created` filter — skip.
-        handler.call(hooks_source_message("accountancy", "Contract", "updated", "src-1"))
+        handler.call(event_source_message("accountancy", "Contract", "updated", "src-1"))
         note_bodies(db, "sales").should be_empty
 
         # A `created` event matches — the hook writes.
-        handler.call(hooks_source_message("accountancy", "Contract", "created", "src-2"))
+        handler.call(event_source_message("accountancy", "Contract", "created", "src-2"))
         note_bodies(db, "sales").size.should eq(1)
       end
     end
@@ -362,7 +317,7 @@ module Facet::Hooks
       with_db do |db|
         restore_seeded_baseline(db)
         grant_hook_source(db, "accountancy", "sales", ["Contract"])
-        upsert_domain_with_hook(db, "sales", [
+        upsert_domain_with_hooks(db, "sales", [
           event_hook_entry("first", "local export = {} function export.on_event(ctx) pcall(document.create, \"Note\", '{\"body\": \"first\"}') end return export", "accountancy", "Contract"),
           event_hook_entry("second", "local export = {} function export.on_event(ctx) pcall(document.create, \"Note\", '{\"body\": \"second\"}') end return export", "accountancy", "Contract"),
         ])
@@ -376,7 +331,7 @@ module Facet::Hooks
         registry.build(db)
         handler = Handler.new(registry)
 
-        handler.call(hooks_source_message("accountancy", "Contract", "updated", "src-1"))
+        handler.call(event_source_message("accountancy", "Contract", "updated", "src-1"))
 
         # Both hooks wrote a Note — order preserved in declaration order
         # (first → second).
@@ -391,7 +346,7 @@ module Facet::Hooks
         restore_seeded_baseline(db)
         grant_hook_source(db, "accountancy", "sales", ["Contract"])
         # First hook raises; second hook is healthy.
-        upsert_domain_with_hook(db, "sales", [
+        upsert_domain_with_hooks(db, "sales", [
           event_hook_entry("bomb", "local export = {} function export.on_event(ctx) local b = nil; b() end return export", "accountancy", "Contract"),
           event_hook_entry("healthy", HOOK_THAT_WRITES_MARKER, "accountancy", "Contract"),
         ])
@@ -405,7 +360,7 @@ module Facet::Hooks
         registry.build(db)
         handler = Handler.new(registry)
 
-        handler.call(hooks_source_message("accountancy", "Contract", "updated", "src-1"))
+        handler.call(event_source_message("accountancy", "Contract", "updated", "src-1"))
 
         # The healthy hook still ran despite the bomb hook raising.
         bodies = note_bodies(db, "sales")
@@ -437,7 +392,7 @@ module Facet::Hooks
         # gate checks the concrete source doctype per event, so the grant
         # names both.
         grant_hook_source(db, "accountancy", "sales", ["Contract", "Invoice"])
-        upsert_domain_with_hook(db, "sales", [event_hook_entry("wide", HOOK_THAT_WRITES_MARKER, "accountancy")])
+        upsert_domain_with_hooks(db, "sales", [event_hook_entry("wide", HOOK_THAT_WRITES_MARKER, "accountancy")])
         Facet::Mutation::Client.create(
           db, "core", "DocType", doc_id: "sales.Note",
           content: %({"doctype": "Note", "domain": "sales", "fields": {"body": {"type": "string"}}}),
@@ -449,9 +404,9 @@ module Facet::Hooks
         handler = Handler.new(registry)
 
         # Trigger on Contract — hook fires.
-        handler.call(hooks_source_message("accountancy", "Contract", "updated", "src-1"))
+        handler.call(event_source_message("accountancy", "Contract", "updated", "src-1"))
         # Trigger on Invoice — the same domain-wide hook fires.
-        handler.call(hooks_source_message("accountancy", "Invoice", "updated", "src-2"))
+        handler.call(event_source_message("accountancy", "Invoice", "updated", "src-2"))
 
         bodies = note_bodies(db, "sales")
         bodies.size.should eq(2)
@@ -469,7 +424,7 @@ module Facet::Hooks
 
         # Owning domain sales, hook scoped to the parent doctype and the
         # aggregate event name.
-        upsert_domain_with_hook(db, "sales", [
+        upsert_domain_with_hooks(db, "sales", [
           event_hook_entry("h-child", HOOK_THAT_WRITES_MARKER, "sales", "Order", ["child_changed"]),
         ])
 
@@ -491,7 +446,7 @@ module Facet::Hooks
         seed_hook_target_pair(db)
 
         # No `events` in the source selector — match all.
-        upsert_domain_with_hook(db, "sales", [
+        upsert_domain_with_hooks(db, "sales", [
           event_hook_entry("h-wide", HOOK_THAT_WRITES_MARKER, "sales", "Order"),
         ])
 
@@ -510,7 +465,7 @@ module Facet::Hooks
         restore_seeded_baseline(db)
         seed_hook_target_pair(db)
 
-        upsert_domain_with_hook(db, "sales", [
+        upsert_domain_with_hooks(db, "sales", [
           event_hook_entry("h-created", HOOK_FILTERED_TO_CREATED, "sales", "Order", ["created"]),
         ])
 
@@ -530,14 +485,14 @@ module Facet::Hooks
       with_db do |db|
         restore_seeded_baseline(db)
         seed_contract_source(db, "sales", "c-1")
-        upsert_domain_with_hook(db, "sales", [event_hook_entry("h", HOOK_THAT_READS_STATUS, "sales", "Contract")])
+        upsert_domain_with_hooks(db, "sales", [event_hook_entry("h", HOOK_THAT_READS_STATUS, "sales", "Contract")])
         seed_note_doctype(db)
 
         registry = Registry.new
         registry.build(db)
         handler = Handler.new(registry)
 
-        handler.call(hooks_source_message("sales", "Contract", "updated", "c-1"))
+        handler.call(event_source_message("sales", "Contract", "updated", "c-1"))
 
         note_bodies(db, "sales").should eq(["status=on_hold"])
       end
@@ -548,14 +503,14 @@ module Facet::Hooks
         restore_seeded_baseline(db)
         seed_contract_source(db, "accountancy", "c-1")
         grant_hook_source(db, "accountancy", "sales", ["Contract"])
-        upsert_domain_with_hook(db, "sales", [event_hook_entry("h", HOOK_THAT_READS_STATUS, "accountancy", "Contract")])
+        upsert_domain_with_hooks(db, "sales", [event_hook_entry("h", HOOK_THAT_READS_STATUS, "accountancy", "Contract")])
         seed_note_doctype(db)
 
         registry = Registry.new
         registry.build(db)
         handler = Handler.new(registry)
 
-        handler.call(hooks_source_message("accountancy", "Contract", "updated", "c-1"))
+        handler.call(event_source_message("accountancy", "Contract", "updated", "c-1"))
 
         note_bodies(db, "sales").should eq(["status=on_hold"])
       end
@@ -564,14 +519,14 @@ module Facet::Hooks
     it "keeps the id-only frame when the source document is missing" do
       with_db do |db|
         restore_seeded_baseline(db)
-        upsert_domain_with_hook(db, "sales", [event_hook_entry("h", HOOK_THAT_REPORTS_KEYS, "sales", "Contract")])
+        upsert_domain_with_hooks(db, "sales", [event_hook_entry("h", HOOK_THAT_REPORTS_KEYS, "sales", "Contract")])
         seed_note_doctype(db)
 
         registry = Registry.new
         registry.build(db)
         handler = Handler.new(registry)
 
-        handler.call(hooks_source_message("sales", "Contract", "updated", "missing-1"))
+        handler.call(event_source_message("sales", "Contract", "updated", "missing-1"))
 
         note_bodies(db, "sales").should eq(["keys=id"])
       end
@@ -581,7 +536,7 @@ module Facet::Hooks
       with_db do |db|
         restore_seeded_baseline(db)
         seed_contract_source(db, "sales", "c-1")
-        upsert_domain_with_hook(db, "sales", [event_hook_entry("h", HOOK_THAT_REPORTS_KEYS, "sales", "Contract")])
+        upsert_domain_with_hooks(db, "sales", [event_hook_entry("h", HOOK_THAT_REPORTS_KEYS, "sales", "Contract")])
         seed_note_doctype(db)
 
         Facet::Document::Delete.call(db, "sales", "Contract", "c-1", Facet::RBAC::AuthContext.system)
@@ -591,7 +546,7 @@ module Facet::Hooks
         registry.build(db)
         handler = Handler.new(registry)
 
-        handler.call(hooks_source_message("sales", "Contract", "deleted", "c-1"))
+        handler.call(event_source_message("sales", "Contract", "deleted", "c-1"))
 
         note_bodies(db, "sales").should eq(["keys=id"])
       end

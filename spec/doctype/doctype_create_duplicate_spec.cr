@@ -56,15 +56,6 @@ private def dup_create_wait_for_lockers(
   end
 end
 
-private def dup_create_receive(done : Channel(String), description : String) : String
-  select
-  when outcome = done.receive
-    outcome
-  when timeout 20.seconds
-    raise "Timed out waiting for #{description}"
-  end
-end
-
 describe "Doctype::Create duplicate registration", tags: "db" do
   it "returns 201 on the first registration" do
     with_db do |db|
@@ -119,9 +110,7 @@ describe "Doctype::Create duplicate registration", tags: "db" do
       Facet::Doctype::Create.call(db, "core", "DocType", body).should be_a(Facet::Doctype::Create::Result)
 
       dup = Facet::Doctype::Create.call(db, "core", "DocType", body)
-      dup.should be_a(Facet::ServiceError)
-      err = dup.as(Facet::ServiceError)
-      err.status.should eq(409)
+      err = expect_service_error(dup, 409)
       err.message.should eq("Doctype '#{doc_id}' already exists")
 
       count_create_mutations(db, doc_id).should eq(1)
@@ -183,8 +172,8 @@ describe "Doctype::Create duplicate registration", tags: "db" do
         blocker.exec("COMMIT")
 
         outcomes = [
-          dup_create_receive(done_a, "the first create"),
-          dup_create_receive(done_b, "the second create"),
+          lock_receive(done_a, "the first create"),
+          lock_receive(done_b, "the second create"),
         ]
         outcomes.count("created").should eq(1)
         outcomes.count(&.starts_with?("error 409:")).should eq(1)

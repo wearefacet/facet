@@ -88,10 +88,7 @@ describe Facet::Document::Copy, tags: "db" do
       end
 
       # recursively copies owned children and remaps parent_id
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db do |_db|
         Facet::Database.with_transaction do |txn|
           ensure_domain(txn, "src")
@@ -127,10 +124,7 @@ describe Facet::Document::Copy, tags: "db" do
       end
 
       # respects new_parent_id for the top-level copy
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db do |_db|
         Facet::Database.with_transaction do |txn|
           ensure_domain(txn, "src")
@@ -157,10 +151,7 @@ describe Facet::Document::Copy, tags: "db" do
       end
 
       # applies the content_transformer to copied documents
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db do |_db|
         Facet::Database.with_transaction do |txn|
           ensure_domain(txn, "src")

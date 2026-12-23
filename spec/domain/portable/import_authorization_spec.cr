@@ -10,15 +10,11 @@ require "../../../src/rbac"
 # and `Import.documents_authorization_error` — the preflight the HTTP import
 # route, the import job, and the package upgrade run before any write.
 
-private def ia_entry(content : String, meta : String = "{}") : Facet::Domain::Portable::Archive::Entry
-  Facet::Domain::Portable::Archive::Entry.new(JSON.parse(content), JSON.parse(meta))
-end
-
 private def ia_doctypes(
   qualified : String = "srcd.Widget",
   source : String = "srcd",
 ) : Array({doctype: String, entry: Facet::Domain::Portable::Archive::Entry})
-  [{doctype: qualified, entry: ia_entry(
+  [{doctype: qualified, entry: archive_entry(
     %({"doctype": "Widget", "domain": "#{source}", "schema_version": 1, "fields": {"name": {"type": "string"}}}),
     %({"parent_id": "#{source}"}),
   )}]
@@ -37,7 +33,7 @@ private def ia_bundle(
     source_domain: source,
     exported_at: "2026-01-01T00:00:00Z",
     facet_version: "test",
-    domain: ia_entry(%({"description": "import authorization test"})),
+    domain: archive_entry(%({"description": "import authorization test"})),
     doctypes: doctypes || ia_doctypes(source: source),
     document_views: document_views,
     collection_views: collection_views,
@@ -92,9 +88,7 @@ describe "Domain::Portable::Import authorization preflight", tags: "db" do
       with_db do |db|
         bundle = ia_bundle
         denied = Facet::Domain::Portable::Import.authorization_error(db, bundle, "fresh", false, ia_auth([] of Facet::RBAC::Permission))
-        denied.should be_a(Facet::ServiceError)
-        error = denied.as(Facet::ServiceError)
-        error.status.should eq(403)
+        error = expect_service_error(denied, 403)
         error.message.should eq("Forbidden — missing create on core.DocType")
 
         forced = Facet::Domain::Portable::Import.authorization_error(db, bundle, "fresh", false,
@@ -110,9 +104,7 @@ describe "Domain::Portable::Import authorization preflight", tags: "db" do
 
         denied = Facet::Domain::Portable::Import.authorization_error(db, bundle, "srcd", true,
           ia_auth([rbac_perm("create", "core.DocType")]))
-        denied.should be_a(Facet::ServiceError)
-        error = denied.as(Facet::ServiceError)
-        error.status.should eq(403)
+        error = expect_service_error(denied, 403)
         error.message.should eq("Forbidden — missing update on core.DocType")
 
         allowed = Facet::Domain::Portable::Import.authorization_error(db, bundle, "srcd", true,
@@ -127,9 +119,7 @@ describe "Domain::Portable::Import authorization preflight", tags: "db" do
 
         denied = Facet::Domain::Portable::Import.authorization_error(db, bundle, "tgt", true,
           ia_auth([rbac_perm("update", "core.DocType")]))
-        denied.should be_a(Facet::ServiceError)
-        error = denied.as(Facet::ServiceError)
-        error.status.should eq(403)
+        error = expect_service_error(denied, 403)
         error.message.should eq("Forbidden — missing create on core.DocType")
 
         allowed = Facet::Domain::Portable::Import.authorization_error(db, bundle, "tgt", true,
@@ -143,7 +133,7 @@ describe "Domain::Portable::Import authorization preflight", tags: "db" do
     it "requires create on core.DocumentView for a fresh bundled view" do
       with_db do |db|
         bundle = ia_bundle(document_views: {
-          "srcd.Widget" => [{kind: "view", entry: ia_entry(
+          "srcd.Widget" => [{kind: "view", entry: archive_entry(
             %({"parent_doctype": "srcd.Widget", "kind": "view"}),
             %({"parent_id": "srcd.Widget"}),
           )}],
@@ -151,9 +141,7 @@ describe "Domain::Portable::Import authorization preflight", tags: "db" do
 
         denied = Facet::Domain::Portable::Import.authorization_error(db, bundle, "fresh", false,
           ia_auth([rbac_perm("create", "core.DocType")]))
-        denied.should be_a(Facet::ServiceError)
-        error = denied.as(Facet::ServiceError)
-        error.status.should eq(403)
+        error = expect_service_error(denied, 403)
         error.message.should eq("Forbidden — missing create on core.DocumentView")
 
         allowed = Facet::Domain::Portable::Import.authorization_error(db, bundle, "fresh", false,
@@ -168,7 +156,7 @@ describe "Domain::Portable::Import authorization preflight", tags: "db" do
         ia_seed_view(db, "tgt.Widget", "view")
         ia_seed_view(db, "tgt.Widget", "card")
         bundle = ia_bundle(document_views: {
-          "srcd.Widget" => [{kind: "view", entry: ia_entry(
+          "srcd.Widget" => [{kind: "view", entry: archive_entry(
             %({"parent_doctype": "srcd.Widget", "kind": "view"}),
             %({"parent_id": "srcd.Widget"}),
           )}],
@@ -217,7 +205,7 @@ describe "Domain::Portable::Import authorization preflight", tags: "db" do
           "srcd.Widget" => [
             Facet::Domain::Portable::Archive::CollectionView.new(
               "board",
-              ia_entry(
+              archive_entry(
                 %({"parent_doctype": "srcd.Widget", "name": "Board", "config": {}}),
                 %({"parent_id": "srcd.Widget"}),
               ),
@@ -250,7 +238,7 @@ describe "Domain::Portable::Import authorization preflight", tags: "db" do
           "srcd.Widget" => [
             Facet::Domain::Portable::Archive::CollectionView.new(
               "board",
-              ia_entry(
+              archive_entry(
                 %({"parent_doctype": "srcd.Widget", "name": "Board", "config": {}}),
                 %({"parent_id": "srcd.Widget"}),
               ),
@@ -277,7 +265,7 @@ describe "Domain::Portable::Import authorization preflight", tags: "db" do
           "srcd.Widget" => [
             Facet::Domain::Portable::Archive::DocumentEntry.new(
               "srcd.Widget.1",
-              ia_entry(%({"name": "one"})),
+              archive_entry(%({"name": "one"})),
             ),
           ],
         } of String => Array(Facet::Domain::Portable::Archive::DocumentEntry)
@@ -285,9 +273,7 @@ describe "Domain::Portable::Import authorization preflight", tags: "db" do
         denied = Facet::Domain::Portable::Import.documents_authorization_error(
           db, documents, {"srcd" => "tgt"}, ia_auth([] of Facet::RBAC::Permission),
         )
-        denied.should be_a(Facet::ServiceError)
-        error = denied.as(Facet::ServiceError)
-        error.status.should eq(403)
+        error = expect_service_error(denied, 403)
         error.message.should eq("Forbidden — missing create on tgt.Widget")
 
         allowed = Facet::Domain::Portable::Import.documents_authorization_error(
@@ -309,7 +295,7 @@ describe "Domain::Portable::Import authorization preflight", tags: "db" do
           "srcd.Widget" => [
             Facet::Domain::Portable::Archive::DocumentEntry.new(
               "srcd.Widget.1",
-              ia_entry(%({"name": "one"})),
+              archive_entry(%({"name": "one"})),
             ),
           ],
         } of String => Array(Facet::Domain::Portable::Archive::DocumentEntry)
@@ -327,7 +313,7 @@ describe "Domain::Portable::Import authorization preflight", tags: "db" do
       with_db do |db|
         template = Facet::Domain::Portable::Archive::RoleTemplateEntry.new(
           "ia_tpl",
-          ia_entry(%({
+          archive_entry(%({
             "name": "ia_tpl",
             "label": "Import Auth",
             "description": "template",
@@ -391,7 +377,7 @@ describe "Domain::Portable::Import authorization preflight", tags: "db" do
         bundle = ia_bundle(role_templates: [
           Facet::Domain::Portable::Archive::RoleTemplateEntry.new(
             "ia_ceiling_tpl",
-            ia_entry(%({
+            archive_entry(%({
               "name": "ia_ceiling_tpl",
               "label": "Ceiling",
               "description": "template v2",
@@ -406,9 +392,7 @@ describe "Domain::Portable::Import authorization preflight", tags: "db" do
             rbac_perm("create", "core.DocType"),
             rbac_perm("update", "iam.RoleTemplate"),
           ], level: 10))
-        denied.should be_a(Facet::ServiceError)
-        error = denied.as(Facet::ServiceError)
-        error.status.should eq(403)
+        error = expect_service_error(denied, 403)
         error.message.should eq("Role authority refused this write")
         error.details.not_nil!.map(&.message).join(" ").should contain("above the caller level")
       end

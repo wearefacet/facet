@@ -145,15 +145,6 @@ private def doc_id_role_ctx(db, account_id : String) : Facet::RBAC::AuthContext
   Facet::RBAC::AuthContext.authenticated(account_id, role)
 end
 
-private def doc_id_reset_scenario : Nil
-  with_db do |db|
-    db.exec("TRUNCATE #{SeededBaseline::TABLES.join(", ")} RESTART IDENTITY CASCADE")
-  end
-  Facet::Doctype::DefinitionStore.cache.clear
-  Facet::Grants::Registry.mark_stale
-  Fiber.current.auth_context = nil
-end
-
 module Facet::RBAC
   describe "ScopePredicateSql $doc_id field expression" do
     it "compiles $doc_id to the row id and keeps content fields on content extraction" do
@@ -183,7 +174,7 @@ module Facet::RBAC
       end
 
       # does not match a row outside the context set
-      doc_id_reset_scenario
+      reset_spec_tables
       with_db do |db|
         create_doc_id_fixture(db)
       end
@@ -195,7 +186,7 @@ module Facet::RBAC
       end
 
       # resolves the draft subset through the chained context set
-      doc_id_reset_scenario
+      reset_spec_tables
       with_db do |db|
         create_doc_id_fixture(db)
       end
@@ -249,7 +240,7 @@ module Facet::RBAC
       end
 
       # returns the fail-closed empty clause for a caller with no grants
-      doc_id_reset_scenario
+      reset_spec_tables
       with_db do |db|
         create_doc_id_fixture(db)
       end
@@ -293,7 +284,7 @@ module Facet::RBAC
       end
 
       # keeps a qualified row id matching its exact value
-      doc_id_reset_scenario
+      reset_spec_tables
       with_db do |db|
         domain = qdid_create_fixture(db)
         ctx = qdid_ctx(domain, "acc_1", "mine")
@@ -303,7 +294,7 @@ module Facet::RBAC
       end
 
       # keeps a core.DocType-style dotted id matching a literal
-      doc_id_reset_scenario
+      reset_spec_tables
       with_db do |db|
         domain = qdid_create_fixture(db)
         ctx = qdid_ctx(domain, "acc_1", "crm_deal")
@@ -321,7 +312,7 @@ module Facet::RBAC
       end
 
       # excludes both forms under ne with a qualified literal
-      doc_id_reset_scenario
+      reset_spec_tables
       with_db do |db|
         domain = qdid_create_fixture(db)
         ctx = qdid_ctx(domain, "acc_1", "not_client_bare")
@@ -331,7 +322,7 @@ module Facet::RBAC
       end
 
       # fails closed when the context set resolves empty
-      doc_id_reset_scenario
+      reset_spec_tables
       with_db do |db|
         domain = qdid_create_fixture(db)
         ctx = qdid_ctx(domain, "acc_nobody", "mine")
@@ -400,7 +391,7 @@ module Facet::RBAC
       end
 
       # rejects $doc_id with operators other than eq/ne
-      doc_id_reset_scenario
+      reset_spec_tables
       with_db do |db|
         create_doc_id_fixture(db)
         fetched = Doctype::DefinitionStore.fetch(db, "core.Domain")

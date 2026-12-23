@@ -11,10 +11,6 @@ require "../../src/audit/list"
 
 # RoleAuthority on named actions and rollback (execution plan Phase 3):
 # the IAM transition boundary holds on every caller-controlled transition.
-private def transition_seed(db)
-  restore_seeded_baseline(db)
-  Facet::Doctype::DefinitionStore.cache.clear
-end
 
 # A Real caller whose elected role carries the given level and lines.
 private def transition_ctx(level : Int32, perms : Array(String))
@@ -38,7 +34,7 @@ describe "RBAC::RoleAuthority on actions and rollback", tags: "db" do
 
   it "denies rolling an account back to a historical admin assignment" do
     with_db do |db|
-      transition_seed(db)
+      restore_seeded_baseline(db)
       sys = Facet::RBAC::AuthContext.system
 
       # System: account starts with editor; then admin is assigned.
@@ -54,8 +50,7 @@ describe "RBAC::RoleAuthority on actions and rollback", tags: "db" do
       admin_update = history.items.find { |m| m.action == "update" }.should_not be_nil
 
       result = Facet::Audit::Rollback.call(db, admin_update.id, ctx)
-      result.should be_a(Facet::ServiceError)
-      result.as(Facet::ServiceError).status.should eq(403)
+      expect_service_error(result, 403)
 
       # The projection is untouched: the account still holds admin.
       content = Facet::Mutation::Client.fetch_content(db, "iam", "Account", account_id)
@@ -65,7 +60,7 @@ describe "RBAC::RoleAuthority on actions and rollback", tags: "db" do
 
   it "denies rolling a role back to stronger historical permissions or tags" do
     with_db do |db|
-      transition_seed(db)
+      restore_seeded_baseline(db)
       sys = Facet::RBAC::AuthContext.system
 
       # System: viewer gains read on *.* (stronger), then narrows back.
@@ -84,14 +79,13 @@ describe "RBAC::RoleAuthority on actions and rollback", tags: "db" do
       stronger_update = history.items.reverse_each.find { |m| m.action == "update" }.should_not be_nil
 
       result = Facet::Audit::Rollback.call(db, stronger_update.id, ctx)
-      result.should be_a(Facet::ServiceError)
-      result.as(Facet::ServiceError).status.should eq(403)
+      expect_service_error(result, 403)
     end
   end
 
   it "denies rolling a higher-level role to a lower level" do
     with_db do |db|
-      transition_seed(db)
+      restore_seeded_baseline(db)
       sys = Facet::RBAC::AuthContext.system
 
       # System lowers admin 100 → 90 (a legal System edit).
@@ -106,14 +100,13 @@ describe "RBAC::RoleAuthority on actions and rollback", tags: "db" do
       level_update = history.items.find { |m| m.action == "update" }.should_not be_nil
 
       result = Facet::Audit::Rollback.call(db, level_update.id, ctx)
-      result.should be_a(Facet::ServiceError)
-      result.as(Facet::ServiceError).status.should eq(403)
+      expect_service_error(result, 403)
     end
   end
 
   it "allows a visible, permitted rollback" do
     with_db do |db|
-      transition_seed(db)
+      restore_seeded_baseline(db)
       sys = Facet::RBAC::AuthContext.system
 
       account = transition_sys_account(db, "rb-ok@example.test", ["iam.Roles.viewer"])
@@ -133,9 +126,8 @@ describe "RBAC::RoleAuthority on actions and rollback", tags: "db" do
   # ── Named actions ───────────────────────────────────────────────────
 
   it "runs a named action on a permitted document unchanged" do
-    with_temp_doctype("rbact") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      transition_seed(db)
+    with_temp_domain_doctype("rbact") do |db, domain, doctype|
+      restore_seeded_baseline(db)
       # A non-IAM doctype with a named action: the boundary passes through
       # non-IAM targets untouched.
       script = <<-LUA
@@ -163,7 +155,7 @@ describe "RBAC::RoleAuthority on actions and rollback", tags: "db" do
 
   it "denies an action that raises an account role level" do
     with_db do |db|
-      transition_seed(db)
+      restore_seeded_baseline(db)
       # iam.Account has no named action in the seed, so drive the same
       # boundary through a role-level action on a doctype that edits an
       # account via document.update — verify the nested write path denies.
@@ -186,7 +178,7 @@ describe "RBAC::RoleAuthority on actions and rollback", tags: "db" do
 
   it "refuses the whole cluster rollback when one document fails the IAM transition" do
     with_db do |db|
-      transition_seed(db)
+      restore_seeded_baseline(db)
       sys = Facet::RBAC::AuthContext.system
 
       # Build a synthetic causal cluster (as System would): one mutation
@@ -217,8 +209,7 @@ describe "RBAC::RoleAuthority on actions and rollback", tags: "db" do
       # refuses the WHOLE cluster.
       ctx = transition_ctx(30, ["update|*.*"])
       result = Facet::Audit::Rollback.call(db, account_mut, ctx, scope: Facet::Audit::Rollback::Scope::Cluster)
-      result.should be_a(Facet::ServiceError)
-      result.as(Facet::ServiceError).status.should eq(403)
+      expect_service_error(result, 403)
 
       # Neither document changed: the account still holds admin, the role
       # description is untouched.

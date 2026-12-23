@@ -41,8 +41,7 @@ end
 describe Facet::Document::Delete, tags: "db" do
   it "enforces the document delete lifecycle and tombstone visibility" do
     # Case: soft-deletes a document
-    with_temp_doctype("deletetest") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype("deletetest") do |db, domain, doctype|
       create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"title": {"type": "string"}}})
       result = Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system)
       expect_create_success(result)
@@ -59,16 +58,13 @@ describe Facet::Document::Delete, tags: "db" do
     end
 
     # Case: returns error for non-existent document
-    with_temp_doctype("deletenotfound") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype("deletenotfound") do |db, domain, doctype|
       result = Facet::Document::Delete.call(db, domain, doctype, "nonexistent", Facet::RBAC::AuthContext.system)
-      result.should be_a(Facet::ServiceError)
-      result.as(Facet::ServiceError).status.should eq(404)
+      expect_service_error(result, 404)
     end
 
     # Case: rejects deleting an already-deleted document
-    with_temp_doctype("deletetwice") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype("deletetwice") do |db, domain, doctype|
       create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"title": {"type": "string"}}})
       result = Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system)
       expect_create_success(result)
@@ -80,17 +76,14 @@ describe Facet::Document::Delete, tags: "db" do
       Facet::Document::Delete.call(db, domain, doctype, doc_id, Facet::RBAC::AuthContext.system)
 
       result = Facet::Document::Delete.call(db, domain, doctype, doc_id, Facet::RBAC::AuthContext.system)
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(410)
+      err = expect_service_error(result, 410)
       err.message.should contain("was already deleted")
     end
 
     # Case: returns 410 only when a scoped caller can see the tombstone
-    with_temp_doctype("deletetombstonescope") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype("deletetombstonescope") do |db, domain, doctype|
       create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"owner_id": {"type": "string"}}, "scopes": {"mine": {"where": {"owner_id": "$self"}}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system))
+      create_doctype_service(db, create_schema)
 
       doc_res = Facet::Document::Create.call(db, domain, doctype, %({"owner_id": "alice"}), Facet::RBAC::AuthContext.system)
       doc_id = expect_create_success(doc_res).projection.id
@@ -100,21 +93,18 @@ describe Facet::Document::Delete, tags: "db" do
       visible = Facet::Document::Delete.call(
         db, domain, doctype, doc_id, Facet::RBAC::AuthContext.authenticated("alice", role)
       )
-      visible.should be_a(Facet::ServiceError)
-      visible.as(Facet::ServiceError).status.should eq(410)
+      expect_service_error(visible, 410)
 
       hidden = Facet::Document::Delete.call(
         db, domain, doctype, doc_id, Facet::RBAC::AuthContext.authenticated("bob", role)
       )
-      hidden.should be_a(Facet::ServiceError)
-      hidden.as(Facet::ServiceError).status.should eq(404)
+      expect_service_error(hidden, 404)
     end
     # ── Lua delete lifecycle hook ──────────────────────────────────────
 
     # enforces the Lua delete lifecycle
     # Case: runs the Lua delete hook when the doctype has a script
-    with_temp_doctype("luadel1") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype("luadel1") do |db, domain, doctype|
       script = <<-LUA
         local export = {}
         function export.delete(ctx)
@@ -137,8 +127,7 @@ describe Facet::Document::Delete, tags: "db" do
     end
 
     # Case: rejects delete when the Lua delete hook calls ctx.error()
-    with_temp_doctype("luadel2") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype("luadel2") do |db, domain, doctype|
       script = <<-LUA
         local export = {}
         function export.delete(ctx)
@@ -156,16 +145,13 @@ describe Facet::Document::Delete, tags: "db" do
       doc_id = expect_create_success(doc_res).projection.id
 
       result = Facet::Document::Delete.call(db, domain, doctype, doc_id, Facet::RBAC::AuthContext.system)
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(422)
+      err = expect_service_error(result, 422)
       err.message.should eq("Script validation failed")
       err.details.not_nil!.map(&.message).should contain("cannot delete protected documents")
     end
 
     # Case: skips the Lua delete hook when the doctype has no script
-    with_temp_doctype("luadel3") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype("luadel3") do |db, domain, doctype|
       defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"title": {"type": "string"}}})
       Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system)
 
@@ -195,9 +181,7 @@ describe Facet::Document::Delete, tags: "db" do
         ensure_domain(db, domain_name)
 
         result = Facet::Document::Delete.call(db, "core", "Domain", domain_name, Facet::RBAC::AuthContext.system)
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(422)
+        err = expect_service_error(result, 422)
         err.message.should contain("/Api/core/Domain/:id/drop")
 
         # The domain document is untouched.
@@ -215,8 +199,7 @@ describe Facet::Document::Delete, tags: "db" do
   describe "owned child cascade" do
     it "enforces system and class-grant owned child cascades" do
       # Case: deleting a parent document tombstones its owned child documents
-      with_temp_doctype("delcasc") do |db, domain, doctype|
-        ensure_domain(db, domain)
+      with_temp_domain_doctype("delcasc") do |db, domain, doctype|
 
         child_dt = "#{doctype}Child"
         parent_defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "aggregate_root": true, "search": "{{ display_name }}", "fields": {"name": {"type": "string"}}, "children": {"items": {"doctype": "#{child_dt}", "collection": true}}})
@@ -241,8 +224,7 @@ describe Facet::Document::Delete, tags: "db" do
             Facet::RBAC::AuthContext.system,
             meta_overrides: {"parent_id" => JSON::Any.new(parent_id)},
           )
-          cres.should be_a(Facet::Document::Create::Result)
-          cres.as(Facet::Document::Create::Result).projection.id
+          expect_create_success(cres).projection.id
         end
 
         result = Facet::Document::Delete.call(db, domain, doctype, parent_id, Facet::RBAC::AuthContext.system)
@@ -256,8 +238,7 @@ describe Facet::Document::Delete, tags: "db" do
       end
 
       # Case: aborts the whole cascade delete when one owned child is denied
-      with_temp_doctype("delcascdeny") do |db, domain, doctype|
-        ensure_domain(db, domain)
+      with_temp_domain_doctype("delcascdeny") do |db, domain, doctype|
         child_dt = "#{doctype}Child"
         parent_defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "aggregate_root": true, "search": "{{ display_name }}", "fields": {"name": {"type": "string"}}, "children": {"items": {"doctype": "#{child_dt}", "collection": true}}})
         Facet::Document::Create.call(db, "core", "DocType", parent_defn, Facet::RBAC::AuthContext.system)
@@ -280,8 +261,7 @@ describe Facet::Document::Delete, tags: "db" do
         ctx = Facet::RBAC::AuthContext.authenticated("cascade_deleter", role)
 
         result = Facet::Document::Delete.call(db, domain, doctype, parent_id, ctx)
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(403)
+        expect_service_error(result, 403)
 
         # Nothing was tombstoned: the parent and every child stay live.
         Facet::Mutation::Client.fetch_projection(db, domain, doctype, parent_id).deleted_at.should be_nil
@@ -292,8 +272,7 @@ describe Facet::Document::Delete, tags: "db" do
 
       # enforces row-scope and app-grant owned child cascades
       # Case: aborts the cascade delete when an owned child fails its row scope
-      with_temp_doctype("delcascscope") do |db, domain, doctype|
-        ensure_domain(db, domain)
+      with_temp_domain_doctype("delcascscope") do |db, domain, doctype|
         child_dt = "#{doctype}Child"
         parent_defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "aggregate_root": true, "search": "{{ display_name }}", "fields": {"name": {"type": "string"}}, "children": {"items": {"doctype": "#{child_dt}", "collection": true}}})
         Facet::Document::Create.call(db, "core", "DocType", parent_defn, Facet::RBAC::AuthContext.system)
@@ -323,8 +302,7 @@ describe Facet::Document::Delete, tags: "db" do
         ctx = Facet::RBAC::AuthContext.authenticated("scoped_deleter", role)
 
         result = Facet::Document::Delete.call(db, domain, doctype, parent_id, ctx)
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(404)
+        expect_service_error(result, 404)
 
         # The preflight aborted before any write.
         Facet::Mutation::Client.fetch_projection(db, domain, doctype, parent_id).deleted_at.should be_nil
@@ -333,8 +311,7 @@ describe Facet::Document::Delete, tags: "db" do
       end
 
       # Case: aborts the cascade delete when the app grant omits the child doctype
-      with_temp_doctype("delcascgrant") do |db, domain, doctype|
-        ensure_domain(db, domain)
+      with_temp_domain_doctype("delcascgrant") do |db, domain, doctype|
         child_dt = "#{doctype}Child"
         parent_defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "aggregate_root": true, "search": "{{ display_name }}", "fields": {"name": {"type": "string"}}, "children": {"items": {"doctype": "#{child_dt}", "collection": true}}})
         Facet::Document::Create.call(db, "core", "DocType", parent_defn, Facet::RBAC::AuthContext.system)
@@ -360,16 +337,14 @@ describe Facet::Document::Delete, tags: "db" do
         ctx = Facet::RBAC::AuthContext.app_scoped("app_deleter", role, effective, "app_del")
 
         result = Facet::Document::Delete.call(db, domain, doctype, parent_id, ctx)
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(403)
+        expect_service_error(result, 403)
 
         Facet::Mutation::Client.fetch_projection(db, domain, doctype, parent_id).deleted_at.should be_nil
         Facet::Mutation::Client.fetch_projection(db, domain, child_dt, child_id).deleted_at.should be_nil
       end
 
       # Case: cascades the delete when the caller may delete the parent and every child
-      with_temp_doctype("delcascallow") do |db, domain, doctype|
-        ensure_domain(db, domain)
+      with_temp_domain_doctype("delcascallow") do |db, domain, doctype|
         child_dt = "#{doctype}Child"
         parent_defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "aggregate_root": true, "search": "{{ display_name }}", "fields": {"name": {"type": "string"}}, "children": {"items": {"doctype": "#{child_dt}", "collection": true}}})
         Facet::Document::Create.call(db, "core", "DocType", parent_defn, Facet::RBAC::AuthContext.system)
@@ -434,8 +409,7 @@ describe Facet::Document::Delete, tags: "db" do
         ])
 
         result = Facet::Document::Delete.call(db, domain, root, root_id, ctx)
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(404)
+        expect_service_error(result, 404)
         composition_live?(db, domain, root, root_id).should be_true
         composition_live?(db, domain, child, child_id).should be_true
         composition_live?(db, domain, grand, grand_id).should be_true
@@ -454,8 +428,7 @@ describe Facet::Document::Delete, tags: "db" do
         ])
 
         result = Facet::Document::Delete.call(db, domain, root, root_id, ctx)
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(404)
+        expect_service_error(result, 404)
         composition_live?(db, domain, root, root_id).should be_true
         composition_live?(db, domain, child, child_id).should be_true
         composition_live?(db, domain, grand, grand_id).should be_true
@@ -479,8 +452,7 @@ describe Facet::Document::Delete, tags: "db" do
         ]))
 
         result = Facet::Document::Delete.call(db, domain, root, root_id, ctx)
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(403)
+        expect_service_error(result, 403)
         composition_live?(db, domain, root, root_id).should be_true
         composition_live?(db, domain, child, child_id).should be_true
         composition_live?(db, domain, grand, grand_id).should be_true
@@ -511,8 +483,7 @@ describe Facet::Document::Delete, tags: "db" do
         ])
 
         result = Facet::Document::Delete.call(db, domain, child, child_id, ctx)
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(404)
+        expect_service_error(result, 404)
         Facet::Mutation::Client.fetch_projection(db, domain, root, root_id).deleted_at.should be_nil
         Facet::Mutation::Client.fetch_projection(db, domain, child, child_id).deleted_at.should be_nil
         Facet::Mutation::Client.fetch_projection(db, domain, grand, grand_id).deleted_at.should be_nil
@@ -527,8 +498,7 @@ describe Facet::Document::Delete, tags: "db" do
   # hook / replication / webhook handlers skip them (one-hop cycle gate).
 
   it "marks the deleted event reentrant when requested" do
-    with_temp_doctype("delreent") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype("delreent") do |db, domain, doctype|
       create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"title": {"type": "string"}}})
       Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system)
 
@@ -548,8 +518,7 @@ describe Facet::Document::Delete, tags: "db" do
       deleted.all? { |m| m.headers["reentrant"]?.try(&.as_bool?) == true }.should be_true
     end
     # leaves the deleted event non-reentrant by default
-    with_temp_doctype("delnoreent") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype("delnoreent") do |db, domain, doctype|
       create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"title": {"type": "string"}}})
       Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system)
 

@@ -11,19 +11,6 @@ require "../../src/import_export/import_job"
 
 # ── Spec helpers ─────────────────────────────────────────────────────────────
 
-private def create_jimp_doctype(db : DB::Connection, domain : String, doctype : String, fields : String) : Nil
-  ensure_domain(db, domain)
-  schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": #{fields}})
-  Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system)
-    .should be_a(Facet::Document::Create::Result)
-end
-
-private def create_jimp_doc(db : DB::Connection, domain : String, doctype : String, content : String) : String
-  result = Facet::Document::Create.call(db, domain, doctype, content, Facet::RBAC::AuthContext.system)
-  result.should be_a(Facet::Document::Create::Result)
-  result.as(Facet::Document::Create::Result).projection.id
-end
-
 # Stores the raw file and the positional manifest as ownerless artifacts,
 # exactly what the enqueue route stages, and enqueues one pending
 # `document_import` row carrying their ids.
@@ -122,11 +109,6 @@ private def jimp_outcome(db : DB::Connection, job_id : String) : Facet::Jobs::Qu
   Facet::Jobs::Queries.find_outcome(db, job_id).not_nil!
 end
 
-private def jimp_doc_exists(db : DB::Connection, domain : String, doctype : String, id : String) : Bool
-  !db.query_one?("SELECT 1 FROM projections WHERE domain = $1 AND doc_type = $2 AND id = $3 AND deleted_at IS NULL",
-    domain, doctype, id, as: Int32).nil?
-end
-
 private def jimp_notification_rows(db : DB::Connection, account_id : String, kind : String)
   db.query_all(
     "SELECT title, body, data FROM notifications WHERE account_id = $1 AND kind = $2",
@@ -136,10 +118,7 @@ private def jimp_notification_rows(db : DB::Connection, account_id : String, kin
 end
 
 private def jimp_reset : Nil
-  db_truncate_mutations
-  Facet::Doctype::DefinitionStore.cache.clear
-  Facet::Grants::Registry.mark_stale
-  Fiber.current.auth_context = nil
+  reset_spec_state
   Facet::Config.reset!
   Facet::Config.instance
   register_seed_currencies
@@ -164,7 +143,7 @@ describe Facet::Document::ImportJob, tags: "db" do
     it "imports JSON, CSV and legacy manifests and reports failures with events" do
       # runs the file end to end: rows exist, report correct, event + notification land
       with_temp_doctype("jimpok") do |db, domain, dt|
-        create_jimp_doctype(db, domain, dt, %({"name": {"type": "string"}}))
+        define_doctype(db, domain, dt, %({"name": {"type": "string"}}))
         role_id = create_test_role(db, "jimp_owner_role", [
           permission_json("create", "#{domain}.#{dt}"),
           permission_json("update", "#{domain}.#{dt}"),
@@ -219,7 +198,7 @@ describe Facet::Document::ImportJob, tags: "db" do
       # drives CSV through the same service (decode + report match JSON)
       jimp_reset
       with_temp_doctype("jimpcsv") do |db, domain, dt|
-        create_jimp_doctype(db, domain, dt,
+        define_doctype(db, domain, dt,
           %({"label": {"type": "string"}, "price": {"type": "money"}}))
         role_id = create_test_role(db, "jimp_csv_role", [
           permission_json("create", "#{domain}.#{dt}"),
@@ -245,7 +224,7 @@ describe Facet::Document::ImportJob, tags: "db" do
       # reads a legacy JSON manifest from an already queued job
       jimp_reset
       with_temp_doctype("jimplegacy") do |db, domain, dt|
-        create_jimp_doctype(db, domain, dt, %({"name": {"type": "string"}}))
+        define_doctype(db, domain, dt, %({"name": {"type": "string"}}))
         id = Facet::Util::ScriptHelpers.ulid
         file = %([{"id": "#{id}", "content": {"name": "legacy"}}])
 
@@ -253,13 +232,13 @@ describe Facet::Document::ImportJob, tags: "db" do
         run_import_job(db, job_id)
 
         jimp_outcome(db, job_id).status.should eq("succeeded")
-        jimp_doc_exists(db, domain, dt, id).should be_true
+        doc_exists?(db, domain, dt, id).should be_true
       end
 
       # notifies with the recovery message on a failing row, and emits import_failed
       jimp_reset
       with_temp_doctype("jimpfail") do |db, domain, dt|
-        create_jimp_doctype(db, domain, dt, %({"name": {"type": "string", "required": true}}))
+        define_doctype(db, domain, dt, %({"name": {"type": "string", "required": true}}))
         role_id = create_test_role(db, "jimp_fail_role", [
           permission_json("create", "#{domain}.#{dt}"),
           permission_json("update", "#{domain}.#{dt}"),
@@ -313,7 +292,7 @@ describe Facet::Document::ImportJob, tags: "db" do
       )
       begin
         with_temp_doctype("jimpcap") do |db, domain, dt|
-          create_jimp_doctype(db, domain, dt, %({"name": {"type": "string"}}))
+          define_doctype(db, domain, dt, %({"name": {"type": "string"}}))
           role_id = create_test_role(db, "jimp_cap_role", [
             permission_json("create", "#{domain}.#{dt}"),
             permission_json("update", "#{domain}.#{dt}"),
@@ -371,7 +350,7 @@ describe Facet::Document::ImportJob, tags: "db" do
       )
       begin
         with_temp_doctype("jimpcapok") do |db, domain, dt|
-          create_jimp_doctype(db, domain, dt, %({"name": {"type": "string"}}))
+          define_doctype(db, domain, dt, %({"name": {"type": "string"}}))
           role_id = create_test_role(db, "jimp_cap_ok_role", [
             permission_json("create", "#{domain}.#{dt}"),
             permission_json("update", "#{domain}.#{dt}"),
@@ -396,7 +375,7 @@ describe Facet::Document::ImportJob, tags: "db" do
   describe "manifest idempotence" do
     it "re-executes after a simulated crash with no duplicate rows or events" do
       with_temp_doctype("jimpre") do |db, domain, dt|
-        create_jimp_doctype(db, domain, dt, %({"name": {"type": "string"}}))
+        define_doctype(db, domain, dt, %({"name": {"type": "string"}}))
         role_id = create_test_role(db, "jimp_re_role", [
           permission_json("create", "#{domain}.#{dt}"),
           permission_json("update", "#{domain}.#{dt}"),
@@ -425,7 +404,7 @@ describe Facet::Document::ImportJob, tags: "db" do
         count = db.query_one(
           "SELECT COUNT(*) FROM projections WHERE domain = $1 AND doc_type = $2", domain, dt, as: Int64)
         count.should eq(1)
-        jimp_doc_exists(db, domain, dt, a).should be_true
+        doc_exists?(db, domain, dt, a).should be_true
 
         events = event_manager.events_for("FACET:RESOURCE:#{domain}:#{dt}")
         events.size.should eq(1) # the re-execution's own completion event only
@@ -437,7 +416,7 @@ describe Facet::Document::ImportJob, tags: "db" do
     it "revalidates the account and role before an import runs" do
       # runs a queued import under a live account and role, then aborts after disablement
       with_temp_doctype("jimpcred") do |db, domain, dt|
-        create_jimp_doctype(db, domain, dt, %({"name": {"type": "string"}}))
+        define_doctype(db, domain, dt, %({"name": {"type": "string"}}))
         role_id = create_test_role(db, "jimp_cred_role", [
           permission_json("create", "#{domain}.#{dt}"),
           permission_json("update", "#{domain}.#{dt}"),
@@ -462,7 +441,7 @@ describe Facet::Document::ImportJob, tags: "db" do
       # aborts a queued import when the role is unassigned from the account
       jimp_reset
       with_temp_doctype("jimprole") do |db, domain, dt|
-        create_jimp_doctype(db, domain, dt, %({"name": {"type": "string"}}))
+        define_doctype(db, domain, dt, %({"name": {"type": "string"}}))
         role_id = create_test_role(db, "jimp_unassigned_role", [
           permission_json("create", "#{domain}.#{dt}"),
           permission_json("update", "#{domain}.#{dt}"),
@@ -486,7 +465,7 @@ describe Facet::Document::ImportJob, tags: "db" do
   describe "crash-class failures" do
     it "raises JobError for a vanished manifest artifact, terminal with no event" do
       with_temp_doctype("jimpghost") do |db, domain, dt|
-        create_jimp_doctype(db, domain, dt, %({"name": {"type": "string"}}))
+        define_doctype(db, domain, dt, %({"name": {"type": "string"}}))
         role_id = create_test_role(db, "jimp_parentless_role", [
           permission_json("create", "#{domain}.#{dt}"),
           permission_json("update", "#{domain}.#{dt}"),

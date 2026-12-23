@@ -23,7 +23,7 @@ require "../support/oauth_helper"
 # - Happy path builds `AuthContext.authenticated` with the elected role.
 # Signs an access token shaped like the one `OAuth::Token.call_mcp` mints:
 # browser-session claims + `aud` + `role`, no `app` claim.
-def sign_mcp_token(account_id : String, role : String, aud : String?, sid : String) : String
+private def sign_dispatch_token(account_id : String, role : String, aud : String?, sid : String) : String
   payload, _exp = Facet::IAM::JWT.build_access_payload(
     account_id: account_id,
     session_id: sid,
@@ -33,15 +33,12 @@ def sign_mcp_token(account_id : String, role : String, aud : String?, sid : Stri
   Facet::IAM::JWT.sign(payload, Facet::IAM::TokenEmitter.signing_key, Facet::IAM::TokenEmitter.kid)
 end
 
-def sign_mcp_token(account_id : String, role : String, aud : String?) : String
-  sign_mcp_token(account_id, role, aud, Random::Secure.hex(16))
+private def sign_dispatch_token(account_id : String, role : String, aud : String?) : String
+  sign_dispatch_token(account_id, role, aud, Random::Secure.hex(16))
 end
 
 private def reset_mcp_dispatch_state
-  db_truncate_mutations
-  Facet::Doctype::DefinitionStore.cache.clear
-  Facet::Grants::Registry.mark_stale
-  Fiber.current.auth_context = nil
+  reset_spec_state
   with_db do |db|
     seed_iam_doctypes(db)
     # The seeded test editor omits the `mcp` channel; this role models a
@@ -81,7 +78,7 @@ describe "MCP::Dispatch" do
       # builds an authenticated context on the happy path
       with_db do |db|
         account_id = create_test_account(db, roles: ["iam.Roles.editor"], default_role: "iam.Roles.editor")
-        token = sign_mcp_token(account_id, "iam.Roles.editor", Facet::MCP.resource_identifier("iam.Roles.editor"))
+        token = sign_dispatch_token(account_id, "iam.Roles.editor", Facet::MCP.resource_identifier("iam.Roles.editor"))
 
         verified = Facet::MCP::Dispatch.verify(token, "iam.Roles.editor")
         verified.auth_context.system?.should be_false
@@ -96,14 +93,14 @@ describe "MCP::Dispatch" do
         # rejects a token whose aud names a different role's resource
         account_id = create_test_account(db, roles: ["iam.Roles.editor"], default_role: "iam.Roles.editor")
         # Token minted for the admin resource, replayed against the editor URL.
-        token = sign_mcp_token(account_id, "iam.Roles.editor", Facet::MCP.resource_identifier("iam.Roles.admin"))
+        token = sign_dispatch_token(account_id, "iam.Roles.editor", Facet::MCP.resource_identifier("iam.Roles.admin"))
         expect_raises(Facet::MCP::Dispatch::Unauthorized, /audience/) do
           Facet::MCP::Dispatch.verify(token, "iam.Roles.editor")
         end
 
         # rejects a token without an aud claim
         account_id = create_test_account(db, roles: ["iam.Roles.editor"], default_role: "iam.Roles.editor")
-        token = sign_mcp_token(account_id, "iam.Roles.editor", nil)
+        token = sign_dispatch_token(account_id, "iam.Roles.editor", nil)
         expect_raises(Facet::MCP::Dispatch::Unauthorized, /audience/) do
           Facet::MCP::Dispatch.verify(token, "iam.Roles.editor")
         end
@@ -112,7 +109,7 @@ describe "MCP::Dispatch" do
         account_id = create_test_account(db, roles: ["iam.Roles.editor", "iam.Roles.viewer"],
           default_role: "iam.Roles.editor")
         # The audience matches the viewer URL, but the role claim is editor.
-        token = sign_mcp_token(account_id, "iam.Roles.editor", Facet::MCP.resource_identifier("iam.Roles.viewer"))
+        token = sign_dispatch_token(account_id, "iam.Roles.editor", Facet::MCP.resource_identifier("iam.Roles.viewer"))
         expect_raises(Facet::MCP::Dispatch::Unauthorized, /mounted URL/) do
           Facet::MCP::Dispatch.verify(token, "iam.Roles.viewer")
         end
@@ -124,7 +121,7 @@ describe "MCP::Dispatch" do
         # rejects a suspended account
         account_id = create_test_account(db, roles: ["iam.Roles.editor"],
           default_role: "iam.Roles.editor", status: "suspended")
-        token = sign_mcp_token(account_id, "iam.Roles.editor", Facet::MCP.resource_identifier("iam.Roles.editor"))
+        token = sign_dispatch_token(account_id, "iam.Roles.editor", Facet::MCP.resource_identifier("iam.Roles.editor"))
         expect_raises(Facet::MCP::Dispatch::Unauthorized, /not active/) do
           Facet::MCP::Dispatch.verify(token, "iam.Roles.editor")
         end
@@ -132,7 +129,7 @@ describe "MCP::Dispatch" do
         # rejects a disabled account
         account_id = create_test_account(db, roles: ["iam.Roles.editor"],
           default_role: "iam.Roles.editor", status: "disabled")
-        token = sign_mcp_token(account_id, "iam.Roles.editor", Facet::MCP.resource_identifier("iam.Roles.editor"))
+        token = sign_dispatch_token(account_id, "iam.Roles.editor", Facet::MCP.resource_identifier("iam.Roles.editor"))
         expect_raises(Facet::MCP::Dispatch::Unauthorized, /not active/) do
           Facet::MCP::Dispatch.verify(token, "iam.Roles.editor")
         end
@@ -141,7 +138,7 @@ describe "MCP::Dispatch" do
         account_id = create_test_account(db, roles: ["iam.Roles.editor"], default_role: "iam.Roles.editor")
         db.exec("UPDATE projections SET content = content - 'status' " \
                 "WHERE domain = 'iam' AND doc_type = 'Account' AND id = $1", account_id)
-        token = sign_mcp_token(account_id, "iam.Roles.editor", Facet::MCP.resource_identifier("iam.Roles.editor"))
+        token = sign_dispatch_token(account_id, "iam.Roles.editor", Facet::MCP.resource_identifier("iam.Roles.editor"))
         expect_raises(Facet::MCP::Dispatch::Unauthorized, /not active/) do
           Facet::MCP::Dispatch.verify(token, "iam.Roles.editor")
         end
@@ -152,7 +149,7 @@ describe "MCP::Dispatch" do
       with_db do |db|
         account_id = create_test_account(db, roles: ["iam.Roles.editor"], default_role: "iam.Roles.editor")
         db.exec("UPDATE projections SET deleted_at = now() WHERE id = $1", account_id)
-        token = sign_mcp_token(account_id, "iam.Roles.editor", Facet::MCP.resource_identifier("iam.Roles.editor"))
+        token = sign_dispatch_token(account_id, "iam.Roles.editor", Facet::MCP.resource_identifier("iam.Roles.editor"))
 
         expect_raises(Facet::MCP::Dispatch::Unauthorized, /not found/i) do
           Facet::MCP::Dispatch.verify(token, "iam.Roles.editor")
@@ -164,7 +161,7 @@ describe "MCP::Dispatch" do
       with_db do |db|
         account_id = create_test_account(db, roles: ["iam.Roles.editor"], default_role: "iam.Roles.editor")
         db.exec("DELETE FROM projections WHERE id = 'iam.Roles.editor'")
-        token = sign_mcp_token(account_id, "iam.Roles.editor", Facet::MCP.resource_identifier("iam.Roles.editor"))
+        token = sign_dispatch_token(account_id, "iam.Roles.editor", Facet::MCP.resource_identifier("iam.Roles.editor"))
 
         expect_raises(Facet::MCP::Dispatch::Unauthorized, /Role not found/) do
           Facet::MCP::Dispatch.verify(token, "iam.Roles.editor")
@@ -178,7 +175,7 @@ describe "MCP::Dispatch" do
         account_id = create_test_account(db, roles: ["iam.Roles.editor"], default_role: "iam.Roles.editor")
         db.exec("UPDATE projections SET content = jsonb_set(content, '{roles}', '[]'::jsonb) " \
                 "WHERE domain = 'iam' AND doc_type = 'Account' AND id = $1", account_id)
-        token = sign_mcp_token(account_id, "iam.Roles.editor", Facet::MCP.resource_identifier("iam.Roles.editor"))
+        token = sign_dispatch_token(account_id, "iam.Roles.editor", Facet::MCP.resource_identifier("iam.Roles.editor"))
         expect_raises(Facet::MCP::Dispatch::Unauthorized, /no longer assigned/) do
           Facet::MCP::Dispatch.verify(token, "iam.Roles.editor")
         end
@@ -187,7 +184,7 @@ describe "MCP::Dispatch" do
         account_id = create_test_account(db, roles: ["iam.Roles.editor"], default_role: "iam.Roles.editor")
         db.exec("UPDATE projections SET content = jsonb_set(content, '{connectivity}', '[]'::jsonb) " \
                 "WHERE domain = 'iam' AND doc_type = 'Roles' AND id = 'iam.Roles.editor' AND deleted_at IS NULL")
-        token = sign_mcp_token(account_id, "iam.Roles.editor", Facet::MCP.resource_identifier("iam.Roles.editor"))
+        token = sign_dispatch_token(account_id, "iam.Roles.editor", Facet::MCP.resource_identifier("iam.Roles.editor"))
         expect_raises(Facet::MCP::Dispatch::Unauthorized, /connectivity/) do
           Facet::MCP::Dispatch.verify(token, "iam.Roles.editor")
         end
@@ -200,7 +197,7 @@ describe "MCP::Dispatch" do
         db.exec("DELETE FROM secrets WHERE domain = 'iam' AND doc_type = 'Account' AND doc_id = $1", account_id)
         db.exec("UPDATE projections SET domain = 'crm', doc_type = 'Contact' " \
                 "WHERE domain = 'iam' AND doc_type = 'Account' AND id = $1", account_id)
-        token = sign_mcp_token(account_id, "iam.Roles.editor", Facet::MCP.resource_identifier("iam.Roles.editor"))
+        token = sign_dispatch_token(account_id, "iam.Roles.editor", Facet::MCP.resource_identifier("iam.Roles.editor"))
 
         expect_raises(Facet::MCP::Dispatch::Unauthorized, /not found/i) do
           Facet::MCP::Dispatch.verify(token, "iam.Roles.editor")

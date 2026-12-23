@@ -736,18 +736,6 @@ end
 # Re-establishes the per-example contract (empty DB, caches cleared, auth
 # context reset, Redis cleaned) between inlined scenarios.
 private def reset_iam_integration_scenario! : Nil
-  db_truncate_mutations
-  Facet::Doctype::DefinitionStore.cache.clear
-  Facet::Grants::Registry.mark_stale
-  Fiber.current.auth_context = nil
+  reset_spec_state
   redis_cleanup
-end
-
-# Signs a test access token for the `/Api/iam/me` cookie flow — same
-# construction the happy-path `me` example uses, parameterized on the
-# role claim.
-private def me_token(account_id : String, role : String) : String
-  pem_key = Facet::IAM::TokenEmitter.signing_key
-  payload, _exp = Facet::IAM::JWT.build_access_payload(account_id, "fake-sid", role)
-  Facet::IAM::JWT.sign(payload, pem_key, "facet-1")
 end

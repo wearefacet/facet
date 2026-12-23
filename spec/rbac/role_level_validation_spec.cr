@@ -29,9 +29,7 @@ describe "iam.Roles level validation", tags: "db" do
     # fails validation when level is missing
     with_db do |db|
       result = create_level_role(db, %({"name": "no_level", "permissions": []}))
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(422)
+      err = expect_service_error(result, 422)
       detail = err.details.try(&.first?)
       detail.should_not be_nil
       detail.as(Facet::ValidationError).field.should eq("level")
@@ -80,8 +78,7 @@ describe "iam.Roles level validation", tags: "db" do
     # keeps the level on the stored role content
     with_db do |db|
       result = create_level_role(db, %({"name": "level_kept", "level": 42, "permissions": []}))
-      result.should be_a(Facet::Document::Create::Result)
-      result.as(Facet::Document::Create::Result).projection.content["level"].as_i.should eq(42)
+      expect_create_success(result).projection.content["level"].as_i.should eq(42)
     end
   end
 end

@@ -22,8 +22,7 @@ end
 # Stores one document through the create service and returns its id.
 private def store_money_document(db : DB::Connection, domain : String, doctype : String, body : String) : String
   result = create_document(db, domain, doctype, body)
-  result.should be_a(Facet::Document::Create::Result)
-  result.as(Facet::Document::Create::Result).projection.id
+  expect_create_success(result).projection.id
 end
 
 private def update_document(db : DB::Connection, domain : String, doctype : String, doc_id : String, body : String) : Facet::Document::Update::Result | Facet::ServiceError
@@ -33,9 +32,7 @@ end
 # Asserts the result is a 422 whose first structured detail names the
 # code. Returns the detail for further assertions.
 private def first_detail(result : Facet::Document::Create::Result | Facet::Document::Update::Result | Facet::ServiceError, code : String) : Facet::ValidationError
-  result.should be_a(Facet::ServiceError)
-  err = result.as(Facet::ServiceError)
-  err.status.should eq(422)
+  err = expect_service_error(result, 422)
   detail = err.details.try(&.first?)
   detail.should_not be_nil
   detail = detail.not_nil!
@@ -47,12 +44,6 @@ end
 # through the real create/update services so the wiring is what is under
 # test. The examples write USD (active in the seed set) and register their
 # own inactive tickers (`OLD`, `GON`) on top.
-private def money_reset_between : Nil
-  db_truncate_mutations
-  Facet::Doctype::DefinitionStore.cache.clear
-  Facet::Grants::Registry.mark_stale
-  Fiber.current.auth_context = nil
-end
 
 describe Facet::Document::MoneyCurrencyCheck, tags: "db" do
   before_each do
@@ -78,7 +69,7 @@ describe Facet::Document::MoneyCurrencyCheck, tags: "db" do
         detail.message.should contain("OLD")
       end
       # keeps the unknown-ticker failure in MoneyType#validate (schema error)
-      money_reset_between
+      reset_spec_state
       with_temp_doctype("mccreateu", "Deal") do |db, domain, dt|
         create_money_doctype(db, domain, dt, %({"price": {"type": "money"}}))
 
@@ -89,7 +80,7 @@ describe Facet::Document::MoneyCurrencyCheck, tags: "db" do
         detail.field.should eq("price.currency")
       end
       # accepts an active currency
-      money_reset_between
+      reset_spec_state
       with_temp_doctype("mccreatea", "Deal") do |db, domain, dt|
         create_money_doctype(db, domain, dt, %({"price": {"type": "money"}}))
 
@@ -99,7 +90,7 @@ describe Facet::Document::MoneyCurrencyCheck, tags: "db" do
         result.should be_a(Facet::Document::Create::Result)
       end
       # passes when the money field is absent
-      money_reset_between
+      reset_spec_state
       with_temp_doctype("mccreaten", "Deal") do |db, domain, dt|
         create_money_doctype(db, domain, dt, %({"price": {"type": "money"}}))
 
@@ -108,7 +99,7 @@ describe Facet::Document::MoneyCurrencyCheck, tags: "db" do
         result.should be_a(Facet::Document::Create::Result)
       end
       # rejects an inactive ticker nested in array items
-      money_reset_between
+      reset_spec_state
       with_temp_doctype("mccarr", "Deal") do |db, domain, dt|
         create_money_doctype(db, domain, dt,
           %({"prices": {"type": "array", "items": {"type": "money"}}}))
@@ -121,7 +112,7 @@ describe Facet::Document::MoneyCurrencyCheck, tags: "db" do
         detail.field.should eq("prices.1.currency")
       end
       # rejects an inactive ticker nested in object properties
-      money_reset_between
+      reset_spec_state
       with_temp_doctype("mccobj", "Deal") do |db, domain, dt|
         create_money_doctype(db, domain, dt,
           %({"meta": {"type": "object", "properties": {"total": {"type": "money"}}}}))
@@ -134,7 +125,7 @@ describe Facet::Document::MoneyCurrencyCheck, tags: "db" do
         detail.field.should eq("meta.total.currency")
       end
       # rejects an inactive ticker nested in dictionary values
-      money_reset_between
+      reset_spec_state
       with_temp_doctype("mccdict", "Deal") do |db, domain, dt|
         create_money_doctype(db, domain, dt,
           %({"rates": {"type": "dictionary", "values": {"type": "money"}}}))
@@ -147,7 +138,7 @@ describe Facet::Document::MoneyCurrencyCheck, tags: "db" do
         detail.field.should eq("rates.eu.currency")
       end
       # rejects an inactive ticker nested through array → object → money
-      money_reset_between
+      reset_spec_state
       with_temp_doctype("mccdeep", "Deal") do |db, domain, dt|
         create_money_doctype(db, domain, dt,
           %({"lines": {"type": "array", "items": {"type": "object", "properties": {"amount": {"type": "money"}}}}}))
@@ -180,7 +171,7 @@ describe Facet::Document::MoneyCurrencyCheck, tags: "db" do
         result.should be_a(Facet::Document::Update::Result)
       end
       # passes when the patch touches an unrelated field while money holds an inactive ticker
-      money_reset_between
+      reset_spec_state
       with_temp_doctype("mcuother", "Deal") do |db, domain, dt|
         create_money_doctype(db, domain, dt,
           %({"price": {"type": "money"}, "label": {"type": "string"}}))
@@ -194,7 +185,7 @@ describe Facet::Document::MoneyCurrencyCheck, tags: "db" do
         result.should be_a(Facet::Document::Update::Result)
       end
       # passes when a value-only change keeps the same inactive ticker
-      money_reset_between
+      reset_spec_state
       with_temp_doctype("mcuval", "Deal") do |db, domain, dt|
         # The field-level `currency` gives the normalize step a default to
         # backfill into a partial money patch.
@@ -212,7 +203,7 @@ describe Facet::Document::MoneyCurrencyCheck, tags: "db" do
         result.should be_a(Facet::Document::Update::Result)
       end
       # rejects switching a money path to an inactive ticker
-      money_reset_between
+      reset_spec_state
       with_temp_doctype("mcuswitch", "Deal") do |db, domain, dt|
         create_money_doctype(db, domain, dt, %({"price": {"type": "money"}}))
 
@@ -224,7 +215,7 @@ describe Facet::Document::MoneyCurrencyCheck, tags: "db" do
         detail.field.should eq("price.currency")
       end
       # passes switching a money path to an active ticker
-      money_reset_between
+      reset_spec_state
       with_temp_doctype("mcuswact", "Deal") do |db, domain, dt|
         create_money_doctype(db, domain, dt, %({"price": {"type": "money"}}))
 
@@ -235,7 +226,7 @@ describe Facet::Document::MoneyCurrencyCheck, tags: "db" do
         result.should be_a(Facet::Document::Update::Result)
       end
       # rejects adding money (old path absent) on an inactive ticker
-      money_reset_between
+      reset_spec_state
       with_temp_doctype("mcuadd", "Deal") do |db, domain, dt|
         create_money_doctype(db, domain, dt,
           %({"price": {"type": "money"}, "label": {"type": "string"}}))
@@ -248,7 +239,7 @@ describe Facet::Document::MoneyCurrencyCheck, tags: "db" do
         detail.field.should eq("price.currency")
       end
       # keeps the unknown-ticker failure on the update path in the schema error
-      money_reset_between
+      reset_spec_state
       with_temp_doctype("mcuunk", "Deal") do |db, domain, dt|
         create_money_doctype(db, domain, dt, %({"price": {"type": "money"}}))
 
@@ -260,7 +251,7 @@ describe Facet::Document::MoneyCurrencyCheck, tags: "db" do
         detail.field.should eq("price.currency")
       end
       # rejects a changed inactive ticker nested in a patched array
-      money_reset_between
+      reset_spec_state
       with_temp_doctype("mcuarr", "Deal") do |db, domain, dt|
         create_money_doctype(db, domain, dt,
           %({"prices": {"type": "array", "items": {"type": "money"}}}))

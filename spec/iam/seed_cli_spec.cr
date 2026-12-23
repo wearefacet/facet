@@ -5,10 +5,7 @@ require "../spec_helper"
 require "../../src/iam"
 
 private def reset_seed_cli_state
-  db_truncate_mutations
-  Facet::Doctype::DefinitionStore.cache.clear
-  Facet::Grants::Registry.mark_stale
-  Fiber.current.auth_context = nil
+  reset_spec_state
   with_db do |db|
     %w[core.DocType core.Domain iam.Account].each do |dir|
       domain, doctype = dir.split(".", 2)

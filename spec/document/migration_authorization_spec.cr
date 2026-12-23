@@ -175,8 +175,7 @@ describe "Migration authorization after row locking", tags: "db" do
       with_db { |db| Facet::Document::Read.call(db, MIGRATION_AUTH_DOMAIN, doctype, id, ctx) }
     end
 
-    result.should be_a(Facet::ServiceError)
-    result.as(Facet::ServiceError).status.should eq(404)
+    expect_service_error(result, 404)
 
     stored = migration_auth_stored(doctype, id)
     stored.content["owner_id"].as_s.should eq("bob")
@@ -207,8 +206,7 @@ describe "Migration authorization after row locking", tags: "db" do
       with_db { |db| Facet::Document::Read.call(db, domain, child, child_id, ctx) }
     end
 
-    result.should be_a(Facet::ServiceError)
-    result.as(Facet::ServiceError).status.should eq(404)
+    expect_service_error(result, 404)
     stored = migration_auth_stored(child, child_id)
     stored.deleted_at.should be_nil
     stored.content["migrated"]?.should be_nil
@@ -293,8 +291,7 @@ describe "Migration authorization after row locking", tags: "db" do
       with_db { |db| Facet::Document::Read.call(db, MIGRATION_AUTH_DOMAIN, doctype, id, ctx) }
     end
 
-    result.should be_a(Facet::ServiceError)
-    result.as(Facet::ServiceError).status.should eq(410)
+    expect_service_error(result, 410)
     migration_auth_stored(doctype, id).deleted_at.should_not be_nil
 
     # omits a hidden label when a tombstone appears during the migration recheck
@@ -328,9 +325,7 @@ describe "Migration authorization after row locking", tags: "db" do
       with_db { |db| Facet::Document::Read.call(db, MIGRATION_AUTH_DOMAIN, doctype, id, ctx) }
     end
 
-    result.should be_a(Facet::ServiceError)
-    error = result.as(Facet::ServiceError)
-    error.status.should eq(410)
+    error = expect_service_error(result, 410)
     error.meta.not_nil!.has_key?("display_name").should be_false
     error.meta.not_nil!["deleted_at"].should_not be_empty
     migration_auth_stored(doctype, id).content["migrated"]?.should be_nil
@@ -347,8 +342,7 @@ describe "Migration authorization after row locking", tags: "db" do
       with_db { |db| Facet::Document::Read.call(db, MIGRATION_AUTH_DOMAIN, doctype, id, ctx) }
     end
 
-    result.should be_a(Facet::ServiceError)
-    result.as(Facet::ServiceError).status.should eq(404)
+    expect_service_error(result, 404)
     stored = migration_auth_stored(doctype, id)
     stored.deleted_at.should_not be_nil
     stored.content["owner_id"].as_s.should eq("bob")
@@ -395,8 +389,7 @@ describe "Migration authorization after row locking", tags: "db" do
       Facet::Document::Read.call(db, MIGRATION_AUTH_DOMAIN, doctype, id, ctx)
     end
 
-    result.should be_a(Facet::ServiceError)
-    result.as(Facet::ServiceError).status.should eq(404)
+    expect_service_error(result, 404)
 
     stored = migration_auth_stored(doctype, id)
     stored.content["migrated"].as_bool.should be_true

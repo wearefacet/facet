@@ -30,11 +30,7 @@ def sign_pinned_token(account_id : String, role : String, aud : String) : String
 end
 
 describe "MCP URL role pinning", tags: "db" do
-  before_each do
-    with_db do |db|
-      seed_iam_doctypes(db)
-    end
-  end
+  before_each_seed_iam
 
   it "refuses a token minted for role A against role B's URL even when both are held" do
     with_db do |db|

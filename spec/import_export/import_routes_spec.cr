@@ -21,21 +21,6 @@ private def post_import(domain : String, doctype : String, body : String, conten
   call_api_raw(request)
 end
 
-private def get_status(domain : String, doctype : String, job_id : String) : HTTP::Client::Response
-  call_api(HTTP::Request.new("GET", "/Api/#{domain}/#{doctype}/import_export/#{job_id}"))
-end
-
-private def body_json(response : HTTP::Client::Response) : JSON::Any
-  JSON.parse(response.body)
-end
-
-private def create_rimp_doctype(db : DB::Connection, domain : String, doctype : String, fields : String) : Nil
-  ensure_domain(db, domain)
-  schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": #{fields}})
-  Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system)
-    .should be_a(Facet::Document::Create::Result)
-end
-
 # One pending import job row staged exactly as the enqueue route stages it.
 private def seed_pending_import(db : DB::Connection, domain : String, doctype : String, account_id : String) : String
   # Fixture staging writes ownerless job artifacts; the import job reads
@@ -100,7 +85,7 @@ describe Facet::ImportExport::Routes, tags: "db" do
     it "answers 202 with job_id, row_count, and status_url; stages file + manifest artifacts" do
       install_enqueue_only_manager
       with_temp_doctype("rimpok", "Contact") do |db, domain, dt|
-        create_rimp_doctype(db, domain, dt, %({"name": {"type": "string"}}))
+        define_doctype(db, domain, dt, %({"name": {"type": "string"}}))
 
         body = %([{"id": null, "content": {"name": "a"}}, {"content": {"name": "b"}}])
         response = post_import(domain, dt, body)
@@ -127,7 +112,7 @@ describe Facet::ImportExport::Routes, tags: "db" do
     it "fast-fails a malformed CSV with the row number, before any job row exists" do
       install_enqueue_only_manager
       with_temp_doctype("rimpcsv", "Contact") do |db, domain, dt|
-        create_rimp_doctype(db, domain, dt, %({"name": {"type": "string"}}))
+        define_doctype(db, domain, dt, %({"name": {"type": "string"}}))
 
         response = post_import(domain, dt, "id,name\n,r1\n,r2,extra\n", content_type: "text/csv")
         response.status_code.should eq(422)
@@ -141,7 +126,7 @@ describe Facet::ImportExport::Routes, tags: "db" do
     it "fast-fails a CSV with unknown header columns" do
       install_enqueue_only_manager
       with_temp_doctype("rimpcsvu", "Contact") do |db, domain, dt|
-        create_rimp_doctype(db, domain, dt, %({"name": {"type": "string"}}))
+        define_doctype(db, domain, dt, %({"name": {"type": "string"}}))
 
         response = post_import(domain, dt, "id,name,bogus\n,x,y\n", content_type: "text/csv")
         response.status_code.should eq(422)
@@ -152,7 +137,7 @@ describe Facet::ImportExport::Routes, tags: "db" do
     it "fast-fails malformed JSON and a non-array JSON body" do
       install_enqueue_only_manager
       with_temp_doctype("rimpjson", "Contact") do |db, domain, dt|
-        create_rimp_doctype(db, domain, dt, %({"name": {"type": "string"}}))
+        define_doctype(db, domain, dt, %({"name": {"type": "string"}}))
 
         bad = post_import(domain, dt, %({"content": {"name": "a"}}))
         bad.status_code.should eq(422)
@@ -174,7 +159,7 @@ describe Facet::ImportExport::Routes, tags: "db" do
       begin
         install_enqueue_only_manager
         with_temp_doctype("rimprowcap", "Contact") do |db, domain, dt|
-          create_rimp_doctype(db, domain, dt, %({"name": {"type": "string"}}))
+          define_doctype(db, domain, dt, %({"name": {"type": "string"}}))
           body = %([{"content": {"name": "a"}}, {"content": {"name": "b"}}, {"content": {"name": "c"}}])
 
           response = post_import(domain, dt, body)
@@ -193,7 +178,7 @@ describe Facet::ImportExport::Routes, tags: "db" do
     it "answers 413 for an over-cap upload" do
       install_enqueue_only_manager
       with_temp_doctype("rimpcap", "Contact") do |db, domain, dt|
-        create_rimp_doctype(db, domain, dt, %({"name": {"type": "string"}}))
+        define_doctype(db, domain, dt, %({"name": {"type": "string"}}))
 
         # A body larger than the 50 MiB test-config cap — the same
         # strategy the artifact upload specs use.
@@ -228,7 +213,7 @@ describe Facet::ImportExport::Routes, tags: "db" do
     it "answers 403 without the CSRF header" do
       install_enqueue_only_manager
       with_temp_doctype("rimpcsrf", "Contact") do |db, domain, dt|
-        create_rimp_doctype(db, domain, dt, %({"name": {"type": "string"}}))
+        define_doctype(db, domain, dt, %({"name": {"type": "string"}}))
 
         response = post_import(domain, dt, %([]), csrf: false)
         response.status_code.should eq(403)
@@ -239,16 +224,16 @@ describe Facet::ImportExport::Routes, tags: "db" do
   describe "status + download for imports" do
     it "is requester-scoped like the export status route" do
       with_temp_doctype("rimpscope", "Contact") do |db, domain, dt|
-        create_rimp_doctype(db, domain, dt, %({"name": {"type": "string"}}))
+        define_doctype(db, domain, dt, %({"name": {"type": "string"}}))
         job_id = seed_pending_import(db, domain, dt, "someone_else")
 
-        get_status(domain, dt, job_id).status_code.should eq(404)
+        import_export_get_status(domain, dt, job_id).status_code.should eq(404)
       end
     end
 
     it "reports succeeded with the report in result after a run" do
       with_temp_doctype("rimpstat", "Contact") do |db, domain, dt|
-        create_rimp_doctype(db, domain, dt, %({"name": {"type": "string"}}))
+        define_doctype(db, domain, dt, %({"name": {"type": "string"}}))
         job_id = seed_pending_import(db, domain, dt, "system")
 
         # Run the claimed row with the real handler.
@@ -257,7 +242,7 @@ describe Facet::ImportExport::Routes, tags: "db" do
         result = Facet::Document::ImportJob.new.execute(job)
         Facet::Jobs::Queries.write_succeeded(db, job.id, result: result.result)
 
-        response = get_status(domain, dt, job_id)
+        response = import_export_get_status(domain, dt, job_id)
         response.status_code.should eq(200)
         body = body_json(response)
         body["status"].as_s.should eq("succeeded")
@@ -271,7 +256,7 @@ describe Facet::ImportExport::Routes, tags: "db" do
     it "returns the report shape when the job completes inside the window" do
       install_enqueue_only_manager
       with_temp_doctype("rimpwait", "Contact") do |db, domain, dt|
-        create_rimp_doctype(db, domain, dt, %({"name": {"type": "string"}}))
+        define_doctype(db, domain, dt, %({"name": {"type": "string"}}))
 
         response = nil
         with_import_worker do |_worker|
@@ -293,7 +278,7 @@ describe Facet::ImportExport::Routes, tags: "db" do
     it "returns 422 with the failing row when a row fails validation" do
       install_enqueue_only_manager
       with_temp_doctype("rimpwaitf", "Contact") do |db, domain, dt|
-        create_rimp_doctype(db, domain, dt, %({"name": {"type": "string", "required": true}}))
+        define_doctype(db, domain, dt, %({"name": {"type": "string", "required": true}}))
 
         response = nil
         with_import_worker do |_worker|
@@ -319,7 +304,7 @@ describe Facet::ImportExport::Routes, tags: "db" do
       # No worker: the job stays pending until the 1 s test timeout lapses.
 
       with_temp_doctype("rimpwaitto", "Contact") do |db, domain, dt|
-        create_rimp_doctype(db, domain, dt, %({"name": {"type": "string"}}))
+        define_doctype(db, domain, dt, %({"name": {"type": "string"}}))
 
         response = post_import(domain, dt, %([{"content": {"name": "a"}}]))
         response.status_code.should eq(202)

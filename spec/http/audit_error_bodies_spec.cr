@@ -46,15 +46,6 @@ private def audit_err_create_doctype(db, doctype : String) : Nil
   result.should be_a(Facet::Document::Create::Result)
 end
 
-private def audit_err_scoped_role(db, role_id : String, permissions_json : String) : Facet::RBAC::AuthContext
-  content = %({"name": "#{role_id}", "visible_tags": ["default"], "permissions": [#{permissions_json}]})
-  Facet::Mutation::Client.create(db, "iam", "Role", doc_id: role_id, content: content, actioner_id: "system")
-  role = Facet::RBAC::ActiveRole.from_projection_content(
-    Facet::Mutation::Client.fetch_content(db, "iam", "Role", role_id)
-  )
-  Facet::RBAC::AuthContext.authenticated(role_id, role)
-end
-
 # Asserts a non-empty JSON error body with an `error` message and the JSON
 # content type. Returns the parsed body.
 private def assert_audit_error_body(resp : HTTP::Client::Response) : JSON::Any
@@ -83,10 +74,7 @@ describe "Audit error response bodies (B-146)", tags: "db" do
     assert_audit_error_body(resp)
 
     # POST document rollback with an unknown mutation_id returns 404 with a JSON error body
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_state
     audit_err_setup
     doc_id = create_doc_id_http("auditerr", "Ticket", %({"name": "live", "department": "eng"}))
 
@@ -101,16 +89,13 @@ describe "Audit error response bodies (B-146)", tags: "db" do
     assert_audit_error_body(resp)
 
     # denied scoped document history read returns 404 with a JSON error body
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_state
     audit_err_setup
     doc_id = create_doc_id_http("auditerr", "Ticket", %({"name": "mkt doc", "department": "mkt"}))
 
     auth = nil
     with_db do |db|
-      auth = audit_err_scoped_role(
+      auth = restore_role_context(
         db, "auditerr_history_reader",
         %({"action": "read", "on": "auditerr.Ticket", "scope": "$eng"}),
       )
@@ -122,10 +107,7 @@ describe "Audit error response bodies (B-146)", tags: "db" do
     assert_audit_error_body(resp)
 
     # POST restore on a live document keeps its 409 body (guard)
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_state
     audit_err_setup
     doc_id = create_doc_id_http("auditerr", "Ticket", %({"name": "live", "department": "eng"}))
 

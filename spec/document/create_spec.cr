@@ -13,8 +13,7 @@ module Facet::Document
 
     describe "core.DocType delegation" do
       it "creates a doctype definition via the general Document::Create" do
-        with_temp_doctype("delegation") do |db, domain, doctype|
-          ensure_domain(db, domain)
+        with_temp_domain_doctype("delegation") do |db, domain, doctype|
           json = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"title": {"type": "string", "required": true}}})
           result = Create.call(db, "core", "DocType", json, Facet::RBAC::AuthContext.system)
 
@@ -29,8 +28,7 @@ module Facet::Document
 
       it "rejects invalid definitions and requests" do
         # returns an error for invalid core.DocType definitions
-        with_temp_doctype("delegation") do |db, domain, doctype|
-          ensure_domain(db, domain)
+        with_temp_domain_doctype("delegation") do |db, domain, doctype|
           # Empty field name → Doctype::Validation error
           json = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"": {"type": "string"}}})
           result = Create.call(db, "core", "DocType", json, Facet::RBAC::AuthContext.system)

@@ -131,10 +131,6 @@ ensure
   Shrine.configure { |c| c.storages[STORAGE_KEY_S3]? && c.storages.delete(STORAGE_KEY_S3) }
 end
 
-private def truncate_artifact_tables_s3
-  with_db &.exec("TRUNCATE artifact_references, artifact_grants, artifact_owners, artifacts RESTART IDENTITY CASCADE")
-end
-
 private def setup_upload_target_s3(db, doctype = "Asset", field = "file")
   ensure_domain(db, DOMAIN_S3)
   file_type = Facet::Doctype::FieldType.parse("file")
@@ -158,7 +154,7 @@ private def setup_upload_target_s3(db, doctype = "Asset", field = "file")
 end
 
 describe Facet::Artifact::Uploader, tags: "db" do
-  before_each { truncate_artifact_tables_s3 }
+  before_each { truncate_artifact_tables }
 
   describe "S3 storage" do
     it "opens, streams, uploads and reports missing S3 objects byte-exact" do

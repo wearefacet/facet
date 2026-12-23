@@ -56,10 +56,7 @@ describe "POST /Api/iam/change-password throttle (S1)", tags: ["db", "redis"] do
 
     # resets the counter on a successful change
     redis_cleanup
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_state
     account_id = with_db { |db| create_test_account(db) }
 
     2.times do
@@ -73,10 +70,7 @@ describe "POST /Api/iam/change-password throttle (S1)", tags: ["db", "redis"] do
 
     # does not lock the account out of login
     redis_cleanup
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_state
     account_id = with_db { |db| create_test_account(db) }
 
     Facet::IAM::Routes::MAX_CHANGE_PASSWORD_ATTEMPTS.times do

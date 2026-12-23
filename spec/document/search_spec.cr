@@ -145,10 +145,7 @@ describe Facet::Document::Search do
       end
 
       # stages the folded display_name as the fallback corpus (B-115)
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db do |db|
         defn = build_search_definition(nil, name: "string")
         db.transaction do |tx|

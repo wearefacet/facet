@@ -13,9 +13,7 @@ private def login_remaining_reset_scenario : Nil
   with_db do |db|
     db.exec(SeededBaseline::TRUNCATE_SQL)
   end
-  Facet::Doctype::DefinitionStore.cache.clear
-  Facet::Grants::Registry.mark_stale
-  Fiber.current.auth_context = nil
+  reset_spec_caches
   Facet::MetricsCollectors.reset!
   redis_cleanup
 end
@@ -61,9 +59,7 @@ describe "Login remaining attempts (B-139)", tags: ["db", "redis"] do
       # remainder — the count must never go negative.
       result = Facet::IAM::Login.call(db, email: "exhaust@example.com",
         password: "wrong-password", cookie: false)
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(401)
+      err = expect_service_error(result, 401)
       err.meta.not_nil!["remaining_attempts"]?.should eq("0")
     end
 

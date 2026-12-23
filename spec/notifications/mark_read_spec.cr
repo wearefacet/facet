@@ -18,9 +18,7 @@ end
 private def mark_read_reset_between : Nil
   db_truncate_mutations
   with_db(&.exec("TRUNCATE notifications"))
-  Facet::Doctype::DefinitionStore.cache.clear
-  Facet::Grants::Registry.mark_stale
-  Fiber.current.auth_context = nil
+  reset_spec_caches
 end
 
 describe Facet::Notification::MarkRead, tags: "db" do

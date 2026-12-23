@@ -9,19 +9,6 @@ require "../../src/agent_tools"
 require "../support/doctype_helper"
 require "../support/agent_tools_helper"
 
-private def mb22_with_caps(rows : Int32, bytes : Int32, & : -> Nil) : Nil
-  original = Facet::Config.instance
-  begin
-    Facet::Config.instance = Facet::Config.new(
-      artifact_grant_secret: "test-secret",
-      mcp: Facet::Config::MCPConfig.new(max_result_rows: rows, max_response_bytes: bytes),
-    )
-    yield
-  ensure
-    Facet::Config.instance = original
-  end
-end
-
 private def mb22_row(value : String) : JSON::Any
   JSON::Any.new({"value" => JSON::Any.new(value)})
 end
@@ -46,7 +33,7 @@ describe "AgentTools MCP response caps" do
     rows = [mb22_row("a"), mb22_row("b")]
     payload = mb22_envelope(rows)
     encoded = payload.to_json
-    mb22_with_caps(20, encoded.bytesize) do
+    with_mcp_caps(20, encoded.bytesize) do
       result = Facet::AgentTools::Caps.enforce_response_cap(payload)
       result.to_json.should eq(encoded)
       Facet::AgentTools::Caps.bounded_json(result, encoded.bytesize).should eq(encoded)
@@ -55,13 +42,13 @@ describe "AgentTools MCP response caps" do
 
   it "rejects an over-cap payload and a single row that cannot fit" do
     payload = mb22_envelope([mb22_row("a")])
-    mb22_with_caps(20, payload.to_json.bytesize - 1) do
+    with_mcp_caps(20, payload.to_json.bytesize - 1) do
       expect_raises(Facet::AgentTools::Capped) do
         Facet::AgentTools::Caps.enforce_response_cap(payload)
       end
     end
 
-    mb22_with_caps(20, 1) do
+    with_mcp_caps(20, 1) do
       empty = mb22_envelope([] of JSON::Any)
       accumulator = Facet::AgentTools::Caps::RowAccumulator.new(empty, nil, 0, 1)
       accumulator.add(mb22_row("too large")).should be_false
@@ -78,7 +65,7 @@ describe "AgentTools MCP response caps" do
     row_urns = [["urn:facet:example.Target.1"]]
     without_resolved = mb22_envelope([mb22_row("a")])
     cap = without_resolved.to_json.bytesize
-    mb22_with_caps(20, cap) do
+    with_mcp_caps(20, cap) do
       payload = mb22_envelope([] of JSON::Any, resolved)
       accumulator = Facet::AgentTools::Caps::RowAccumulator.new(payload, row_urns, 0, 1)
       accumulator.add(mb22_row("a")).should be_false
@@ -109,7 +96,7 @@ describe "AgentTools MCP response caps" do
     cap = expected.to_json.bytesize
     full.to_json.bytesize.should be > cap
 
-    mb22_with_caps(3, cap) do
+    with_mcp_caps(3, cap) do
       template = full.dup
       template["data"] = JSON::Any.new([] of JSON::Any)
       accumulator = Facet::AgentTools::Caps::RowAccumulator.new(template, row_urns, 0, 3)
@@ -159,7 +146,7 @@ describe "AgentTools MCP response caps" do
       end
       ctx = build_context(db, "iam.Roles.viewer")
 
-      mb22_with_caps(5, 1_000_000) do
+      with_mcp_caps(5, 1_000_000) do
         expected = [] of String
         page = 1
         loop do
@@ -173,7 +160,7 @@ describe "AgentTools MCP response caps" do
 
         full_page = call_tool(ctx, "list_documents", %({"domain":"#{domain}","doctype":"#{doctype}","items":5,"page":1}))
         cap = full_page.to_json.bytesize - 1
-        mb22_with_caps(5, cap) do
+        with_mcp_caps(5, cap) do
           actual = [] of String
           current_offset = 0
           result = call_tool(ctx, "list_documents", %({"domain":"#{domain}","doctype":"#{doctype}","items":5,"page":1}))
@@ -208,7 +195,7 @@ describe "AgentTools MCP response caps" do
       domain, doctype = build_simple_doctype(db, "mb22search", search: "{{ name }}")
       create_doc_via_service(db, domain, doctype, %({"name":"Acme"}))
       ctx = build_context(db, "iam.Roles.viewer")
-      mb22_with_caps(20, 1) do
+      with_mcp_caps(20, 1) do
         expect_raises(Facet::AgentTools::Capped) do
           call_tool(ctx, "search_documents", %({"query":"Acme","domain":"#{domain}"}))
         end
@@ -221,10 +208,10 @@ describe "AgentTools MCP response caps" do
       domain, doctype = build_simple_doctype(db, "mb22exact")
       2.times { |i| create_doc_via_service(db, domain, doctype, %({"name":"doc-#{i}"})) }
       ctx = build_context(db, "iam.Roles.viewer")
-      mb22_with_caps(5, 1_000_000) do
+      with_mcp_caps(5, 1_000_000) do
         result = call_tool(ctx, "list_documents", %({"domain":"#{domain}","doctype":"#{doctype}","items":5}))
         encoded = result.to_json
-        mb22_with_caps(5, encoded.bytesize) do
+        with_mcp_caps(5, encoded.bytesize) do
           exact = call_tool(ctx, "list_documents", %({"domain":"#{domain}","doctype":"#{doctype}","items":5}))
           exact.to_json.should eq(encoded)
           exact["meta"]["next_cursor"].raw.should be_nil

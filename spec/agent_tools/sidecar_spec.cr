@@ -365,7 +365,7 @@ def build_sidecar_tool_host(db, domain : String, with_comments : Bool = true, wi
             "fields": {"name": {"type": "string"}}, #{sidecars}
             "description": "sidecar tool host"})
   Facet::Doctype::DefinitionStore.invalidate("#{domain}.#{host}")
-  expect_create_success(Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system))
+  create_doctype_service(db, defn)
   {domain, host}
 end
 

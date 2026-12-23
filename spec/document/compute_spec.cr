@@ -293,8 +293,7 @@ module Facet::Document
 
   describe "read-only document global" do
     it "reads through document.get and document.list when db and domain are supplied", tags: "db" do
-      with_temp_doctype do |db, domain, doctype|
-        ensure_domain(db, domain)
+      with_temp_domain_doctype do |db, domain, doctype|
         script = <<-LUA
           local export = {}
           function export.compute_mirror(ctx)
@@ -338,8 +337,7 @@ module Facet::Document
     end
 
     it "refuses document.create, document.update and document.delete with a clear error", tags: "db" do
-      with_temp_doctype do |db, domain, doctype|
-        ensure_domain(db, domain)
+      with_temp_domain_doctype do |db, domain, doctype|
         script = <<-LUA
           local export = {}
           function export.compute_try_writes(ctx)

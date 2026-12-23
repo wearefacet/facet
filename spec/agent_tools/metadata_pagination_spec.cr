@@ -10,11 +10,7 @@ require "../support/doctype_helper"
 require "../support/agent_tools_helper"
 
 describe "AgentTools metadata pagination", tags: "db" do
-  before_each do
-    with_db do |db|
-      seed_iam_doctypes(db)
-    end
-  end
+  before_each_seed_iam
 
   it "walks doctype pages in stable order without duplicates" do
     with_db do |db|

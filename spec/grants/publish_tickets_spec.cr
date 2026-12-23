@@ -41,17 +41,6 @@ private def spec_create_doctype(db : DB::Connection, domain : String, doctype : 
   doc_id
 end
 
-# Creates a live producer domain through the direct path (`POST
-# /Api/core/Domain` → `Document::Create`) — the content carries no
-# `draft` key.
-private def spec_create_direct_domain(db : DB::Connection, name : String) : Nil
-  result = Facet::Document::Create.call(
-    db, "core", "Domain", %({"id": "#{name}", "name": "#{name}"}),
-    Facet::RBAC::AuthContext.system,
-  )
-  result.should be_a(Facet::Document::Create::Result)
-end
-
 # Creates an empty draft and returns its name.
 private def spec_create_draft(db : DB::Connection) : String
   result = Facet::Domain::Draft.create(db, "{}", "system:test")
@@ -73,16 +62,6 @@ private def spec_publish_consumer(db : DB::Connection, producer : String, produc
   result.as(Facet::Domain::Publish::Result)
 end
 
-# Reads the grant document filed under the producer's subtree, or nil.
-private def spec_fetch_grant(db : DB::Connection, producer : String) : JSON::Any?
-  db.query_one?(
-    "SELECT content FROM projections WHERE domain = 'core' AND doc_type = 'DomainGrant' " \
-    "AND deleted_at IS NULL AND meta->>'parent_id' = $1",
-    producer,
-    as: JSON::Any,
-  )
-end
-
 # Reads one grant under the producer admitting the given consumer, or nil.
 def spec_fetch_grant_for(db : DB::Connection, producer : String, consumer : String) : JSON::Any?
   db.query_one?(
@@ -99,7 +78,7 @@ end
 # activation scan reads the landed definitions, so no publish round-trip
 # is needed.
 def spec_seed_edge_consumer(db : DB::Connection, consumer : String, producer : String, producer_doctype : String) : Nil
-  spec_create_direct_domain(db, consumer)
+  seed_producer_domain(db, consumer)
   spec_create_doctype(db, consumer, "Haul", %({
     "ref": {"type": "reference", "doctype": "#{producer}.#{producer_doctype}"},
     "ref_name": {"type": "string", "replicate": {"via": "ref", "field": "name"}}
@@ -130,7 +109,7 @@ module Facet
           producer = "dirprod-#{unique_suffix}"
           target = "depot-#{unique_suffix}"
           result = Facet::Database.with_transaction do |txn|
-            spec_create_direct_domain(txn, producer)
+            seed_producer_domain(txn, producer)
             spec_create_doctype(txn, producer, "Thing", %({"name": {"type": "string", "required": true}}))
             spec_publish_consumer(txn, producer, "Thing", target)
           end
@@ -156,7 +135,7 @@ module Facet
           producer = "accprod-#{unique_suffix}"
           target = "accdepot-#{unique_suffix}"
           result = Facet::Database.with_transaction do |txn|
-            spec_create_direct_domain(txn, producer)
+            seed_producer_domain(txn, producer)
             spec_create_doctype(txn, producer, "Thing", %({"name": {"type": "string", "required": true}}))
             spec_publish_consumer(txn, producer, "Thing", target, acceptance: true)
           end
@@ -220,7 +199,7 @@ module Facet
           target = "depot-#{unique_suffix}"
 
           result = Facet::Database.with_transaction do |txn|
-            spec_create_direct_domain(txn, producer)
+            seed_producer_domain(txn, producer)
             spec_create_doctype(txn, producer, "Thing", %({"name": {"type": "string", "required": true}}))
             spec_seed_grant(txn, producer, holder_a)
             spec_seed_grant(txn, producer, holder_b)
@@ -242,7 +221,7 @@ module Facet
       it "skips a tombstoned producer" do
         with_db do |db|
           producer = "dirprod-#{unique_suffix}"
-          spec_create_direct_domain(db, producer)
+          seed_producer_domain(db, producer)
           spec_create_doctype(db, producer, "Thing", %({"name": {"type": "string"}}))
           dropped = Facet::Domain::Drop.call(db, producer, "system:test")
           dropped.should be_a(Facet::Domain::Drop::Result)
@@ -268,7 +247,7 @@ module Facet
             producer = "devprod-#{unique_suffix}"
             consumer = "devuse-#{unique_suffix}"
             Facet::Database.with_transaction do |txn|
-              spec_create_direct_domain(txn, producer)
+              seed_producer_domain(txn, producer)
               spec_create_doctype(txn, producer, "Thing", %({"name": {"type": "string", "required": true}}))
               spec_seed_edge_consumer(txn, consumer, producer, "Thing")
               spec_seed_grant(txn, producer, consumer)
@@ -302,7 +281,7 @@ module Facet
             producer = "idemprod-#{unique_suffix}"
             consumer = "idemuse-#{unique_suffix}"
             Facet::Database.with_transaction do |txn|
-              spec_create_direct_domain(txn, producer)
+              seed_producer_domain(txn, producer)
               spec_create_doctype(txn, producer, "Thing", %({"name": {"type": "string", "required": true}}))
               spec_seed_edge_consumer(txn, consumer, producer, "Thing")
               spec_seed_grant(txn, producer, consumer)
@@ -331,7 +310,7 @@ module Facet
             consumer = "isouse-#{unique_suffix}"
             other = "isoother-#{unique_suffix}"
             Facet::Database.with_transaction do |txn|
-              spec_create_direct_domain(txn, producer)
+              seed_producer_domain(txn, producer)
               spec_create_doctype(txn, producer, "Thing", %({"name": {"type": "string", "required": true}}))
               spec_seed_edge_consumer(txn, consumer, producer, "Thing")
               spec_seed_grant(txn, producer, consumer)
@@ -364,9 +343,9 @@ module Facet
             producer = "noedgeprod-#{unique_suffix}"
             consumer = "noedgeuse-#{unique_suffix}"
             Facet::Database.with_transaction do |txn|
-              spec_create_direct_domain(txn, producer)
+              seed_producer_domain(txn, producer)
               spec_create_doctype(txn, producer, "Thing", %({"name": {"type": "string", "required": true}}))
-              spec_create_direct_domain(txn, consumer)
+              seed_producer_domain(txn, consumer)
               spec_create_doctype(txn, consumer, "Plain", %({"title": {"type": "string"}}))
               spec_seed_grant(txn, producer, consumer)
 

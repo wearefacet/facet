@@ -117,20 +117,6 @@ def insert_builder_conversation(db, api_endpoint : String, created_by : String) 
   id
 end
 
-private def ws_post(path, body) : HTTP::Client::Response
-  headers = HTTP::Headers{"Content-Type" => "application/json", "X-Requested-With" => "XMLHttpRequest"}
-  call_api(HTTP::Request.new("POST", path, headers: headers, body: body))
-end
-
-private def ws_post_no_csrf(path, body) : HTTP::Client::Response
-  headers = HTTP::Headers{"Content-Type" => "application/json"}
-  call_api_raw(HTTP::Request.new("POST", path, headers: headers, body: body))
-end
-
-private def ws_get(path) : HTTP::Client::Response
-  call_api(HTTP::Request.new("GET", path))
-end
-
 # ── Mock LLM server ─────────────────────────────────────────────────────────
 #
 # Answers the first request with one assistant message carrying the scripted
@@ -400,7 +386,7 @@ describe "Workspace Assistant Routes", tags: "db" do
     end
 
     it "rejects write without the CSRF header" do
-      response = ws_post_no_csrf("/Api/assistant/workspace/conversations", "{}")
+      response = post_json_no_csrf_http("/Api/assistant/workspace/conversations", "{}")
 
       assert_http_status(response, 403)
       JSON.parse(response.body)["error"].as_s.should contain("CSRF")
@@ -427,7 +413,7 @@ describe "Workspace Assistant Routes", tags: "db" do
 
   describe "GET /Api/assistant/workspace/conversations/:id" do
     it "answers the opaque 404 instead of the doctype-resolution error" do
-      response = ws_get("/Api/assistant/workspace/conversations/01JGHABCDEFJKLMNPQRSTVWXYZ")
+      response = get_with_headers("/Api/assistant/workspace/conversations/01JGHABCDEFJKLMNPQRSTVWXYZ")
 
       assert_http_status(response, 404)
       JSON.parse(response.body)["error"].as_s.should eq("Not found")

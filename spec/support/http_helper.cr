@@ -1,10 +1,17 @@
 # SPDX-License-Identifier: BUSL-1.1
 # Copyright (c) 2026 Amplitude Solutions Ltd
 
+require "pg"
+require "base64"
 require "http"
+require "json"
 require "kemal"
 
+require "../../src/app/discovery_cache"
+require "../../src/http/auth_handler"
+require "../../src/oauth/origin_cache"
 require "./http_debug"
+require "./redis_helper"
 
 # ── Shared HTTP test helpers ─────────────────────────────────────────────────
 
@@ -199,6 +206,49 @@ private def run_handler(io : IO::Memory, context : HTTP::Server::Context) : HTTP
   raw
 end
 
+# Sends a GET with arbitrary headers.
+def get_with_headers(path : String, headers : Hash(String, String) = {} of String => String) : HTTP::Client::Response
+  h = HTTP::Headers.new
+  headers.each { |k, v| h[k] = v }
+  request = HTTP::Request.new("GET", path, headers: h)
+  call_api(request)
+end
+
+# Parses an HTTP response body as JSON.
+def body_json(response : HTTP::Client::Response) : JSON::Any
+  JSON.parse(response.body)
+end
+
+# Enables the auth handler around one example and clears Redis state.
+def with_http_auth_handler(example, *, redis : Bool = true) : Nil
+  redis_cleanup if redis
+  Facet::HTTP::AuthHandler.enabled = true
+  begin
+    example.run
+  ensure
+    Facet::HTTP::AuthHandler.enabled = false
+    redis_cleanup if redis
+  end
+end
+
+# Enables the auth handler and resets the OAuth origin cache around one example.
+def with_oauth_http_auth_handler(example, *, device_redis : Bool = false, discovery_cache : Bool = false) : Nil
+  redis_cleanup
+  cleanup_device_redis if device_redis
+  Facet::HTTP::AuthHandler.enabled = true
+  Facet::OAuth::OriginCache.reset
+  Facet::App::DiscoveryCache.reset if discovery_cache
+  begin
+    example.run
+  ensure
+    Facet::HTTP::AuthHandler.enabled = false
+    Facet::OAuth::OriginCache.reset
+    Facet::App::DiscoveryCache.reset if discovery_cache
+    redis_cleanup
+    cleanup_device_redis if device_redis
+  end
+end
+
 # Asserts an HTTP response status code and prints the response body
 # (including error message / details / backtrace) on failure.
 def assert_http_status(response : HTTP::Client::Response, expected_status : Int32) : Nil
@@ -209,4 +259,49 @@ def assert_http_status(response : HTTP::Client::Response, expected_status : Int3
     STDERR.puts "─" * 70
   end
   response.status_code.should eq(expected_status)
+end
+
+# Builds a `DB::ConnectionLost` error from a live connection.
+def lost_connection_error : DB::ConnectionLost
+  raised = nil
+  db = db_open
+  begin
+    db.using_connection do |conn|
+      raised = DB::ConnectionLost.new(conn, cause: IO::EOFError.new("connection lost"))
+    end
+  ensure
+    db.close
+  end
+  raised.not_nil!
+end
+
+# Builds a PostgreSQL admin-shutdown error (SQLSTATE 57P01).
+def admin_shutdown_error : PQ::PQError
+  PQ::PQError.new([
+    PQ::Frame::ErrorResponse::Field.new(:severity, "FATAL", 'S'.ord.to_u8),
+    PQ::Frame::ErrorResponse::Field.new(:code, "57P01", 'C'.ord.to_u8),
+    PQ::Frame::ErrorResponse::Field.new(:message, "terminating connection due to administrator command", 'M'.ord.to_u8),
+  ])
+end
+
+# A 1x1 PNG used by artifact upload specs.
+def tiny_png_bytes : Bytes
+  Base64.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAvCBxjw=")
+end
+
+# Fetches an import/export job status document.
+def import_export_get_status(domain : String, doctype : String, job_id : String) : HTTP::Client::Response
+  call_api(HTTP::Request.new("GET", "/Api/#{domain}/#{doctype}/import_export/#{job_id}"))
+end
+
+# POSTs a JSON body with the CSRF header.
+def post_json_http(path, body) : HTTP::Client::Response
+  headers = HTTP::Headers{"Content-Type" => "application/json", "X-Requested-With" => "XMLHttpRequest"}
+  call_api(HTTP::Request.new("POST", path, headers: headers, body: body))
+end
+
+# POSTs a JSON body without the CSRF header.
+def post_json_no_csrf_http(path, body) : HTTP::Client::Response
+  headers = HTTP::Headers{"Content-Type" => "application/json"}
+  call_api_raw(HTTP::Request.new("POST", path, headers: headers, body: body))
 end

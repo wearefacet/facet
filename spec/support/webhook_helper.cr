@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: BUSL-1.1
 # Copyright (c) 2026 Amplitude Solutions Ltd
 
+require "../../src/database"
+require "../../src/webhook/registry"
+require "../../src/webhook/handler"
 require "../../src/mutation/client"
 
 # Shared seeding helpers for the webhook specs (`handler_spec`,
@@ -136,4 +139,17 @@ def create_bound_webhook(db, doc_id : String, source_doctype : String, account_i
     content: %({"label": "Relay", "url": "https://receiver.test/hook", "secret": "#{secret}", "source_doctype": "#{source_doctype}", "account_id": #{account_ref}, "role_id": #{role_ref}#{extra}}),
     actioner_id: "system:test",
   )
+end
+
+# Builds a webhook handler from the current registry state.
+def build_webhook_handler : Facet::Webhook::Handler
+  registry = Facet::Webhook::Registry.new
+  Facet::Database.with_db { |db| registry.build(db) }
+  Facet::Webhook::Handler.new(registry)
+end
+
+# Reads a stored core.Webhook document content.
+def webhook_content(db, doc_id : String) : Hash(String, JSON::Any)
+  content = Facet::Mutation::Client.fetch_content(db, "core", "Webhook", doc_id)
+  content.as_h.not_nil!
 end

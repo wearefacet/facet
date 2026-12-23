@@ -77,10 +77,7 @@ end
 # ── Specs ────────────────────────────────────────────────────
 
 private def compact_reset_between : Nil
-  db_truncate_mutations
-  Facet::Doctype::DefinitionStore.cache.clear
-  Facet::Grants::Registry.mark_stale
-  Fiber.current.auth_context = nil
+  reset_spec_state
   Facet::SystemSettings.reset_cache!
 end
 

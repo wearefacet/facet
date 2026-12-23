@@ -66,21 +66,9 @@ def create_sum_entry(task_id : String, json_body : String) : String
   create_child_doc_id_http("sumtest", "SumTask", task_id, "entries", json_body)
 end
 
-# GET with arbitrary headers — mirrors the helper in `etag_spec.cr` for
-# `If-None-Match` revalidation (uniquely named so both spec files can
-# compile into one suite).
-def get_sum_with_headers(path : String, headers : Hash(String, String) = {} of String => String) : HTTP::Client::Response
-  h = HTTP::Headers.new
-  headers.each { |k, v| h[k] = v }
-  call_api(HTTP::Request.new("GET", path, headers: h))
-end
-
 # Re-establishes the group `before_each` contract between inlined scenarios.
 private def reset_sum_aggregate_scenario! : Nil
-  db_truncate_mutations
-  Facet::Doctype::DefinitionStore.cache.clear
-  Facet::Grants::Registry.mark_stale
-  Fiber.current.auth_context = nil
+  reset_spec_state
   setup_sum_domain!
   setup_sum_doctypes!
   Fiber.current.auth_context = Facet::RBAC::AuthContext.system
@@ -255,7 +243,7 @@ describe "HTTP field aggregates (sum / avg / min / max)", tags: "db" do
     assert_http_status(first, 200)
     etag = first.headers["ETag"]
 
-    second = get_sum_with_headers(
+    second = get_with_headers(
       "/Api/sumtest/SumTask?aggregate=sum&field=duration",
       {"If-None-Match" => etag},
     )
@@ -274,7 +262,7 @@ describe "HTTP field aggregates (sum / avg / min / max)", tags: "db" do
 
     create_sum_task(%({"duration": 7, "label": "y"}))
 
-    second = get_sum_with_headers(
+    second = get_with_headers(
       "/Api/sumtest/SumTask?aggregate=sum&field=duration",
       {"If-None-Match" => etag},
     )
@@ -293,7 +281,7 @@ describe "HTTP field aggregates (sum / avg / min / max)", tags: "db" do
     create_sum_entry(task_id, %({"elapsed": 10, "fee": {"value": "2.50", "currency": "USD"}}))
     create_sum_entry(task_id, %({"elapsed": 20, "fee": {"value": "3.50", "currency": "EUR"}}))
 
-    resp = get_sum_with_headers("/Api/sumtest/SumTask/#{task_id}/entries?aggregate=sum&field=elapsed")
+    resp = get_with_headers("/Api/sumtest/SumTask/#{task_id}/entries?aggregate=sum&field=elapsed")
     assert_http_status(resp, 200)
     body = parse_body(resp)
     body["data"]["value"].as_i.should eq(30)
@@ -307,7 +295,7 @@ describe "HTTP field aggregates (sum / avg / min / max)", tags: "db" do
     create_sum_entry(task_id, %({"elapsed": 10, "fee": {"value": "2.50", "currency": "USD"}}))
     create_sum_entry(task_id, %({"elapsed": 20, "fee": {"value": "3.50", "currency": "EUR"}}))
 
-    resp = get_sum_with_headers("/Api/sumtest/SumTask/#{task_id}/entries?aggregate=avg&field=elapsed")
+    resp = get_with_headers("/Api/sumtest/SumTask/#{task_id}/entries?aggregate=avg&field=elapsed")
     assert_http_status(resp, 200)
     body = parse_body(resp)
     # (10 + 20) / 2 is integral → emitted as a JSON number.
@@ -321,8 +309,8 @@ describe "HTTP field aggregates (sum / avg / min / max)", tags: "db" do
     task_id = create_sum_task(%({"duration": 1, "label": "t"}))
     create_sum_entry(task_id, %({"elapsed": 10, "fee": {"value": "2.50", "currency": "USD"}}))
 
-    elapsed_resp = get_sum_with_headers("/Api/sumtest/SumTask/#{task_id}/entries?aggregate=sum&field=elapsed")
-    fee_resp = get_sum_with_headers("/Api/sumtest/SumTask/#{task_id}/entries?aggregate=sum&field=fee")
+    elapsed_resp = get_with_headers("/Api/sumtest/SumTask/#{task_id}/entries?aggregate=sum&field=elapsed")
+    fee_resp = get_with_headers("/Api/sumtest/SumTask/#{task_id}/entries?aggregate=sum&field=fee")
     assert_http_status(elapsed_resp, 200)
     assert_http_status(fee_resp, 200)
     elapsed_resp.headers["ETag"].should_not eq(fee_resp.headers["ETag"])
@@ -332,7 +320,7 @@ describe "HTTP field aggregates (sum / avg / min / max)", tags: "db" do
     # returns 422 on the child-list route when aggregate=sum has no field
     task_id = create_sum_task(%({"duration": 1, "label": "t"}))
 
-    resp = get_sum_with_headers("/Api/sumtest/SumTask/#{task_id}/entries?aggregate=sum")
+    resp = get_with_headers("/Api/sumtest/SumTask/#{task_id}/entries?aggregate=sum")
     assert_http_status(resp, 422)
     parse_body(resp)["error"].as_s.should contain("field")
 
@@ -341,7 +329,7 @@ describe "HTTP field aggregates (sum / avg / min / max)", tags: "db" do
     # returns 422 on the child-list route when field rides without a field aggregate (B-358)
     task_id = create_sum_task(%({"duration": 1, "label": "t"}))
 
-    resp = get_sum_with_headers("/Api/sumtest/SumTask/#{task_id}/entries?field=elapsed")
+    resp = get_with_headers("/Api/sumtest/SumTask/#{task_id}/entries?field=elapsed")
     assert_http_status(resp, 422)
     parse_body(resp)["error"].as_s.should contain("requires an aggregate parameter")
   end

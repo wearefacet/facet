@@ -81,10 +81,7 @@ describe "Projection links column", tags: "db" do
       end
 
       # populates links from markdown links in a longtext field
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       body = %({"notes": "See [Alice](urn:facet:hr.Employee.01BBB)."})
       with_workorder_doc(body) do |db, doc_id|
         proj = Facet::Mutation::Client.fetch_projection(db, "links-test", "WorkOrder", doc_id)
@@ -92,10 +89,7 @@ describe "Projection links column", tags: "db" do
       end
 
       # merges URNs from reference and longtext fields, deduplicated
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       body = %({
         "assignee": "hr.Employee.01AAA",
         "notes": "Cc [Alice](urn:facet:hr.Employee.01AAA) and [Bob](urn:facet:hr.Employee.01BBB)."
@@ -106,20 +100,14 @@ describe "Projection links column", tags: "db" do
       end
 
       # stores an empty array when no links are present
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_workorder_doc(%({"notes": "no links here"})) do |db, doc_id|
         proj = Facet::Mutation::Client.fetch_projection(db, "links-test", "WorkOrder", doc_id)
         proj.links.should eq JSON.parse("[]")
       end
 
       # lands an account-URN mention and a cross-doctype reference link from a longtext
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       account_id = Facet::Util::ScriptHelpers.ulid
       body = %({"notes": "Mention [Alice](urn:facet:iam.Account.#{account_id}) and see [the owner](urn:facet:hr.Employee.01AAA)."})
       with_workorder_doc(body) do |db, doc_id|
@@ -147,10 +135,7 @@ describe "Projection links column", tags: "db" do
       end
 
       # removes the URN when a reference is set to null
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_workorder_doc(%({"assignee": "hr.Employee.01AAA"})) do |db, doc_id|
         update = Facet::Document::Update.call(
           db, "links-test", "WorkOrder", doc_id,
@@ -164,10 +149,7 @@ describe "Projection links column", tags: "db" do
       end
 
       # picks up new markdown links when a longtext is edited
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_workorder_doc(%({"notes": "no links yet"})) do |db, doc_id|
         update = Facet::Document::Update.call(
           db, "links-test", "WorkOrder", doc_id,
@@ -181,10 +163,7 @@ describe "Projection links column", tags: "db" do
       end
 
       # drops a URN when the markdown link is removed from a longtext
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       body = %({"notes": "See [Alice](urn:facet:hr.Employee.01AAA)."})
       with_workorder_doc(body) do |db, doc_id|
         update = Facet::Document::Update.call(
@@ -259,10 +238,7 @@ describe "Projection links column", tags: "db" do
       end
 
       # replaces the rows when links change on update
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_workorder_doc(%({"assignee": "hr.Employee.01AAA"})) do |db, doc_id|
         Facet::Document::Update.call(
           db, "links-test", "WorkOrder", doc_id,
@@ -273,10 +249,7 @@ describe "Projection links column", tags: "db" do
       end
 
       # keeps the rows when an update does not touch links
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_workorder_doc(%({"assignee": "hr.Employee.01AAA"})) do |db, doc_id|
         Facet::Document::Update.call(
           db, "links-test", "WorkOrder", doc_id,
@@ -287,10 +260,7 @@ describe "Projection links column", tags: "db" do
       end
 
       # drops the rows on delete while the tombstone keeps its links payload
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_workorder_doc(%({"assignee": "hr.Employee.01AAA"})) do |db, doc_id|
         Facet::Document::Delete.call(db, "links-test", "WorkOrder", doc_id, Facet::RBAC::AuthContext.system)
 
@@ -300,10 +270,7 @@ describe "Projection links column", tags: "db" do
       end
 
       # restores the rows on a rollback to the create
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_workorder_doc(%({"assignee": "hr.Employee.01AAA"})) do |db, doc_id|
         Facet::Document::Update.call(
           db, "links-test", "WorkOrder", doc_id,
@@ -319,10 +286,7 @@ describe "Projection links column", tags: "db" do
       end
 
       # syncs through the write-time coalescing path
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_workorder_doc(%({"assignee": "hr.Employee.01AAA"})) do |db, doc_id|
         # Two plain same-actor updates inside the coalesce window fold into
         # one mutation row; the projection is advanced by the manual UPDATE
@@ -343,10 +307,7 @@ describe "Projection links column", tags: "db" do
       end
 
       # leaves no rows behind when the tombstone payload is pruned
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_workorder_doc(%({"assignee": "hr.Employee.01AAA"})) do |db, doc_id|
         Facet::Document::Delete.call(db, "links-test", "WorkOrder", doc_id, Facet::RBAC::AuthContext.system)
         db.exec("UPDATE projections SET deleted_at = now() - interval '1 day' WHERE domain = $1 AND doc_type = $2 AND id = $3",
@@ -360,10 +321,7 @@ describe "Projection links column", tags: "db" do
       end
 
       # cascades on a hard delete of the source projection row
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_workorder_doc(%({"assignee": "hr.Employee.01AAA"})) do |db, doc_id|
         db.exec("DELETE FROM projections WHERE domain = $1 AND doc_type = $2 AND id = $3",
           "links-test", "WorkOrder", doc_id)

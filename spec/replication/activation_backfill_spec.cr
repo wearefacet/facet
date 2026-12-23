@@ -87,10 +87,7 @@ describe "Replication::ActivationBackfill", tags: "db" do
     end
 
     # skips a consumer doctype with no replicate field toward the producer
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_state
     suffix = unique_suffix
     producer = "abp#{suffix}"
     consumer = "abc#{suffix}"
@@ -114,10 +111,7 @@ describe "Replication::ActivationBackfill", tags: "db" do
     end
 
     # does not queue a second job while one is pending
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_state
     suffix = unique_suffix
     producer = "abp#{suffix}"
     consumer = "abc#{suffix}"

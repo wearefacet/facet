@@ -97,12 +97,7 @@ describe "OAuth::Authorize" do
 end
 
 describe "OAuth::Authorize", tags: "db" do
-  before_each do
-    with_db do |db|
-      seed_app_doctypes(db)
-      seed_iam_doctypes(db)
-    end
-  end
+  before_each_seed_app_iam
 
   describe "load_app" do
     it "rejects invalid app authorization requests" do

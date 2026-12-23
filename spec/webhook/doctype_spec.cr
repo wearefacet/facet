@@ -36,11 +36,6 @@ WEBHOOK_BASE_BODY = {
   "source_doctype" => "core.DocType.iam.LoginEvent",
 }
 
-def stored_webhook_content(db, doc_id : String) : Hash(String, JSON::Any)
-  content = Facet::Mutation::Client.fetch_content(db, "core", "Webhook", doc_id)
-  content.as_h.not_nil!
-end
-
 # Creates a webhook as the system bypass and fails the example on error.
 def create_system_webhook(db, doc_id : String, body : String = WEBHOOK_BASE_BODY.to_json, allow_system_writes : Bool = false) : Nil
   result = Facet::Document::Create.call(
@@ -60,10 +55,7 @@ end
 
 # Re-establishes the group `before_each` contract between inlined scenarios.
 private def reset_webhook_doctype_scenario! : Nil
-  db_truncate_mutations
-  Facet::Doctype::DefinitionStore.cache.clear
-  Facet::Grants::Registry.mark_stale
-  Fiber.current.auth_context = nil
+  reset_spec_state
   with_db do |db|
     ensure_seed_roles_with_dependencies(db)
     Facet::Doctype::Seed.ensure_doctype(db, "iam", "LoginEvent")
@@ -105,7 +97,7 @@ module Facet
         )
         case result
         in Document::Create::Result
-          content = stored_webhook_content(db, "wh_doc_1")
+          content = webhook_content(db, "wh_doc_1")
           secret = content["secret"]?.try(&.as_s)
           secret.should_not be_nil
           # A ULID is 26 characters — well past the schema's min: 16.
@@ -134,9 +126,7 @@ module Facet
             db, "core", "Webhook", body, ctx,
             doc_id: "wh_reject_#{field}",
           )
-          result.should be_a(Facet::ServiceError)
-          err = result.as(Facet::ServiceError)
-          err.status.should eq(422)
+          err = expect_service_error(result, 422)
           codes = err.details.try(&.map(&.code)) || [] of String?
           codes.should contain("read_only")
         end
@@ -148,7 +138,7 @@ module Facet
       with_db do |db|
         body = WEBHOOK_BASE_BODY.merge({"secret" => "attacker-secret-value"}).to_json
         create_system_webhook(db, "wh_doc_3", body, allow_system_writes: true)
-        content = stored_webhook_content(db, "wh_doc_3")
+        content = webhook_content(db, "wh_doc_3")
         secret = content["secret"]?.try(&.as_s)
         secret.should_not be_nil
         secret.not_nil!.should_not eq("attacker-secret-value")
@@ -168,9 +158,7 @@ module Facet
           %({"secret": "new-secret"}),
           RBAC::AuthContext.system,
         )
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(422)
+        err = expect_service_error(result, 422)
         codes = err.details.try(&.map(&.code)) || [] of String?
         codes.should contain("read_only")
       end
@@ -196,9 +184,7 @@ module Facet
             RBAC::AuthContext.system,
             reentrant: true,
           )
-          result.should be_a(Facet::ServiceError)
-          err = result.as(Facet::ServiceError)
-          err.status.should eq(422)
+          err = expect_service_error(result, 422)
           messages = err.details.try(&.map(&.message).join("; ")) || ""
           messages.should contain("immutable after creation")
         end
@@ -214,9 +200,7 @@ module Facet
           db, "core", "Webhook", body, ctx,
           doc_id: "wh_dangling",
         )
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(422)
+        err = expect_service_error(result, 422)
         codes = err.details.try(&.map(&.code)) || [] of String?
         codes.should contain("reference_filter_mismatch")
       end
@@ -234,9 +218,7 @@ module Facet
           db, "core", "Webhook", body, ctx,
           doc_id: "wh_headers_reserved",
         )
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(422)
+        err = expect_service_error(result, 422)
         messages = err.details.try(&.map(&.message).join("; ")) || ""
         messages.should contain("X-Facet-")
       end
@@ -251,9 +233,7 @@ module Facet
           db, "core", "Webhook", body, ctx,
           doc_id: "wh_headers_reserved_lower",
         )
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(422)
+        err = expect_service_error(result, 422)
         messages = err.details.try(&.map(&.message).join("; ")) || ""
         messages.should contain("X-Facet-")
       end
@@ -268,9 +248,7 @@ module Facet
           db, "core", "Webhook", body, ctx,
           doc_id: "wh_headers_token",
         )
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(422)
+        err = expect_service_error(result, 422)
         messages = err.details.try(&.map(&.message).join("; ")) || ""
         messages.should contain("RFC 7230")
       end
@@ -285,9 +263,7 @@ module Facet
           db, "core", "Webhook", body, ctx,
           doc_id: "wh_headers_nonstring",
         )
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(422)
+        err = expect_service_error(result, 422)
         messages = err.details.try(&.map(&.message).join("; ")) || ""
         messages.should contain("must be strings")
       end
@@ -304,7 +280,7 @@ module Facet
         )
         case result
         in Document::Create::Result
-          content = stored_webhook_content(db, "wh_headers_ok")
+          content = webhook_content(db, "wh_headers_ok")
           content["headers"]?.try(&.as_h["X-Trace"]?.try(&.as_s)).should eq("tier-1")
         in Facet::ServiceError
           details = result.details.try(&.map(&.message).join("; ")) || ""
@@ -324,9 +300,7 @@ module Facet
           RBAC::AuthContext.system,
           reentrant: true,
         )
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(422)
+        err = expect_service_error(result, 422)
         messages = err.details.try(&.map(&.message).join("; ")) || ""
         messages.should contain("X-Facet-")
       end
@@ -346,9 +320,7 @@ module Facet
             db, "core", "Webhook", body, ctx,
             doc_id: "wh_url_insecure",
           )
-          result.should be_a(Facet::ServiceError)
-          err = result.as(Facet::ServiceError)
-          err.status.should eq(422)
+          err = expect_service_error(result, 422)
           messages = err.details.try(&.map(&.message).join("; ")) || ""
           messages.should contain("insecure webhook target URL rejected")
         end
@@ -367,7 +339,7 @@ module Facet
           )
           case result
           in Document::Create::Result
-            content = stored_webhook_content(db, "wh_url_insecure_ok")
+            content = webhook_content(db, "wh_url_insecure_ok")
             content["url"]?.try(&.as_s).should eq("http://receiver.example.com/hook")
           in Facet::ServiceError
             details = result.details.try(&.map(&.message).join("; ")) || ""
@@ -453,7 +425,7 @@ module Facet
           result = Document::Create.call(db, "core", "Webhook", body, ctx, doc_id: "wh_public_literal")
           case result
           in Document::Create::Result
-            content = stored_webhook_content(db, "wh_public_literal")
+            content = webhook_content(db, "wh_public_literal")
             content["url"]?.try(&.as_s).should eq("https://1.1.1.1/hook")
           in Facet::ServiceError
             details = result.details.try(&.map(&.message).join("; ")) || ""
@@ -472,7 +444,7 @@ module Facet
           result = Document::Create.call(db, "core", "Webhook", body, ctx, doc_id: "wh_allowed")
           case result
           in Document::Create::Result
-            stored_webhook_content(db, "wh_allowed")["url"]?.try(&.as_s).should eq("http://10.1.2.3:8080/hook")
+            webhook_content(db, "wh_allowed")["url"]?.try(&.as_s).should eq("http://10.1.2.3:8080/hook")
           in Facet::ServiceError
             details = result.details.try(&.map(&.message).join("; ")) || ""
             fail "create failed: #{result.message} #{details}"
@@ -492,9 +464,7 @@ module Facet
             RBAC::AuthContext.system,
             reentrant: true,
           )
-          result.should be_a(Facet::ServiceError)
-          err = result.as(Facet::ServiceError)
-          err.status.should eq(422)
+          err = expect_service_error(result, 422)
           messages = err.details.try(&.map(&.message).join("; ")) || ""
           messages.should contain("insecure webhook target URL rejected")
         end
@@ -516,7 +486,7 @@ module Facet
         result = Document::Create.call(db, "core", "Webhook", body, ctx, doc_id: "wh_ev_verb")
         case result
         in Document::Create::Result
-          events = stored_webhook_content(db, "wh_ev_verb")["events"]?.try(&.as_a.map(&.as_s))
+          events = webhook_content(db, "wh_ev_verb")["events"]?.try(&.as_a.map(&.as_s))
           events.should eq(["created"])
         in Facet::ServiceError
           details = result.details.try(&.map(&.message).join("; ")) || ""
@@ -536,7 +506,7 @@ module Facet
           result = Document::Create.call(db, "core", "Webhook", body, ctx, doc_id: doc_id)
           case result
           in Document::Create::Result
-            events = stored_webhook_content(db, doc_id)["events"]?.try(&.as_a.map(&.as_s))
+            events = webhook_content(db, doc_id)["events"]?.try(&.as_a.map(&.as_s))
             events.should eq([event_name])
           in Facet::ServiceError
             details = result.details.try(&.map(&.message).join("; ")) || ""
@@ -558,7 +528,7 @@ module Facet
           result = Document::Create.call(db, "core", "Webhook", body, ctx, doc_id: doc_id)
           case result
           in Document::Create::Result
-            events = stored_webhook_content(db, doc_id)["events"]?.try(&.as_a.map(&.as_s))
+            events = webhook_content(db, doc_id)["events"]?.try(&.as_a.map(&.as_s))
             events.should eq([event_name])
           in Facet::ServiceError
             details = result.details.try(&.map(&.message).join("; ")) || ""
@@ -574,9 +544,7 @@ module Facet
         ctx = webhook_actor("wh_ev_bad", "wh_ev_role_bad")
         body = WEBHOOK_BASE_BODY.merge({"events" => ["document.created"]}).to_json
         result = Document::Create.call(db, "core", "Webhook", body, ctx, doc_id: "wh_ev_bad")
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(422)
+        err = expect_service_error(result, 422)
         messages = err.details.try(&.map(&.message).join("; ")) || ""
         messages.should contain("unknown event name 'document.created'")
         # The message lists the allowed names, so the author can self-correct.
@@ -594,9 +562,7 @@ module Facet
           RBAC::AuthContext.system,
           reentrant: true,
         )
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(422)
+        err = expect_service_error(result, 422)
         messages = err.details.try(&.map(&.message).join("; ")) || ""
         messages.should contain("unknown event name 'document.created'")
       end
@@ -610,7 +576,7 @@ module Facet
         result = Document::Create.call(db, "core", "Webhook", body, ctx, doc_id: "wh_ev_empty")
         case result
         in Document::Create::Result
-          events = stored_webhook_content(db, "wh_ev_empty")["events"]?.try(&.as_a)
+          events = webhook_content(db, "wh_ev_empty")["events"]?.try(&.as_a)
           events.should eq([] of JSON::Any)
         in Facet::ServiceError
           details = result.details.try(&.map(&.message).join("; ")) || ""
@@ -627,9 +593,7 @@ module Facet
         ctx = webhook_actor("wh_ev_nonstr", "wh_ev_role_nonstr")
         body = WEBHOOK_BASE_BODY.merge({"events" => ["created", 42]}).to_json
         result = Document::Create.call(db, "core", "Webhook", body, ctx, doc_id: "wh_ev_nonstr")
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(422)
+        err = expect_service_error(result, 422)
       end
 
       reset_webhook_doctype_scenario!
@@ -637,7 +601,7 @@ module Facet
       # system-bypass create stamps only the secret; the binding stays unset
       with_db do |db|
         create_system_webhook(db, "wh_sys_1")
-        content = stored_webhook_content(db, "wh_sys_1")
+        content = webhook_content(db, "wh_sys_1")
         secret = content["secret"]?.try(&.as_s)
         secret.should_not be_nil
         secret.not_nil!.size.should be >= 26
@@ -682,9 +646,7 @@ module Facet
 
         result = Document::Create.call(db, "core", "Webhook", WEBHOOK_BASE_BODY.to_json, ctx,
           doc_id: "wh_channelless")
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(422)
+        err = expect_service_error(result, 422)
         messages = err.details.try(&.map(&.message).join("; ")) || ""
         messages.should contain("connectivity excludes")
       end
@@ -719,7 +681,7 @@ module Facet
           doc_id: "wh_channeled")
         case result
         in Document::Create::Result
-          stored_webhook_content(db, "wh_channeled")["role_id"]?.try(&.as_s)
+          webhook_content(db, "wh_channeled")["role_id"]?.try(&.as_s)
             .should eq("iam.Roles.wh_channeled")
         in Facet::ServiceError
           details = result.details.try(&.map(&.message).join("; ")) || ""
@@ -743,9 +705,7 @@ module Facet
 
         result = Document::Create.call(db, "core", "Webhook", WEBHOOK_BASE_BODY.to_json, ctx,
           doc_id: "wh_seeded_editor")
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(422)
+        err = expect_service_error(result, 422)
         messages = err.details.try(&.map(&.message).join("; ")) || ""
         messages.should contain("connectivity excludes")
       end

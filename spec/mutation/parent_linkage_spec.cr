@@ -55,10 +55,10 @@ module ParentLinkage
   # unique per test.
   def self.register_pair(db, domain : String, parent_dt : String, child_dt : String) : Nil
     parent_defn = %({"doctype": "#{parent_dt}", "domain": "#{domain}", "aggregate_root": true, "search": "{{ display_name }}", "fields": {"name": {"type": "string"}}, "children": {"items": {"doctype": "#{child_dt}", "collection": true}}})
-    expect_create_success(Facet::Document::Create.call(db, "core", "DocType", parent_defn, Facet::RBAC::AuthContext.system))
+    create_doctype_service(db, parent_defn)
 
     child_defn = %({"doctype": "#{child_dt}", "domain": "#{domain}", "member_of": "#{parent_dt}", "fields": {"label": {"type": "string"}}})
-    expect_create_success(Facet::Document::Create.call(db, "core", "DocType", child_defn, Facet::RBAC::AuthContext.system))
+    create_doctype_service(db, child_defn)
   end
 
   # Creates a root parent document via the service. Returns the full
@@ -93,18 +93,10 @@ end
 # (`db/migrations/0001_document_store.sql`): `arguments->'meta'->>'parent_id'`
 # first, else a PK probe of the projection's `meta`.
 
-private def parent_linkage_reset_between : Nil
-  db_truncate_mutations
-  Facet::Doctype::DefinitionStore.cache.clear
-  Facet::Grants::Registry.mark_stale
-  Fiber.current.auth_context = nil
-end
-
 describe "mutations.parent_doc_id stamping", tags: "db" do
   it "stamps child mutations across creates, updates, deletes, snapshots, and copies" do
     # stamps a child create (nested-route staging) and leaves a root create NULL
-    with_temp_doctype("plcreate") do |db, domain, parent_dt|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype("plcreate") do |db, domain, parent_dt|
       child_dt = "#{parent_dt}Child"
       ParentLinkage.register_pair(db, domain, parent_dt, child_dt)
 
@@ -119,20 +111,19 @@ describe "mutations.parent_doc_id stamping", tags: "db" do
       child_link.parent_doc_id.should eq(parent.projection.id)
     end
     # stamps compound-create children — plain and recursive compound
-    parent_linkage_reset_between
-    with_temp_doctype("plcomp") do |db, domain, parent_dt|
-      ensure_domain(db, domain)
+    reset_spec_state
+    with_temp_domain_doctype("plcomp") do |db, domain, parent_dt|
       part_dt = "#{parent_dt}Part"
       sub_dt = "#{parent_dt}Sub"
 
       parent_defn = %({"doctype": "#{parent_dt}", "domain": "#{domain}", "aggregate_root": true, "search": "{{ display_name }}", "fields": {"name": {"type": "string"}}, "children": {"parts": {"doctype": "#{part_dt}", "collection": true}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", parent_defn, Facet::RBAC::AuthContext.system))
+      create_doctype_service(db, parent_defn)
 
       part_defn = %({"doctype": "#{part_dt}", "domain": "#{domain}", "member_of": "#{parent_dt}", "fields": {"label": {"type": "string"}}, "children": {"subparts": {"doctype": "#{sub_dt}", "collection": true}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", part_defn, Facet::RBAC::AuthContext.system))
+      create_doctype_service(db, part_defn)
 
       sub_defn = %({"doctype": "#{sub_dt}", "domain": "#{domain}", "member_of": "#{part_dt}", "fields": {"label": {"type": "string"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", sub_defn, Facet::RBAC::AuthContext.system))
+      create_doctype_service(db, sub_defn)
 
       body = %({
         "$content": {"name": "Widget"},
@@ -162,9 +153,8 @@ describe "mutations.parent_doc_id stamping", tags: "db" do
       ParentLinkage.mutation_link(db, sub.mut_id).parent_doc_id.should eq(compound.id)
     end
     # stamps update and delete rows of a child via the projections fallback
-    parent_linkage_reset_between
-    with_temp_doctype("plwrited") do |db, domain, parent_dt|
-      ensure_domain(db, domain)
+    reset_spec_state
+    with_temp_domain_doctype("plwrited") do |db, domain, parent_dt|
       child_dt = "#{parent_dt}Child"
       ParentLinkage.register_pair(db, domain, parent_dt, child_dt)
 
@@ -184,9 +174,8 @@ describe "mutations.parent_doc_id stamping", tags: "db" do
       del_link.parent_doc_id.should eq(parent_id)
     end
     # stamps cascade child deletes inside the parent's causal cluster
-    parent_linkage_reset_between
-    with_temp_doctype("plcasc") do |db, domain, parent_dt|
-      ensure_domain(db, domain)
+    reset_spec_state
+    with_temp_domain_doctype("plcasc") do |db, domain, parent_dt|
       child_dt = "#{parent_dt}Child"
       ParentLinkage.register_pair(db, domain, parent_dt, child_dt)
 
@@ -217,9 +206,8 @@ describe "mutations.parent_doc_id stamping", tags: "db" do
       cascaded_doc_ids.sort.should eq(child_ids.sort)
     end
     # stamps a rollback snapshot of a child via the projections fallback
-    parent_linkage_reset_between
-    with_temp_doctype("plroll") do |db, domain, parent_dt|
-      ensure_domain(db, domain)
+    reset_spec_state
+    with_temp_domain_doctype("plroll") do |db, domain, parent_dt|
       child_dt = "#{parent_dt}Child"
       ParentLinkage.register_pair(db, domain, parent_dt, child_dt)
 
@@ -241,9 +229,8 @@ describe "mutations.parent_doc_id stamping", tags: "db" do
       link.parent_doc_id.should eq(parent_id)
     end
     # stamps the periodic snapshot row (raw-SQL pattern)
-    parent_linkage_reset_between
-    with_temp_doctype("plpsnap") do |db, domain, _dt|
-      ensure_domain(db, domain)
+    reset_spec_state
+    with_temp_domain_doctype("plpsnap") do |db, domain, _dt|
       doc_type = "PLSnapChild"
       parent_id = Facet::Util::ScriptHelpers.ulid
       child_id = Facet::Util::ScriptHelpers.ulid
@@ -270,13 +257,11 @@ describe "mutations.parent_doc_id stamping", tags: "db" do
       ParentLinkage.mutation_link(db, snap_id).parent_doc_id.should eq(parent_id)
     end
     # leaves a Lua document.create row NULL (no parent meta at write time)
-    parent_linkage_reset_between
-    with_temp_doctype("pllua") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    reset_spec_state
+    with_temp_domain_doctype("pllua") do |db, domain, doctype|
       child_dt = "#{doctype}Task"
 
-      task_defn = %({"doctype": "#{child_dt}", "domain": "#{domain}", "fields": {"title": {"type": "string"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", task_defn, Facet::RBAC::AuthContext.system))
+      define_doctype(db, domain, child_dt, %({"title": {"type": "string"}}))
 
       script = <<-LUA
         local export = {}
@@ -292,7 +277,7 @@ describe "mutations.parent_doc_id stamping", tags: "db" do
       LUA
       fields = %({"name": {"type": "string"}, "task_id": {"type": "string"}})
       defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": #{fields}, "script": #{script.to_json}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system))
+      create_doctype_service(db, defn)
 
       res = Facet::Document::Create.call(db, domain, doctype, %({"name": "Spawner"}), Facet::RBAC::AuthContext.system)
       proj = expect_create_success(res).projection
@@ -305,9 +290,8 @@ describe "mutations.parent_doc_id stamping", tags: "db" do
       link.parent_doc_id.should be_nil
     end
     # drops the stale parent linkage on a copied child and rewrites with new_parent_id
-    parent_linkage_reset_between
-    with_temp_doctype("plcopy") do |db, domain, parent_dt|
-      ensure_domain(db, domain)
+    reset_spec_state
+    with_temp_domain_doctype("plcopy") do |db, domain, parent_dt|
       child_dt = "#{parent_dt}Part"
       ParentLinkage.register_pair(db, domain, parent_dt, child_dt)
 
@@ -329,9 +313,8 @@ describe "mutations.parent_doc_id stamping", tags: "db" do
       copy2_link.parent_doc_id.should eq(other_parent_id)
     end
     # stamps rows written directly through Mutation::Client.create (system writers)
-    parent_linkage_reset_between
-    with_temp_doctype("plsys") do |db, domain, parent_dt|
-      ensure_domain(db, domain)
+    reset_spec_state
+    with_temp_domain_doctype("plsys") do |db, domain, parent_dt|
       child_dt = "#{parent_dt}Child"
       ParentLinkage.register_pair(db, domain, parent_dt, child_dt)
 

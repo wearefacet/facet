@@ -28,10 +28,6 @@ require "json"
 
 DOMAIN_REC = "artrec"
 
-def truncate_reconcile_tables
-  with_db &.exec("TRUNCATE mutations, projections, artifact_references, artifact_grants, artifact_owners, artifacts RESTART IDENTITY CASCADE")
-end
-
 # Clears every object from the shrine store. The store is shared across
 # specs (uploader_spec uploads objects that are never cleaned), so a
 # reconcile spec must start from an empty bucket to observe only the
@@ -99,7 +95,7 @@ end
 
 describe Facet::Artifact::Reconcile, tags: "db" do
   before_each do
-    truncate_reconcile_tables
+    truncate_artifact_and_document_tables
     clear_reconcile_store
   end
 

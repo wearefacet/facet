@@ -117,25 +117,9 @@ def with_rl_ip(request : HTTP::Request) : HTTP::Request
 end
 
 describe "OAuth — refresh + revocation flow (Phase 5)", tags: ["db", "redis"] do
-  around_each do |example|
-    redis_cleanup
-    Facet::HTTP::AuthHandler.enabled = true
-    Facet::OAuth::OriginCache.reset
-    begin
-      example.run
-    ensure
-      Facet::HTTP::AuthHandler.enabled = false
-      Facet::OAuth::OriginCache.reset
-      redis_cleanup
-    end
-  end
+  around_each { |example| with_oauth_http_auth_handler(example) }
 
-  before_each do
-    with_db do |db|
-      seed_app_doctypes(db)
-      seed_iam_doctypes(db)
-    end
-  end
+  before_each_seed_app_iam
 
   it "token endpoint returns refresh_token, and refresh_token grant rotates" do
     grant = [oauth_grant("crm.Contact", [oauth_action("read", required: true)])]

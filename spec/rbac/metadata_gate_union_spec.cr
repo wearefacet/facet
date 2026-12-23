@@ -31,16 +31,6 @@ private def create_b123_request_doctype(db) : Nil
   )
 end
 
-# Grants `account_id` editorship of `domain_id` — the row the `$domain_editor`
-# scope resolves through the `editor_domains` context set.
-private def create_b123_domain_editor_row(db, account_id : String, domain_id : String) : Nil
-  Facet::Document::Create.call(
-    db, "core", "DomainEditor",
-    %({"account": "iam.Account.#{account_id}", "domain": "#{domain_id}"}),
-    Facet::RBAC::AuthContext.system,
-  )
-end
-
 # The B-123 role: a scoped `read core.DocType` line (the editor's domain
 # scope) PLUS a document grant on `hr.Request`. The scope narrows to `crm`,
 # so `hr.Request` (domain `hr`) is out of the scope's reach.
@@ -71,7 +61,7 @@ module Facet::RBAC
         ensure_domain(db, "crm")
         ensure_domain(db, "hr")
         create_b123_request_doctype(db)
-        create_b123_domain_editor_row(db, "acc_editor", "crm")
+        create_domain_editor_row(db, "acc_editor", "crm")
       end
     end
 

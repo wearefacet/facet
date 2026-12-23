@@ -137,22 +137,17 @@ describe "core.SchematicLayout document pipeline", tags: "db" do
       create_layout(db, domain2).should be_a(Facet::Document::Create::Result)
 
       duplicate = create_layout(db, domain2)
-      duplicate.should be_a(Facet::ServiceError)
-      err = duplicate.as(Facet::ServiceError)
-      err.status.should eq(422)
+      err = expect_service_error(duplicate, 422)
       details = err.details.try(&.map(&.message).join("; ")) || ""
       details.should contain("exactly one layout")
 
       # refuses a layout naming a domain that does not exist
       ghost = create_layout(db, "no_such_domain#{unique_suffix}")
-      ghost.should be_a(Facet::ServiceError)
-      ghost.as(Facet::ServiceError).status.should eq(422)
+      expect_service_error(ghost, 422)
 
       # denies a scoped domain editor outside their domains and admits a member
       db.exec("TRUNCATE #{SeededBaseline::TABLES.join(", ")} RESTART IDENTITY CASCADE")
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_caches
       restore_seeded_baseline(db)
       member_domain = "schem#{unique_suffix}"
       other_domain = "schem#{unique_suffix}"
@@ -185,13 +180,11 @@ describe "core.SchematicLayout document pipeline", tags: "db" do
         %({"domain": "#{other_domain}"}),
         member,
       )
-      retarget.should be_a(Facet::ServiceError)
-      retarget.as(Facet::ServiceError).status.should eq(422)
+      expect_service_error(retarget, 422)
 
       # A non-member editor is denied outright (fail closed).
       denied = create_layout(db, other_domain, outsider)
-      denied.should be_a(Facet::ServiceError)
-      denied.as(Facet::ServiceError).status.should eq(422)
+      expect_service_error(denied, 422)
     end
   end
 end

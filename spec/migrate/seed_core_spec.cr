@@ -22,15 +22,10 @@ require "../../src/index/retry_cli"
 SEEDCORE_SCRATCH_DB = "facet_test_seedcore_#{Process.pid}"
 
 # Builds the admin (`postgres` database) URL from the current DATABASE_URL.
-private def seedcore_admin_url : String
-  uri = URI.parse(ENV.fetch("DATABASE_URL"))
-  uri.path = "/postgres"
-  uri.to_s
-end
 
 # Terminates stray backends and drops the scratch database. Idempotent.
 private def seedcore_drop_scratch : Nil
-  DB.open(seedcore_admin_url) do |db|
+  DB.open(admin_database_url) do |db|
     db.exec(
       "SELECT pg_terminate_backend(pg_stat_activity.pid) " \
       "FROM pg_stat_activity " \
@@ -50,13 +45,6 @@ private def seedcore_count(db) : Int64
   )
 end
 
-# The tickers `data/seeds/core.Currency/documents.yml` carries — the same
-# expectation the db_reset spec pins for the registry hydration.
-private def seedcore_seed_tickers : Array(String)
-  path = File.join(__DIR__, "..", "..", "data", "seeds", "core.Currency", "documents.yml")
-  YAML.parse(File.read(path)).as_a.map(&.["content"]["ticker"].as_s)
-end
-
 describe "Facet::Migrate.seed_core", tags: "db" do
   it "seeds an empty migrated database and is idempotent on the second run" do
     original_url = ENV.fetch("DATABASE_URL")
@@ -70,7 +58,7 @@ describe "Facet::Migrate.seed_core", tags: "db" do
 
     begin
       ENV["DATABASE_URL"] = scratch_url
-      DB.open(seedcore_admin_url) { |db| db.exec(%(CREATE DATABASE "#{SEEDCORE_SCRATCH_DB}")) }
+      DB.open(admin_database_url) { |db| db.exec(%(CREATE DATABASE "#{SEEDCORE_SCRATCH_DB}")) }
 
       # The entrypoint chain: migrate first, then seed:core. Neither
       # command may drop anything.
@@ -80,7 +68,7 @@ describe "Facet::Migrate.seed_core", tags: "db" do
       # The currency registry was hydrated from the scratch database's
       # seeded rows.
       Facet::Currency::Registry.stale?.should be_false
-      seed_tickers = seedcore_seed_tickers
+      seed_tickers = seed_currency_tickers
       seed_tickers.each do |ticker|
         Facet::Util::Currency.registered?(ticker).should be_true
       end

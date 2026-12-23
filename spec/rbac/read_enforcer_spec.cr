@@ -28,10 +28,7 @@ end
 
 # Reproduce the per-example DB and auth reset between inline DB cases.
 private def reset_read_enforcer_db
-  db_truncate_mutations
-  Facet::Doctype::DefinitionStore.cache.clear
-  Facet::Grants::Registry.mark_stale
-  Fiber.current.auth_context = nil
+  reset_spec_state
   setup_read_enforcer_db
 end
 

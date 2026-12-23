@@ -92,10 +92,7 @@ end
 
 # Resets per-scenario global and database state between inlined executor cases.
 private def executor_reset_scenario : Nil
-  db_truncate_mutations
-  Facet::Doctype::DefinitionStore.cache.clear
-  Facet::Grants::Registry.mark_stale
-  Fiber.current.auth_context = nil
+  reset_spec_state
   Facet::Event::Publisher.flush
   Facet::Event::Publisher.manager.as(Facet::Event::InProcessManager).clear!
 end

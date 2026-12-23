@@ -33,7 +33,7 @@ module ListFilters
   def self.create_doc(db, doctype : String, content : String = %({"name": "initial"})) : Facet::Document::Create::Result
     ensure_domain(db, LF_DOMAIN)
     defn = %({"doctype": "#{doctype}", "domain": "#{LF_DOMAIN}", "display_name": "{{ name }}", "fields": {"name": {"type": "string"}}})
-    expect_create_success(Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system))
+    create_doctype_service(db, defn)
     expect_create_success(Facet::Document::Create.call(db, LF_DOMAIN, doctype, content, Facet::RBAC::AuthContext.system))
   end
 
@@ -55,8 +55,8 @@ module ListFilters
 
     parent_defn = %({"doctype": "#{parent}", "domain": "#{LF_DOMAIN}", "aggregate_root": true, "display_name": "{{ name }}", "fields": {"name": {"type": "string"}}, "children": {"items": {"doctype": "#{child}", "collection": true}}})
     child_defn = %({"doctype": "#{child}", "domain": "#{LF_DOMAIN}", "aggregate_root": false, "member_of": "#{parent}", "display_name": "{{ name }}", "fields": {"name": {"type": "string"}}})
-    expect_create_success(Facet::Document::Create.call(db, "core", "DocType", parent_defn, Facet::RBAC::AuthContext.system))
-    expect_create_success(Facet::Document::Create.call(db, "core", "DocType", child_defn, Facet::RBAC::AuthContext.system))
+    create_doctype_service(db, parent_defn)
+    create_doctype_service(db, child_defn)
     {parent, child}
   end
 
@@ -282,7 +282,7 @@ describe "Audit::List filter validation (B-145)", tags: "db" do
       # must pick one domain, where the bare form matches both.
       ensure_domain(db, "auditflt2")
       defn = %({"doctype": "LFQdt", "domain": "auditflt2", "display_name": "{{ name }}", "fields": {"name": {"type": "string"}}})
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system))
+      create_doctype_service(db, defn)
       expect_create_success(Facet::Document::Create.call(db, "auditflt2", "LFQdt", %({"name": "initial"}), Facet::RBAC::AuthContext.system))
 
       qualified = Facet::Audit::List.call(db, filters: {"doc_type__eq" => JSON::Any.new("#{LF_DOMAIN}.LFQdt")}, auth_context: Facet::RBAC::AuthContext.system).as(Facet::Audit::List::Result)

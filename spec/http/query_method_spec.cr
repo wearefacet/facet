@@ -22,17 +22,6 @@ HTTPTest.init
 # - Cache rules match GET: the collection ETag is transport-independent,
 #   so the same parameters via GET-body and QUERY share one validator.
 # - Unregistered QUERY paths answer 405 with `Allow`.
-def seed_query_doctype : Nil
-  with_db do |db|
-    ensure_domain(db, "identity")
-    defn = load_doctype_schema("identity.Person/definition.yml")
-    create_doctype(defn)
-  end
-end
-
-private def create_person(full_name : String, email : String) : String
-  create_doc_id_http("identity", "Person", %({"full_name": "#{full_name}", "email": "#{email}", "date_of_birth": "1990-01-01"}))
-end
 
 private def query_http(path : String, body : String? = nil, content_type : String? = "application/json", headers : Hash(String, String) = {} of String => String) : HTTP::Client::Response
   h = HTTP::Headers.new
@@ -50,11 +39,11 @@ private def get_with_body(path : String, body : String, headers : Hash(String, S
 end
 
 describe "HTTP QUERY method — document collection list", tags: "db" do
-  before_each { seed_query_doctype }
+  before_each { seed_count_doctype }
 
   it "filters with the JSON body" do
-    create_person("Query Match", "query-match@test.com")
-    create_person("Query Other", "query-other@test.com")
+    create_person_http("Query Match", "query-match@test.com")
+    create_person_http("Query Other", "query-other@test.com")
 
     resp = query_http("/Api/identity/Person", %({"filters": {"full_name__match": "Match"}}))
     assert_http_status(resp, 200)
@@ -84,7 +73,7 @@ describe "HTTP QUERY method — document collection list", tags: "db" do
   end
 
   it "answers 200 with an array sort and keeps the default when sort is absent (B-100)" do
-    create_person("Sort Array", "sort-array@test.com")
+    create_person_http("Sort Array", "sort-array@test.com")
     query_http("/Api/identity/Person", %({"sort": ["full_name"]})).status_code.should eq(200)
     query_http("/Api/identity/Person", %({"page": 1})).status_code.should eq(200)
   end
@@ -122,7 +111,7 @@ describe "HTTP QUERY method — document collection list", tags: "db" do
   end
 
   it "uses defaults on an empty body" do
-    create_person("Query Empty Body", "query-empty@test.com")
+    create_person_http("Query Empty Body", "query-empty@test.com")
 
     resp = query_http("/Api/identity/Person", "")
     assert_http_status(resp, 200)
@@ -156,7 +145,7 @@ describe "HTTP QUERY method — document collection list", tags: "db" do
   end
 
   it "accepts a structured JSON suffix media type" do
-    create_person("Query Suffix CT", "query-suffix@test.com")
+    create_person_http("Query Suffix CT", "query-suffix@test.com")
 
     resp = query_http("/Api/identity/Person", %({"filters": {"full_name__eq": "Query Suffix CT"}}), content_type: "application/vnd.facet.query+json")
     assert_http_status(resp, 200)
@@ -164,7 +153,7 @@ describe "HTTP QUERY method — document collection list", tags: "db" do
   end
 
   it "answers 405 with Allow on a path without a QUERY route" do
-    doc_id = create_person("Query Wrong Path", "query-wrong@test.com")
+    doc_id = create_person_http("Query Wrong Path", "query-wrong@test.com")
 
     resp = query_http("/Api/identity/Person/#{doc_id}", %({"select": ["full_name"]}))
     assert_http_status(resp, 405)
@@ -184,7 +173,7 @@ describe "HTTP QUERY method — document collection list", tags: "db" do
   end
 
   it "switches to the trash listing via the body flag" do
-    doc_id = create_person("Query Trash", "query-trash@test.com")
+    doc_id = create_person_http("Query Trash", "query-trash@test.com")
     delete_document_http("identity", "Person", doc_id)
 
     live = query_http("/Api/identity/Person", "")
@@ -197,7 +186,7 @@ describe "HTTP QUERY method — document collection list", tags: "db" do
   end
 
   it "keeps the GET body+query merge working (backward compatibility)" do
-    create_person("Query Backcompat", "query-backcompat@test.com")
+    create_person_http("Query Backcompat", "query-backcompat@test.com")
 
     resp = get_with_body("/Api/identity/Person?items=1", %({"filters": {"full_name__match": "Backcompat"}}))
     assert_http_status(resp, 200)
@@ -222,7 +211,7 @@ describe "HTTP QUERY method — document collection list", tags: "db" do
   # before it, a malformed body escaped as a 500 (a JSON string body) and a
   # non-object body was silently ignored (a JSON array answered 200).
   it "answers 422 on a read body that is not a JSON object (B-160)" do
-    doc_id = create_person("Read Body Gate", "read-body-gate@test.com")
+    doc_id = create_person_http("Read Body Gate", "read-body-gate@test.com")
 
     resp = get_with_body("/Api/identity/Person/#{doc_id}", "hello")
     assert_http_status(resp, 422)
@@ -234,7 +223,7 @@ describe "HTTP QUERY method — document collection list", tags: "db" do
   end
 
   it "keeps the read body working when it is a valid JSON object (B-160)" do
-    doc_id = create_person("Read Body Select", "read-body-select@test.com")
+    doc_id = create_person_http("Read Body Select", "read-body-select@test.com")
 
     resp = get_with_body("/Api/identity/Person/#{doc_id}", %({"select": ["full_name"]}))
     assert_http_status(resp, 200)
@@ -245,11 +234,11 @@ describe "HTTP QUERY method — document collection list", tags: "db" do
 end
 
 describe "HTTP QUERY method — cache rules match GET", tags: "db" do
-  before_each { seed_query_doctype }
+  before_each { seed_count_doctype }
 
   it "uses collection ETags across transports and parameters" do
     # Case: shares the collection ETag with a GET body request of the same parameters
-    create_person("Query Etag Share", "query-etag1@test.com")
+    create_person_http("Query Etag Share", "query-etag1@test.com")
 
     from_get = get_with_body("/Api/identity/Person", %({"filters": {"full_name__match": "Etag Share"}}))
     assert_http_status(from_get, 200)
@@ -259,7 +248,7 @@ describe "HTTP QUERY method — cache rules match GET", tags: "db" do
     from_get.headers["ETag"].should eq(from_query.headers["ETag"])
 
     # Case: serves 304 on a matching If-None-Match
-    create_person("Query Etag 304", "query-etag2@test.com")
+    create_person_http("Query Etag 304", "query-etag2@test.com")
 
     first = query_http("/Api/identity/Person", %({"filters": {"full_name__match": "Etag 304"}}))
     assert_http_status(first, 200)
@@ -271,7 +260,7 @@ describe "HTTP QUERY method — cache rules match GET", tags: "db" do
     second.headers["ETag"]?.should eq(etag)
 
     # Case: does not serve 304 across different parameters
-    create_person("Query Etag Distinct", "query-etag3@test.com")
+    create_person_http("Query Etag Distinct", "query-etag3@test.com")
 
     first = query_http("/Api/identity/Person", %({"filters": {"full_name__match": "Etag Distinct"}}))
     assert_http_status(first, 200)
@@ -281,7 +270,7 @@ describe "HTTP QUERY method — cache rules match GET", tags: "db" do
   end
 
   it "bumps the validator after a mutation" do
-    doc_id = create_person("Query Etag Bump", "query-etag4@test.com")
+    doc_id = create_person_http("Query Etag Bump", "query-etag4@test.com")
 
     first = query_http("/Api/identity/Person", "")
     assert_http_status(first, 200)
@@ -306,7 +295,7 @@ describe "HTTP QUERY method — audit surfaces", tags: "db" do
 
   it "lists and guards the global audit log" do
     # Case: lists the global audit log from the body
-    create_person("Query Audit", "query-audit@test.com")
+    create_person_http("Query Audit", "query-audit@test.com")
 
     resp = query_http("/Api/Audit", %({"items": 1}))
     assert_http_status(resp, 200)
@@ -321,7 +310,7 @@ describe "HTTP QUERY method — audit surfaces", tags: "db" do
 
   it "reads document history and ignores unknown include values" do
     # Case: lists document history from the body
-    doc_id = create_person("Query History", "query-history@test.com")
+    doc_id = create_person_http("Query History", "query-history@test.com")
 
     resp = query_http("/Api/identity/Person/#{doc_id}/history", %({"items": 50}))
     assert_http_status(resp, 200)
@@ -330,7 +319,7 @@ describe "HTTP QUERY method — audit surfaces", tags: "db" do
     body["data"].as_a.first["action"].as_s.should eq("create")
 
     # Case: ignores an unknown include value like GET does
-    doc_id = create_person("Query Include Junk", "query-include-junk@test.com")
+    doc_id = create_person_http("Query Include Junk", "query-include-junk@test.com")
 
     resp = query_http("/Api/identity/Person/#{doc_id}/history", %({"include": "everything"}))
     assert_http_status(resp, 200)

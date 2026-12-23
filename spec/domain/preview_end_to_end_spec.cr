@@ -94,13 +94,6 @@ def create_second_draft_with_doc(db, doc_id : String) : String
   end
 end
 
-private def preview_reset_between : Nil
-  db_truncate_mutations
-  Facet::Doctype::DefinitionStore.cache.clear
-  Facet::Grants::Registry.mark_stale
-  Fiber.current.auth_context = nil
-end
-
 describe "Preview mode end-to-end", tags: "db" do
   describe "Document::Create" do
     it "allows creating on the bound draft and denies creating on a live domain" do
@@ -128,7 +121,7 @@ describe "Preview mode end-to-end", tags: "db" do
         end
       end
       # denies creating a document on a live domain (no live-data modification through preview)
-      preview_reset_between
+      reset_spec_state
       with_previewable_draft do |draft_id|
         with_db do |db|
           ensure_domain(db, "live")
@@ -139,9 +132,7 @@ describe "Preview mode end-to-end", tags: "db" do
             %({"name": "leak"}),
             preview_principal(draft_id),
           )
-          result.should be_a(Facet::ServiceError)
-          err = result.as(Facet::ServiceError)
-          err.status.should eq(403)
+          err = expect_service_error(result, 403)
         end
       end
     end
@@ -182,20 +173,19 @@ describe "Preview mode end-to-end", tags: "db" do
         end
       end
       # denies reading a draft document under a different draft
-      preview_reset_between
+      reset_spec_state
       with_previewable_draft do |draft_id|
         with_db do |db|
           other_doc_id = Facet::Util::ScriptHelpers.ulid
           other_id = create_second_draft_with_doc(db, other_doc_id)
 
           read = Facet::Document::Read.call(db, other_id, "Gadget", other_doc_id, preview_principal(draft_id))
-          read.should be_a(Facet::ServiceError)
-          err = read.as(Facet::ServiceError)
+          err = expect_service_error(read)
           err.status.should eq(404) # non-disclosing
         end
       end
       # denies listing a draft doctype under a different draft
-      preview_reset_between
+      reset_spec_state
       with_previewable_draft do |draft_id|
         with_db do |db|
           other_id = create_second_draft_with_doctype(db)
@@ -241,7 +231,7 @@ describe "Preview mode end-to-end", tags: "db" do
         end
       end
       # denies updating a draft document under a different draft
-      preview_reset_between
+      reset_spec_state
       with_previewable_draft do |draft_id|
         with_db do |db|
           other_doc_id = Facet::Util::ScriptHelpers.ulid
@@ -252,8 +242,7 @@ describe "Preview mode end-to-end", tags: "db" do
             %({"name": "hacked"}),
             preview_principal(draft_id),
           )
-          update.should be_a(Facet::ServiceError)
-          err = update.as(Facet::ServiceError)
+          err = expect_service_error(update)
           # The target sits outside the preview principal's bound draft — a
           # row-level denial. It maps to the non-disclosing 404, the same
           # answer a scoped caller gets when the row check fails: an
@@ -285,15 +274,14 @@ describe "Preview mode end-to-end", tags: "db" do
         end
       end
       # denies reading another draft's core.Domain row (cross-draft leak guard)
-      preview_reset_between
+      reset_spec_state
       with_previewable_draft do |draft_id|
         with_db do |db|
           other_id = create_second_draft_with_doctype(db)
 
           ctx = preview_principal(draft_id)
           read = Facet::Document::Read.call(db, "core", "Domain", other_id, ctx)
-          read.should be_a(Facet::ServiceError)
-          err = read.as(Facet::ServiceError)
+          err = expect_service_error(read)
           err.status.should eq(404) # non-disclosing
         end
       end
@@ -319,15 +307,14 @@ describe "Preview mode end-to-end", tags: "db" do
         end
       end
       # denies reading another draft's core.DocType row (cross-draft leak guard)
-      preview_reset_between
+      reset_spec_state
       with_previewable_draft do |draft_id|
         with_db do |db|
           other_id = create_second_draft_with_doctype(db)
 
           ctx = preview_principal(draft_id)
           read = Facet::Document::Read.call(db, "core", "DocType", "#{other_id}.Gadget", ctx)
-          read.should be_a(Facet::ServiceError)
-          err = read.as(Facet::ServiceError)
+          err = expect_service_error(read)
           err.status.should eq(404) # non-disclosing
         end
       end

@@ -80,29 +80,8 @@ def request_with_cookie_and_bearer(cookie_token : String, bearer_token : String)
   ctx
 end
 
-# Helper local to this spec file: creates a `core.Domain` row with
-# draft=true. Mirrors what `Domain::Draft.create` writes (a draft row
-# whose `content.draft == true`), without going through the full
-# Domain::Draft service so the AuthHandler spec stays focused on token
-# decoding.
-def create_draft_domain_row(db : DB::Connection, name : String) : Nil
-  Facet::Mutation::Client.create(
-    db, "core", "Domain",
-    doc_id: name,
-    content: %({"draft": true}),
-    actioner_id: "system",
-  )
-end
-
 describe "AuthHandler — preview token (typ: preview)", tags: "db" do
-  around_each do |example|
-    Facet::HTTP::AuthHandler.enabled = true
-    begin
-      example.run
-    ensure
-      Facet::HTTP::AuthHandler.enabled = false
-    end
-  end
+  around_each { |example| with_http_auth_handler(example, redis: false) }
 
   before_each do
     with_db do |db|

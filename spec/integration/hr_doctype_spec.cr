@@ -753,9 +753,7 @@ describe "HR / Identity integration" do
         # Attempt to write to the replicate field directly — should be rejected.
         update_body = %({"person_full_name": "Hacked Name"})
         update_result = Facet::Document::Update.call(db, "hr", "Employee", employee_id, update_body, Facet::RBAC::AuthContext.system)
-        update_result.should be_a(Facet::ServiceError)
-        err = update_result.as(Facet::ServiceError)
-        err.status.should eq(422)
+        err = expect_service_error(update_result, 422)
         err.details.not_nil!.map(&.message).join(", ").should contain("replicated")
       end
     end
@@ -920,9 +918,7 @@ describe "HR / Identity integration" do
 
         # Verify Read returns 410 Gone with a notice it was deleted
         read_result = Facet::Document::Read.call(db, "hr", "Employee", employee_id, Facet::RBAC::AuthContext.system)
-        read_result.should be_a(Facet::ServiceError)
-        err = read_result.as(Facet::ServiceError)
-        err.status.should eq(410)
+        err = expect_service_error(read_result, 410)
         err.message.should contain("was deleted")
       end
     end

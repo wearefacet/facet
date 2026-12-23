@@ -62,9 +62,7 @@ end
 # Restores the per-example state between inlined scenarios.
 private def agp_reset_scenario(db : DB::Connection) : Nil
   db.exec("TRUNCATE #{SeededBaseline::TABLES.join(", ")}, artifact_references, artifact_grants, artifact_owners, artifacts RESTART IDENTITY CASCADE")
-  Facet::Doctype::DefinitionStore.cache.clear
-  Facet::Grants::Registry.mark_stale
-  Fiber.current.auth_context = nil
+  reset_spec_caches
   Facet::SystemSettings.reset_cache!
   Facet::MetricsCollectors.reset!
 end

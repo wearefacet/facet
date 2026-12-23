@@ -26,19 +26,11 @@ def get_client_info(query : String = "") : HTTP::Client::Response
 end
 
 describe "OAuth — client-info endpoint", tags: "db" do
-  around_each do |example|
-    Facet::HTTP::AuthHandler.enabled = true
-    begin
-      example.run
-    ensure
-      Facet::HTTP::AuthHandler.enabled = false
-    end
-  end
+  around_each { |example| with_http_auth_handler(example, redis: false) }
 
   before_each do
     with_db do |db|
-      seed_app_doctypes(db)
-      seed_iam_doctypes(db)
+      seed_app_iam_doctypes(db)
       seed_test_roles(db)
     end
   end
@@ -58,13 +50,9 @@ describe "OAuth — client-info endpoint", tags: "db" do
     body["client_id"].as_s.should match(/^[0-9A-HJKMNP-TV-Z]{26}$/)
 
     # returns 404 unknown_client for an unknown slug
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_state
     with_db do |db|
-      seed_app_doctypes(db)
-      seed_iam_doctypes(db)
+      seed_app_iam_doctypes(db)
       seed_test_roles(db)
     end
     resp = get_client_info("?slug=no-such-app")
@@ -72,13 +60,9 @@ describe "OAuth — client-info endpoint", tags: "db" do
     JSON.parse(resp.body).should eq(JSON.parse(%({"error": "unknown_client"})))
 
     # returns 404 when the slug param is missing
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_state
     with_db do |db|
-      seed_app_doctypes(db)
-      seed_iam_doctypes(db)
+      seed_app_iam_doctypes(db)
       seed_test_roles(db)
     end
     resp = get_client_info
@@ -86,13 +70,9 @@ describe "OAuth — client-info endpoint", tags: "db" do
     JSON.parse(resp.body).should eq(JSON.parse(%({"error": "unknown_client"})))
 
     # returns 404 for a draft app, body identical to the unknown case
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_state
     with_db do |db|
-      seed_app_doctypes(db)
-      seed_iam_doctypes(db)
+      seed_app_iam_doctypes(db)
       seed_test_roles(db)
     end
     slug = with_db do |db|
@@ -106,13 +86,9 @@ describe "OAuth — client-info endpoint", tags: "db" do
     JSON.parse(resp.body).should eq(JSON.parse(%({"error": "unknown_client"})))
 
     # returns 404 for a disabled app
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_state
     with_db do |db|
-      seed_app_doctypes(db)
-      seed_iam_doctypes(db)
+      seed_app_iam_doctypes(db)
       seed_test_roles(db)
     end
     slug = with_db do |db|
@@ -126,13 +102,9 @@ describe "OAuth — client-info endpoint", tags: "db" do
     JSON.parse(resp.body).should eq(JSON.parse(%({"error": "unknown_client"})))
 
     # returns 404 when the app content carries no client_id
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_state
     with_db do |db|
-      seed_app_doctypes(db)
-      seed_iam_doctypes(db)
+      seed_app_iam_doctypes(db)
       seed_test_roles(db)
     end
     # `Mutation::Client.create` skips script execution, so the create hook

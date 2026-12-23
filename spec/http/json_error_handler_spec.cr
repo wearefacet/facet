@@ -5,6 +5,7 @@ require "../spec_helper"
 require "../../src/http/helpers"
 require "../../src/mcp"
 require "../../src/http/json_error_handler"
+require "../support/http_helper"
 
 # Raises the given exception from a terminal handler placed after the error
 # handler — the same shape a route failure takes in production.
@@ -60,39 +61,6 @@ private def idx_conflict_error : PQ::PQError
       # The GUC is session-scoped on a pooled connection — always clear it.
       db.exec("SELECT set_config('harness.explicit_mutation_idx', '', false)")
     end
-  end
-  raised.not_nil!
-end
-
-# A server-shaped connection-closure error (SQLSTATE 57P01,
-# `admin_shutdown`) with no constraint fields, built from the wire fields
-# the server sends. Terminating a live backend to produce the error is a
-# kernel race — the socket can close before the client reads the error
-# frame, and the pool then answers `DB::PoolRetryAttemptsExceeded` — so
-# the classification specs build the error directly.
-private def admin_shutdown_error : PQ::PQError
-  PQ::PQError.new([
-    PQ::Frame::ErrorResponse::Field.new(:severity, "FATAL", 'S'.ord.to_u8),
-    PQ::Frame::ErrorResponse::Field.new(:code, "57P01", 'C'.ord.to_u8),
-    PQ::Frame::ErrorResponse::Field.new(:message, "terminating connection due to administrator command", 'M'.ord.to_u8),
-  ])
-end
-
-# A real `DB::ConnectionLost` — the class the driver raises when a pooled
-# connection dies mid-statement (the server restarted under the request).
-# It wraps the socket `IO::Error` and carries no SQLSTATE. Built on a
-# throwaway standalone connection so the singleton spec pool is untouched:
-# the constructor closes the connection it wraps, and the pool discards a
-# closed resource on release.
-private def lost_connection_error : DB::ConnectionLost
-  raised = nil
-  db = db_open
-  begin
-    db.using_connection do |conn|
-      raised = DB::ConnectionLost.new(conn, cause: IO::EOFError.new("connection lost"))
-    end
-  ensure
-    db.close
   end
   raised.not_nil!
 end

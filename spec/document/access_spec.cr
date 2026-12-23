@@ -57,9 +57,7 @@ private def access_spec_setup(db : DB::Connection, domain : String, root : Strin
 end
 
 private def access_spec_error(result, status : Int32) : Facet::ServiceError
-  result.should be_a(Facet::ServiceError)
-  error = result.as(Facet::ServiceError)
-  error.status.should eq(status)
+  error = expect_service_error(result, status)
   error
 end
 
@@ -170,12 +168,8 @@ describe "Document write access order", tags: "db" do
     end
 
     # answers 403 before a core DocType row read when the class gate denies
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
-    with_temp_doctype("accessdoctype") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    reset_spec_state
+    with_temp_domain_doctype("accessdoctype") do |db, domain, doctype|
       definition = %({
         "doctype": "#{doctype}", "domain": "#{domain}",
         "search": "{{ name }}", "fields": {"name": {"type": "string"}}
@@ -189,10 +183,7 @@ describe "Document write access order", tags: "db" do
     end
 
     # creates, updates, and deletes DocType views without a DocType parent link
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_state
     with_temp_doctype("accessviews") do |db, domain, doctype|
       restore_seeded_baseline(db)
       ensure_domain(db, domain)
@@ -232,10 +223,7 @@ describe "Document write access order", tags: "db" do
     end
 
     # checks Nested Domain -> DocType and view parents under the lock
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_state
     with_temp_doctype("accessnesteddomain") do |db, domain, doctype|
       restore_seeded_baseline(db)
       ensure_domain(db, domain)
@@ -293,10 +281,7 @@ describe "Document write access order", tags: "db" do
     end
 
     # requires live ancestors for a live target
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_state
     with_temp_doctype("accessliveparent") do |db, domain, root|
       fixture = access_spec_setup(db, domain, root)
       db.exec(
@@ -329,10 +314,7 @@ describe "Document write access order", tags: "db" do
     end
 
     # keeps a class-denial audit event when delete rolls back
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_state
     with_temp_doctype("accessdenyaudit") do |db, domain, root|
       Facet::Doctype::Seed.ensure_doctype(db, "iam", "LoginEvent")
       Facet::Doctype::DefinitionStore.cache.clear
@@ -365,20 +347,14 @@ describe "App document-path grants", tags: "db" do
     end
 
     # allows every nested operation with a grant at each level
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_state
     with_temp_doctype("appmatrix") do |db, domain, root|
       fixture = access_spec_setup(db, domain, root)
       access_spec_assert_success_matrix(db, fixture, access_spec_ctx(fixture, "every"))
     end
 
     # allows every nested operation with a domain-wide grant
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_state
     with_temp_doctype("appmatrix") do |db, domain, root|
       fixture = access_spec_setup(db, domain, root)
       access_spec_assert_success_matrix(db, fixture, access_spec_ctx(fixture, "domain"))

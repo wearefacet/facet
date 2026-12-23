@@ -6,10 +6,6 @@ require "../../src/rbac"
 
 # Seeds the corpus (roles + role templates) and clears the definition cache
 # so the freshly-seeded doctypes resolve.
-private def seed_role_composition(db)
-  restore_seeded_baseline(db)
-  Facet::Doctype::DefinitionStore.cache.clear
-end
 
 private def create_role_template(db, name, permissions, tags = %({"*.*": ["default"]}))
   body = %({"name": "#{name}", "label": "#{name}", "description": "concern #{name}", "permissions": #{permissions}, "visible_tags": #{tags}})
@@ -56,7 +52,7 @@ module Facet::RBAC
   describe RoleComposition, tags: "db" do
     it "composes a role from its templates" do
       with_db do |db|
-        seed_role_composition(db)
+        restore_seeded_baseline(db)
         create_role_template(db, "sales_rep", %([{"action": "read", "on": "core.Domain"}])).should be_a(Facet::Document::Create::Result)
 
         result = create_composed_role(db, "sales", %(, "template_refs": ["sales_rep"]))
@@ -71,7 +67,7 @@ module Facet::RBAC
 
     it "collapses duplicate template refs on write" do
       with_db do |db|
-        seed_role_composition(db)
+        restore_seeded_baseline(db)
         create_role_template(db, "sales_rep", %([{"action": "read", "on": "core.Domain"}])).should be_a(Facet::Document::Create::Result)
 
         result = create_composed_role(db, "sales", %(, "template_refs": ["sales_rep", "sales_rep"]))
@@ -84,29 +80,27 @@ module Facet::RBAC
 
     it "rejects a write that names templates and carries rights" do
       with_db do |db|
-        seed_role_composition(db)
+        restore_seeded_baseline(db)
         create_role_template(db, "sales_rep", %([{"action": "read", "on": "core.Domain"}])).should be_a(Facet::Document::Create::Result)
 
         result = create_composed_role(db, "sales", %(, "template_refs": ["sales_rep"], "permissions": [{"action": "read", "on": "core.Domain"}]))
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(422)
+        expect_service_error(result, 422)
         result.as(Facet::ServiceError).details.try(&.any?(&.code.==("ambiguous_composition"))).should be_true
       end
     end
 
     it "rejects an unknown template ref" do
       with_db do |db|
-        seed_role_composition(db)
+        restore_seeded_baseline(db)
         result = create_composed_role(db, "sales", %(, "template_refs": ["nope"]))
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(422)
+        expect_service_error(result, 422)
         result.as(Facet::ServiceError).details.try(&.any?(&.code.==("unknown_template"))).should be_true
       end
     end
 
     it "turns a composed role custom when its rights are written" do
       with_db do |db|
-        seed_role_composition(db)
+        restore_seeded_baseline(db)
         create_role_template(db, "sales_rep", %([{"action": "read", "on": "core.Domain"}])).should be_a(Facet::Document::Create::Result)
         create_composed_role(db, "sales", %(, "template_refs": ["sales_rep"])).should be_a(Facet::Document::Create::Result)
 
@@ -124,7 +118,7 @@ module Facet::RBAC
 
     it "detaches a composed role on an explicit empty template_refs" do
       with_db do |db|
-        seed_role_composition(db)
+        restore_seeded_baseline(db)
         create_role_template(db, "sales_rep", %([{"action": "read", "on": "core.Domain"}])).should be_a(Facet::Document::Create::Result)
         create_composed_role(db, "sales", %(, "template_refs": ["sales_rep"])).should be_a(Facet::Document::Create::Result)
 
@@ -141,7 +135,7 @@ module Facet::RBAC
 
     it "re-merges a multi-ref role from the refs a write keeps" do
       with_db do |db|
-        seed_role_composition(db)
+        restore_seeded_baseline(db)
         create_role_template(db, "sales_rep", %([{"action": "read", "on": "core.Domain"}])).should be_a(Facet::Document::Create::Result)
         create_role_template(db, "sales_manager", %([{"action": "update", "on": "core.Domain"}])).should be_a(Facet::Document::Create::Result)
         create_composed_role(db, "sales", %(, "template_refs": ["sales_rep", "sales_manager"])).should be_a(Facet::Document::Create::Result)
@@ -167,7 +161,7 @@ module Facet::RBAC
 
     it "lands the empty-merge rights write as a custom role with no rights" do
       with_db do |db|
-        seed_role_composition(db)
+        restore_seeded_baseline(db)
         create_role_template(db, "sales_rep", %([{"action": "read", "on": "core.Domain"}])).should be_a(Facet::Document::Create::Result)
         create_composed_role(db, "sales", %(, "template_refs": ["sales_rep"])).should be_a(Facet::Document::Create::Result)
 
@@ -190,7 +184,7 @@ module Facet::RBAC
 
     it "keeps the stored provenance when a PATCH mentions derived_from" do
       with_db do |db|
-        seed_role_composition(db)
+        restore_seeded_baseline(db)
         create_role_template(db, "sales_rep", %([{"action": "read", "on": "core.Domain"}])).should be_a(Facet::Document::Create::Result)
         create_composed_role(db, "sales", %(, "template_refs": ["sales_rep"])).should be_a(Facet::Document::Create::Result)
         Facet::Document::Update.call(db, "iam", "Roles", "iam.Roles.sales",
@@ -216,7 +210,7 @@ module Facet::RBAC
 
     it "drops a client supplied derived_from on create" do
       with_db do |db|
-        seed_role_composition(db)
+        restore_seeded_baseline(db)
         result = create_composed_role(db, "sales", %(, "derived_from": {"refs": ["sales_rep"]}))
         result.should be_a(Facet::Document::Create::Result)
         created_role_content(result).as_h.has_key?("derived_from").should be_false
@@ -225,7 +219,7 @@ module Facet::RBAC
 
     it "propagates a template update to every composed role" do
       with_db do |db|
-        seed_role_composition(db)
+        restore_seeded_baseline(db)
         create_role_template(db, "sales_rep", %([{"action": "read", "on": "core.Domain"}])).should be_a(Facet::Document::Create::Result)
         create_composed_role(db, "sales", %(, "template_refs": ["sales_rep"])).should be_a(Facet::Document::Create::Result)
 
@@ -242,33 +236,31 @@ module Facet::RBAC
 
     it "refuses to delete a referenced template" do
       with_db do |db|
-        seed_role_composition(db)
+        restore_seeded_baseline(db)
         create_role_template(db, "sales_rep", %([{"action": "read", "on": "core.Domain"}])).should be_a(Facet::Document::Create::Result)
         create_composed_role(db, "sales", %(, "template_refs": ["sales_rep"])).should be_a(Facet::Document::Create::Result)
 
         result = Facet::Document::Delete.call(db, "iam", "RoleTemplate", "iam.RoleTemplate.sales_rep", Facet::RBAC::AuthContext.system)
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(409)
+        expect_service_error(result, 409)
       end
     end
 
     it "locks and verifies referenced templates, failing closed for a missing one" do
       with_db do |db|
-        seed_role_composition(db)
+        restore_seeded_baseline(db)
         create_role_template(db, "sales_rep", %([{"action": "read", "on": "core.Domain"}])).should be_a(Facet::Document::Create::Result)
 
         Facet::Database.with_transaction(db) do |txn|
           RoleComposition.lock_and_verify_templates(txn, ["sales_rep"]).should be_nil
           err = RoleComposition.lock_and_verify_templates(txn, ["gone"])
-          err.should be_a(Facet::ServiceError)
-          err.as(Facet::ServiceError).status.should eq(422)
+          expect_service_error(err, 422)
         end
       end
     end
 
     it "serializes a template delete with a reference added while it waits on the lock" do
       with_db do |db|
-        seed_role_composition(db)
+        restore_seeded_baseline(db)
         create_role_template(db, "sales_rep", %([{"action": "read", "on": "core.Domain"}])).should be_a(Facet::Document::Create::Result)
 
         # A *buffered* channel: the delete fiber ships exactly one outcome
@@ -325,8 +317,7 @@ module Facet::RBAC
               timed_out = true
             end
             timed_out.should be_false
-            outcome.should be_a(Facet::ServiceError)
-            outcome.as(Facet::ServiceError).status.should eq(409)
+            expect_service_error(outcome, 409)
           ensure
             begin
               racer.exec("ROLLBACK")
@@ -343,7 +334,7 @@ module Facet::RBAC
 
     it "reports the impact of a proposed template content" do
       with_db do |db|
-        seed_role_composition(db)
+        restore_seeded_baseline(db)
         create_role_template(db, "sales_rep", %([{"action": "read", "on": "core.Domain"}])).should be_a(Facet::Document::Create::Result)
         create_composed_role(db, "sales", %(, "template_refs": ["sales_rep"])).should be_a(Facet::Document::Create::Result)
 

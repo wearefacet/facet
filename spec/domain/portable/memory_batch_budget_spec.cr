@@ -158,10 +158,7 @@ describe Facet::Domain::Portable::BatchBudget do
     end
 
     # refuses an over-limit portable export row
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_state
     with_db do |db|
       portable_reseed_core(db)
       memory_budget_seed_widget(db, "bytehard", ["x" * 500])
@@ -171,8 +168,7 @@ describe Facet::Domain::Portable::BatchBudget do
         batch_bytes: 128_i64,
         max_row_bytes: 128_i64,
       )
-      result.should be_a(Facet::ServiceError)
-      result.as(Facet::ServiceError).status.should eq(422)
+      expect_service_error(result, 422)
       result.as(Facet::ServiceError).message.to_s.should contain("per-row limit")
     end
   end
@@ -208,10 +204,7 @@ describe Facet::Domain::Portable::BatchBudget do
     end
 
     # imports every bulk row when source and prepared chunks split on bytes
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_state
     bundle : Facet::Domain::Portable::Archive::Bundle? = nil
     begin
       with_db do |db|
@@ -306,10 +299,7 @@ describe Facet::Domain::Portable::BatchBudget do
     end
 
     # rolls back definitions when a bulk row exceeds the hard byte limit
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_state
     bundle2 : Facet::Domain::Portable::Archive::Bundle? = nil
     begin
       with_db do |db|
@@ -326,8 +316,7 @@ describe Facet::Domain::Portable::BatchBudget do
           chunk_bytes: 128_i64,
           max_row_bytes: 128_i64,
         )
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(422)
+        expect_service_error(result, 422)
         result.as(Facet::ServiceError).message.to_s.should contain("per-row limit")
         Facet::Util::Projections.exists?(db, "core", "Domain", "bulkhardtgt").should be_false
         db.query_one("SELECT count(*) FROM projections WHERE domain = 'bulkhardtgt'", as: Int64).should eq(0)

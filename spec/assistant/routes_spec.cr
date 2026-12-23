@@ -19,21 +19,6 @@ private def conversation_body
   })
 end
 
-private def post_json(path, body) : HTTP::Client::Response
-  headers = HTTP::Headers{"Content-Type" => "application/json", "X-Requested-With" => "XMLHttpRequest"}
-  call_api(HTTP::Request.new("POST", path, headers: headers, body: body))
-end
-
-# POSTs without the CSRF header — used by the CSRF rejection cases.
-private def post_json_no_csrf(path, body) : HTTP::Client::Response
-  headers = HTTP::Headers{"Content-Type" => "application/json"}
-  call_api_raw(HTTP::Request.new("POST", path, headers: headers, body: body))
-end
-
-private def get_json(path) : HTTP::Client::Response
-  call_api(HTTP::Request.new("GET", path))
-end
-
 private def patch_json(path, body) : HTTP::Client::Response
   headers = HTTP::Headers{"Content-Type" => "application/json", "X-Requested-With" => "XMLHttpRequest"}
   call_api(HTTP::Request.new("PATCH", path, headers: headers, body: body))
@@ -49,9 +34,7 @@ private def assistant_routes_reset_scenario : Nil
   with_db do |db|
     db.exec("TRUNCATE #{SeededBaseline::TABLES.join(", ")} RESTART IDENTITY CASCADE")
   end
-  Facet::Doctype::DefinitionStore.cache.clear
-  Facet::Grants::Registry.mark_stale
-  Fiber.current.auth_context = nil
+  reset_spec_caches
   redis_cleanup
 end
 
@@ -60,7 +43,7 @@ describe "Assistant Conversation Routes", tags: ["db", "redis"] do
     it "creates conversations, ignores config, bakes language and rejects invalid bodies" do
 
       # creates a conversation and returns 201 with persisted fields
-      response = post_json("/Api/assistant/conversations", conversation_body)
+      response = post_json_http("/Api/assistant/conversations", conversation_body)
 
       assert_http_status(response, 201)
       data = JSON.parse(response.body)["data"].as_h
@@ -88,7 +71,7 @@ describe "Assistant Conversation Routes", tags: ["db", "redis"] do
       })
       # The backend ignores any request-side `config` field entirely (it is
       # server-owned), so the request succeeds.
-      response = post_json("/Api/assistant/conversations", body)
+      response = post_json_http("/Api/assistant/conversations", body)
 
       assert_http_status(response, 201)
       data = JSON.parse(response.body)["data"].as_h
@@ -97,7 +80,7 @@ describe "Assistant Conversation Routes", tags: ["db", "redis"] do
       # bakes the language directive into the prompt when the body carries a language
       assistant_routes_reset_scenario
       body = %({"language": "fr", "context": {"kind":"general-assistance"}})
-      response = post_json("/Api/assistant/conversations", body)
+      response = post_json_http("/Api/assistant/conversations", body)
 
       assert_http_status(response, 201)
       prompt = JSON.parse(response.body)["data"]["system_prompt"].as_s
@@ -106,7 +89,7 @@ describe "Assistant Conversation Routes", tags: ["db", "redis"] do
 
       # stores no language directive when the body omits language
       assistant_routes_reset_scenario
-      response = post_json("/Api/assistant/conversations", conversation_body)
+      response = post_json_http("/Api/assistant/conversations", conversation_body)
 
       assert_http_status(response, 201)
       data = JSON.parse(response.body)["data"].as_h
@@ -116,7 +99,7 @@ describe "Assistant Conversation Routes", tags: ["db", "redis"] do
       # defaults context and stores the catalogue tool set when the body is empty
       assistant_routes_reset_scenario
       body = %({})
-      response = post_json("/Api/assistant/conversations", body)
+      response = post_json_http("/Api/assistant/conversations", body)
 
       assert_http_status(response, 201)
       data = JSON.parse(response.body)["data"].as_h
@@ -126,7 +109,7 @@ describe "Assistant Conversation Routes", tags: ["db", "redis"] do
       # rejects enabled_tools in the body (the tool set is server-owned)
       assistant_routes_reset_scenario
       body = %({"enabled_tools": ["search"]})
-      response = post_json("/Api/assistant/conversations", body)
+      response = post_json_http("/Api/assistant/conversations", body)
 
       assert_http_status(response, 422)
       JSON.parse(response.body)["error"].as_s.should contain("enabled_tools")
@@ -137,7 +120,7 @@ describe "Assistant Conversation Routes", tags: ["db", "redis"] do
       body = %({
         "context": {"kind":"domain-builder", "draft_domain":"hr"}
       })
-      response = post_json("/Api/assistant/conversations", body)
+      response = post_json_http("/Api/assistant/conversations", body)
 
       assert_http_status(response, 422)
       JSON.parse(response.body)["error"].as_s.should contain("domain-builder")
@@ -148,7 +131,7 @@ describe "Assistant Conversation Routes", tags: ["db", "redis"] do
       body = %({
         "context": {"kind":"workspace", "created_by":"01FORGEDOWNER0"}
       })
-      response = post_json("/Api/assistant/conversations", body)
+      response = post_json_http("/Api/assistant/conversations", body)
 
       assert_http_status(response, 422)
       JSON.parse(response.body)["error"].as_s.should contain("workspace")
@@ -156,14 +139,14 @@ describe "Assistant Conversation Routes", tags: ["db", "redis"] do
 
       # requires a non-empty body
       assistant_routes_reset_scenario
-      response = post_json("/Api/assistant/conversations", "")
+      response = post_json_http("/Api/assistant/conversations", "")
 
       assert_http_status(response, 422)
       JSON.parse(response.body)["error"].as_s.should contain("body")
 
       # rejects malformed JSON body
       assistant_routes_reset_scenario
-      response = post_json("/Api/assistant/conversations", "not json")
+      response = post_json_http("/Api/assistant/conversations", "not json")
 
       assert_http_status(response, 422)
       JSON.parse(response.body)["error"].as_s.should contain("Invalid JSON")
@@ -175,11 +158,11 @@ describe "Assistant Conversation Routes", tags: ["db", "redis"] do
 
       # lists conversations paginated, updated_at DESC by default
       # Seed 3 conversations.
-      post_json("/Api/assistant/conversations", conversation_body)
-      post_json("/Api/assistant/conversations", conversation_body)
-      post_json("/Api/assistant/conversations", conversation_body)
+      post_json_http("/Api/assistant/conversations", conversation_body)
+      post_json_http("/Api/assistant/conversations", conversation_body)
+      post_json_http("/Api/assistant/conversations", conversation_body)
 
-      response = get_json("/Api/assistant/conversations?page=1&items=2")
+      response = get_with_headers("/Api/assistant/conversations?page=1&items=2")
 
       assert_http_status(response, 200)
       json = JSON.parse(response.body)
@@ -201,9 +184,9 @@ describe "Assistant Conversation Routes", tags: ["db", "redis"] do
       # Two conversations, A created before B. Backdate B with SQL so the
       # assertion does not depend on clock resolution between requests.
       # The turn bump on A must lift A above B by construction.
-      a_resp = post_json("/Api/assistant/conversations", conversation_body)
+      a_resp = post_json_http("/Api/assistant/conversations", conversation_body)
       a_id = JSON.parse(a_resp.body)["data"]["id"].as_s
-      b_resp = post_json("/Api/assistant/conversations", conversation_body)
+      b_resp = post_json_http("/Api/assistant/conversations", conversation_body)
       b_id = JSON.parse(b_resp.body)["data"]["id"].as_s
 
       with_db do |db|
@@ -219,9 +202,9 @@ describe "Assistant Conversation Routes", tags: ["db", "redis"] do
         "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
         "finish_reason": "stop"
       })
-      post_json("/Api/assistant/conversations/#{a_id}/turns", turn_body)
+      post_json_http("/Api/assistant/conversations/#{a_id}/turns", turn_body)
 
-      response = get_json("/Api/assistant/conversations?page=1&items=10")
+      response = get_with_headers("/Api/assistant/conversations?page=1&items=10")
       assert_http_status(response, 200)
       data = JSON.parse(response.body)["data"].as_a
       data.size.should eq(2)
@@ -232,11 +215,11 @@ describe "Assistant Conversation Routes", tags: ["db", "redis"] do
       demo_body = %({"context": {"kind":"demo"}})
       general_body = %({"context": {"kind":"general-assistance"}})
 
-      post_json("/Api/assistant/conversations", general_body)
-      post_json("/Api/assistant/conversations", demo_body)
-      post_json("/Api/assistant/conversations", general_body)
+      post_json_http("/Api/assistant/conversations", general_body)
+      post_json_http("/Api/assistant/conversations", demo_body)
+      post_json_http("/Api/assistant/conversations", general_body)
 
-      response = get_json("/Api/assistant/conversations?filters[context.kind__eq]=demo")
+      response = get_with_headers("/Api/assistant/conversations?filters[context.kind__eq]=demo")
       assert_http_status(response, 200)
       data = JSON.parse(response.body)["data"].as_a
       data.size.should eq(1)
@@ -247,17 +230,17 @@ describe "Assistant Conversation Routes", tags: ["db", "redis"] do
       # `kind: "domain-builder"` is reserved (rejected by the generic
       # conversation-create route); use an arbitrary kind so this filter
       # test stays focused on the AND semantics.
-      post_json("/Api/assistant/conversations", %({
+      post_json_http("/Api/assistant/conversations", %({
         "context": {"kind":"demo", "draft_domain":"_logistics"}
       }))
-      post_json("/Api/assistant/conversations", %({
+      post_json_http("/Api/assistant/conversations", %({
         "context": {"kind":"demo", "draft_domain":"_hr"}
       }))
-      post_json("/Api/assistant/conversations", %({
+      post_json_http("/Api/assistant/conversations", %({
         "context": {"kind":"demo"}
       }))
 
-      response = get_json(
+      response = get_with_headers(
         "/Api/assistant/conversations?filters[context.kind__eq]=demo&filters[context.draft_domain__eq]=_logistics"
       )
       assert_http_status(response, 200)
@@ -267,7 +250,7 @@ describe "Assistant Conversation Routes", tags: ["db", "redis"] do
 
       # honours an explicit sort=-created_at
       assistant_routes_reset_scenario
-      first = post_json("/Api/assistant/conversations", conversation_body)
+      first = post_json_http("/Api/assistant/conversations", conversation_body)
       first_id = JSON.parse(first.body)["data"]["id"].as_s
       # Backdate the first row so it sorts last under -created_at by
       # construction, not by clock resolution between requests.
@@ -277,18 +260,18 @@ describe "Assistant Conversation Routes", tags: ["db", "redis"] do
           first_id,
         )
       end
-      post_json("/Api/assistant/conversations", conversation_body)
+      post_json_http("/Api/assistant/conversations", conversation_body)
 
-      response = get_json("/Api/assistant/conversations?sort=-created_at")
+      response = get_with_headers("/Api/assistant/conversations?sort=-created_at")
       assert_http_status(response, 200)
       data = JSON.parse(response.body)["data"].as_a
       data.last["id"].as_s.should eq(first_id)
 
       # flags only the conversation with a running turn as active
       assistant_routes_reset_scenario
-      busy_resp = post_json("/Api/assistant/conversations", conversation_body)
+      busy_resp = post_json_http("/Api/assistant/conversations", conversation_body)
       busy_id = JSON.parse(busy_resp.body)["data"]["id"].as_s
-      idle_resp = post_json("/Api/assistant/conversations", conversation_body)
+      idle_resp = post_json_http("/Api/assistant/conversations", conversation_body)
       idle_id = JSON.parse(idle_resp.body)["data"]["id"].as_s
 
       with_db do |db|
@@ -297,7 +280,7 @@ describe "Assistant Conversation Routes", tags: ["db", "redis"] do
         ).as(Facet::Assistant::Turn::Result::Created)
       end
 
-      response = get_json("/Api/assistant/conversations?items=100")
+      response = get_with_headers("/Api/assistant/conversations?items=100")
       assert_http_status(response, 200)
       rows = JSON.parse(response.body)["data"].as_a
       busy = rows.find! { |r| r["id"].as_s == busy_id }
@@ -311,10 +294,10 @@ describe "Assistant Conversation Routes", tags: ["db", "redis"] do
     it "reads a conversation, reports active state and 404s on unknown ids" do
 
       # returns a single conversation by id
-      create_response = post_json("/Api/assistant/conversations", conversation_body)
+      create_response = post_json_http("/Api/assistant/conversations", conversation_body)
       id = JSON.parse(create_response.body)["data"]["id"].as_s
 
-      response = get_json("/Api/assistant/conversations/#{id}")
+      response = get_with_headers("/Api/assistant/conversations/#{id}")
 
       assert_http_status(response, 200)
       data = JSON.parse(response.body)["data"].as_h
@@ -322,17 +305,17 @@ describe "Assistant Conversation Routes", tags: ["db", "redis"] do
 
       # reports active false on a fresh conversation
       assistant_routes_reset_scenario
-      create_response = post_json("/Api/assistant/conversations", conversation_body)
+      create_response = post_json_http("/Api/assistant/conversations", conversation_body)
       id = JSON.parse(create_response.body)["data"]["id"].as_s
 
-      response = get_json("/Api/assistant/conversations/#{id}")
+      response = get_with_headers("/Api/assistant/conversations/#{id}")
 
       assert_http_status(response, 200)
       JSON.parse(response.body)["data"]["active"].as_bool.should be_false
 
       # reports active true while a turn is running, false once it settles
       assistant_routes_reset_scenario
-      create_response = post_json("/Api/assistant/conversations", conversation_body)
+      create_response = post_json_http("/Api/assistant/conversations", conversation_body)
       id = JSON.parse(create_response.body)["data"]["id"].as_s
 
       with_db do |db|
@@ -341,7 +324,7 @@ describe "Assistant Conversation Routes", tags: ["db", "redis"] do
         ).as(Facet::Assistant::Turn::Result::Created)
       end
 
-      running = get_json("/Api/assistant/conversations/#{id}")
+      running = get_with_headers("/Api/assistant/conversations/#{id}")
       assert_http_status(running, 200)
       JSON.parse(running.body)["data"]["active"].as_bool.should be_true
 
@@ -354,13 +337,13 @@ describe "Assistant Conversation Routes", tags: ["db", "redis"] do
         )
       end
 
-      settled = get_json("/Api/assistant/conversations/#{id}")
+      settled = get_with_headers("/Api/assistant/conversations/#{id}")
       assert_http_status(settled, 200)
       JSON.parse(settled.body)["data"]["active"].as_bool.should be_false
 
       # returns 404 for unknown conversation id
       assistant_routes_reset_scenario
-      response = get_json("/Api/assistant/conversations/01NONEXISTENT0")
+      response = get_with_headers("/Api/assistant/conversations/01NONEXISTENT0")
 
       assert_http_status(response, 404)
       JSON.parse(response.body)["error"].as_s.should contain("not found")
@@ -371,7 +354,7 @@ describe "Assistant Conversation Routes", tags: ["db", "redis"] do
     it "archives, lists archived, renames, clears title and validates PATCH" do
 
       # archives a conversation, then unarchives it
-      create_response = post_json("/Api/assistant/conversations", conversation_body)
+      create_response = post_json_http("/Api/assistant/conversations", conversation_body)
       id = JSON.parse(create_response.body)["data"]["id"].as_s
 
       archive = patch_json("/Api/assistant/conversations/#{id}", %({"archived": true}))
@@ -381,7 +364,7 @@ describe "Assistant Conversation Routes", tags: ["db", "redis"] do
       data["archived_at"].as_s.should_not be_empty
 
       # The archived row leaves the default list.
-      listed = get_json("/Api/assistant/conversations")
+      listed = get_with_headers("/Api/assistant/conversations")
       assert_http_status(listed, 200)
       JSON.parse(listed.body)["data"].as_a.map(&.as_h["id"].as_s).should_not contain(id)
 
@@ -389,17 +372,17 @@ describe "Assistant Conversation Routes", tags: ["db", "redis"] do
       assert_http_status(unarchive, 200)
       JSON.parse(unarchive.body)["data"]["archived_at"].as_s?.should be_nil
 
-      relisted = get_json("/Api/assistant/conversations")
+      relisted = get_with_headers("/Api/assistant/conversations")
       assert_http_status(relisted, 200)
       JSON.parse(relisted.body)["data"].as_a.map(&.as_h["id"].as_s).should contain(id)
 
       # serves the archived list under filters[archived__eq]=true
       assistant_routes_reset_scenario
-      create_response = post_json("/Api/assistant/conversations", conversation_body)
+      create_response = post_json_http("/Api/assistant/conversations", conversation_body)
       id = JSON.parse(create_response.body)["data"]["id"].as_s
       patch_json("/Api/assistant/conversations/#{id}", %({"archived": true}))
 
-      response = get_json("/Api/assistant/conversations?filters[archived__eq]=true")
+      response = get_with_headers("/Api/assistant/conversations?filters[archived__eq]=true")
       assert_http_status(response, 200)
       data = JSON.parse(response.body)["data"].as_a
       data.size.should eq(1)
@@ -408,7 +391,7 @@ describe "Assistant Conversation Routes", tags: ["db", "redis"] do
 
       # renames a conversation through the title door and reads it back
       assistant_routes_reset_scenario
-      create_response = post_json("/Api/assistant/conversations", conversation_body)
+      create_response = post_json_http("/Api/assistant/conversations", conversation_body)
       id = JSON.parse(create_response.body)["data"]["id"].as_s
 
       rename = patch_json("/Api/assistant/conversations/#{id}", %({"title": "Quarterly plan"}))
@@ -416,13 +399,13 @@ describe "Assistant Conversation Routes", tags: ["db", "redis"] do
       JSON.parse(rename.body)["data"]["title"].as_s.should eq("Quarterly plan")
 
       # The title survives a fresh read, so the jsonb write reached storage.
-      read_back = get_json("/Api/assistant/conversations/#{id}")
+      read_back = get_with_headers("/Api/assistant/conversations/#{id}")
       assert_http_status(read_back, 200)
       JSON.parse(read_back.body)["data"]["title"].as_s.should eq("Quarterly plan")
 
       # overwrites an auto-title when the rename door runs again
       assistant_routes_reset_scenario
-      create_response = post_json("/Api/assistant/conversations", conversation_body)
+      create_response = post_json_http("/Api/assistant/conversations", conversation_body)
       id = JSON.parse(create_response.body)["data"]["id"].as_s
 
       patch_json("/Api/assistant/conversations/#{id}", %({"title": "First name"}))
@@ -432,7 +415,7 @@ describe "Assistant Conversation Routes", tags: ["db", "redis"] do
 
       # clears the title when the body carries title null
       assistant_routes_reset_scenario
-      create_response = post_json("/Api/assistant/conversations", conversation_body)
+      create_response = post_json_http("/Api/assistant/conversations", conversation_body)
       id = JSON.parse(create_response.body)["data"]["id"].as_s
 
       patch_json("/Api/assistant/conversations/#{id}", %({"title": "Temporary"}))
@@ -440,13 +423,13 @@ describe "Assistant Conversation Routes", tags: ["db", "redis"] do
       assert_http_status(cleared, 200)
       JSON.parse(cleared.body)["data"]["title"].raw.should be_nil
 
-      read_back = get_json("/Api/assistant/conversations/#{id}")
+      read_back = get_with_headers("/Api/assistant/conversations/#{id}")
       assert_http_status(read_back, 200)
       JSON.parse(read_back.body)["data"]["title"].raw.should be_nil
 
       # answers 422 when the body carries no boolean archived field
       assistant_routes_reset_scenario
-      create_response = post_json("/Api/assistant/conversations", conversation_body)
+      create_response = post_json_http("/Api/assistant/conversations", conversation_body)
       id = JSON.parse(create_response.body)["data"]["id"].as_s
 
       response = patch_json("/Api/assistant/conversations/#{id}", %({"archived": "yes"}))
@@ -466,7 +449,7 @@ describe "Assistant Conversation Routes", tags: ["db", "redis"] do
     it "records turns, surfaces turn tokens, errors and validates turn routes" do
 
       # POST records a turn and GET lists turns for a conversation
-      create_response = post_json("/Api/assistant/conversations", conversation_body)
+      create_response = post_json_http("/Api/assistant/conversations", conversation_body)
       conversation_id = JSON.parse(create_response.body)["data"]["id"].as_s
 
       turn_body = %({
@@ -476,7 +459,7 @@ describe "Assistant Conversation Routes", tags: ["db", "redis"] do
         "finish_reason": "stop"
       })
 
-      turn_response = post_json("/Api/assistant/conversations/#{conversation_id}/turns", turn_body)
+      turn_response = post_json_http("/Api/assistant/conversations/#{conversation_id}/turns", turn_body)
       assert_http_status(turn_response, 201)
       turn_data = JSON.parse(turn_response.body)["data"].as_h
       turn_data["idx"].as_i.should eq(1)
@@ -494,9 +477,9 @@ describe "Assistant Conversation Routes", tags: ["db", "redis"] do
         "usage": {"prompt_tokens": 20, "completion_tokens": 8, "total_tokens": 28},
         "finish_reason": "stop"
       })
-      post_json("/Api/assistant/conversations/#{conversation_id}/turns", second_turn_body)
+      post_json_http("/Api/assistant/conversations/#{conversation_id}/turns", second_turn_body)
 
-      list_response = get_json("/Api/assistant/conversations/#{conversation_id}/turns")
+      list_response = get_with_headers("/Api/assistant/conversations/#{conversation_id}/turns")
       assert_http_status(list_response, 200)
       list_data = JSON.parse(list_response.body)["data"].as_a
       list_data.size.should eq(2)
@@ -505,7 +488,7 @@ describe "Assistant Conversation Routes", tags: ["db", "redis"] do
 
       # surfaces the turn token of a running turn on the turns list
       assistant_routes_reset_scenario
-      create_response = post_json("/Api/assistant/conversations", conversation_body)
+      create_response = post_json_http("/Api/assistant/conversations", conversation_body)
       conversation_id = JSON.parse(create_response.body)["data"]["id"].as_s
 
       with_db do |db|
@@ -514,7 +497,7 @@ describe "Assistant Conversation Routes", tags: ["db", "redis"] do
         ).as(Facet::Assistant::Turn::Result::Created)
       end
 
-      list_response = get_json("/Api/assistant/conversations/#{conversation_id}/turns")
+      list_response = get_with_headers("/Api/assistant/conversations/#{conversation_id}/turns")
       assert_http_status(list_response, 200)
       row = JSON.parse(list_response.body)["data"].as_a.first
       row["status"].as_s.should eq("running")
@@ -522,7 +505,7 @@ describe "Assistant Conversation Routes", tags: ["db", "redis"] do
 
       # surfaces the turn token on the latest-turn summary
       assistant_routes_reset_scenario
-      create_response = post_json("/Api/assistant/conversations", conversation_body)
+      create_response = post_json_http("/Api/assistant/conversations", conversation_body)
       conversation_id = JSON.parse(create_response.body)["data"]["id"].as_s
 
       with_db do |db|
@@ -531,7 +514,7 @@ describe "Assistant Conversation Routes", tags: ["db", "redis"] do
         ).as(Facet::Assistant::Turn::Result::Created)
       end
 
-      response = get_json("/Api/assistant/conversations/#{conversation_id}/turns/latest")
+      response = get_with_headers("/Api/assistant/conversations/#{conversation_id}/turns/latest")
       assert_http_status(response, 200)
       summary = JSON.parse(response.body)["data"].as_h
       summary["status"].as_s.should eq("running")
@@ -539,7 +522,7 @@ describe "Assistant Conversation Routes", tags: ["db", "redis"] do
 
       # persists an error turn
       assistant_routes_reset_scenario
-      create_response = post_json("/Api/assistant/conversations", conversation_body)
+      create_response = post_json_http("/Api/assistant/conversations", conversation_body)
       conversation_id = JSON.parse(create_response.body)["data"]["id"].as_s
 
       turn_body = %({
@@ -549,7 +532,7 @@ describe "Assistant Conversation Routes", tags: ["db", "redis"] do
         "error": "boom"
       })
 
-      turn_response = post_json("/Api/assistant/conversations/#{conversation_id}/turns", turn_body)
+      turn_response = post_json_http("/Api/assistant/conversations/#{conversation_id}/turns", turn_body)
       assert_http_status(turn_response, 201)
       turn_data = JSON.parse(turn_response.body)["data"].as_h
       turn_data["error"].as_s.should eq("boom")
@@ -557,11 +540,11 @@ describe "Assistant Conversation Routes", tags: ["db", "redis"] do
 
       # requires request_messages in turn body
       assistant_routes_reset_scenario
-      create_response = post_json("/Api/assistant/conversations", conversation_body)
+      create_response = post_json_http("/Api/assistant/conversations", conversation_body)
       conversation_id = JSON.parse(create_response.body)["data"]["id"].as_s
 
       body = %({"response_messages": [], "usage": {}})
-      turn_response = post_json("/Api/assistant/conversations/#{conversation_id}/turns", body)
+      turn_response = post_json_http("/Api/assistant/conversations/#{conversation_id}/turns", body)
 
       assert_http_status(turn_response, 422)
       JSON.parse(turn_response.body)["error"].as_s.should contain("request_messages")
@@ -573,14 +556,14 @@ describe "Assistant Conversation Routes", tags: ["db", "redis"] do
         "response_messages": [],
         "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
       })
-      response = post_json("/Api/assistant/conversations/01NONEXISTENT0/turns", turn_body)
+      response = post_json_http("/Api/assistant/conversations/01NONEXISTENT0/turns", turn_body)
 
       assert_http_status(response, 404)
       JSON.parse(response.body)["error"].as_s.should contain("not found")
 
       # GET turns returns 404 for unknown conversation
       assistant_routes_reset_scenario
-      response = get_json("/Api/assistant/conversations/01NONEXISTENT0/turns")
+      response = get_with_headers("/Api/assistant/conversations/01NONEXISTENT0/turns")
 
       assert_http_status(response, 404)
       JSON.parse(response.body)["error"].as_s.should contain("not found")
@@ -592,28 +575,28 @@ describe "Assistant Conversation Routes", tags: ["db", "redis"] do
 
       # POST /stream returns 404 for unknown conversation
       body = JSON.build { |j| j.object { j.field "content", "hello" } }
-      response = post_json("/Api/assistant/conversations/01NONEXISTENT0/stream", body)
+      response = post_json_http("/Api/assistant/conversations/01NONEXISTENT0/stream", body)
 
       assert_http_status(response, 404)
       JSON.parse(response.body)["error"].as_s.should contain("not found")
 
       # POST /stream validates required content field
       assistant_routes_reset_scenario
-      create_response = post_json("/Api/assistant/conversations", conversation_body)
+      create_response = post_json_http("/Api/assistant/conversations", conversation_body)
       conversation_id = JSON.parse(create_response.body)["data"]["id"].as_s
 
       body = JSON.build { |j| j.object { j.field "wrong_field", "oops" } }
-      response = post_json("/Api/assistant/conversations/#{conversation_id}/stream", body)
+      response = post_json_http("/Api/assistant/conversations/#{conversation_id}/stream", body)
 
       assert_http_status(response, 422)
       JSON.parse(response.body)["error"].as_s.should contain("content")
 
       # POST /stream requires a body
       assistant_routes_reset_scenario
-      create_response = post_json("/Api/assistant/conversations", conversation_body)
+      create_response = post_json_http("/Api/assistant/conversations", conversation_body)
       conversation_id = JSON.parse(create_response.body)["data"]["id"].as_s
 
-      response = post_json("/Api/assistant/conversations/#{conversation_id}/stream", "")
+      response = post_json_http("/Api/assistant/conversations/#{conversation_id}/stream", "")
 
       assert_http_status(response, 422)
       JSON.parse(response.body)["error"].as_s.should contain("body")
@@ -626,21 +609,21 @@ describe "Assistant Conversation Routes", tags: ["db", "redis"] do
     it "enforces CSRF protection on assistant write routes" do
 
       # rejects POST /conversations without X-Requested-With
-      response = post_json_no_csrf("/Api/assistant/conversations", conversation_body)
+      response = post_json_no_csrf_http("/Api/assistant/conversations", conversation_body)
 
       assert_http_status(response, 403)
       JSON.parse(response.body)["error"].as_s.should contain("CSRF")
 
       # rejects POST /conversations/:id/turns without X-Requested-With
       assistant_routes_reset_scenario
-      response = post_json_no_csrf("/Api/assistant/conversations/01ANY/turns", "{}")
+      response = post_json_no_csrf_http("/Api/assistant/conversations/01ANY/turns", "{}")
 
       assert_http_status(response, 403)
       JSON.parse(response.body)["error"].as_s.should contain("CSRF")
 
       # rejects POST /conversations/:id/stream without X-Requested-With
       assistant_routes_reset_scenario
-      response = post_json_no_csrf(
+      response = post_json_no_csrf_http(
         "/Api/assistant/conversations/01ANY/stream",
         JSON.build { |j| j.object { j.field "content", "hello" } },
       )
@@ -650,7 +633,7 @@ describe "Assistant Conversation Routes", tags: ["db", "redis"] do
 
       # rejects POST /cancel/:turn_token without X-Requested-With
       assistant_routes_reset_scenario
-      response = post_json_no_csrf("/Api/assistant/cancel/01ANYTOK", "{}")
+      response = post_json_no_csrf_http("/Api/assistant/cancel/01ANYTOK", "{}")
 
       assert_http_status(response, 403)
       JSON.parse(response.body)["error"].as_s.should contain("CSRF")
@@ -664,7 +647,7 @@ describe "Assistant Conversation Routes", tags: ["db", "redis"] do
 
       # keeps write routes open with the header
       assistant_routes_reset_scenario
-      response = post_json("/Api/assistant/conversations", conversation_body)
+      response = post_json_http("/Api/assistant/conversations", conversation_body)
       assert_http_status(response, 201)
     end
   end
@@ -673,7 +656,7 @@ describe "Assistant Conversation Routes", tags: ["db", "redis"] do
     it "cancels a turn token with a body or empty body" do
 
       # POST /cancel/:turn_token returns 200 with cancelled: true
-      response = post_json("/Api/assistant/cancel/01ANYTOK", "{}")
+      response = post_json_http("/Api/assistant/cancel/01ANYTOK", "{}")
 
       assert_http_status(response, 200)
       JSON.parse(response.body)["cancelled"].as_bool.should be_true
@@ -1231,19 +1214,6 @@ private def create_budget_role(db, id : String, budget : Int64) : Nil
 end
 
 # Creates a bare `iam.Account` projection holding the given role ids.
-private def create_budget_account(db, role_ids : Array(String)) : String
-  content : Hash(String, JSON::Any) = {
-    "roles" => JSON::Any.new(role_ids.map { |r| JSON::Any.new(r) }),
-  }
-  doc_id = Facet::Util::ScriptHelpers.ulid
-  Facet::Mutation::Client.create(
-    db, "iam", "Account",
-    doc_id: doc_id,
-    content: content.to_json,
-    actioner_id: "system",
-  )
-  doc_id
-end
 
 # `auth_as` with an explicit role name — `ActiveRole.role_id` carries the
 # bare name (the production `from_projection_content` shape); the access

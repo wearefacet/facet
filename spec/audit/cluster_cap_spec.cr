@@ -50,8 +50,7 @@ describe "Audit::Rollback cluster cap", tags: "db" do
       )
 
       result = Facet::Audit::Rollback.call(db, root_id, Facet::RBAC::AuthContext.system, scope: Facet::Audit::Rollback::Scope::Cluster)
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
+      err = expect_service_error(result)
       err.status.should eq 422
       err.message.should contain "more than #{cap} mutations"
 

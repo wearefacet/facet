@@ -38,26 +38,13 @@ HTTPTest.init
 
 PNG_BYTES = Base64.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAvCBxjw=")
 
-private def mb29_with_caps(rows : Int32, bytes : Int32, & : -> Nil) : Nil
-  original = Facet::Config.instance
-  begin
-    Facet::Config.instance = Facet::Config.new(
-      artifact_grant_secret: "test-secret",
-      mcp: Facet::Config::MCPConfig.new(max_result_rows: rows, max_response_bytes: bytes),
-    )
-    yield
-  ensure
-    Facet::Config.instance = original
-  end
-end
-
 def build_artifact_file_doctype(db, domain : String) : {String, String}
   ensure_domain(db, domain)
   doctype = "T#{unique_suffix}"
   defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "aggregate_root": true, "search": "{{ display_name }}",
             "fields": {"file": {"type": "file"}}})
   Facet::Doctype::DefinitionStore.invalidate("#{domain}.#{doctype}")
-  expect_create_success(Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system))
+  create_doctype_service(db, defn)
   {domain, doctype}
 end
 
@@ -91,7 +78,7 @@ private def build_refs_doctype(db, domain : String) : {String, String}
   defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "aggregate_root": true, "search": "{{ display_name }}",
             "fields": {"file": {"type": "file"}, "body": {"type": "longtext"}}})
   Facet::Doctype::DefinitionStore.invalidate("#{domain}.#{doctype}")
-  expect_create_success(Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system))
+  create_doctype_service(db, defn)
   {domain, doctype}
 end
 
@@ -131,10 +118,7 @@ describe "AgentTools::Artifacts", tags: ["db", "redis"] do
 
       # rejects a size_bytes over the server cap before any bytes move
       redis_cleanup
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db do |db|
         ctx = build_context(db, "iam.Roles.editor")
         max = Facet::Config.instance.artifact.max_upload_bytes
@@ -146,10 +130,7 @@ describe "AgentTools::Artifacts", tags: ["db", "redis"] do
 
       # rejects a missing filename
       redis_cleanup
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db do |db|
         ctx = build_context(db, "iam.Roles.editor")
         expect_raises(Facet::AgentTools::InvalidParams, /filename/) do
@@ -159,10 +140,7 @@ describe "AgentTools::Artifacts", tags: ["db", "redis"] do
 
       # rejects unknown argument keys
       redis_cleanup
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db do |db|
         ctx = build_context(db, "iam.Roles.editor")
         expect_raises(Facet::AgentTools::InvalidParams, /Unknown argument/) do
@@ -217,10 +195,7 @@ describe "AgentTools::Artifacts", tags: ["db", "redis"] do
 
       # raises NotFound for an unknown artifact id
       redis_cleanup
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db do |db|
         ctx = build_context(db, "iam.Roles.viewer")
         expect_raises(Facet::AgentTools::NotFound) do
@@ -230,10 +205,7 @@ describe "AgentTools::Artifacts", tags: ["db", "redis"] do
 
       # raises RbacDenied for an artifact outside the role's scope
       redis_cleanup
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       denied_id = nil
       with_db do |db|
         domain, doctype = build_artifact_file_doctype(db, "mcparts")
@@ -289,10 +261,7 @@ describe "AgentTools::Artifacts", tags: ["db", "redis"] do
 
       # round trips the reference cursor with field and timestamp data
       redis_cleanup
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db do |db|
         domain, doctype = build_refs_doctype(db, "mcrefs")
         anchor = create_doc_via_service(db, domain, doctype, %({}))
@@ -301,7 +270,7 @@ describe "AgentTools::Artifacts", tags: ["db", "redis"] do
         second_doc = create_doc_via_service(db, domain, doctype, %({"file": "#{art}"}))
         ctx = build_context(db, "iam.Roles.viewer")
 
-        mb29_with_caps(1, 1_000_000) do
+        with_mcp_caps(1, 1_000_000) do
           first = call_tool(ctx, "list_artifact_refs", %({"artifact_id": "#{art}"}))
           cursor = first["meta"]["next_cursor"].as_s
           second = call_tool(ctx, "list_artifact_refs", %({"artifact_id": "#{art}", "cursor": #{cursor.to_json}}))
@@ -322,10 +291,7 @@ describe "AgentTools::Artifacts", tags: ["db", "redis"] do
 
       # skips referrers the caller cannot read
       redis_cleanup
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db do |db|
         d1, t1 = build_refs_doctype(db, "refsdom1")
         d2, t2 = build_refs_doctype(db, "refsdom2")
@@ -356,10 +322,7 @@ describe "AgentTools::Artifacts", tags: ["db", "redis"] do
 
       # excludes a tombstoned referrer
       redis_cleanup
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db do |db|
         domain, doctype = build_refs_doctype(db, "mcrefs")
         anchor = create_doc_via_service(db, domain, doctype, %({}))
@@ -385,10 +348,7 @@ describe "AgentTools::Artifacts", tags: ["db", "redis"] do
 
       # raises NotFound for a denied artifact (non-disclosing, unlike get_artifact)
       redis_cleanup
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db do |db|
         domain, doctype = build_refs_doctype(db, "mcrefs")
         anchor = create_doc_via_service(db, domain, doctype, %({}))
@@ -414,10 +374,7 @@ describe "AgentTools::Artifacts", tags: ["db", "redis"] do
 
       # is visible to a role holding a read grant, hidden from write-only
       redis_cleanup
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db do |db|
         reader = build_context_with_permissions(db, [{"action" => "read", "on" => "*.*"}])
         writer = build_context_with_permissions(db, [{"action" => "create", "on" => "*.*"}])

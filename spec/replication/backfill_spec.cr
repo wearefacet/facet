@@ -87,11 +87,6 @@ def create_backfill_consumer_without_via(db, consumer_domain : String, consumer_
   res.projection.id
 end
 
-def backfill_replica(db, consumer_domain : String, consumer_doctype : String, consumer_id : String, replica_field : String) : JSON::Any?
-  Facet::Mutation::Client.fetch_content(db, consumer_domain, consumer_doctype, consumer_id)
-    .as_h[replica_field]?
-end
-
 # Makes the replica stale without going through the event bus: the source
 # is renamed and the consumer is left untouched — exactly the lost-event
 # state the backfill repairs.
@@ -134,7 +129,7 @@ describe "Replication::Backfill", tags: "db" do
         Facet::RBAC::AuthContext.system)
       desync_replica(db, consumer_domain, consumer_doctype, consumer_id, "person_name", "Alice")
 
-      backfill_replica(db, consumer_domain, consumer_doctype, consumer_id, "person_name")
+      replica_field_value(db, consumer_domain, consumer_doctype, consumer_id, "person_name")
         .should eq(JSON::Any.new("Alice"))
 
       result = Facet::Replication::Backfill.call(db, consumer_domain, consumer_doctype) { |_r| }
@@ -143,7 +138,7 @@ describe "Replication::Backfill", tags: "db" do
 
       stats.changed.get.should eq(1)
       stats.failed.get.should eq(0)
-      backfill_replica(db, consumer_domain, consumer_doctype, consumer_id, "person_name")
+      replica_field_value(db, consumer_domain, consumer_doctype, consumer_id, "person_name")
         .should eq(JSON::Any.new("Alice Renamed"))
     end
   end
@@ -168,7 +163,7 @@ describe "Replication::Backfill", tags: "db" do
       consumer_id = consumer.projection.id
 
       # Create-pull already filled the replica.
-      backfill_replica(db, consumer_domain, consumer_doctype, consumer_id, "person_name")
+      replica_field_value(db, consumer_domain, consumer_doctype, consumer_id, "person_name")
         .should eq(JSON::Any.new("Bob"))
 
       result = Facet::Replication::Backfill.call(db, consumer_domain, consumer_doctype) { |_r| }
@@ -214,8 +209,7 @@ describe "Replication::Backfill", tags: "db" do
       create_backfill_source(db, source_domain, source_doctype, "Carol")
 
       result = Facet::Replication::Backfill.call(db, consumer_domain, consumer_doctype) { |_r| }
-      result.should be_a(Facet::ServiceError)
-      result.as(Facet::ServiceError).status.should eq(422)
+      expect_service_error(result, 422)
     end
   end
 
@@ -238,8 +232,7 @@ describe "Replication::Backfill", tags: "db" do
       raise "doctype create failed: #{res.inspect}" unless res.is_a?(Facet::Doctype::Create::Result)
 
       result = Facet::Replication::Backfill.call(db, domain, doctype) { |_r| }
-      result.should be_a(Facet::ServiceError)
-      result.as(Facet::ServiceError).status.should eq(422)
+      expect_service_error(result, 422)
     end
   end
 end

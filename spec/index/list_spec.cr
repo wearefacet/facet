@@ -198,9 +198,7 @@ describe Facet::Index::List, tags: "db" do
       idx_list_insert(db, IDX_DOMAIN, "LDenied", "name", "btree", "active", "idx_env_idxlist_d")
 
       result = Facet::Index::List.call(db, auth_context: Facet::RBAC::AuthContext.denied)
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(403)
+      err = expect_service_error(result, 403)
     end
   end
 
@@ -216,8 +214,7 @@ describe Facet::Index::List, tags: "db" do
       idx_list_insert(db, IDX_DOMAIN, "LScoped", "name", "btree", "active", "idx_env_idxlist_s")
 
       result = Facet::Index::List.call(db, auth_context: auth)
-      result.should be_a(Facet::ServiceError)
-      result.as(Facet::ServiceError).status.should eq(403)
+      expect_service_error(result, 403)
     end
   end
 
@@ -232,8 +229,7 @@ describe Facet::Index::List, tags: "db" do
       auth = Facet::RBAC::AuthContext.app_scoped("idxlist_app_acc", role, grant, "app_idx")
 
       result = Facet::Index::List.call(db, auth_context: auth)
-      result.should be_a(Facet::ServiceError)
-      result.as(Facet::ServiceError).status.should eq(403)
+      expect_service_error(result, 403)
     end
   end
 

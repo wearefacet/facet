@@ -50,10 +50,7 @@ end
 # ── Specs ────────────────────────────────────────────────────────────────
 
 private def prune_reset_and_setup : Nil
-  db_truncate_mutations
-  Facet::Doctype::DefinitionStore.cache.clear
-  Facet::Grants::Registry.mark_stale
-  Fiber.current.auth_context = nil
+  reset_spec_state
   Facet::SystemSettings.reset_cache!
   with_db do |db|
     ensure_domain(db, "prunetest")

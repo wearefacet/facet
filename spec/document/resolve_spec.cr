@@ -18,12 +18,6 @@ require "../support/iam_helper"
 # - A denied scope omits the target (non-disclosing).
 # - A tombstone omits the target.
 # - A masked field is absent from the returned content.
-private def resolve_reset_between : Nil
-  db_truncate_mutations
-  Facet::Doctype::DefinitionStore.cache.clear
-  Facet::Grants::Registry.mark_stale
-  Fiber.current.auth_context = nil
-end
 
 describe Facet::Document::Resolve, tags: "db" do
   it "resolves batches while omitting denied, tombstoned, and malformed targets and enforcing budgets" do
@@ -53,7 +47,7 @@ describe Facet::Document::Resolve, tags: "db" do
     end
 
     # omits a target outside the caller's scope (non-disclosing)
-    resolve_reset_between
+    reset_spec_state
     with_db do |db|
       fields = %({"title": {"type": "string", "required": true}, "owner": {"type": "reference", "doctype": "iam.Account"}})
       scopes = %({"mine": {"where": {"owner": "$self"}}})
@@ -81,7 +75,7 @@ describe Facet::Document::Resolve, tags: "db" do
     end
 
     # omits a tombstoned target
-    resolve_reset_between
+    reset_spec_state
     with_db do |db|
       ensure_domain(db, "mcpresolve")
       Facet::Document::Create.call(db, "core", "DocType", %({
@@ -102,7 +96,7 @@ describe Facet::Document::Resolve, tags: "db" do
     end
 
     # masks a view-tagged field out of the returned content
-    resolve_reset_between
+    reset_spec_state
     with_db do |db|
       ensure_domain(db, "mcpresolve")
       Facet::Document::Create.call(db, "core", "DocType", %({
@@ -131,14 +125,14 @@ describe Facet::Document::Resolve, tags: "db" do
     end
 
     # returns an empty hash for unparseable refs
-    resolve_reset_between
+    reset_spec_state
     with_db do |db|
       result = Facet::Document::Resolve.call(db, ["not a urn", ""], Facet::RBAC::AuthContext.system)
       result.should be_empty
     end
 
     # enforces reference and byte budgets without dropping batch rows
-    resolve_reset_between
+    reset_spec_state
     with_db do |db|
       ensure_domain(db, "mcpresolve")
       Facet::Document::Create.call(db, "core", "DocType", %({

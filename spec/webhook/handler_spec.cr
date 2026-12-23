@@ -56,12 +56,6 @@ end
 # `spec/support/webhook_helper.cr` (shared with the manager and routes
 # specs).
 
-def build_webhook_handler : Facet::Webhook::Handler
-  registry = Facet::Webhook::Registry.new
-  Facet::Database.with_db { |db| registry.build(db) }
-  Facet::Webhook::Handler.new(registry)
-end
-
 def delivery_count(db) : Int64
   db.query_one("SELECT count(*) FROM background_jobs WHERE kind = 'webhook_delivery'", as: Int64)
 end
@@ -177,10 +171,7 @@ module Facet
 
       # does nothing when no webhook matches the source doctype
       Facet::Jobs::Manager.reset!
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db(&.exec("DELETE FROM background_jobs"))
       Facet::Jobs::Manager.instance = Facet::Jobs::Manager.new
       with_db do |db|
@@ -198,10 +189,7 @@ module Facet
       # skips a reentrant message without enqueuing
       # ── Reentrancy ─────────────────────────────────────────────────────
       Facet::Jobs::Manager.reset!
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db(&.exec("DELETE FROM background_jobs"))
       Facet::Jobs::Manager.instance = Facet::Jobs::Manager.new
       with_db do |db|
@@ -219,10 +207,7 @@ module Facet
       # filters bindings by event name
       # ── Event filter ───────────────────────────────────────────────────
       Facet::Jobs::Manager.reset!
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db(&.exec("DELETE FROM background_jobs"))
       Facet::Jobs::Manager.instance = Facet::Jobs::Manager.new
       with_db do |db|
@@ -248,10 +233,7 @@ module Facet
 
       # never fires a webhook whose events list is empty
       Facet::Jobs::Manager.reset!
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db(&.exec("DELETE FROM background_jobs"))
       Facet::Jobs::Manager.instance = Facet::Jobs::Manager.new
       with_db do |db|
@@ -268,10 +250,7 @@ module Facet
 
       # does not fire a match-all webhook on a notified event
       Facet::Jobs::Manager.reset!
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db(&.exec("DELETE FROM background_jobs"))
       Facet::Jobs::Manager.instance = Facet::Jobs::Manager.new
       with_db do |db|
@@ -288,10 +267,7 @@ module Facet
 
       # fires only webhooks whose events list explicitly includes notified
       Facet::Jobs::Manager.reset!
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db(&.exec("DELETE FROM background_jobs"))
       Facet::Jobs::Manager.instance = Facet::Jobs::Manager.new
       with_db do |db|
@@ -318,10 +294,7 @@ module Facet
       # enqueues one row per matching webhook on the same source
       # ── Multiple bindings ──────────────────────────────────────────────
       Facet::Jobs::Manager.reset!
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db(&.exec("DELETE FROM background_jobs"))
       Facet::Jobs::Manager.instance = Facet::Jobs::Manager.new
       with_db do |db|
@@ -343,10 +316,7 @@ module Facet
       # decides each binding independently: a disabled-account binding produces no row while the other enqueues
       # ── Per-binding decision (one failing binding does not block the rest)
       Facet::Jobs::Manager.reset!
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db(&.exec("DELETE FROM background_jobs"))
       Facet::Jobs::Manager.instance = Facet::Jobs::Manager.new
       with_db do |db|
@@ -371,10 +341,7 @@ module Facet
       # enqueues when the binding is valid and the bound role can read the source (default state)
       # ── Enqueue-time RBAC (decision 8) ─────────────────────────────────
       Facet::Jobs::Manager.reset!
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db(&.exec("DELETE FROM background_jobs"))
       Facet::Jobs::Manager.instance = Facet::Jobs::Manager.new
       with_db do |db|
@@ -391,10 +358,7 @@ module Facet
 
       # skips when the role was revoked from the account
       Facet::Jobs::Manager.reset!
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db(&.exec("DELETE FROM background_jobs"))
       Facet::Jobs::Manager.instance = Facet::Jobs::Manager.new
       with_db do |db|
@@ -415,10 +379,7 @@ module Facet
 
       # skips when the bound account is not active
       Facet::Jobs::Manager.reset!
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db(&.exec("DELETE FROM background_jobs"))
       Facet::Jobs::Manager.instance = Facet::Jobs::Manager.new
       with_db do |db|
@@ -439,10 +400,7 @@ module Facet
 
       # skips when the bound role projection is deleted
       Facet::Jobs::Manager.reset!
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db(&.exec("DELETE FROM background_jobs"))
       Facet::Jobs::Manager.instance = Facet::Jobs::Manager.new
       with_db do |db|
@@ -460,10 +418,7 @@ module Facet
 
       # skips when the webhook is disabled
       Facet::Jobs::Manager.reset!
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db(&.exec("DELETE FROM background_jobs"))
       Facet::Jobs::Manager.instance = Facet::Jobs::Manager.new
       with_db do |db|
@@ -480,10 +435,7 @@ module Facet
 
       # skips when the source document is not readable by the bound role
       Facet::Jobs::Manager.reset!
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db(&.exec("DELETE FROM background_jobs"))
       Facet::Jobs::Manager.instance = Facet::Jobs::Manager.new
       with_db do |db|
@@ -502,10 +454,7 @@ module Facet
 
       # skips a webhook with no bound account/role
       Facet::Jobs::Manager.reset!
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db(&.exec("DELETE FROM background_jobs"))
       Facet::Jobs::Manager.instance = Facet::Jobs::Manager.new
       with_db do |db|
@@ -522,10 +471,7 @@ module Facet
 
       # skips when the webhook projection was deleted after the registry build
       Facet::Jobs::Manager.reset!
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db(&.exec("DELETE FROM background_jobs"))
       Facet::Jobs::Manager.instance = Facet::Jobs::Manager.new
       with_db do |db|
@@ -549,10 +495,7 @@ module Facet
       # fires only webhooks whose events list explicitly includes child_changed
       # ── Aggregate child_changed events (opt-in, child-visibility gate) ──
       Facet::Jobs::Manager.reset!
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db(&.exec("DELETE FROM background_jobs"))
       Facet::Jobs::Manager.instance = Facet::Jobs::Manager.new
       with_db do |db|
@@ -583,10 +526,7 @@ module Facet
 
       # does not fire a match-all webhook on a child_changed event
       Facet::Jobs::Manager.reset!
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db(&.exec("DELETE FROM background_jobs"))
       Facet::Jobs::Manager.instance = Facet::Jobs::Manager.new
       with_db do |db|
@@ -606,10 +546,7 @@ module Facet
 
       # skips with ChildUnreadable when the bound role cannot read the child
       Facet::Jobs::Manager.reset!
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db(&.exec("DELETE FROM background_jobs"))
       Facet::Jobs::Manager.instance = Facet::Jobs::Manager.new
       with_db do |db|
@@ -637,10 +574,7 @@ module Facet
 
       # passes the child-visibility step when the bound role reads both documents
       Facet::Jobs::Manager.reset!
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db(&.exec("DELETE FROM background_jobs"))
       Facet::Jobs::Manager.instance = Facet::Jobs::Manager.new
       with_db do |db|
@@ -662,10 +596,7 @@ module Facet
 
       # skips with ChannelClosed when the bound role's connectivity drops the webhook channel
       Facet::Jobs::Manager.reset!
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db(&.exec("DELETE FROM background_jobs"))
       Facet::Jobs::Manager.instance = Facet::Jobs::Manager.new
       with_db do |db|
@@ -694,10 +625,7 @@ module Facet
 
       # keeps delivering when the bound role carries the webhook channel
       Facet::Jobs::Manager.reset!
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db(&.exec("DELETE FROM background_jobs"))
       Facet::Jobs::Manager.instance = Facet::Jobs::Manager.new
       with_db do |db|
@@ -714,10 +642,7 @@ module Facet
 
       # fails closed on a child_changed payload without a usable child pointer
       Facet::Jobs::Manager.reset!
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db(&.exec("DELETE FROM background_jobs"))
       Facet::Jobs::Manager.instance = Facet::Jobs::Manager.new
       with_db do |db|
@@ -749,10 +674,7 @@ module Facet
       # skips bindings named in skip_webhook_ids before the RBAC gate
       # ── Reconciler path (skip set + original emitted_at) ───────────────
       Facet::Jobs::Manager.reset!
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db(&.exec("DELETE FROM background_jobs"))
       Facet::Jobs::Manager.instance = Facet::Jobs::Manager.new
       with_db do |db|
@@ -775,10 +697,7 @@ module Facet
 
       # stamps the emitted_at header on the payload when the message carries one
       Facet::Jobs::Manager.reset!
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db(&.exec("DELETE FROM background_jobs"))
       Facet::Jobs::Manager.instance = Facet::Jobs::Manager.new
       with_db do |db|
@@ -801,10 +720,7 @@ module Facet
 
       # carries the source commit LSN from the event header onto the payload
       Facet::Jobs::Manager.reset!
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db(&.exec("DELETE FROM background_jobs"))
       Facet::Jobs::Manager.instance = Facet::Jobs::Manager.new
       with_db do |db|
@@ -824,10 +740,7 @@ module Facet
 
       # omits the lsn field when the event carries no commit position
       Facet::Jobs::Manager.reset!
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db(&.exec("DELETE FROM background_jobs"))
       Facet::Jobs::Manager.instance = Facet::Jobs::Manager.new
       with_db do |db|

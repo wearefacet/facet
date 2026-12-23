@@ -15,21 +15,6 @@ require "../replication/validator_spec" # brings this spec's describe blocks
 
 # ── Helpers ─────────────────────────────────────────────────────────────────
 
-# Persists a doctype definition via direct Mutation::Client.create, bypassing
-# Doctype::Create. Used here to set up doctypes that the Check service reads
-# back — keeps the spec focused on the diagnostics, not the create path.
-def persist_doctype_for_check(db, defn : Facet::Doctype::DoctypeDefinition) : String
-  doc_id = "#{defn.domain}.#{defn.doctype}"
-  Facet::Mutation::Client.create(
-    db, "core", "DocType",
-    doc_id: doc_id,
-    content: defn.to_json,
-    actioner_id: "system:test",
-  )
-  Facet::Doctype::DefinitionStore.invalidate(doc_id)
-  doc_id
-end
-
 # Persists a `core.DocumentView` child projection for the Check service to
 # read back. `meta.parent_id` is what `check_views` queries on.
 def persist_view_for_check(db, parent_id : String, kind : String, template_json : String? = nil) : String
@@ -57,7 +42,7 @@ def persist_collection_view_parent(db, domain : String, fields : String) : Strin
     "aggregate_root": true,
     "fields": #{fields}
   }))
-  persist_doctype_for_check(db, defn)
+  persist_doctype_in_domain(db, defn)
 end
 
 # Persists a `core.CollectionView` child projection for the Check service.
@@ -95,7 +80,7 @@ module Facet::Doctype
             "search": "{{ name }}",
             "display_name": "{{ name }}"
           }))
-          doc_id = persist_doctype_for_check(db, defn)
+          doc_id = persist_doctype_in_domain(db, defn)
           persist_view_for_check(db, doc_id, "view")
           persist_view_for_check(db, doc_id, "form")
           persist_view_for_check(db, doc_id, "quickView")
@@ -124,7 +109,7 @@ module Facet::Doctype
             "search": "{{ name }}",
             "display_name": "{{ name }}"
           }))
-          doc_id = persist_doctype_for_check(db, defn)
+          doc_id = persist_doctype_in_domain(db, defn)
           persist_view_for_check(db, doc_id, "view")
           persist_view_for_check(db, doc_id, "form")
           persist_view_for_check(db, doc_id, "quickView")
@@ -150,7 +135,7 @@ module Facet::Doctype
             "aggregate_root": true,
             "fields": {"name": {"type": "string"}}
           }))
-          doc_id = persist_doctype_for_check(db, defn)
+          doc_id = persist_doctype_in_domain(db, defn)
 
           result = Check.call(db, doc_id)
           res = result.as(Check::Result)
@@ -182,7 +167,7 @@ module Facet::Doctype
             "fields": {"name": {"type": "string"}},
             "children": {"lines": {"doctype": "Line", "collection": true}}
           }))
-          persist_doctype_for_check(db, parent)
+          persist_doctype_in_domain(db, parent)
           child = DoctypeDefinition.from_json(%({
             "doctype": "Line",
             "domain": "kids",
@@ -190,7 +175,7 @@ module Facet::Doctype
             "member_of": "Order",
             "fields": {"label": {"type": "string"}}
           }))
-          child_id = persist_doctype_for_check(db, child)
+          child_id = persist_doctype_in_domain(db, child)
 
           res = Check.call(db, child_id).as(Check::Result)
           defaults = res.issues.select { |i| i.category == :defaults }
@@ -212,7 +197,7 @@ module Facet::Doctype
             "fields": {"name": {"type": "string"}},
             "search": "{{ name }}"
           }))
-          doc_id = persist_doctype_for_check(db, defn)
+          doc_id = persist_doctype_in_domain(db, defn)
 
           res = Check.call(db, doc_id).as(Check::Result)
           defaults = res.issues.select { |i| i.category == :defaults }
@@ -232,7 +217,7 @@ module Facet::Doctype
             "fields": {"name": {"type": "string"}},
             "display_name": "{{ name }}"
           }))
-          doc_id = persist_doctype_for_check(db, defn)
+          doc_id = persist_doctype_in_domain(db, defn)
 
           res = Check.call(db, doc_id).as(Check::Result)
           defaults = res.issues.select { |i| i.category == :defaults }
@@ -255,7 +240,7 @@ module Facet::Doctype
             "search": "{{ name }}",
             "display_name": "{{ name }}"
           }))
-          doc_id = persist_doctype_for_check(db, defn)
+          doc_id = persist_doctype_in_domain(db, defn)
 
           result = Check.call(db, doc_id)
           res = result.as(Check::Result)
@@ -274,7 +259,7 @@ module Facet::Doctype
             "search": "$name",
             "display_name": "Fixed label"
           }))
-          doc_id = persist_doctype_for_check(db, defn)
+          doc_id = persist_doctype_in_domain(db, defn)
 
           result = Check.call(db, doc_id)
           res = result.as(Check::Result)
@@ -300,7 +285,7 @@ module Facet::Doctype
             "search": "{{ name }} {{ salary }}",
             "display_name": "{{ name }}"
           }))
-          doc_id = persist_doctype_for_check(db, defn)
+          doc_id = persist_doctype_in_domain(db, defn)
 
           result = Check.call(db, doc_id)
           res = result.as(Check::Result)
@@ -327,7 +312,7 @@ module Facet::Doctype
             "search": "{% if salary %}high{% else %}{{ name }}{% endif %}",
             "display_name": "{{ name }}"
           }))
-          doc_id = persist_doctype_for_check(db, defn)
+          doc_id = persist_doctype_in_domain(db, defn)
 
           result = Check.call(db, doc_id)
           res = result.as(Check::Result)
@@ -352,7 +337,7 @@ module Facet::Doctype
             "search": "{% include 'other' %}",
             "display_name": "{{ name }}"
           }))
-          doc_id = persist_doctype_for_check(db, defn)
+          doc_id = persist_doctype_in_domain(db, defn)
 
           result = Check.call(db, doc_id)
           res = result.as(Check::Result)
@@ -375,7 +360,7 @@ module Facet::Doctype
             "search": "{{ name }}",
             "display_name": "{{ name }}"
           }))
-          doc_id = persist_doctype_for_check(db, defn)
+          doc_id = persist_doctype_in_domain(db, defn)
 
           result = Check.call(db, doc_id)
           res = result.as(Check::Result)
@@ -394,7 +379,7 @@ module Facet::Doctype
             "search": "{{ name }}",
             "display_name": "{{ name }}"
           }))
-          doc_id = persist_doctype_for_check(db, defn)
+          doc_id = persist_doctype_in_domain(db, defn)
 
           result = Check.call(db, doc_id)
           res = result.as(Check::Result)
@@ -405,9 +390,7 @@ module Facet::Doctype
       it "returns 404 for an unknown doctype" do
         with_db do |db|
           result = Check.call(db, "nope.NoSuch")
-          result.should be_a(Facet::ServiceError)
-          err = result.as(Facet::ServiceError)
-          err.status.should eq(404)
+          err = expect_service_error(result, 404)
           err.message.should contain("not found")
         end
       end
@@ -425,7 +408,7 @@ module Facet::Doctype
             }
           }))
           # identity.Person is NOT registered in this DB
-          doc_id = persist_doctype_for_check(db, defn)
+          doc_id = persist_doctype_in_domain(db, defn)
 
           result = Check.call(db, doc_id)
           res = result.as(Check::Result)
@@ -450,7 +433,7 @@ module Facet::Doctype
             }
           }))
           # orders.Partner is NOT registered in this DB
-          doc_id = persist_doctype_for_check(db, defn)
+          doc_id = persist_doctype_in_domain(db, defn)
 
           result = Check.call(db, doc_id)
           res = result.as(Check::Result)
@@ -481,7 +464,7 @@ module Facet::Doctype
               "customer": {"type": "reference", "doctype": "Client"}
             }
           }))
-          doc_id = persist_doctype_for_check(db, defn)
+          doc_id = persist_doctype_in_domain(db, defn)
 
           result = Check.call(db, doc_id)
           res = result.as(Check::Result)
@@ -507,7 +490,7 @@ module Facet::Doctype
             },
             "search": "{{ name }}"
           }))
-          doc_id = persist_doctype_for_check(db, defn)
+          doc_id = persist_doctype_in_domain(db, defn)
 
           result = Check.call(db, doc_id)
           res = result.as(Check::Result)
@@ -531,7 +514,7 @@ module Facet::Doctype
               "parent": {"type": "reference", "doctype": "tree.Node"}
             }
           }))
-          doc_id = persist_doctype_for_check(db, defn)
+          doc_id = persist_doctype_in_domain(db, defn)
 
           result = Check.call(db, doc_id)
           res = result.as(Check::Result)
@@ -549,7 +532,7 @@ module Facet::Doctype
             "fields": {"name": {"type": "string"}},
             "children": {"career_events": {"doctype": "CareerEvent", "collection": true}}
           }))
-          doc_id = persist_doctype_for_check(db, defn)
+          doc_id = persist_doctype_in_domain(db, defn)
 
           result = Check.call(db, doc_id)
           res = result.as(Check::Result)
@@ -577,7 +560,7 @@ module Facet::Doctype
           }))
           # identity.Person is NOT registered; Replication::Validator
           # should surface the "source doctype not found" issue.
-          doc_id = persist_doctype_for_check(db, defn)
+          doc_id = persist_doctype_in_domain(db, defn)
 
           result = Check.call(db, doc_id)
           res = result.as(Check::Result)
@@ -599,7 +582,7 @@ module Facet::Doctype
             "schema_version": 1,
             "fields": {"full_name": {"type": "string", "required": true}}
           }))
-          persist_doctype_for_check(db, person_defn)
+          persist_doctype_in_domain(db, person_defn)
           # ...but no grants on the identity domain.
 
           ensure_domain(db, "hr")
@@ -615,7 +598,7 @@ module Facet::Doctype
               }
             }
           }))
-          doc_id = persist_doctype_for_check(db, defn)
+          doc_id = persist_doctype_in_domain(db, defn)
 
           result = Check.call(db, doc_id)
           res = result.as(Check::Result)
@@ -637,7 +620,7 @@ module Facet::Doctype
             "schema_version": 1,
             "fields": {"full_name": {"type": "string", "required": true}}
           }))
-          persist_doctype_for_check(db, person_defn)
+          persist_doctype_in_domain(db, person_defn)
 
           ensure_domain(db, "hr")
           defn = DoctypeDefinition.from_json(%({
@@ -652,7 +635,7 @@ module Facet::Doctype
               }
             }
           }))
-          doc_id = persist_doctype_for_check(db, defn)
+          doc_id = persist_doctype_in_domain(db, defn)
 
           result = Check.call(db, doc_id)
           res = result.as(Check::Result)
@@ -715,7 +698,7 @@ module Facet::Doctype
               }
             }
           }))
-          doc_id = persist_doctype_for_check(db, employee_defn)
+          doc_id = persist_doctype_in_domain(db, employee_defn)
 
           result = Check.call(db, doc_id)
           res = result.as(Check::Result)
@@ -737,7 +720,7 @@ module Facet::Doctype
             "schema_version": 1,
             "fields": {"full_name": {"type": "string", "required": true, "tags": ["pay"]}}
           }))
-          persist_doctype_for_check(db, person_defn)
+          persist_doctype_in_domain(db, person_defn)
 
           defn = DoctypeDefinition.from_json(%({
             "doctype": "Employee",
@@ -751,7 +734,7 @@ module Facet::Doctype
               }
             }
           }))
-          doc_id = persist_doctype_for_check(db, defn)
+          doc_id = persist_doctype_in_domain(db, defn)
 
           result = Check.call(db, doc_id)
           res = result.as(Check::Result)
@@ -770,7 +753,7 @@ module Facet::Doctype
             "schema_version": 1,
             "fields": {"full_name": {"type": "string", "required": true, "tags": ["pay"]}}
           }))
-          persist_doctype_for_check(db, person_defn)
+          persist_doctype_in_domain(db, person_defn)
 
           defn = DoctypeDefinition.from_json(%({
             "doctype": "Employee",
@@ -785,7 +768,7 @@ module Facet::Doctype
               }
             }
           }))
-          doc_id = persist_doctype_for_check(db, defn)
+          doc_id = persist_doctype_in_domain(db, defn)
 
           result = Check.call(db, doc_id)
           res = result.as(Check::Result)
@@ -815,8 +798,8 @@ module Facet::Doctype
             "member_of": "Project",
             "fields": {"title": {"type": "string"}}
           }))
-          persist_doctype_for_check(db, parent)
-          persist_doctype_for_check(db, child)
+          persist_doctype_in_domain(db, parent)
+          persist_doctype_in_domain(db, child)
 
           # Checking the parent must find no composition issues.
           parent_res = Check.call(db, "comp.Project").as(Check::Result)
@@ -848,8 +831,8 @@ module Facet::Doctype
             "aggregate_root": true,
             "fields": {"label": {"type": "string"}}
           }))
-          persist_doctype_for_check(db, parent)
-          persist_doctype_for_check(db, child)
+          persist_doctype_in_domain(db, parent)
+          persist_doctype_in_domain(db, child)
 
           # The parent's children entry is flagged — the child does not
           # declare member_of back.
@@ -878,7 +861,7 @@ module Facet::Doctype
             "schema_version": 1,
             "fields": {"name": {"type": "string"}}
           }))
-          persist_doctype_for_check(db, loner)
+          persist_doctype_in_domain(db, loner)
 
           res = Check.call(db, "comp.Lookup").as(Check::Result)
           comp = res.issues.select { |i| i.category == :composition }
@@ -899,7 +882,7 @@ module Facet::Doctype
             "aggregate_root": true,
             "fields": {"name": {"type": "string"}}
           }))
-          persist_doctype_for_check(db, loner)
+          persist_doctype_in_domain(db, loner)
 
           res = Check.call(db, "comp.Lookup").as(Check::Result)
           res.issues.select { |i| i.category == :composition }.should be_empty
@@ -926,8 +909,8 @@ module Facet::Doctype
             "member_of": "Container",
             "fields": {"label": {"type": "string"}}
           }))
-          persist_doctype_for_check(db, parent)
-          persist_doctype_for_check(db, child)
+          persist_doctype_in_domain(db, parent)
+          persist_doctype_in_domain(db, child)
 
           res = Check.call(db, "comp.Thing").as(Check::Result)
           comp = res.issues.select { |i| i.category == :composition }
@@ -961,8 +944,8 @@ module Facet::Doctype
             "member_of": "Widget",
             "fields": {"name": {"type": "string"}}
           }))
-          persist_doctype_for_check(db, parent)
-          persist_doctype_for_check(db, child)
+          persist_doctype_in_domain(db, parent)
+          persist_doctype_in_domain(db, child)
 
           res = Check.call(db, "comp.Widget").as(Check::Result)
           comp = res.issues.select { |i| i.category == :composition }
@@ -1005,9 +988,9 @@ module Facet::Doctype
             "aggregate_root": true,
             "fields": {"name": {"type": "string"}}
           }))
-          persist_doctype_for_check(db, parent)
-          persist_doctype_for_check(db, child)
-          persist_doctype_for_check(db, supplier)
+          persist_doctype_in_domain(db, parent)
+          persist_doctype_in_domain(db, child)
+          persist_doctype_in_domain(db, supplier)
 
           res = Check.call(db, "comp.Gadget").as(Check::Result)
           res.issues.select { |i| i.category == :composition }.should be_empty
@@ -1027,7 +1010,7 @@ module Facet::Doctype
             "sidecars": {"comments": {"doctype": "core.Comment"}}
           }))
           # core.Comment is NOT registered in this DB
-          doc_id = persist_doctype_for_check(db, defn)
+          doc_id = persist_doctype_in_domain(db, defn)
 
           res = Check.call(db, doc_id).as(Check::Result)
           sidecar_issues = res.issues.select { |i| i.category == :sidecar }
@@ -1058,8 +1041,8 @@ module Facet::Doctype
             "fields": {"name": {"type": "string"}},
             "sidecars": {"remarks": {"doctype": "core.Remark"}}
           }))
-          persist_doctype_for_check(db, plain)
-          doc_id = persist_doctype_for_check(db, host)
+          persist_doctype_in_domain(db, plain)
+          doc_id = persist_doctype_in_domain(db, host)
 
           res = Check.call(db, doc_id).as(Check::Result)
           sidecar_issues = res.issues.select { |i| i.category == :sidecar }
@@ -1089,8 +1072,8 @@ module Facet::Doctype
             "fields": {"name": {"type": "string"}},
             "sidecars": {"remarks": {"doctype": "core.Remark", "column": "subject"}}
           }))
-          persist_doctype_for_check(db, sidecar)
-          doc_id = persist_doctype_for_check(db, host)
+          persist_doctype_in_domain(db, sidecar)
+          doc_id = persist_doctype_in_domain(db, host)
 
           res = Check.call(db, doc_id).as(Check::Result)
           sidecar_issues = res.issues.select { |i| i.category == :sidecar }
@@ -1120,8 +1103,8 @@ module Facet::Doctype
             "fields": {"name": {"type": "string"}},
             "sidecars": {"remarks": {"doctype": "core.Remark"}}
           }))
-          persist_doctype_for_check(db, sidecar)
-          doc_id = persist_doctype_for_check(db, host)
+          persist_doctype_in_domain(db, sidecar)
+          doc_id = persist_doctype_in_domain(db, host)
 
           res = Check.call(db, doc_id).as(Check::Result)
           res.issues.select { |i| i.category == :sidecar }.should be_empty
@@ -1139,7 +1122,7 @@ module Facet::Doctype
             "schema_version": 1,
             "fields": {"name": {"type": "string"}}
           }))
-          doc_id = persist_doctype_for_check(db, defn)
+          doc_id = persist_doctype_in_domain(db, defn)
 
           res = Check.call(db, doc_id).as(Check::Result)
           view_issues = res.issues.select(&.category.==(:view))
@@ -1167,8 +1150,8 @@ module Facet::Doctype
             "member_of": "Order",
             "fields": {"sku": {"type": "string"}}
           }))
-          host_id = persist_doctype_for_check(db, host_defn)
-          child_id = persist_doctype_for_check(db, child_defn)
+          host_id = persist_doctype_in_domain(db, host_defn)
+          child_id = persist_doctype_in_domain(db, child_defn)
 
           host_res = Check.call(db, host_id).as(Check::Result)
           host_view = host_res.issues.select(&.category.==(:view)).compact_map(&.field)
@@ -1189,7 +1172,7 @@ module Facet::Doctype
             "schema_version": 1,
             "fields": {"name": {"type": "string"}}
           }))
-          doc_id = persist_doctype_for_check(db, defn)
+          doc_id = persist_doctype_in_domain(db, defn)
           persist_view_for_check(db, doc_id, "form", %({
             "type": "col",
             "children": [{"type": "input-text", "label": "Name"}]
@@ -1217,7 +1200,7 @@ module Facet::Doctype
               "stock": {"type": "integer"}
             }
           }))
-          doc_id = persist_doctype_for_check(db, defn)
+          doc_id = persist_doctype_in_domain(db, defn)
           persist_view_for_check(db, doc_id, "view", %({
             "type": "col",
             "children": [{"type": "field", "value": "$name"}]
@@ -1249,7 +1232,7 @@ module Facet::Doctype
               "tags":  {"type": "dictionary", "values": {"type": "string"}}
             }
           }))
-          doc_id = persist_doctype_for_check(db, defn)
+          doc_id = persist_doctype_in_domain(db, defn)
           persist_view_for_check(db, doc_id, "form", %({
             "type": "col",
             "children": [{"type": "input-text", "field": "name", "label": "Name"}]
@@ -1279,7 +1262,7 @@ module Facet::Doctype
               "payload": {"type": "any"}
             }
           }))
-          doc_id = persist_doctype_for_check(db, defn)
+          doc_id = persist_doctype_in_domain(db, defn)
           persist_view_for_check(db, doc_id, "form", %({
             "type": "col",
             "children": [{"type": "input", "field": "name"}]
@@ -1311,7 +1294,7 @@ module Facet::Doctype
               }
             }
           }))
-          doc_id = persist_doctype_for_check(db, defn)
+          doc_id = persist_doctype_in_domain(db, defn)
           persist_view_for_check(db, doc_id, "view", %({
             "type": "col",
             "children": [
@@ -1411,7 +1394,7 @@ module Facet::Doctype
             "fields": {"name": {"type": "string"}},
             "actions": {"release": {"args": {}}}
           }))
-          doc_id = persist_doctype_for_check(db, defn)
+          doc_id = persist_doctype_in_domain(db, defn)
 
           res = Check.call(db, doc_id).as(Check::Result)
           action_issues = res.issues.select(&.category.==(:actions))
@@ -1432,7 +1415,7 @@ module Facet::Doctype
             "actions": {"release": {"args": {}}},
             "script": "local export = {}; function export.release(args) end; return export"
           }))
-          doc_id = persist_doctype_for_check(db, defn)
+          doc_id = persist_doctype_in_domain(db, defn)
 
           res = Check.call(db, doc_id).as(Check::Result)
           res.issues.select(&.category.==(:actions)).should be_empty
@@ -1457,7 +1440,7 @@ module Facet::Doctype
               "deactivate": {"args": {}}
             }
           }))
-          doc_id = persist_doctype_for_check(db, defn)
+          doc_id = persist_doctype_in_domain(db, defn)
 
           res = Check.call(db, doc_id).as(Check::Result)
           res.issues.select(&.category.==(:actions)).should be_empty
@@ -1475,7 +1458,7 @@ module Facet::Doctype
             "schema_version": 1,
             "fields": {"name": {"type": "string"}, "progress": {"type": "data", "compute": "meter_progress"}}
           }))
-          doc_id = persist_doctype_for_check(db, defn)
+          doc_id = persist_doctype_in_domain(db, defn)
 
           res = Check.call(db, doc_id).as(Check::Result)
           compute_issues = res.issues.select(&.category.==(:compute))
@@ -1495,7 +1478,7 @@ module Facet::Doctype
             "fields": {"name": {"type": "string"}, "progress": {"type": "data", "compute": "meter_progress"}},
             "script": "local export = {}; function export.compute_meter_progress(ctx) end; return export"
           }))
-          doc_id = persist_doctype_for_check(db, defn)
+          doc_id = persist_doctype_in_domain(db, defn)
 
           res = Check.call(db, doc_id).as(Check::Result)
           res.issues.select(&.category.==(:compute)).should be_empty

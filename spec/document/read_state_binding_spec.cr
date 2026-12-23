@@ -43,10 +43,7 @@ describe "Read state binding", tags: "db" do
     end
 
     # binds ReadEnforcer.authorized? to the projection state
-    db_truncate_mutations
-    Facet::Doctype::DefinitionStore.cache.clear
-    Facet::Grants::Registry.mark_stale
-    Fiber.current.auth_context = nil
+    reset_spec_state
     with_db do |db|
       ensure_domain(db, "crm")
       create_rbac_project_doctype(db)

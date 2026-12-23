@@ -30,11 +30,6 @@ private def seed_draft_gate_domain(db) : String
   draft
 end
 
-# Builds a core.DocType create body with caller-chosen fields.
-private def draft_gate_body(domain : String, doctype : String, fields : String) : String
-  %({"doctype": "#{doctype}", "domain": "#{domain}", "schema_version": 1, "aggregate_root": true, "search": "{{ display_name }}", "fields": #{fields}})
-end
-
 # Asserts the call failed with the draft-target 422: the error names the
 # offending field, the draft target doctype, and carries the stable tags.
 private def expect_draft_gate_rejected(
@@ -60,56 +55,33 @@ private def expect_draft_gate_rejected(
   end
 end
 
-# Asserts a doctype create succeeded.
-private def expect_draft_gate_create_ok(result : Facet::Doctype::Create::Result | Facet::ServiceError) : Nil
-  case result
-  in Facet::Doctype::Create::Result
-    nil
-  in Facet::ServiceError
-    fail "Expected success, got #{result.status}: #{result.message} (#{result.details.try(&.to_json)})"
-  end
-end
-
-# Asserts a doctype update succeeded.
-private def expect_draft_gate_update_ok(result : Facet::Doctype::Update::Result | Facet::ServiceError) : Nil
-  case result
-  in Facet::Doctype::Update::Result
-    nil
-  in Facet::ServiceError
-    fail "Expected success, got #{result.status}: #{result.message} (#{result.details.try(&.to_json)})"
-  end
-end
-
 describe "Doctype::Create draft-target gate (B-287)", tags: "db" do
   it "rejects a live-domain doctype whose cross-domain reference targets a draft domain" do
-    with_temp_doctype do |db, domain, dt|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype do |db, domain, dt|
       draft = seed_draft_gate_domain(db)
       fields = %({"company": {"type": "reference", "doctype": "#{draft}.Payroll"}})
-      result = Facet::Doctype::Create.call(db, "core", "DocType", draft_gate_body(domain, dt, fields), Facet::RBAC::AuthContext.system)
+      result = Facet::Doctype::Create.call(db, "core", "DocType", gate_doctype_body(domain, dt, fields), Facet::RBAC::AuthContext.system)
       expect_draft_gate_rejected(result, "company", "#{draft}.Payroll")
     end
   end
 
   it "allows a cross-domain reference to a live domain" do
-    with_temp_doctype do |db, domain, dt|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype do |db, domain, dt|
       target_domain = "live#{unique_suffix}"
       ensure_domain(db, target_domain)
       fields = %({"company": {"type": "reference", "doctype": "#{target_domain}.Company"}})
-      result = Facet::Doctype::Create.call(db, "core", "DocType", draft_gate_body(domain, dt, fields), Facet::RBAC::AuthContext.system)
-      expect_draft_gate_create_ok(result)
+      result = Facet::Doctype::Create.call(db, "core", "DocType", gate_doctype_body(domain, dt, fields), Facet::RBAC::AuthContext.system)
+      expect_doctype_create_success(result)
     end
   end
 
   it "allows a collection reference to a live domain" do
-    with_temp_doctype do |db, domain, dt|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype do |db, domain, dt|
       target_domain = "live#{unique_suffix}"
       ensure_domain(db, target_domain)
       fields = %({"companies": {"type": "reference", "collection": true, "doctype": "#{target_domain}.Company"}})
-      result = Facet::Doctype::Create.call(db, "core", "DocType", draft_gate_body(domain, dt, fields), Facet::RBAC::AuthContext.system)
-      expect_draft_gate_create_ok(result)
+      result = Facet::Doctype::Create.call(db, "core", "DocType", gate_doctype_body(domain, dt, fields), Facet::RBAC::AuthContext.system)
+      expect_doctype_create_success(result)
     end
   end
 
@@ -118,7 +90,7 @@ describe "Doctype::Create draft-target gate (B-287)", tags: "db" do
       draft = seed_draft_gate_domain(db)
       dt = "T#{unique_suffix}"
       fields = %({"sibling": {"type": "reference", "doctype": "Sibling#{unique_suffix}"}})
-      result = Facet::Doctype::Create.call(db, "core", "DocType", draft_gate_body(draft, dt, fields), Facet::RBAC::AuthContext.system)
+      result = Facet::Doctype::Create.call(db, "core", "DocType", gate_doctype_body(draft, dt, fields), Facet::RBAC::AuthContext.system)
 
       # The schema gate (ReferenceType#validate_definition, F02-01)
       # refuses the bare target before the draft-target gate runs; a
@@ -140,8 +112,8 @@ describe "Doctype::Create draft-target gate (B-287)", tags: "db" do
       draft = seed_draft_gate_domain(db)
       dt = "T#{unique_suffix}"
       fields = %({"sibling": {"type": "reference", "doctype": "#{draft}.Sibling"}})
-      result = Facet::Doctype::Create.call(db, "core", "DocType", draft_gate_body(draft, dt, fields), Facet::RBAC::AuthContext.system)
-      expect_draft_gate_create_ok(result)
+      result = Facet::Doctype::Create.call(db, "core", "DocType", gate_doctype_body(draft, dt, fields), Facet::RBAC::AuthContext.system)
+      expect_doctype_create_success(result)
     end
   end
 
@@ -152,8 +124,8 @@ describe "Doctype::Create draft-target gate (B-287)", tags: "db" do
       ensure_domain(db, target_domain)
       dt = "T#{unique_suffix}"
       fields = %({"company": {"type": "reference", "doctype": "#{target_domain}.Company"}})
-      result = Facet::Doctype::Create.call(db, "core", "DocType", draft_gate_body(draft, dt, fields), Facet::RBAC::AuthContext.system)
-      expect_draft_gate_create_ok(result)
+      result = Facet::Doctype::Create.call(db, "core", "DocType", gate_doctype_body(draft, dt, fields), Facet::RBAC::AuthContext.system)
+      expect_doctype_create_success(result)
     end
   end
 
@@ -163,51 +135,47 @@ describe "Doctype::Create draft-target gate (B-287)", tags: "db" do
       draft_b = seed_draft_gate_domain(db)
       dt = "T#{unique_suffix}"
       fields = %({"payroll": {"type": "reference", "doctype": "#{draft_b}.Payroll"}})
-      result = Facet::Doctype::Create.call(db, "core", "DocType", draft_gate_body(draft_a, dt, fields), Facet::RBAC::AuthContext.system)
+      result = Facet::Doctype::Create.call(db, "core", "DocType", gate_doctype_body(draft_a, dt, fields), Facet::RBAC::AuthContext.system)
       expect_draft_gate_rejected(result, "payroll", "#{draft_b}.Payroll")
     end
   end
 
   it "rejects a collection reference whose target domain is a draft" do
-    with_temp_doctype do |db, domain, dt|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype do |db, domain, dt|
       draft = seed_draft_gate_domain(db)
       fields = %({"payrolls": {"type": "reference", "collection": true, "doctype": "#{draft}.Payroll"}})
-      result = Facet::Doctype::Create.call(db, "core", "DocType", draft_gate_body(domain, dt, fields), Facet::RBAC::AuthContext.system)
+      result = Facet::Doctype::Create.call(db, "core", "DocType", gate_doctype_body(domain, dt, fields), Facet::RBAC::AuthContext.system)
       expect_draft_gate_rejected(result, "payrolls", "#{draft}.Payroll")
     end
   end
 
   it "rejects an array-of-reference whose items target a draft domain" do
-    with_temp_doctype do |db, domain, dt|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype do |db, domain, dt|
       draft = seed_draft_gate_domain(db)
       fields = %({"payrolls": {"type": "array", "items": {"type": "reference", "doctype": "#{draft}.Payroll"}}})
-      result = Facet::Doctype::Create.call(db, "core", "DocType", draft_gate_body(domain, dt, fields), Facet::RBAC::AuthContext.system)
+      result = Facet::Doctype::Create.call(db, "core", "DocType", gate_doctype_body(domain, dt, fields), Facet::RBAC::AuthContext.system)
       expect_draft_gate_rejected(result, "payrolls.items", "#{draft}.Payroll")
     end
   end
 
   it "rejects reference fields nested in object properties and dictionary values" do
-    with_temp_doctype do |db, domain, dt|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype do |db, domain, dt|
       draft = seed_draft_gate_domain(db)
       fields = %({
         "meta": {"type": "object", "properties": {"owner": {"type": "reference", "doctype": "#{draft}.Payroll"}}},
         "ext": {"type": "dictionary", "values": {"type": "reference", "doctype": "#{draft}.Audit"}}
       })
-      result = Facet::Doctype::Create.call(db, "core", "DocType", draft_gate_body(domain, dt, fields), Facet::RBAC::AuthContext.system)
+      result = Facet::Doctype::Create.call(db, "core", "DocType", gate_doctype_body(domain, dt, fields), Facet::RBAC::AuthContext.system)
       expect_draft_gate_rejected(result, "meta.owner", "#{draft}.Payroll")
       expect_draft_gate_rejected(result, "ext.values", "#{draft}.Audit")
     end
   end
 
   it "rejects a _-prefixed target when no domain row exists (name-prefix fallback)" do
-    with_temp_doctype do |db, domain, dt|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype do |db, domain, dt|
       missing_draft = "_#{unique_suffix(12)}"
       fields = %({"company": {"type": "reference", "doctype": "#{missing_draft}.Payroll"}})
-      result = Facet::Doctype::Create.call(db, "core", "DocType", draft_gate_body(domain, dt, fields), Facet::RBAC::AuthContext.system)
+      result = Facet::Doctype::Create.call(db, "core", "DocType", gate_doctype_body(domain, dt, fields), Facet::RBAC::AuthContext.system)
       expect_draft_gate_rejected(result, "company", "#{missing_draft}.Payroll")
     end
   end
@@ -215,31 +183,29 @@ end
 
 describe "Doctype::Update draft-target gate (B-287)", tags: "db" do
   it "rejects an update that adds a cross-domain reference to a draft domain" do
-    with_temp_doctype do |db, domain, dt|
-      ensure_domain(db, domain)
-      v1 = draft_gate_body(domain, dt, %({"title": {"type": "string", "required": true}}))
+    with_temp_domain_doctype do |db, domain, dt|
+      v1 = gate_doctype_body(domain, dt, %({"title": {"type": "string", "required": true}}))
       created = Facet::Doctype::Create.call(db, "core", "DocType", v1, Facet::RBAC::AuthContext.system)
-      expect_draft_gate_create_ok(created)
+      expect_doctype_create_success(created)
 
       draft = seed_draft_gate_domain(db)
-      v1_edit = draft_gate_body(domain, dt, %({"title": {"type": "string", "required": true}, "company": {"type": "reference", "doctype": "#{draft}.Payroll"}}))
+      v1_edit = gate_doctype_body(domain, dt, %({"title": {"type": "string", "required": true}, "company": {"type": "reference", "doctype": "#{draft}.Payroll"}}))
       result = Facet::Doctype::Update.call(db, "#{domain}.#{dt}", v1_edit, Facet::RBAC::AuthContext.system)
       expect_draft_gate_rejected(result, "company", "#{draft}.Payroll")
     end
   end
 
   it "allows an update that adds a cross-domain reference to a live domain" do
-    with_temp_doctype do |db, domain, dt|
-      ensure_domain(db, domain)
-      v1 = draft_gate_body(domain, dt, %({"title": {"type": "string", "required": true}}))
+    with_temp_domain_doctype do |db, domain, dt|
+      v1 = gate_doctype_body(domain, dt, %({"title": {"type": "string", "required": true}}))
       created = Facet::Doctype::Create.call(db, "core", "DocType", v1, Facet::RBAC::AuthContext.system)
-      expect_draft_gate_create_ok(created)
+      expect_doctype_create_success(created)
 
       target_domain = "live#{unique_suffix}"
       ensure_domain(db, target_domain)
-      v1_edit = draft_gate_body(domain, dt, %({"title": {"type": "string", "required": true}, "company": {"type": "reference", "doctype": "#{target_domain}.Company"}}))
+      v1_edit = gate_doctype_body(domain, dt, %({"title": {"type": "string", "required": true}, "company": {"type": "reference", "doctype": "#{target_domain}.Company"}}))
       result = Facet::Doctype::Update.call(db, "#{domain}.#{dt}", v1_edit, Facet::RBAC::AuthContext.system)
-      expect_draft_gate_update_ok(result)
+      expect_doctype_update_success(result)
     end
   end
 end

@@ -30,12 +30,7 @@ private def appas_call_tool(agent : Agent, name : String, args : Hash(String, JS
 end
 
 describe Facet::Assistant::App::Registrar, tags: "db" do
-  before_each do
-    with_db do |db|
-      seed_app_doctypes(db)
-      seed_iam_doctypes(db)
-    end
-  end
+  before_each_seed_app_iam
 
   it "mounts the registry entries on agents without skill loaders, ping, or UI tools" do
     # mounts exactly the registry entries minus ping
@@ -118,13 +113,9 @@ describe Facet::Assistant::App::Registrar, tags: "db" do
       end
 
       # does not dedupe successful calls
-      db_truncate_mutations
-      Facet::Doctype::DefinitionStore.cache.clear
-      Facet::Grants::Registry.mark_stale
-      Fiber.current.auth_context = nil
+      reset_spec_state
       with_db do |db|
-        seed_app_doctypes(db)
-        seed_iam_doctypes(db)
+        seed_app_iam_doctypes(db)
         domain, doctype = build_agg_doctype(db, "appasdom", %({"name": {"type": "string", "required": true}}))
         created = Facet::Document::Create.call(db, domain, doctype, %({"name": "Acme"}), Facet::RBAC::AuthContext.system)
         created.should be_a(Facet::Document::Create::Result)

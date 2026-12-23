@@ -67,12 +67,8 @@ def upload_cap_auth(db, account_id = "cap_alice", role_name = "cap_role")
   Facet::RBAC::AuthContext.authenticated(account_id, role)
 end
 
-def upload_cap_png : Bytes
-  Base64.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAvCBxjw=")
-end
-
 def multipart_file_body : String
-  bytes = upload_cap_png
+  bytes = tiny_png_bytes
   String.build do |io|
     io << "--facet\r\n"
     io << "Content-Disposition: form-data; name=\"file\"; filename=\"cap.png\"\r\n"

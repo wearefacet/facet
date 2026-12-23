@@ -36,9 +36,9 @@ module AggHistory
     parent_defn = %({"doctype": "#{parent}", "domain": "#{HIST_DOMAIN}", "aggregate_root": true, "display_name": "{{ name }}", "fields": {"name": {"type": "string"}}, "children": {"items": {"doctype": "#{child_a}", "collection": true}, "notes": {"doctype": "#{child_b}", "collection": true}}})
     child_a_defn = %({"doctype": "#{child_a}", "domain": "#{HIST_DOMAIN}", "aggregate_root": false, "member_of": "#{parent}", "display_name": "{{ name }}", "fields": #{child_fields}, "scopes": #{child_scopes}})
     child_b_defn = %({"doctype": "#{child_b}", "domain": "#{HIST_DOMAIN}", "aggregate_root": false, "member_of": "#{parent}", "display_name": "{{ name }}", "fields": #{child_fields}, "scopes": #{child_scopes}})
-    expect_create_success(Facet::Document::Create.call(db, "core", "DocType", parent_defn, Facet::RBAC::AuthContext.system))
-    expect_create_success(Facet::Document::Create.call(db, "core", "DocType", child_a_defn, Facet::RBAC::AuthContext.system))
-    expect_create_success(Facet::Document::Create.call(db, "core", "DocType", child_b_defn, Facet::RBAC::AuthContext.system))
+    create_doctype_service(db, parent_defn)
+    create_doctype_service(db, child_a_defn)
+    create_doctype_service(db, child_b_defn)
     {parent, child_a, child_b}
   end
 
@@ -293,8 +293,7 @@ describe "aggregate history (include=children)", tags: "db" do
         db, domain: HIST_DOMAIN, doc_type: parent_dt, doc_id: parent.projection.id,
         auth_context: auth, include_children: true,
       )
-      denied_result.should be_a(Facet::ServiceError)
-      denied_result.as(Facet::ServiceError).status.should eq(403)
+      expect_service_error(denied_result, 403)
 
       # reverts a child delete row back to a live child
       parent_dt, child_a, _child_b = AggHistory.register_pair(db)

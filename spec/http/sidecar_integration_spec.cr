@@ -115,11 +115,6 @@ private def viewer_role_ctx(db : DB::Connection, account_id : String) : Facet::R
   Facet::RBAC::AuthContext.authenticated(account_id, role)
 end
 
-# Creates a host document and returns its id.
-private def create_host_document!(host_domain : String, host_doctype : String, name : String) : String
-  create_doc_id_http(host_domain, host_doctype, %({"name": #{name.to_json}}))
-end
-
 private def sidecar_list(path : String, headers : HTTP::Headers = HTTP::Headers.new) : HTTP::Client::Response
   call_api(HTTP::Request.new("GET", path, headers))
 end
@@ -251,29 +246,6 @@ private def assert_sidecar_patch_success(outcome : SidecarPatchOutcome) : Nil
   end
 end
 
-# Registers the sidecar `core.Comment` doctype from the production seed
-# directory, so flat-route and nested-route specs exercise the real
-# definition (with the `author` reference field, the `mine` scope, and the
-# Lua `create` hook that forces authorship). `Doctype::Create` requires the
-# definition's domain to exist as a `core.Domain` document, and the per-test
-# TRUNCATE wipes it — so `ensure_domain("core")` runs first.
-#
-# The seed runner (`Doctype::Seed`) injects the co-located `script.lua` into
-# the definition's `script` field before persisting. This helper mirrors that
-# step so the doctype stored in `core.DocType` carries the Lua hook — without
-# it, `definition.script?` is false and the `create` lifecycle hook never
-# runs, so the `author` field is never forced.
-private def seed_sidecar_comment_doctype : Nil
-  with_db do |db|
-    ensure_domain(db, "core")
-    dir = File.join(__DIR__, "..", "..", "data", "seeds", "core.Comment")
-    content = parse_seed_definition_with_script(dir)
-    Facet::Doctype::DefinitionStore.cache.clear
-    result = Facet::Document::Create.call(db, "core", "DocType", content, Facet::RBAC::AuthContext.system)
-    raise "sidecar doctype seed failed: #{result}" unless result.is_a?(Facet::Document::Create::Result)
-  end
-end
-
 # Registers a generic sidecar doctype in `core` with a route-owned `target`
 # reference column and a second read-only field. Returns the sidecar doctype
 # name.
@@ -322,22 +294,6 @@ private def create_host_doctype_with_sidecar!(host_domain : String, host_doctype
   end
 end
 
-# Parses a seed directory's `definition.yml` and, if a co-located
-# `script.lua` exists, injects it as the definition's `script` field — the
-# same step the seed runner (`Doctype::Seed#seed_directory`) performs. Returns
-# the JSON string to persist as the `core.DocType` content.
-private def parse_seed_definition_with_script(dir : String) : String
-  definition_path = File.join(dir, "definition.yml")
-  yaml = YAML.parse(File.read(definition_path))
-  parsed = Facet::Doctype::YamlHelper.to_json_any(yaml)
-
-  script_path = File.join(dir, "script.lua")
-  if File.exists?(script_path)
-    parsed.as_h["script"] = JSON::Any.new(File.read(script_path))
-  end
-  parsed.to_json
-end
-
 # Seeds a custom `iam.Roles` role carrying `read hr.Employee` PLUS a nested
 # grant on the host-side path, with NO flat grant on `core.Comment`. `action`
 # is either `"create"` (for the nested-create spec) or `"read"` (for the
@@ -373,7 +329,7 @@ end
 
 describe "Sidecar nested routes", tags: "db" do
   before_each do
-    seed_sidecar_comment_doctype
+    seed_comment_doctype
     seed_test_roles(with_db { |db| db })
     # Default to system bypass for non-RBAC specs. RBAC specs override
     # `Fiber.current.auth_context` in their own `before_each` or block.
@@ -390,7 +346,7 @@ describe "Sidecar nested routes", tags: "db" do
 
       # Case: creates a sidecar attached to the host and sets target from the path
       Fiber.current.auth_context = Facet::RBAC::AuthContext.system
-      host_id = create_host_document!("hr", "Employee", "Alice")
+      host_id = create_host_document("hr", "Employee", "Alice")
       resp = create_child_document_http("hr", "Employee", host_id, "comments", %({"body": "hi"}))
       assert_http_status(resp, 201)
       body = JSON.parse(resp.body)
@@ -403,7 +359,7 @@ describe "Sidecar nested routes", tags: "db" do
 
       # Case: rejects a body that supplies `target` with 400 (route owns target)
       Fiber.current.auth_context = Facet::RBAC::AuthContext.system
-      host_id = create_host_document!("hr", "Employee", "Alice")
+      host_id = create_host_document("hr", "Employee", "Alice")
       resp = create_child_document_http("hr", "Employee", host_id, "comments",
         %({"target": "hr.Employee.somebody_else", "body": "spoof"}))
       assert_http_status(resp, 400)
@@ -416,7 +372,7 @@ describe "Sidecar nested routes", tags: "db" do
 
       # Case: rejects a caller-supplied edited_at with 422 read_only
       Fiber.current.auth_context = Facet::RBAC::AuthContext.system
-      host_id = create_host_document!("hr", "Employee", "Alice")
+      host_id = create_host_document("hr", "Employee", "Alice")
       resp = create_child_document_http("hr", "Employee", host_id, "comments",
         %({"body": "tampered", "edited_at": "2026-01-01T00:00:00Z"}))
       assert_http_status(resp, 422)
@@ -425,7 +381,7 @@ describe "Sidecar nested routes", tags: "db" do
 
       # Case: rejects a caller-supplied author with 422 read_only
       Fiber.current.auth_context = Facet::RBAC::AuthContext.system
-      host_id = create_host_document!("hr", "Employee", "Alice")
+      host_id = create_host_document("hr", "Employee", "Alice")
       resp = create_child_document_http("hr", "Employee", host_id, "comments",
         %({"body": "spoof", "author": "iam.Account.01OTHER"}))
       assert_http_status(resp, 422)
@@ -437,8 +393,8 @@ describe "Sidecar nested routes", tags: "db" do
   describe "GET nested list (happy path)" do
     it "lists only the comments attached to that host" do
       create_host_doctype_with_comments_sidecar!("hr", "Employee")
-      host_a = create_host_document!("hr", "Employee", "Alice")
-      host_b = create_host_document!("hr", "Employee", "Bob")
+      host_a = create_host_document("hr", "Employee", "Alice")
+      host_b = create_host_document("hr", "Employee", "Bob")
 
       c1 = create_child_doc_id_http("hr", "Employee", host_a, "comments", %({"body": "on A"}))
       c2 = create_child_doc_id_http("hr", "Employee", host_a, "comments", %({"body": "on A again"}))
@@ -456,7 +412,7 @@ describe "Sidecar nested routes", tags: "db" do
   describe "GET nested list pagination" do
     it "uses offset-relative count and more metadata" do
       create_host_doctype_with_comments_sidecar!("hr", "Employee")
-      host_id = create_host_document!("hr", "Employee", "Alice")
+      host_id = create_host_document("hr", "Employee", "Alice")
       create_child_doc_id_http("hr", "Employee", host_id, "comments", %({"body": "one"}))
       create_child_doc_id_http("hr", "Employee", host_id, "comments", %({"body": "two"}))
       create_child_doc_id_http("hr", "Employee", host_id, "comments", %({"body": "three"}))
@@ -497,7 +453,7 @@ describe "Sidecar nested routes", tags: "db" do
 
     it "defaults to 100 items and returns no duplicates across pages" do
       create_host_doctype_with_comments_sidecar!("hr", "Employee")
-      host_id = create_host_document!("hr", "Employee", "Alice")
+      host_id = create_host_document("hr", "Employee", "Alice")
       created_ids = create_hr_comment_sidecars_direct(host_id, 101, "default")
 
       page1 = sidecar_list("/Api/hr/Employee/#{host_id}/comments")
@@ -526,7 +482,7 @@ describe "Sidecar nested routes", tags: "db" do
 
     it "revalidates the ETag for the effective paging request" do
       create_host_doctype_with_comments_sidecar!("hr", "Employee")
-      host_id = create_host_document!("hr", "Employee", "Alice")
+      host_id = create_host_document("hr", "Employee", "Alice")
       create_hr_comment_sidecars_direct(host_id, 3, "etag")
       path = "/Api/hr/Employee/#{host_id}/comments"
 
@@ -550,8 +506,8 @@ describe "Sidecar nested routes", tags: "db" do
 
     it "pages past the 1000-row boundary without duplicates" do
       create_host_doctype_with_comments_sidecar!("hr", "Employee")
-      host_id = create_host_document!("hr", "Employee", "Alice")
-      other_host_id = create_host_document!("hr", "Employee", "Bob")
+      host_id = create_host_document("hr", "Employee", "Alice")
+      other_host_id = create_host_document("hr", "Employee", "Bob")
       created_ids = create_hr_comment_sidecars_direct(host_id, 1001, "boundary")
       create_hr_comment_sidecars_direct(other_host_id, 1, "other-host")
 
@@ -584,7 +540,7 @@ describe "Sidecar nested routes", tags: "db" do
 
       # Case: answers 422 for invalid page and items values
       Fiber.current.auth_context = Facet::RBAC::AuthContext.system
-      host_id = create_host_document!("hr", "Employee", "Alice")
+      host_id = create_host_document("hr", "Employee", "Alice")
       ["page=0", "page=-1", "page=abc", "items=0", "items=-1", "items=abc"].each do |query|
         resp = sidecar_list("/Api/hr/Employee/#{host_id}/comments?#{query}")
         assert_http_status(resp, 422)
@@ -592,7 +548,7 @@ describe "Sidecar nested routes", tags: "db" do
 
       # Case: answers 422 for unsupported list parameters
       Fiber.current.auth_context = Facet::RBAC::AuthContext.system
-      host_id = create_host_document!("hr", "Employee", "Alice")
+      host_id = create_host_document("hr", "Employee", "Alice")
       [
         "filters[body__eq]=hello",
         "select=body",
@@ -616,7 +572,7 @@ describe "Sidecar nested routes", tags: "db" do
   describe "POST sad paths" do
     it "returns 403 when the caller holds no read grant on the host doctype" do
       create_host_doctype_with_comments_sidecar!("hr", "Employee")
-      host_id = create_host_document!("hr", "Employee", "Alice")
+      host_id = create_host_document("hr", "Employee", "Alice")
 
       # comment_author has NO read grant on hr.Employee — the host read
       # gate is a class-level denial, surfaced as 403 (the same answer the
@@ -629,7 +585,7 @@ describe "Sidecar nested routes", tags: "db" do
 
     it "returns 404 when the segment is not a sidecar, an action, or a child" do
       create_host_doctype_with_comments_sidecar!("hr", "Employee")
-      host_id = create_host_document!("hr", "Employee", "Alice")
+      host_id = create_host_document("hr", "Employee", "Alice")
 
       resp = create_child_document_http("hr", "Employee", host_id, "unknown_segment", %({"body": "hi"}))
       assert_http_status(resp, 404)
@@ -639,7 +595,7 @@ describe "Sidecar nested routes", tags: "db" do
   describe "GET sad paths" do
     it "returns 404 when the segment is not registered in sidecars" do
       create_host_doctype_with_comments_sidecar!("hr", "Employee")
-      host_id = create_host_document!("hr", "Employee", "Alice")
+      host_id = create_host_document("hr", "Employee", "Alice")
 
       resp = list_nested_http("hr", "Employee", host_id, "unknown_segment")
       assert_http_status(resp, 404)
@@ -656,7 +612,7 @@ describe "Sidecar nested routes", tags: "db" do
 
       # Case: rejects a PATCH that touches `target` with 422 read_only
       Fiber.current.auth_context = Facet::RBAC::AuthContext.system
-      host_id = create_host_document!("hr", "Employee", "Alice")
+      host_id = create_host_document("hr", "Employee", "Alice")
       comment_id = create_child_doc_id_http("hr", "Employee", host_id, "comments", %({"body": "hi"}))
       resp = patch_document_http("core", "Comment", comment_id,
         %({"target": "hr.Employee.#{host_id}_tampered"}))
@@ -665,7 +621,7 @@ describe "Sidecar nested routes", tags: "db" do
 
       # Case: allows a PATCH to `body` (non-target fields are mutable)
       Fiber.current.auth_context = Facet::RBAC::AuthContext.system
-      host_id = create_host_document!("hr", "Employee", "Alice")
+      host_id = create_host_document("hr", "Employee", "Alice")
       comment_id = create_child_doc_id_http("hr", "Employee", host_id, "comments", %({"body": "hi"}))
       resp = patch_document_http("core", "Comment", comment_id, %({"body": "edited"}))
       assert_http_status(resp, 200)
@@ -684,7 +640,7 @@ describe "Sidecar nested routes", tags: "db" do
 
       # Case: creates a reply to a top-level comment on the same host
       Fiber.current.auth_context = Facet::RBAC::AuthContext.system
-      host_id = create_host_document!("hr", "Employee", "Alice")
+      host_id = create_host_document("hr", "Employee", "Alice")
       parent_id = create_child_doc_id_http("hr", "Employee", host_id, "comments", %({"body": "top"}))
       resp = create_child_document_http("hr", "Employee", host_id, "comments",
         %({"body": "reply", "reply_to": "#{parent_id}"}))
@@ -693,7 +649,7 @@ describe "Sidecar nested routes", tags: "db" do
 
       # Case: creates a reply to a reply (multi-level threading)
       Fiber.current.auth_context = Facet::RBAC::AuthContext.system
-      host_id = create_host_document!("hr", "Employee", "Alice")
+      host_id = create_host_document("hr", "Employee", "Alice")
       parent_id = create_child_doc_id_http("hr", "Employee", host_id, "comments", %({"body": "top"}))
       reply_resp = create_child_document_http("hr", "Employee", host_id, "comments",
         %({"body": "reply", "reply_to": "#{parent_id}"}))
@@ -706,7 +662,7 @@ describe "Sidecar nested routes", tags: "db" do
 
       # Case: creates a three-level thread on the same host
       Fiber.current.auth_context = Facet::RBAC::AuthContext.system
-      host_id = create_host_document!("hr", "Employee", "Alice")
+      host_id = create_host_document("hr", "Employee", "Alice")
       a_id = create_child_doc_id_http("hr", "Employee", host_id, "comments", %({"body": "one"}))
       reply_resp = create_child_document_http("hr", "Employee", host_id, "comments",
         %({"body": "two", "reply_to": "#{a_id}"}))
@@ -719,7 +675,7 @@ describe "Sidecar nested routes", tags: "db" do
 
       # Case: rejects a reply to a deleted comment
       Fiber.current.auth_context = Facet::RBAC::AuthContext.system
-      host_id = create_host_document!("hr", "Employee", "Alice")
+      host_id = create_host_document("hr", "Employee", "Alice")
       parent_id = create_child_doc_id_http("hr", "Employee", host_id, "comments", %({"body": "doomed"}))
       del_resp = delete_nested_doc_http("hr", "Employee", host_id, "comments", parent_id)
       assert_http_status(del_resp, 204)
@@ -734,8 +690,8 @@ describe "Sidecar nested routes", tags: "db" do
 
       # Case: rejects a reply to a comment attached to a different host
       Fiber.current.auth_context = Facet::RBAC::AuthContext.system
-      host_a = create_host_document!("hr", "Employee", "Alice")
-      host_b = create_host_document!("hr", "Employee", "Bob")
+      host_a = create_host_document("hr", "Employee", "Alice")
+      host_b = create_host_document("hr", "Employee", "Bob")
       parent_id = create_child_doc_id_http("hr", "Employee", host_a, "comments", %({"body": "on A"}))
       resp = create_child_document_http("hr", "Employee", host_b, "comments",
         %({"body": "cross host", "reply_to": "#{parent_id}"}))
@@ -744,8 +700,8 @@ describe "Sidecar nested routes", tags: "db" do
 
       # Case: rejects a reply to a reply attached to a different host
       Fiber.current.auth_context = Facet::RBAC::AuthContext.system
-      host_a = create_host_document!("hr", "Employee", "Alice")
-      host_b = create_host_document!("hr", "Employee", "Bob")
+      host_a = create_host_document("hr", "Employee", "Alice")
+      host_b = create_host_document("hr", "Employee", "Bob")
       parent_id = create_child_doc_id_http("hr", "Employee", host_a, "comments", %({"body": "on A"}))
       reply_resp = create_child_document_http("hr", "Employee", host_a, "comments",
         %({"body": "reply on A", "reply_to": "#{parent_id}"}))
@@ -759,7 +715,7 @@ describe "Sidecar nested routes", tags: "db" do
 
     it "rejects changing reply_to after creation and rejects clearing it" do
       create_host_doctype_with_comments_sidecar!("hr", "Employee")
-      host_id = create_host_document!("hr", "Employee", "Alice")
+      host_id = create_host_document("hr", "Employee", "Alice")
       parent_id = create_child_doc_id_http("hr", "Employee", host_id, "comments", %({"body": "top"}))
       other_id = create_child_doc_id_http("hr", "Employee", host_id, "comments", %({"body": "other top"}))
       reply_id = create_child_doc_id_http("hr", "Employee", host_id, "comments",
@@ -783,7 +739,7 @@ describe "Sidecar nested routes", tags: "db" do
 
       # Case: stays unset at create time and is stamped when the body changes
       Fiber.current.auth_context = Facet::RBAC::AuthContext.system
-      host_id = create_host_document!("hr", "Employee", "Alice")
+      host_id = create_host_document("hr", "Employee", "Alice")
       comment_id = create_child_doc_id_http("hr", "Employee", host_id, "comments", %({"body": "hi"}))
       created = get_nested_doc_http("hr", "Employee", host_id, "comments", comment_id)
       assert_http_status(created, 200)
@@ -795,7 +751,7 @@ describe "Sidecar nested routes", tags: "db" do
 
       # Case: does not stamp edited_at when the patch resubmits the same body
       Fiber.current.auth_context = Facet::RBAC::AuthContext.system
-      host_id = create_host_document!("hr", "Employee", "Alice")
+      host_id = create_host_document("hr", "Employee", "Alice")
       comment_id = create_child_doc_id_http("hr", "Employee", host_id, "comments", %({"body": "hi"}))
       resp = patch_nested_doc_http("hr", "Employee", host_id, "comments", comment_id, %({"body": "hi"}))
       assert_http_status(resp, 200)
@@ -803,7 +759,7 @@ describe "Sidecar nested routes", tags: "db" do
 
       # Case: allows PATCHing reply_to with its current value without stamping edited_at
       Fiber.current.auth_context = Facet::RBAC::AuthContext.system
-      host_id = create_host_document!("hr", "Employee", "Alice")
+      host_id = create_host_document("hr", "Employee", "Alice")
       parent_id = create_child_doc_id_http("hr", "Employee", host_id, "comments", %({"body": "top"}))
       reply_id = create_child_doc_id_http("hr", "Employee", host_id, "comments",
         %({"body": "reply", "reply_to": "#{parent_id}"}))
@@ -814,7 +770,7 @@ describe "Sidecar nested routes", tags: "db" do
 
       # Case: keeps refusing read-only fields on PATCH
       Fiber.current.auth_context = Facet::RBAC::AuthContext.system
-      host_id = create_host_document!("hr", "Employee", "Alice")
+      host_id = create_host_document("hr", "Employee", "Alice")
       comment_id = create_child_doc_id_http("hr", "Employee", host_id, "comments", %({"body": "hi"}))
       resp = patch_nested_doc_http("hr", "Employee", host_id, "comments", comment_id,
         %({"edited_at": "2026-01-01T00:00:00Z"}))
@@ -823,7 +779,7 @@ describe "Sidecar nested routes", tags: "db" do
 
       # Case: updates a sidecar document through the nested PATCH path
       Fiber.current.auth_context = Facet::RBAC::AuthContext.system
-      host_id = create_host_document!("hr", "Employee", "Alice")
+      host_id = create_host_document("hr", "Employee", "Alice")
       comment_id = create_child_doc_id_http("hr", "Employee", host_id, "comments", %({"body": "before"}))
       resp = patch_nested_doc_http("hr", "Employee", host_id, "comments", comment_id, %({"body": "after"}))
       assert_http_status(resp, 200)
@@ -844,7 +800,7 @@ describe "Sidecar nested routes", tags: "db" do
 
       # Case: creates a comment with only body, stamps author, and leaves edited_at absent
       Fiber.current.auth_context = Facet::RBAC::AuthContext.system
-      host_id = create_host_document!("hr", "Employee", "Alice")
+      host_id = create_host_document("hr", "Employee", "Alice")
       account_id = "01CREATEAUTHOR"
       Fiber.current.auth_context = with_db { |db| editor_role_ctx(db, account_id) }
       resp = create_child_document_http("hr", "Employee", host_id, "comments", %({"body": "normal"}))
@@ -856,7 +812,7 @@ describe "Sidecar nested routes", tags: "db" do
 
       # Case: allows the nested POST for a wildcard writer (editor)
       Fiber.current.auth_context = Facet::RBAC::AuthContext.system
-      host_id = create_host_document!("hr", "Employee", "Alice")
+      host_id = create_host_document("hr", "Employee", "Alice")
       Fiber.current.auth_context = with_db { |db| editor_role_ctx(db, "01EDITOR") }
       resp = create_child_document_http("hr", "Employee", host_id, "comments", %({"body": "hi"}))
       assert_http_status(resp, 201)
@@ -864,7 +820,7 @@ describe "Sidecar nested routes", tags: "db" do
 
       # Case: stores the caller's qualified account id in `author` via the Lua create hook
       Fiber.current.auth_context = Facet::RBAC::AuthContext.system
-      host_id = create_host_document!("hr", "Employee", "Alice")
+      host_id = create_host_document("hr", "Employee", "Alice")
       account_id = "01AUTHORHOOK"
       Fiber.current.auth_context = with_db { |db| editor_role_ctx(db, account_id) }
       resp = create_child_document_http("hr", "Employee", host_id, "comments", %({"body": "by me"}))
@@ -875,7 +831,7 @@ describe "Sidecar nested routes", tags: "db" do
     it "refuses a read-only field on a generic sidecar doctype while setting target" do
       sidecar_doctype = seed_generic_readonly_sidecar_doctype!
       create_host_doctype_with_sidecar!("hr", "Employee", "notes", sidecar_doctype)
-      host_id = create_host_document!("hr", "Employee", "Alice")
+      host_id = create_host_document("hr", "Employee", "Alice")
 
       rejected = create_child_document_http("hr", "Employee", host_id, "notes",
         %({"body": "hi", "locked_note": "forged"}))
@@ -932,14 +888,14 @@ describe "Sidecar nested routes", tags: "db" do
 
       # Case: denies the nested POST with 403 when the caller has no create grant
       Fiber.current.auth_context = Facet::RBAC::AuthContext.system
-      host_id = create_host_document!("hr", "Employee", "Alice")
+      host_id = create_host_document("hr", "Employee", "Alice")
       Fiber.current.auth_context = with_db { |db| viewer_role_ctx(db, "01VIEWER") }
       resp = create_child_document_http("hr", "Employee", host_id, "comments", %({"body": "hi"}))
       assert_http_status(resp, 403)
 
       # Case: denies the nested POST with 403 when neither grant is present
       Fiber.current.auth_context = Facet::RBAC::AuthContext.system
-      host_id = create_host_document!("hr", "Employee", "Alice")
+      host_id = create_host_document("hr", "Employee", "Alice")
       Fiber.current.auth_context = with_db { |db| viewer_role_ctx(db, "01NOGRANT") }
       resp = create_child_document_http("hr", "Employee", host_id, "comments", %({"body": "no"}))
       assert_http_status(resp, 403)
@@ -947,7 +903,7 @@ describe "Sidecar nested routes", tags: "db" do
 
     it "denies the nested POST with 403 when the caller holds only a flat create grant" do
       create_host_doctype_with_comments_sidecar!("hr", "Employee")
-      host_id = create_host_document!("hr", "Employee", "Alice")
+      host_id = create_host_document("hr", "Employee", "Alice")
 
       # Flat grants on `core.Comment` serve the flat endpoint only. This
       # caller can read the host (host read gate passes) but holds no
@@ -988,7 +944,7 @@ describe "Sidecar nested routes", tags: "db" do
 
       # Case: lets the author read their own nested-created comment via the $mine scope
       Fiber.current.auth_context = Facet::RBAC::AuthContext.system
-      host_id = create_host_document!("hr", "Employee", "Alice")
+      host_id = create_host_document("hr", "Employee", "Alice")
       account_id = "01OWNREAD"
       Fiber.current.auth_context = with_db { |db| editor_role_ctx(db, account_id) }
       comment_id = create_child_doc_id_http("hr", "Employee", host_id, "comments", %({"body": "mine"}))
@@ -999,7 +955,7 @@ describe "Sidecar nested routes", tags: "db" do
 
       # Case: denies another user from reading the comment with 404 (non-disclosing)
       Fiber.current.auth_context = Facet::RBAC::AuthContext.system
-      host_id = create_host_document!("hr", "Employee", "Alice")
+      host_id = create_host_document("hr", "Employee", "Alice")
       author_id = "01OWNER"
       other_id = "01INTRUDER"
       Fiber.current.auth_context = with_db { |db| editor_role_ctx(db, author_id) }
@@ -1011,7 +967,7 @@ describe "Sidecar nested routes", tags: "db" do
 
     it "returns 410 for a visible tombstone PATCH and 404 for a hidden one" do
       create_host_doctype_with_comments_sidecar!("hr", "Employee")
-      host_id = create_host_document!("hr", "Employee", "Alice")
+      host_id = create_host_document("hr", "Employee", "Alice")
 
       owner_id = "01TOMBSTONEOWNER"
       Fiber.current.auth_context = with_db { |db| editor_role_ctx(db, owner_id) }
@@ -1071,7 +1027,7 @@ describe "Sidecar nested routes", tags: "db" do
     # the `target` reference filter plus the host read gate restrict the rows.
     it "allows the nested POST with only a nested create grant (no flat core.Comment)" do
       create_host_doctype_with_comments_sidecar!("hr", "Employee")
-      host_id = create_host_document!("hr", "Employee", "Alice")
+      host_id = create_host_document("hr", "Employee", "Alice")
 
       Fiber.current.auth_context = with_db do |db|
         role_id = seed_nested_grant_role!(db, "create")
@@ -1085,7 +1041,7 @@ describe "Sidecar nested routes", tags: "db" do
 
     it "allows the nested GET with only a nested read grant (no flat core.Comment)" do
       create_host_doctype_with_comments_sidecar!("hr", "Employee")
-      host_id = create_host_document!("hr", "Employee", "Alice")
+      host_id = create_host_document("hr", "Employee", "Alice")
 
       # Seed a comment under the host first (system bypass), then verify the
       # nested-read-only caller can list it.
@@ -1111,7 +1067,7 @@ describe "Sidecar nested routes", tags: "db" do
       # clause does NOT collapse the result set to `1=0` — the `target`
       # reference filter returns the matching sidecar rows.
       create_host_doctype_with_comments_sidecar!("hr", "Employee")
-      host_id = create_host_document!("hr", "Employee", "Alice")
+      host_id = create_host_document("hr", "Employee", "Alice")
       _comment_id = create_child_doc_id_http("hr", "Employee", host_id, "comments", %({"body": "seeded"}))
 
       Fiber.current.auth_context = with_db do |db|
@@ -1148,7 +1104,7 @@ describe "Sidecar nested routes", tags: "db" do
 
       # Case: reads a single sidecar document through the nested path
       Fiber.current.auth_context = Facet::RBAC::AuthContext.system
-      host_id = create_host_document!("hr", "Employee", "Alice")
+      host_id = create_host_document("hr", "Employee", "Alice")
       comment_id = create_child_doc_id_http("hr", "Employee", host_id, "comments", %({"body": "read me"}))
       resp = get_nested_doc_http("hr", "Employee", host_id, "comments", comment_id)
       assert_http_status(resp, 200)
@@ -1158,19 +1114,19 @@ describe "Sidecar nested routes", tags: "db" do
 
       # Case: returns 404 for an unknown sidecar document id
       Fiber.current.auth_context = Facet::RBAC::AuthContext.system
-      host_id = create_host_document!("hr", "Employee", "Alice")
+      host_id = create_host_document("hr", "Employee", "Alice")
       resp = get_nested_doc_http("hr", "Employee", host_id, "comments", "01NOEXIST")
       assert_http_status(resp, 404)
 
       # Case: returns 404 when the segment is not a sidecar key
       Fiber.current.auth_context = Facet::RBAC::AuthContext.system
-      host_id = create_host_document!("hr", "Employee", "Alice")
+      host_id = create_host_document("hr", "Employee", "Alice")
       resp = get_nested_doc_http("hr", "Employee", host_id, "unknown_segment", "01ANY")
       assert_http_status(resp, 404)
 
       # Case: returns 404 for a cross-record id even when the host id does not exist (S5)
       Fiber.current.auth_context = Facet::RBAC::AuthContext.system
-      host_b = create_host_document!("hr", "Employee", "Bob")
+      host_b = create_host_document("hr", "Employee", "Bob")
       comment_on_b = create_child_doc_id_http("hr", "Employee", host_b, "comments", %({"body": "private"}))
       resp = get_nested_doc_http("hr", "Employee", "01MISSINGHOST", "comments", comment_on_b)
       assert_http_status(resp, 404)
@@ -1179,7 +1135,7 @@ describe "Sidecar nested routes", tags: "db" do
 
     it "locks the host chain root-first and finishes two concurrent PATCH requests" do
       create_child_host_doctype_with_comments_sidecar!("hr", "Department", "Employee")
-      root_id = create_host_document!("hr", "Department", "Root")
+      root_id = create_host_document("hr", "Department", "Root")
       host_id = create_child_doc_id_http("hr", "Department", root_id, "employees", %({"name": "Child"}))
       comment_id = create_child_doc_id_http("hr", "Employee", host_id, "comments", %({"body": "before"}))
 
@@ -1243,7 +1199,7 @@ describe "Sidecar nested routes", tags: "db" do
 
     it "deletes a sidecar document through the nested DELETE path" do
       create_host_doctype_with_comments_sidecar!("hr", "Employee")
-      host_id = create_host_document!("hr", "Employee", "Alice")
+      host_id = create_host_document("hr", "Employee", "Alice")
       comment_id = create_child_doc_id_http("hr", "Employee", host_id, "comments", %({"body": "bye"}))
 
       resp = delete_nested_doc_http("hr", "Employee", host_id, "comments", comment_id)
@@ -1269,8 +1225,8 @@ describe "Sidecar nested routes", tags: "db" do
 
     it "returns 404 when reading a sidecar attached to another host record (S5)" do
       create_host_doctype_with_comments_sidecar!("hr", "Employee")
-      host_a = create_host_document!("hr", "Employee", "Alice")
-      host_b = create_host_document!("hr", "Employee", "Bob")
+      host_a = create_host_document("hr", "Employee", "Alice")
+      host_b = create_host_document("hr", "Employee", "Bob")
       comment_on_b = create_child_doc_id_http("hr", "Employee", host_b, "comments", %({"body": "on B"}))
 
       resp = get_nested_doc_http("hr", "Employee", host_a, "comments", comment_on_b)
@@ -1285,8 +1241,8 @@ describe "Sidecar nested routes", tags: "db" do
 
     it "binds update to the host in live and tombstone states (S5)" do
       create_host_doctype_with_comments_sidecar!("hr", "Employee")
-      host_a = create_host_document!("hr", "Employee", "Alice")
-      host_b = create_host_document!("hr", "Employee", "Bob")
+      host_a = create_host_document("hr", "Employee", "Alice")
+      host_b = create_host_document("hr", "Employee", "Bob")
       comment_on_b = create_child_doc_id_http("hr", "Employee", host_b, "comments", %({"body": "untouched"}))
 
       resp = patch_nested_doc_http("hr", "Employee", host_a, "comments", comment_on_b, %({"body": "hijacked"}))
@@ -1315,8 +1271,8 @@ describe "Sidecar nested routes", tags: "db" do
 
     it "binds delete to the host in live and tombstone states (S5)" do
       create_host_doctype_with_comments_sidecar!("hr", "Employee")
-      host_a = create_host_document!("hr", "Employee", "Alice")
-      host_b = create_host_document!("hr", "Employee", "Bob")
+      host_a = create_host_document("hr", "Employee", "Alice")
+      host_b = create_host_document("hr", "Employee", "Bob")
       comment_on_b = create_child_doc_id_http("hr", "Employee", host_b, "comments", %({"body": "survives"}))
 
       resp = delete_nested_doc_http("hr", "Employee", host_a, "comments", comment_on_b)
@@ -1343,7 +1299,7 @@ describe "Sidecar nested routes", tags: "db" do
       # denial (403). A grant holder that cannot see the host keeps the
       # non-disclosing 404.
       create_host_doctype_with_comments_sidecar!("hr", "Employee")
-      host_id = create_host_document!("hr", "Employee", "Alice")
+      host_id = create_host_document("hr", "Employee", "Alice")
       comment_id = create_child_doc_id_http("hr", "Employee", host_id, "comments", %({"body": "hidden"}))
 
       Fiber.current.auth_context = with_db { |db| comment_author_ctx(db, "01AUTHORONLY") }
@@ -1357,7 +1313,7 @@ describe "Sidecar nested routes", tags: "db" do
       # works through the nested per-document route and is denied on the
       # flat route.
       create_host_doctype_with_comments_sidecar!("hr", "Employee")
-      host_id = create_host_document!("hr", "Employee", "Alice")
+      host_id = create_host_document("hr", "Employee", "Alice")
       comment_id = create_child_doc_id_http("hr", "Employee", host_id, "comments", %({"body": "seeded"}))
 
       Fiber.current.auth_context = with_db do |db|
@@ -1396,7 +1352,7 @@ describe "Sidecar nested routes", tags: "db" do
       # The flat route stays the admin path: an `editor` (wildcard) can
       # update a comment through it, without touching the host's nested path.
       create_host_doctype_with_comments_sidecar!("hr", "Employee")
-      host_id = create_host_document!("hr", "Employee", "Alice")
+      host_id = create_host_document("hr", "Employee", "Alice")
       comment_id = create_child_doc_id_http("hr", "Employee", host_id, "comments", %({"body": "before"}))
 
       Fiber.current.auth_context = with_db { |db| editor_role_ctx(db, "01MODERATOR") }
