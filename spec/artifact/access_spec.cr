@@ -41,6 +41,14 @@ private def truncate_artifact_tables
   with_db &.exec("TRUNCATE artifact_references, artifact_grants, artifact_owners, artifacts RESTART IDENTITY CASCADE")
 end
 
+private def reset_artifact_access_state
+  truncate_artifact_tables
+  db_truncate_mutations
+  Facet::Doctype::DefinitionStore.cache.clear
+  Facet::Grants::Registry.mark_stale
+  Fiber.current.auth_context = nil
+end
+
 # Builds and persists a doctype with a `file` field carrying the supplied
 # view tags. Returns `{doctype_name, doc_id}` where a real projection row
 # is bound to the doctype.
@@ -155,14 +163,15 @@ def app_scope_for(grants : Array(NamedTuple(target: String, actions: Array(Strin
   Facet::RBAC::AppScope.from_content("app_test", content)
 end
 
-describe Facet::Artifact::Access do
+describe Facet::Artifact::Access, tags: "db" do
   before_each { truncate_artifact_tables }
 
   # ── 1. allowed / denied by provenance ───────────────────────────────────
 
   describe ".can_read? — provenance gate" do
-    it "returns true when the caller has read access to the owner document" do
+    it "grants or denies provenance by readable owners, permissions, bypass, and live documents" do
       with_db do |db|
+        # returns true when the caller has read access to the owner document
         doctype, doc_id = setup_access_target(db, "Asset")
         seed_artifact_with_owner(db, "01ACCESSARTIFACT0000000A",
           DOMAIN_ACCESS, doctype, doc_id, "file", view_tag: nil)
@@ -171,11 +180,9 @@ describe Facet::Artifact::Access do
         Facet::Artifact::Access.can_read?(
           db, ctx, "01ACCESSARTIFACT0000000A",
         ).should be_true
-      end
-    end
 
-    it "continues past a denied owner to the first readable owner" do
-      with_db do |db|
+        # continues past a denied owner to the first readable owner
+        reset_artifact_access_state
         denied_doctype, denied_doc = setup_access_target(db, "Denied")
         readable_doctype, readable_doc = setup_access_target(db, "Readable")
         artifact_id = "01ACCESSARTIFACT0000000R"
@@ -186,11 +193,9 @@ describe Facet::Artifact::Access do
         ctx = auth_with_read_on_doctype(db, "alice", "alice_role", readable_doctype)
 
         Facet::Artifact::Access.can_read?(db, ctx, artifact_id).should be_true
-      end
-    end
 
-    it "returns false when the caller has no read permission on the owner doc" do
-      with_db do |db|
+        # returns false when the caller has no read permission on the owner doc
+        reset_artifact_access_state
         doctype, doc_id = setup_access_target(db, "Asset")
         seed_artifact_with_owner(db, "01ACCESSARTIFACT0000000B",
           DOMAIN_ACCESS, doctype, doc_id, "file", view_tag: nil)
@@ -203,30 +208,24 @@ describe Facet::Artifact::Access do
         Facet::Artifact::Access.can_read?(
           db, ctx, "01ACCESSARTIFACT0000000B",
         ).should be_false
-      end
-    end
 
-    it "returns true for the system bypass principal" do
-      with_db do |db|
+        # returns true for the system bypass principal
+        reset_artifact_access_state
         doctype, doc_id = setup_access_target(db, "Asset")
         seed_artifact_with_owner(db, "01ACCESSARTIFACT0000000C",
           DOMAIN_ACCESS, doctype, doc_id, "file", view_tag: nil)
         Facet::Artifact::Access.can_read?(
           db, Facet::RBAC::AuthContext.system, "01ACCESSARTIFACT0000000C",
         ).should be_true
-      end
-    end
 
-    it "fails closed when the artifact has no owner rows" do
-      with_db do |db|
+        # fails closed when the artifact has no owner rows
+        reset_artifact_access_state
         doctype, _doc_id = setup_access_target(db, "Asset")
         ctx = auth_with_read_on_doctype(db, "alice", "alice_role", doctype)
         Facet::Artifact::Access.can_read?(db, ctx, "01ACCESSARTIFACT0000000D").should be_false
-      end
-    end
 
-    it "fails closed when the owner document is tombstoned" do
-      with_db do |db|
+        # fails closed when the owner document is tombstoned
+        reset_artifact_access_state
         doctype, doc_id = setup_access_target(db, "Asset")
         seed_artifact_with_owner(db, "01ACCESSARTIFACT0000000E",
           DOMAIN_ACCESS, doctype, doc_id, "file", view_tag: nil)
@@ -248,8 +247,9 @@ describe Facet::Artifact::Access do
   # ── 1b. longtext provenance — inline URN links grant through the host doc
 
   describe ".can_read? — longtext provenance gate" do
-    it "grants when the owner row points at a longtext field the caller can read" do
+    it "grants by readable longtext, denies uncovered view tags, and fails on lost field_path" do
       with_db do |db|
+        # grants when the owner row points at a longtext field the caller can read
         doctype, doc_id = setup_access_longtext(db, "Note")
         seed_artifact_with_owner(db, "01ACCESSARTIFACT0000000N",
           DOMAIN_ACCESS, doctype, doc_id, "body", view_tag: nil)
@@ -258,11 +258,9 @@ describe Facet::Artifact::Access do
         Facet::Artifact::Access.can_read?(
           db, alice, "01ACCESSARTIFACT0000000N",
         ).should be_true
-      end
-    end
 
-    it "denies when the longtext field's view is not covered by visible_tags" do
-      with_db do |db|
+        # denies when the longtext field's view is not covered by visible_tags
+        reset_artifact_access_state
         # The longtext field is the share ceiling — a confidential-tagged
         # field only grants through to confidential-tagged roles.
         doctype, doc_id = setup_access_longtext(db, "Note", tags: ["confidential"])
@@ -274,11 +272,9 @@ describe Facet::Artifact::Access do
         Facet::Artifact::Access.can_read?(
           db, alice, "01ACCESSARTIFACT0000000O",
         ).should be_false
-      end
-    end
 
-    it "fails closed when the longtext field_path no longer resolves" do
-      with_db do |db|
+        # fails closed when the longtext field_path no longer resolves
+        reset_artifact_access_state
         doctype, doc_id = setup_access_longtext(db, "Note")
         seed_artifact_with_owner(db, "01ACCESSARTIFACT0000000P",
           DOMAIN_ACCESS, doctype, doc_id, "lost", view_tag: nil)
@@ -293,8 +289,9 @@ describe Facet::Artifact::Access do
 
   # ── 2. planting a reference into a document you control grants nothing ─
 
-  it "planting a reference into a document you control grants nothing" do
+  it "enforces provenance rules across references, view changes, field paths, and array tags" do
     with_db do |db|
+      # planting a reference into a document you control grants nothing
       doctype, doc_id_a = setup_access_target(db, "Asset")
       doc_id_b = Facet::Document::Create.call(
         db, DOMAIN_ACCESS, doctype, %({}), Facet::RBAC::AuthContext.system,
@@ -373,13 +370,9 @@ describe Facet::Artifact::Access do
       Facet::Artifact::Access.can_read?(
         db, alice, "01ACCESSARTIFACT0000000F",
       ).should be_false
-    end
-  end
 
-  # ── 3. tightening a field's view takes effect immediately ──────────────
-
-  it "tightening a field's view takes effect immediately" do
-    with_db do |db|
+      # tightening a field's view takes effect immediately
+      reset_artifact_access_state
       # Field published with view ["default"] — alice (default tag) can read.
       doctype, doc_id = setup_access_target(db, "Tighten", tags: ["default"])
       seed_artifact_with_owner(db, "01ACCESSARTIFACT0000000G",
@@ -417,13 +410,9 @@ describe Facet::Artifact::Access do
       Facet::Artifact::Access.can_read?(
         db, alice, "01ACCESSARTIFACT0000000G",
       ).should be_false
-    end
-  end
 
-  # ── 4. loosening a field's view does not retroactively widen ───────────
-
-  it "loosening a field's view does not retroactively widen artifacts" do
-    with_db do |db|
+      # loosening a field's view does not retroactively widen artifacts
+      reset_artifact_access_state
       # Field published tight — view ["confidential"]. alice has
       # visible_tags=["default"], so at upload time she could NOT read the
       # artifact. We snapshot view_tag=["confidential"] on the owner row.
@@ -470,13 +459,9 @@ describe Facet::Artifact::Access do
       Facet::Artifact::Access.can_read?(
         db, alice, "01ACCESSARTIFACT0000000I",
       ).should be_true
-    end
-  end
 
-  # ── 5. unresolvable field_path fails closed ────────────────────────────
-
-  it "fails closed when the field_path no longer resolves in the doctype" do
-    with_db do |db|
+      # fails closed when the field_path no longer resolves in the doctype
+      reset_artifact_access_state
       doctype, doc_id = setup_access_target(db, "Unresolved")
       # Owner row points at a field_path "lost" that no longer exists on
       # the doctype definition.
@@ -487,13 +472,9 @@ describe Facet::Artifact::Access do
       Facet::Artifact::Access.can_read?(
         db, alice, "01ACCESSARTIFACT0000000J",
       ).should be_false
-    end
-  end
 
-  # ── 6. array entries with differing tags resolve independently ─────────
-
-  it "resolves array entries with differing tags independently" do
-    with_db do |db|
+      # resolves array entries with differing tags independently
+      reset_artifact_access_state
       # Build a doctype whose `items` array holds objects with `file` fields.
       # The leaf `file` view is ["default"].
       ensure_domain(db, DOMAIN_ACCESS)
@@ -566,8 +547,9 @@ describe Facet::Artifact::Access do
   # The app ceiling gates against the `app.App.grants` array — no role, no
   # view-tag check. Account-scoped standalone-upload owners never match.
   describe ".can_read_for_app? — anonymous app gate" do
-    it "returns true when a grant covers read on the owner doctype" do
+    it "gates anonymous app access by grants, actions, owner scope, live document, and unknown ids" do
       with_db do |db|
+        # returns true when a grant covers read on the owner doctype
         doctype, doc_id = setup_access_target(db, "Asset")
         seed_artifact_with_owner(db, "01APPARTIFACT00000000A",
           DOMAIN_ACCESS, doctype, doc_id, "file", view_tag: nil)
@@ -578,11 +560,9 @@ describe Facet::Artifact::Access do
         Facet::Artifact::Access.can_read_for_app?(
           db, app_scope, "01APPARTIFACT00000000A",
         ).should be_true
-      end
-    end
 
-    it "returns true for a domain-wildcard grant (domain.*)" do
-      with_db do |db|
+        # returns true for a domain-wildcard grant (domain.*)
+        reset_artifact_access_state
         doctype, doc_id = setup_access_target(db, "Asset")
         seed_artifact_with_owner(db, "01APPARTIFACT00000000B",
           DOMAIN_ACCESS, doctype, doc_id, "file", view_tag: nil)
@@ -593,11 +573,9 @@ describe Facet::Artifact::Access do
         Facet::Artifact::Access.can_read_for_app?(
           db, app_scope, "01APPARTIFACT00000000B",
         ).should be_true
-      end
-    end
 
-    it "returns true for a wildcard action grant (*) on the owner doctype" do
-      with_db do |db|
+        # returns true for a wildcard action grant (*) on the owner doctype
+        reset_artifact_access_state
         doctype, doc_id = setup_access_target(db, "Asset")
         seed_artifact_with_owner(db, "01APPARTIFACT00000000C",
           DOMAIN_ACCESS, doctype, doc_id, "file", view_tag: nil)
@@ -608,11 +586,9 @@ describe Facet::Artifact::Access do
         Facet::Artifact::Access.can_read_for_app?(
           db, app_scope, "01APPARTIFACT00000000C",
         ).should be_true
-      end
-    end
 
-    it "returns false when the app has no grant on the doctype" do
-      with_db do |db|
+        # returns false when the app has no grant on the doctype
+        reset_artifact_access_state
         doctype, doc_id = setup_access_target(db, "Asset")
         seed_artifact_with_owner(db, "01APPARTIFACT00000000D",
           DOMAIN_ACCESS, doctype, doc_id, "file", view_tag: nil)
@@ -624,11 +600,9 @@ describe Facet::Artifact::Access do
         Facet::Artifact::Access.can_read_for_app?(
           db, app_scope, "01APPARTIFACT00000000D",
         ).should be_false
-      end
-    end
 
-    it "returns false when the grant lacks the read action" do
-      with_db do |db|
+        # returns false when the grant lacks the read action
+        reset_artifact_access_state
         doctype, doc_id = setup_access_target(db, "Asset")
         seed_artifact_with_owner(db, "01APPARTIFACT00000000E",
           DOMAIN_ACCESS, doctype, doc_id, "file", view_tag: nil)
@@ -639,11 +613,9 @@ describe Facet::Artifact::Access do
         Facet::Artifact::Access.can_read_for_app?(
           db, app_scope, "01APPARTIFACT00000000E",
         ).should be_false
-      end
-    end
 
-    it "returns false when the only owner row is account-scoped (standalone upload)" do
-      with_db do |db|
+        # returns false when the only owner row is account-scoped (standalone upload)
+        reset_artifact_access_state
         doctype, _doc_id = setup_access_target(db, "Asset")
         # Synthetic account-scoped owner row — the marker doc_type is
         # `_account` (see `Artifact::Store::ACCOUNT_OWNER_DOC_TYPE`).
@@ -660,11 +632,9 @@ describe Facet::Artifact::Access do
         Facet::Artifact::Access.can_read_for_app?(
           db, app_scope, "01APPARTIFACT00000000F",
         ).should be_false
-      end
-    end
 
-    it "returns false when the owner document is tombstoned" do
-      with_db do |db|
+        # returns false when the owner document is tombstoned
+        reset_artifact_access_state
         doctype, doc_id = setup_access_target(db, "Asset")
         seed_artifact_with_owner(db, "01APPARTIFACT00000000G",
           DOMAIN_ACCESS, doctype, doc_id, "file", view_tag: nil)
@@ -677,11 +647,9 @@ describe Facet::Artifact::Access do
         Facet::Artifact::Access.can_read_for_app?(
           db, app_scope, "01APPARTIFACT00000000G",
         ).should be_false
-      end
-    end
 
-    it "returns false for an unknown artifact id (non-disclosing)" do
-      with_db do |db|
+        # returns false for an unknown artifact id (non-disclosing)
+        reset_artifact_access_state
         doctype, _doc_id = setup_access_target(db, "Asset")
         app_scope = app_scope_for([
           {target: "#{DOMAIN_ACCESS}.#{doctype}", actions: ["read"]},

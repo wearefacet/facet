@@ -195,7 +195,7 @@ module Facet
         end
       end
 
-      describe "PG ulid() (mirror contract)" do
+      describe "PG ulid() (mirror contract)", tags: "db" do
         it "keeps the decoded time component non-decreasing within one statement" do
           # 500 back-to-back calls inside one SQL statement run in a few
           # milliseconds, so many pairs share a millisecond prefix — this

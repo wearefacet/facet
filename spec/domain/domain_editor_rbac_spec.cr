@@ -117,7 +117,7 @@ private def draft_view_row(db, draft_id : String, doctype : String = "Widget", k
   )
 end
 
-describe "domain-editor RBAC enforcement matrix" do
+describe "domain-editor RBAC enforcement matrix", tags: "db" do
   before_each do
     with_db do |db|
       seed_rbac_infrastructure(db)

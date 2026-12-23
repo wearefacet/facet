@@ -18,7 +18,7 @@ require "../support/oauth_helper"
 #
 # Scope note: RFC 9207 defines `iss` on the authorization response only —
 # not on the token response. The token response is deliberately unchanged.
-describe "RFC 9207 issuer identification" do
+describe "RFC 9207 issuer identification", tags: ["db", "redis"] do
   before_each { redis_cleanup }
   after_each { redis_cleanup }
 

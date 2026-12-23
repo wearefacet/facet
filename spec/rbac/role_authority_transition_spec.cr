@@ -33,7 +33,7 @@ private def transition_sys_account(db, email, roles)
     .as(Facet::Document::Create::Result)
 end
 
-describe "RBAC::RoleAuthority on actions and rollback" do
+describe "RBAC::RoleAuthority on actions and rollback", tags: "db" do
   # ── Rollback ────────────────────────────────────────────────────────
 
   it "denies rolling an account back to a historical admin assignment" do

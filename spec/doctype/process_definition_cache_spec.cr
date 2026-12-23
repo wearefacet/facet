@@ -25,7 +25,8 @@ def make_definition(name : String) : Facet::Doctype::DoctypeDefinition
 end
 
 describe Facet::Doctype::ProcessDefinitionCache do
-  it "caches a loaded definition and does not call the loader again" do
+  it "caches hits and misses, honours staleness and eviction, and bounds capacities" do
+    # caches a loaded definition and does not call the loader again
     cache = Facet::Doctype::ProcessDefinitionCache.new
     loads = 0
 
@@ -36,9 +37,8 @@ describe Facet::Doctype::ProcessDefinitionCache do
     cache.fetch("spec.Widget") { loads += 1; make_definition("Widget") }.should_not be_nil
 
     loads.should eq(1)
-  end
 
-  it "caches a nil result as a keyed miss (unknown doctype)" do
+    # caches a nil result as a keyed miss (unknown doctype)
     cache = Facet::Doctype::ProcessDefinitionCache.new
     loads = 0
 
@@ -51,20 +51,19 @@ describe Facet::Doctype::ProcessDefinitionCache do
     cache.fetch("spec.Ghost") { loader.call }.should be_nil
 
     loads.should eq(1)
-  end
 
-  it "reloads an entry when the staleness bound expires" do
+    # reloads an entry when the staleness bound expires
     with_cache_ttl(1) do
       cache = Facet::Doctype::ProcessDefinitionCache.new
       loads = 0
       version = 0
 
-      loader = -> do
+      loader_version = -> do
         loads += 1
         make_definition("WidgetV#{version}")
       end
 
-      first = cache.fetch("spec.Widget") { loader.call }
+      first = cache.fetch("spec.Widget") { loader_version.call }
       first.not_nil!.doctype.should eq("WidgetV0")
 
       # A doctype mutation lands in the DB but the fanout is lost — the
@@ -72,18 +71,17 @@ describe Facet::Doctype::ProcessDefinitionCache do
       version = 1
 
       # Inside the bound the cached definition still serves.
-      cache.fetch("spec.Widget") { loader.call }.not_nil!.doctype.should eq("WidgetV0")
+      cache.fetch("spec.Widget") { loader_version.call }.not_nil!.doctype.should eq("WidgetV0")
       loads.should eq(1)
 
       # Past the bound the next fetch reloads and sees the new state.
       assert_eventually(timeout: 4.0, interval: 0.05) do
-        cache.fetch("spec.Widget") { loader.call }.not_nil!.doctype == "WidgetV1"
+        cache.fetch("spec.Widget") { loader_version.call }.not_nil!.doctype == "WidgetV1"
       end
       loads.should be >= 2
     end
-  end
 
-  it "reloads a keyed miss when the staleness bound expires" do
+    # reloads a keyed miss when the staleness bound expires
     with_cache_ttl(1) do
       cache = Facet::Doctype::ProcessDefinitionCache.new
       loads = 0
@@ -116,9 +114,8 @@ describe Facet::Doctype::ProcessDefinitionCache do
       end
       loads.should eq(2)
     end
-  end
 
-  it "never expires when the bound is disabled" do
+    # never expires when the bound is disabled
     # config.test.yml sets `cache.staleness_ttl_s: 0` — the bound is off.
     Facet::Config.instance.cache.staleness_ttl_s.should eq(0)
 
@@ -135,9 +132,8 @@ describe Facet::Doctype::ProcessDefinitionCache do
     # is served regardless of age.
     cache.fetch("spec.Stable") { loads += 1; make_definition("Stable") }.not_nil!
     loads.should eq(1)
-  end
 
-  it "explicit eviction (clear_key) drops a fresh entry" do
+    # explicit eviction (clear_key) drops a fresh entry
     cache = Facet::Doctype::ProcessDefinitionCache.new
     loads = 0
 
@@ -149,9 +145,8 @@ describe Facet::Doctype::ProcessDefinitionCache do
     cache.clear_key("spec.Widget")
     cache.fetch("spec.Widget") { loads += 1; make_definition("Widget") }
     loads.should eq(2)
-  end
 
-  it "clear drops every entry and miss" do
+    # clear drops every entry and miss
     cache = Facet::Doctype::ProcessDefinitionCache.new
     loads = 0
 
@@ -163,9 +158,8 @@ describe Facet::Doctype::ProcessDefinitionCache do
     cache.fetch("spec.A") { loads += 1; make_definition("A") }
     cache.fetch("spec.B") { loads += 1; nil }
     loads.should eq(4)
-  end
 
-  it "enforces separate hit and miss capacities" do
+    # enforces separate hit and miss capacities
     cache = Facet::Doctype::ProcessDefinitionCache.new(hit_capacity: 2, miss_capacity: 1)
     hit_loads = Hash(String, Int32).new(0)
     miss_loads = Hash(String, Int32).new(0)
@@ -193,9 +187,8 @@ describe Facet::Doctype::ProcessDefinitionCache do
     cache.fetch("spec.X") { miss_loader.call("spec.X") }
     miss_loads["spec.X"].should eq(2)
     miss_loads["spec.Y"].should eq(1)
-  end
 
-  it "sweeps expired hits and misses without rereading them" do
+    # sweeps expired hits and misses without rereading them
     with_cache_ttl(60) do
       now = Time.instant
       cache = Facet::Doctype::ProcessDefinitionCache.new(clock: -> { now })
@@ -205,9 +198,8 @@ describe Facet::Doctype::ProcessDefinitionCache do
       now += 61.seconds
       cache.sweep_expired.should eq(2)
     end
-  end
 
-  it "clear_key drops a keyed miss" do
+    # clear_key drops a keyed miss
     cache = Facet::Doctype::ProcessDefinitionCache.new
     loads = 0
     cache.fetch("spec.Ghost") { loads += 1; nil }
@@ -219,7 +211,8 @@ describe Facet::Doctype::ProcessDefinitionCache do
 end
 
 describe Facet::Util::BoundedCache do
-  it "evicts the least recently used entry at the count bound" do
+  it "evicts by LRU count and weight, sweeps expired entries, and validates bounds" do
+    # evicts the least recently used entry at the count bound
     cache = Facet::Util::BoundedCache(String, Int32).new(max_entries: 2)
     cache.put("a", 1)
     cache.put("b", 2)
@@ -230,9 +223,8 @@ describe Facet::Util::BoundedCache do
     cache.get("b").should be_nil
     cache.get("a").should eq(1)
     cache.get("c").should eq(3)
-  end
 
-  it "enforces the weight bound and rejects an overweight value" do
+    # enforces the weight bound and rejects an overweight value
     cache = Facet::Util::BoundedCache(String, Int32).new(max_entries: 10, max_weight: 10_i64)
     cache.put("a", 1, 6_i64)
     cache.put("b", 2, 6_i64)
@@ -243,9 +235,8 @@ describe Facet::Util::BoundedCache do
     cache.get("b").should eq(2)
     cache.put("large", 3, 11_i64).should be_false
     cache.size.should eq(1)
-  end
 
-  it "sweeps every expired entry without a read" do
+    # sweeps every expired entry without a read
     now = Time.instant
     cache = Facet::Util::BoundedCache(String, Int32).new(
       max_entries: 10,
@@ -259,9 +250,8 @@ describe Facet::Util::BoundedCache do
     cache.sweep_expired.should eq(2)
     cache.size.should eq(0)
     cache.total_weight.should eq(0_i64)
-  end
 
-  it "rejects invalid bounds and negative weights" do
+    # rejects invalid bounds and negative weights
     expect_raises(ArgumentError, "max_entries") do
       Facet::Util::BoundedCache(String, Int32).new(max_entries: 0)
     end
@@ -276,7 +266,7 @@ describe Facet::Util::BoundedCache do
   end
 end
 
-describe Facet::Doctype::DefinitionStore do
+describe Facet::Doctype::DefinitionStore, tags: "db" do
   after_each do
     Facet::Doctype::DefinitionStore.cache = Facet::Doctype::RequestDefinitionCache.new
     Facet::Doctype::DefinitionStore.cache.clear

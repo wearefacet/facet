@@ -40,7 +40,7 @@ def mcp_params(client_id : String, redirect_uri = "http://localhost:4004/callbac
   )
 end
 
-describe "OAuth MCP branch" do
+describe "OAuth MCP branch", tags: ["db", "redis"] do
   before_each { redis_cleanup }
   after_each { redis_cleanup }
   before_each do

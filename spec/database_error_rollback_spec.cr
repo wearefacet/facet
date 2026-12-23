@@ -35,7 +35,7 @@ private def table_exists?(db : DB::Connection, name : String) : Bool
   !found.nil?
 end
 
-describe "Database.with_transaction error rollback" do
+describe "Database.with_transaction error rollback", tags: "db" do
   it "marks ServiceError and ValidationError as error results" do
     Facet::ServiceError.new(422, "refused").should be_a(Facet::ErrorResult)
     Facet::ValidationError.new("bad field").should be_a(Facet::ErrorResult)

@@ -57,7 +57,7 @@ private def presenter_doctype(db, domain : String, doctype : String)
   Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system)
 end
 
-describe "Document::Presenter on write responses" do
+describe "Document::Presenter on write responses", tags: "db" do
   it "masks create responses over HTTP" do
     with_temp_doctype("presp") do |db, domain, doctype|
       presenter_seed(db)

@@ -29,7 +29,8 @@ private def tool_context(name : String, arguments : String, response : Agent::Re
 end
 
 describe Facet::Assistant::Stream::TerminalRefusalStop do
-  it "does not cancel on a first terminal envelope and returns it unchanged" do
+  it "stops only repeated terminal refusal envelopes keyed by tool and normalized arguments" do
+    # does not cancel on a first terminal envelope and returns it unchanged
     response = Agent::Response.new
     msg = tool_message(terminal_envelope("create_document"))
     ctx = tool_context("create_document", %({"id": "doc_1"}), response)
@@ -38,9 +39,8 @@ describe Facet::Assistant::Stream::TerminalRefusalStop do
 
     result.should be(msg)
     response.cancelled?.should be_false
-  end
 
-  it "cancels the response when the same call repeats a terminal envelope" do
+    # cancels the response when the same call repeats a terminal envelope
     response = Agent::Response.new
     msg = tool_message(terminal_envelope("create_document"))
     ctx = tool_context("create_document", %({"id": "doc_1"}), response)
@@ -52,9 +52,8 @@ describe Facet::Assistant::Stream::TerminalRefusalStop do
     stop.handle(ctx, ->(_c : Agent::ToolCallContext) { msg })
 
     response.cancelled?.should be_true
-  end
 
-  it "treats reordered JSON arguments as the same key" do
+    # treats reordered JSON arguments as the same key
     response = Agent::Response.new
     msg = tool_message(terminal_envelope("create_document"))
     stop = handler
@@ -69,9 +68,8 @@ describe Facet::Assistant::Stream::TerminalRefusalStop do
     )
 
     response.cancelled?.should be_true
-  end
 
-  it "does not cancel on the first terminal envelope of a different key" do
+    # does not cancel on the first terminal envelope of a different key
     response = Agent::Response.new
     stop = handler
 
@@ -87,31 +85,8 @@ describe Facet::Assistant::Stream::TerminalRefusalStop do
     )
 
     response.cancelled?.should be_false
-  end
 
-  [
-    {"normal error envelope", %({"ok":false,"error":"Tool 'create_document' refused","details":{"reason":"rbac_denied"}})},
-    {"success envelope", %({"ok":true,"data":{"status":"created"}})},
-    {"agent-cr callback failure", "Error executing tool 'create_document': boom"},
-    {"plain text", "Sunny, 18 degrees in Paris"},
-  ].each do |kind, content|
-    it "never cancels on a #{kind}" do
-      response = Agent::Response.new
-      msg = tool_message(content)
-      ctx = tool_context("create_document", %({"id": "doc_1"}), response)
-      stop = handler
-
-      result = stop.handle(ctx, ->(_c : Agent::ToolCallContext) { msg })
-      result.should be(msg)
-
-      # A repeat of the same non-terminal result must not trip the guard.
-      stop.handle(ctx, ->(_c : Agent::ToolCallContext) { msg })
-
-      response.cancelled?.should be_false
-    end
-  end
-
-  it "cancels only the repeated key and passes messages through" do
+    # cancels only the repeated key and passes messages through
     response = Agent::Response.new
     stop = handler
     refused = tool_message(terminal_envelope("create_document"))
@@ -127,5 +102,26 @@ describe Facet::Assistant::Stream::TerminalRefusalStop do
 
     result.should be(refused)
     response.cancelled?.should be_true
+
+    # never cancels on non-terminal results
+    [
+      {"normal error envelope", %({"ok":false,"error":"Tool 'create_document' refused","details":{"reason":"rbac_denied"}})},
+      {"success envelope", %({"ok":true,"data":{"status":"created"}})},
+      {"agent-cr callback failure", "Error executing tool 'create_document': boom"},
+      {"plain text", "Sunny, 18 degrees in Paris"},
+    ].each do |kind, content|
+      response = Agent::Response.new
+      msg = tool_message(content)
+      ctx = tool_context("create_document", %({"id": "doc_1"}), response)
+      stop = handler
+
+      result = stop.handle(ctx, ->(_c : Agent::ToolCallContext) { msg })
+      result.should be(msg)
+
+      # A repeat of the same non-terminal result must not trip the guard.
+      stop.handle(ctx, ->(_c : Agent::ToolCallContext) { msg })
+
+      response.cancelled?.should be_false
+    end
   end
 end

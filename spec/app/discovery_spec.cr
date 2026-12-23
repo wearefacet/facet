@@ -34,7 +34,7 @@ HTTPTest.init
 #
 # See `doc/backend/app-system.md` → Discovery for the contract and the
 # served behaviour.
-describe "GET /Api/iam/apps/:slug/discovery" do
+describe "GET /Api/iam/apps/:slug/discovery", tags: ["db", "redis"] do
   around_each do |example|
     redis_cleanup
     Facet::HTTP::AuthHandler.enabled = true
@@ -60,7 +60,7 @@ describe "GET /Api/iam/apps/:slug/discovery" do
 
   # ── Happy paths ────────────────────────────────────────────────────────
 
-  it "returns only the doctypes the grant reaches, with the full schema shape" do
+  it "returns only reached doctypes with schema shape, matches /me, flags inactive actions, masks tagged fields" do
     with_db do |db|
       role_id = create_discovery_role(db, "disc_admin", [
         oauth_perm("read", "*.*"), oauth_perm("update", "*.*"),
@@ -113,9 +113,9 @@ describe "GET /Api/iam/apps/:slug/discovery" do
       dt["sidecars"].as_h.should be_empty
       dt["scopes"]["mine"]["where"]["owner"].as_s.should eq("$self")
     end
-  end
 
-  it "matches /Api/iam/me permissions and scopes for an app token of the same app and role" do
+    # matches /Api/iam/me permissions and scopes for an app token of the same app and role
+    discovery_reset_scenario
     with_db do |db|
       role_id = create_discovery_role(db, "disc_me_reader", [oauth_perm("read", "*.*")])
       app_id, _client_id = create_test_app(db, "disc-me",
@@ -133,9 +133,9 @@ describe "GET /Api/iam/apps/:slug/discovery" do
       disc_body["permissions"].should eq(me_body["permissions"])
       disc_body["scopes"].should eq(me_body["scopes"])
     end
-  end
 
-  it "flags an optional action the role lacks as inactive and leaves it out of the manifest" do
+    # flags an optional action the role lacks as inactive and leaves it out of the manifest
+    discovery_reset_scenario
     with_db do |db|
       role_id = create_discovery_role(db, "disc_read_only", [oauth_perm("read", "*.*")])
       app_id, _client_id = create_test_app(db, "disc-optional",
@@ -155,9 +155,9 @@ describe "GET /Api/iam/apps/:slug/discovery" do
       actions[1]["name"].as_s.should eq("delete")
       actions[1]["active"].raw.should be_falsey
     end
-  end
 
-  it "cuts a named action the effective scope does not grant" do
+    # cuts a named action the effective scope does not grant
+    discovery_reset_scenario
     with_db do |db|
       role_id = create_discovery_role(db, "disc_importer", [
         oauth_perm("read", "*.*"), oauth_perm("import", "crm.Contact"),
@@ -175,9 +175,9 @@ describe "GET /Api/iam/apps/:slug/discovery" do
       dt["actions"].as_h.keys.should eq(["import"])
       dt["actions"]["import"]["args"]["rows"]["type"].as_s.should eq("integer")
     end
-  end
 
-  it "keeps a flat child action when the ancestors grant only read" do
+    # keeps a flat child action when the ancestors grant only read
+    discovery_reset_scenario
     with_db do |db|
       role_id = create_discovery_role(db, "disc_flat_child_action", [
         oauth_perm("read", "crm.Contact"),
@@ -212,9 +212,9 @@ describe "GET /Api/iam/apps/:slug/discovery" do
       doctypes.keys.sort!.should eq(["crm.Comment", "crm.Contact"])
       doctypes["crm.Comment"]["actions"].as_h.keys.should eq(["promote"])
     end
-  end
 
-  it "keeps nested child create on the per-level action rule" do
+    # keeps nested child create on the per-level action rule
+    discovery_reset_scenario
     with_db do |db|
       role_id = create_discovery_role(db, "disc_child_create_gap", [
         oauth_perm("read", "crm.Contact"),
@@ -232,9 +232,9 @@ describe "GET /Api/iam/apps/:slug/discovery" do
       assert_http_status(resp, 200)
       JSON.parse(resp.body)["doctypes"].as_h.keys.should eq(["crm.Contact"])
     end
-  end
 
-  it "masks a tagged field and a nested tagged field for a narrower visible_tags set" do
+    # masks a tagged field and a nested tagged field for a narrower visible_tags set
+    discovery_reset_scenario
     with_db do |db|
       role_id = create_discovery_role(db, "disc_masked", [oauth_perm("read", "*.*")], tags: ["default"])
       app_id, _client_id = create_test_app(db, "disc-mask",
@@ -254,7 +254,7 @@ describe "GET /Api/iam/apps/:slug/discovery" do
     end
   end
 
-  it "expands a domain-wildcard grant to every live doctype of the domain" do
+  it "handles wildcard grants, composition chains, carve-outs and enforcement alignment" do
     with_db do |db|
       role_id = create_discovery_role(db, "disc_wild", [oauth_perm("read", "*.*")])
       app_id, _client_id = create_test_app(db, "disc-wild",
@@ -274,9 +274,9 @@ describe "GET /Api/iam/apps/:slug/discovery" do
       body["permissions"].as_h.keys.should eq(["crm.*"])
       body["grants"][0]["target"].as_s.should eq("crm.*")
     end
-  end
 
-  it "does not expand a wildcard action through an unreadable ancestor" do
+    # does not expand a wildcard action through an unreadable ancestor
+    discovery_reset_scenario
     with_db do |db|
       role_id = create_discovery_role(db, "disc_wild_parent_gap", [
         oauth_perm("read", "crm.Deal"),
@@ -309,9 +309,9 @@ describe "GET /Api/iam/apps/:slug/discovery" do
       comment = JSON.parse(resp.body)["doctypes"]["crm.Comment"]
       comment["actions"].as_h.keys.should eq(["promote"])
     end
-  end
 
-  it "refuses a nested-path grant without grants at each bare level" do
+    # refuses a nested-path grant without grants at each bare level
+    discovery_reset_scenario
     with_db do |db|
       role_id = create_discovery_role(db, "disc_child", [oauth_perm("read", "*.*")])
       app_id, _client_id = create_test_app(db, "disc-child",
@@ -322,9 +322,9 @@ describe "GET /Api/iam/apps/:slug/discovery" do
         discovery_session_headers(account_id, role_id))
       assert_http_status(resp, 404)
     end
-  end
 
-  it "refuses a bare child grant without the parent grant" do
+    # refuses a bare child grant without the parent grant
+    discovery_reset_scenario
     with_db do |db|
       role_id = create_discovery_role(db, "disc_bare_child", [oauth_perm("read", "*.*")])
       app_id, _client_id = create_test_app(db, "disc-bare-child",
@@ -335,9 +335,9 @@ describe "GET /Api/iam/apps/:slug/discovery" do
         discovery_session_headers(account_id, role_id))
       assert_http_status(resp, 404)
     end
-  end
 
-  it "walks composition children when the app grants every level" do
+    # walks composition children when the app grants every level
+    discovery_reset_scenario
     with_db do |db|
       role_id = create_discovery_role(db, "disc_tree", [oauth_perm("read", "*.*")])
       app_id, _client_id = create_test_app(db, "disc-tree",
@@ -361,9 +361,9 @@ describe "GET /Api/iam/apps/:slug/discovery" do
       comment["actions"].as_h.should be_empty
       comment["children"].as_h.should be_empty
     end
-  end
 
-  it "drops a composition child its carve-out removes" do
+    # drops a composition child its carve-out removes
+    discovery_reset_scenario
     with_db do |db|
       role_id = create_discovery_role(db, "disc_carve_child", [
         {"action" => "read", "on" => "*.*", "except" => ["crm.Comment"]},
@@ -390,9 +390,9 @@ describe "GET /Api/iam/apps/:slug/discovery" do
       body["doctypes"].as_h.keys.should eq(["crm.Contact"])
       body["permissions"].as_h.keys.sort!.should eq(["crm.Contact", "crm.Contact.except.read"])
     end
-  end
 
-  it "keeps a composition child when only one of two actions is carved out" do
+    # keeps a composition child when only one of two actions is carved out
+    discovery_reset_scenario
     with_db do |db|
       role_id = create_discovery_role(db, "disc_carve_action", [
         {"action" => "read", "on" => "*.*", "except" => ["crm.Comment"]},
@@ -418,9 +418,9 @@ describe "GET /Api/iam/apps/:slug/discovery" do
       body["permissions"]["crm.Comment"].as_a.map(&.as_s).should eq(["update"])
       body["permissions"]["crm.Contact"].as_a.map(&.as_s).sort!.should eq(["read", "update"])
     end
-  end
 
-  it "walks a composition grandchild into the cross-section" do
+    # walks a composition grandchild into the cross-section
+    discovery_reset_scenario
     with_db do |db|
       create_discovery_doctype(db, "crm.LogEntry", %({
         "doctype": "LogEntry", "domain": "crm", "schema_version": 1,
@@ -479,9 +479,9 @@ describe "GET /Api/iam/apps/:slug/discovery" do
       rows = JSON.parse(tasks.body)["data"].as_a
       rows.any? { |row| row["meta"]["id"].as_s == task_id }.should be_true
     end
-  end
 
-  it "reaches a composition child only when the app and role carry every level" do
+    # reaches a composition child only when the app and role carry every level
+    discovery_reset_scenario
     with_db do |db|
       parent_only = create_discovery_role(db, "disc_parent_only", [oauth_perm("read", "crm.Contact")])
       parent_and_child = create_discovery_role(db, "disc_parent_child", [
@@ -509,9 +509,9 @@ describe "GET /Api/iam/apps/:slug/discovery" do
       assert_http_status(resp, 200)
       JSON.parse(resp.body)["doctypes"].as_h.keys.sort!.should eq(["crm.Comment", "crm.Contact"])
     end
-  end
 
-  it "keeps the payload aligned with enforcement: listed doctypes read, omitted children are refused" do
+    # keeps the payload aligned with enforcement: listed doctypes read, omitted children are refused
+    discovery_reset_scenario
     with_db do |db|
       wildcard_role = create_discovery_role(db, "disc_eq_wild", [oauth_perm("read", "*.*")])
       parent_only = create_discovery_role(db, "disc_eq_parent", [oauth_perm("read", "crm.Contact")])
@@ -551,9 +551,9 @@ describe "GET /Api/iam/apps/:slug/discovery" do
       assert_http_status(
         get_discovery("/Api/crm/Contact/#{contact_id}/comments", bearer_headers(token)), 403)
     end
-  end
 
-  it "gates a composition child on the app and role lines at each level" do
+    # gates a composition child on the app and role lines at each level
+    discovery_reset_scenario
     with_db do |db|
       parent_only = create_discovery_role(db, "disc_nested_gap", [oauth_perm("read", "crm.Contact")])
       parent_and_child = create_discovery_role(db, "disc_nested_full", [
@@ -595,7 +595,7 @@ describe "GET /Api/iam/apps/:slug/discovery" do
     end
   end
 
-  it "serves the ?role= answer for a second assigned role" do
+  it "serves role switching, app tokens, API keys and all sad paths" do
     with_db do |db|
       r1 = create_discovery_role(db, "disc_role_one", [
         oauth_perm("read", "*.*"), oauth_perm("update", "*.*"),
@@ -617,9 +617,9 @@ describe "GET /Api/iam/apps/:slug/discovery" do
       JSON.parse(switched.body)["role"].as_s.should eq(r2)
       JSON.parse(switched.body)["permissions"].as_h.should eq({"crm.Contact" => ["read"]})
     end
-  end
 
-  it "answers the same payload to an app token and to the user path for the same role" do
+    # answers the same payload to an app token and to the user path for the same role
+    discovery_reset_scenario
     with_db do |db|
       role_id = create_discovery_role(db, "disc_equiv", [
         oauth_perm("read", "*.*"), oauth_perm("update", "*.*"),
@@ -640,9 +640,9 @@ describe "GET /Api/iam/apps/:slug/discovery" do
 
       app_token.body.should eq(user.body)
     end
-  end
 
-  it "serves an app-owned API key caller for its own app" do
+    # serves an app-owned API key caller for its own app
+    discovery_reset_scenario
     with_db do |db|
       role_id = create_discovery_role(db, "disc_key_reader", [oauth_perm("read", "*.*")])
       app_id, _client_id = create_test_app(db, "disc-key",
@@ -662,9 +662,9 @@ describe "GET /Api/iam/apps/:slug/discovery" do
       assert_http_status(resp, 200)
       resp.body.should eq(user.body)
     end
-  end
 
-  it "discovers a no_launcher app" do
+    # discovers a no_launcher app
+    discovery_reset_scenario
     with_db do |db|
       role_id = create_discovery_role(db, "disc_headless", [oauth_perm("read", "*.*")])
       app_id, _client_id = create_test_app(db, "disc-headless", no_launcher: true,
@@ -675,11 +675,11 @@ describe "GET /Api/iam/apps/:slug/discovery" do
         discovery_session_headers(account_id, role_id))
       assert_http_status(resp, 200)
     end
-  end
 
-  # ── Sad paths ──────────────────────────────────────────────────────────
+    # ── Sad paths ──────────────────────────────────────────────────────────
 
-  it "answers the non-disclosing 404 for an unknown slug" do
+    # answers the non-disclosing 404 for an unknown slug
+    discovery_reset_scenario
     with_db do |db|
       role_id = create_discovery_role(db, "disc_unknown", [oauth_perm("read", "*.*")])
       account_id = create_test_account(db, roles: [role_id], default_role: role_id)
@@ -688,9 +688,9 @@ describe "GET /Api/iam/apps/:slug/discovery" do
         discovery_session_headers(account_id, role_id))
       assert_http_status(resp, 404)
     end
-  end
 
-  it "answers 404 for a disabled app and for a draft app" do
+    # answers 404 for a disabled app and for a draft app
+    discovery_reset_scenario
     with_db do |db|
       role_id = create_discovery_role(db, "disc_status", [oauth_perm("read", "*.*")])
       account_id = create_test_account(db, roles: [role_id], default_role: role_id)
@@ -706,9 +706,9 @@ describe "GET /Api/iam/apps/:slug/discovery" do
       assert_http_status(
         get_discovery("/Api/iam/apps/#{app_slug(db, draft_id)}/discovery", headers), 404)
     end
-  end
 
-  it "answers 404 when the role misses a required action, and the launcher still lists the app" do
+    # answers 404 when the role misses a required action, and the launcher still lists the app
+    discovery_reset_scenario
     with_db do |db|
       role_id = create_discovery_role(db, "disc_short", [oauth_perm("read", "*.*")])
       app_id, _client_id = create_test_app(db, "disc-short",
@@ -723,9 +723,9 @@ describe "GET /Api/iam/apps/:slug/discovery" do
       apps.size.should eq(1)
       apps.first.usable.should be_false
     end
-  end
 
-  it "answers 404 when a carve-out removes the whole grant reach" do
+    # answers 404 when a carve-out removes the whole grant reach
+    discovery_reset_scenario
     with_db do |db|
       role_id = create_discovery_role(db, "disc_carved", [
         {"action" => "read", "on" => "*.*", "except" => ["crm.Contact"]},
@@ -738,9 +738,9 @@ describe "GET /Api/iam/apps/:slug/discovery" do
         discovery_session_headers(account_id, role_id))
       assert_http_status(resp, 404)
     end
-  end
 
-  it "answers 404 for an app-scoped caller asking for another app" do
+    # answers 404 for an app-scoped caller asking for another app
+    discovery_reset_scenario
     with_db do |db|
       role_id = create_discovery_role(db, "disc_scoped", [oauth_perm("read", "*.*")])
       app_a, _ = create_test_app(db, "disc-mine",
@@ -753,9 +753,9 @@ describe "GET /Api/iam/apps/:slug/discovery" do
       resp = get_discovery("/Api/iam/apps/#{app_slug(db, app_b)}/discovery", bearer_headers(token))
       assert_http_status(resp, 404)
     end
-  end
 
-  it "refuses ?role= for an app-scoped caller with 422" do
+    # refuses ?role= for an app-scoped caller with 422
+    discovery_reset_scenario
     with_db do |db|
       role_id = create_discovery_role(db, "disc_pinned", [oauth_perm("read", "*.*")])
       app_id, _ = create_test_app(db, "disc-pinned",
@@ -767,9 +767,9 @@ describe "GET /Api/iam/apps/:slug/discovery" do
         bearer_headers(token))
       assert_http_status(resp, 422)
     end
-  end
 
-  it "refuses a ?role= the account does not hold with 422" do
+    # refuses a ?role= the account does not hold with 422
+    discovery_reset_scenario
     with_db do |db|
       role_id = create_discovery_role(db, "disc_assign", [oauth_perm("read", "*.*")])
       other = create_discovery_role(db, "disc_unassigned", [oauth_perm("read", "*.*")])
@@ -781,9 +781,9 @@ describe "GET /Api/iam/apps/:slug/discovery" do
         discovery_session_headers(account_id, role_id))
       assert_http_status(resp, 422)
     end
-  end
 
-  it "refuses an assigned ?role= whose projection row is gone with 422" do
+    # refuses an assigned ?role= whose projection row is gone with 422
+    discovery_reset_scenario
     with_db do |db|
       role_id = create_discovery_role(db, "disc_alive", [oauth_perm("read", "*.*")])
       app_id, _ = create_test_app(db, "disc-gone",
@@ -794,13 +794,13 @@ describe "GET /Api/iam/apps/:slug/discovery" do
         discovery_session_headers(account_id, role_id))
       assert_http_status(resp, 422)
     end
-  end
 
-  it "answers 401 without a credential" do
+    # answers 401 without a credential
+    discovery_reset_scenario
     get_discovery("/Api/iam/apps/whatever/discovery", HTTP::Headers.new).status_code.should eq(401)
-  end
 
-  it "never leaks the OAuth registration fields" do
+    # never leaks the OAuth registration fields
+    discovery_reset_scenario
     with_db do |db|
       role_id = create_discovery_role(db, "disc_secrets", [oauth_perm("read", "*.*")])
       app_id, _ = create_test_app(db, "disc-secrets",
@@ -818,7 +818,7 @@ describe "GET /Api/iam/apps/:slug/discovery" do
 
   # ── Caching (Phase 2b) ─────────────────────────────────────────────────
 
-  it "serves the second call from the cache and rebuilds after the doctype fanout" do
+  it "caches, revalidates with ETag, and rebuilds after fanout and staleness" do
     with_db do |db|
       role_id = create_discovery_role(db, "disc_cache", [oauth_perm("read", "*.*")])
       app_id, _ = create_test_app(db, "disc-cache",
@@ -848,9 +848,9 @@ describe "GET /Api/iam/apps/:slug/discovery" do
       third.body.should contain("A robot")
       third.headers["ETag"].should_not eq(first.headers["ETag"])
     end
-  end
 
-  it "answers the same body and ETag to two accounts holding the same role" do
+    # answers the same body and ETag to two accounts holding the same role
+    discovery_reset_scenario
     with_db do |db|
       role_id = create_discovery_role(db, "disc_shared", [oauth_perm("read", "*.*")])
       app_id, _ = create_test_app(db, "disc-shared",
@@ -867,9 +867,9 @@ describe "GET /Api/iam/apps/:slug/discovery" do
       r2.headers["ETag"].should eq(r1.headers["ETag"])
       Facet::App::DiscoveryCache.size.should eq(1)
     end
-  end
 
-  it "answers 304 with revalidation headers on a matching If-None-Match" do
+    # answers 304 with revalidation headers on a matching If-None-Match
+    discovery_reset_scenario
     with_db do |db|
       role_id = create_discovery_role(db, "disc_304", [oauth_perm("read", "*.*")])
       app_id, _ = create_test_app(db, "disc-304",
@@ -890,9 +890,9 @@ describe "GET /Api/iam/apps/:slug/discovery" do
       revalidated.headers["Cache-Control"].should eq("private, no-cache")
       revalidated.headers["Vary"].should eq("Authorization, Cookie")
     end
-  end
 
-  it "answers 200 with the body on a stale If-None-Match" do
+    # answers 200 with the body on a stale If-None-Match
+    discovery_reset_scenario
     with_db do |db|
       role_id = create_discovery_role(db, "disc_stale", [oauth_perm("read", "*.*")])
       app_id, _ = create_test_app(db, "disc-stale",
@@ -908,9 +908,9 @@ describe "GET /Api/iam/apps/:slug/discovery" do
       assert_http_status(old, 200)
       old.body.should eq(first.body)
     end
-  end
 
-  it "answers 404 — never 304 — when a warm role loses a required action" do
+    # answers 404 — never 304 — when a warm role loses a required action
+    discovery_reset_scenario
     with_db do |db|
       role_id = create_discovery_role(db, "disc_lose", [
         oauth_perm("read", "*.*"), oauth_perm("update", "*.*"),
@@ -936,9 +936,9 @@ describe "GET /Api/iam/apps/:slug/discovery" do
       gate = get_discovery(path, with_header(headers, "If-None-Match", etag))
       assert_http_status(gate, 404)
     end
-  end
 
-  it "rebuilds one app on a grant change and keeps the other app's entries" do
+    # rebuilds one app on a grant change and keeps the other app's entries
+    discovery_reset_scenario
     with_db do |db|
       role_id = create_discovery_role(db, "disc_two_apps", [oauth_perm("read", "*.*")])
       app_a, _ = create_test_app(db, "disc-app-a",
@@ -974,9 +974,9 @@ describe "GET /Api/iam/apps/:slug/discovery" do
       assert_http_status(b2, 200)
       b2.headers["ETag"].should eq(b1.headers["ETag"])
     end
-  end
 
-  it "re-masks the fields when the role's visible_tags change" do
+    # re-masks the fields when the role's visible_tags change
+    discovery_reset_scenario
     with_db do |db|
       role_id = create_discovery_role(db, "disc_remask", [oauth_perm("read", "*.*")], tags: ["default"])
       app_id, _ = create_test_app(db, "disc-remask",
@@ -1002,9 +1002,9 @@ describe "GET /Api/iam/apps/:slug/discovery" do
       fields.has_key?("ssn").should be_true
       fields["profile"].as_h.has_key?("properties").should be_false # the unfiltered walk
     end
-  end
 
-  it "follows a doctype field change and a new doctype under a domain-wide grant" do
+    # follows a doctype field change and a new doctype under a domain-wide grant
+    discovery_reset_scenario
     with_db do |db|
       role_id = create_discovery_role(db, "disc_schema", [oauth_perm("read", "*.*")])
       app_id, _ = create_test_app(db, "disc-schema",
@@ -1055,9 +1055,9 @@ describe "GET /Api/iam/apps/:slug/discovery" do
       JSON.parse(third.body)["doctypes"].as_h.keys.sort!.should eq(
         ["crm.Comment", "crm.Contact", "crm.Deal", "crm.Invoice"])
     end
-  end
 
-  it "rebuilds an entry the staleness bound expired when the fanout was missed" do
+    # rebuilds an entry the staleness bound expired when the fanout was missed
+    discovery_reset_scenario
     with_db do |db|
       role_id = create_discovery_role(db, "disc_ttl", [oauth_perm("read", "*.*")])
       app_id, _ = create_test_app(db, "disc-ttl",
@@ -1081,9 +1081,9 @@ describe "GET /Api/iam/apps/:slug/discovery" do
         e4.usable.should be_false              # the rebuild sees the disabled app
       end
     end
-  end
 
-  it "caches a refusal: repeated 404 calls do not rebuild until eviction" do
+    # caches a refusal: repeated 404 calls do not rebuild until eviction
+    discovery_reset_scenario
     with_db do |db|
       role_id = create_discovery_role(db, "disc_refused", [oauth_perm("read", "*.*")])
       app_id, _ = create_test_app(db, "disc-refused",
@@ -1106,9 +1106,9 @@ describe "GET /Api/iam/apps/:slug/discovery" do
       fanout_role_changed(role_id)
       assert_http_status(get_discovery(path, headers), 200)
     end
-  end
 
-  it "marks an entry stale when the eviction lands mid-build" do
+    # marks an entry stale when the eviction lands mid-build
+    discovery_reset_scenario
     with_db do |db|
       role_id = create_discovery_role(db, "disc_race", [oauth_perm("read", "*.*")])
       app_id, _ = create_test_app(db, "disc-race",
@@ -1142,6 +1142,23 @@ end
 # each doctype is built inline through the real document pipeline with the
 # exact shape the assertions read: tagged fields (top-level and nested), a
 # named action, a child relation, and a named scope.
+
+private def discovery_reset_scenario : Nil
+  with_db do |db|
+    db.exec(SeededBaseline::TRUNCATE_SQL)
+  end
+  Facet::Doctype::DefinitionStore.cache.clear
+  Facet::Grants::Registry.mark_stale
+  Fiber.current.auth_context = nil
+  Facet::App::DiscoveryCache.reset
+  Facet::OAuth::OriginCache.reset
+  redis_cleanup
+  with_db do |db|
+    seed_app_doctypes(db)
+    seed_iam_doctypes(db)
+    seed_discovery_crm(db)
+  end
+end
 
 private def seed_discovery_crm(db) : Nil
   ensure_domain(db, "crm")

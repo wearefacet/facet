@@ -58,7 +58,7 @@ def seed_doctype_in_domain(db, source_domain, doctype_name)
 end
 
 module Facet::Hooks
-  describe Registry do
+  describe Registry, tags: "db" do
     # ── Build picks up event hooks from a published domain ───────────────
 
     it "builds event hooks from a published domain" do

@@ -25,7 +25,7 @@ HTTPTest.init
 # actual-response header mirroring for the two CORS-relevant surfaces:
 # `/OAuth/token` and `/Api/*`.
 
-describe "OAuth::Cors" do
+describe "OAuth::Cors", tags: ["db", "redis"] do
   around_each do |example|
     redis_cleanup
     # AuthHandler is OFF: only the CORS handler is under test. CORS applies
@@ -48,12 +48,13 @@ describe "OAuth::Cors" do
   end
 
   describe "OPTIONS /OAuth/token preflight" do
-    it "returns 204 with CORS headers for a registered origin" do
+    it "handles registered, unregistered, and missing origins" do
       with_db do |db|
         create_test_app(db, "test-app",
           redirect_uris: ["https://app.example.com/cb"],
           allowed_origins: ["https://app.example.com"])
 
+        # Case: returns 204 with CORS headers for a registered origin
         headers = HTTP::Headers{
           "Origin"       => "https://app.example.com",
           "Content-Type" => "application/x-www-form-urlencoded",
@@ -70,13 +71,8 @@ describe "OAuth::Cors" do
         # blocks the actual exchange.
         resp.headers["Access-Control-Allow-Headers"]?.to_s.should contain("DPoP")
         resp.headers["Vary"]?.to_s.should contain("Origin")
-      end
-    end
 
-    it "returns 204 without CORS Allow-Origin for an unregistered origin" do
-      with_db do |db|
-        create_test_app(db, "test-app", allowed_origins: ["https://app.example.com"])
-
+        # Case: returns 204 without CORS Allow-Origin for an unregistered origin
         headers = HTTP::Headers{
           "Origin"       => "https://attacker.example.com",
           "Content-Type" => "application/x-www-form-urlencoded",
@@ -87,13 +83,8 @@ describe "OAuth::Cors" do
         # No Allow-Origin → browser blocks the subsequent actual request.
         resp.headers["Access-Control-Allow-Origin"]?.should be_nil
         resp.headers["Vary"]?.to_s.should contain("Origin")
-      end
-    end
 
-    it "returns 204 without CORS Allow-Origin when there is no Origin header" do
-      with_db do |db|
-        create_test_app(db, "test-app", allowed_origins: ["https://app.example.com"])
-
+        # Case: returns 204 without CORS Allow-Origin when there is no Origin header
         resp = call_api(HTTP::Request.new("OPTIONS", "/OAuth/token"))
         assert_http_status(resp, 204)
         resp.headers["Access-Control-Allow-Origin"]?.should be_nil
@@ -102,10 +93,14 @@ describe "OAuth::Cors" do
   end
 
   describe "OPTIONS /Api/* preflight" do
-    it "echoes CORS Allow-Origin for a registered origin" do
+    # F07-05 — the API serves PATCH, PUT, and DELETE under /Api/*. A
+    # browser preflights every non-safelisted method, so the preflight
+    # must declare the write verbs or the browser blocks the real call.
+    it "echoes a registered origin and declares every write method" do
       with_db do |db|
         create_test_app(db, "test-app", allowed_origins: ["https://app.example.com"])
 
+        # Case: echoes CORS Allow-Origin for a registered origin
         headers = HTTP::Headers{
           "Origin"       => "https://app.example.com",
           "Content-Type" => "application/json",
@@ -117,24 +112,20 @@ describe "OAuth::Cors" do
         resp.headers["Access-Control-Allow-Credentials"]?.should be_nil
         # DPoP-bound API reads arrive with the `DPoP` proof header set.
         resp.headers["Access-Control-Allow-Headers"]?.to_s.should contain("DPoP")
-      end
-    end
 
-    # F07-05 — the API serves PATCH, PUT, and DELETE under /Api/*. A
-    # browser preflights every non-safelisted method, so the preflight
-    # must declare the write verbs or the browser blocks the real call.
-    it "declares the write verbs and QUERY in Access-Control-Allow-Methods (F07-05)" do
-      with_db do |db|
-        create_test_app(db, "test-app", allowed_origins: ["https://app.example.com"])
-
+        # Case: declares the write verbs and QUERY in Access-Control-Allow-Methods (F07-05)
         headers = HTTP::Headers{"Origin" => "https://app.example.com"}
         resp = call_api(HTTP::Request.new("OPTIONS", "/Api/crm/Contact", headers: headers))
 
         assert_http_status(resp, 204)
         methods = resp.headers["Access-Control-Allow-Methods"].split(',').map(&.strip)
-        %w[GET POST PATCH PUT DELETE QUERY OPTIONS].each do |verb|
-          methods.should contain(verb)
-        end
+        methods.should contain("GET")
+        methods.should contain("POST")
+        methods.should contain("PATCH")
+        methods.should contain("PUT")
+        methods.should contain("DELETE")
+        methods.should contain("QUERY")
+        methods.should contain("OPTIONS")
       end
     end
   end
@@ -154,22 +145,18 @@ describe "OAuth::Cors" do
   end
 
   describe "OPTIONS /OAuth/client-info preflight (B-22)" do
-    it "echoes CORS Allow-Origin for a registered origin" do
+    it "handles registered and unregistered origins" do
       with_db do |db|
         create_test_app(db, "test-app", allowed_origins: ["https://app.example.com"])
 
+        # Case: echoes CORS Allow-Origin for a registered origin
         headers = HTTP::Headers{"Origin" => "https://app.example.com"}
         resp = call_api(HTTP::Request.new("OPTIONS", "/OAuth/client-info?slug=whatever", headers: headers))
 
         assert_http_status(resp, 204)
         resp.headers["Access-Control-Allow-Origin"]?.should eq("https://app.example.com")
-      end
-    end
 
-    it "sends no ACAO for an unregistered origin" do
-      with_db do |db|
-        create_test_app(db, "test-app", allowed_origins: ["https://app.example.com"])
-
+        # Case: sends no ACAO for an unregistered origin
         headers = HTTP::Headers{"Origin" => "https://stranger.example.com"}
         resp = call_api(HTTP::Request.new("OPTIONS", "/OAuth/client-info?slug=whatever", headers: headers))
 
@@ -208,10 +195,11 @@ describe "OAuth::Cors" do
   end
 
   describe "actual responses (non-OPTIONS)" do
-    it "mirrors Access-Control-Allow-Origin on a /Api/* response when Origin is registered" do
+    it "handles registered, unregistered, and missing origins" do
       with_db do |db|
         create_test_app(db, "test-app", allowed_origins: ["https://app.example.com"])
 
+        # Case: mirrors Access-Control-Allow-Origin on a /Api/* response when Origin is registered
         # GET /Api/iam/me without auth yields 200 from `extract_account_id` →
         # 401 JSON shape. The CORS handler still adds headerscircling back to
         # the AuthHandler-protected path; we only assert CORS-headers presence,
@@ -221,23 +209,13 @@ describe "OAuth::Cors" do
         resp.headers["Access-Control-Allow-Origin"]?.should eq("https://app.example.com")
         resp.headers["Access-Control-Allow-Credentials"]?.should be_nil
         resp.headers["Vary"]?.to_s.should contain("Origin")
-      end
-    end
 
-    it "does not mirror CORS headers when the Origin is not registered" do
-      with_db do |db|
-        create_test_app(db, "test-app", allowed_origins: ["https://app.example.com"])
-
+        # Case: does not mirror CORS headers when the Origin is not registered
         headers = HTTP::Headers{"Origin" => "https://attacker.example.com"}
         resp = call_api(HTTP::Request.new("GET", "/Api/iam/me", headers: headers))
         resp.headers["Access-Control-Allow-Origin"]?.should be_nil
-      end
-    end
 
-    it "does not add CORS headers when there is no Origin header" do
-      with_db do |db|
-        create_test_app(db, "test-app", allowed_origins: ["https://app.example.com"])
-
+        # Case: does not add CORS headers when there is no Origin header
         resp = call_api(HTTP::Request.new("GET", "/Api/iam/me"))
         resp.headers["Access-Control-Allow-Origin"]?.should be_nil
       end

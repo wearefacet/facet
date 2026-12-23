@@ -56,8 +56,8 @@ require "./support/money_helper"
 #
 # Each spec worker process gets its own clone of the template database,
 # ensuring full isolation without connection churn between examples.
-# Data tables (mutations, projections) are truncated before each example
-# for a clean per-test state.
+# Data tables (mutations, projections) are truncated before examples with
+# the `db` tag. Pure examples skip this cleanup.
 
 # Builds an admin URL pointing to the `postgres` database for management ops.
 private def admin_database_url : String
@@ -260,81 +260,84 @@ rescue ex : DB::ConnectionRefused | PQ::ConnectionError | IO::Error
 end
 
 Spec.before_suite do
-  # Run `Index::Manager.sync` in synchronous mode for the duration of the
-  # spec suite. This swaps the production non-blocking behaviour
-  # (`CREATE INDEX CONCURRENTLY` + background fiber + per-test drain) for
-  # an inline `CREATE INDEX` on a fresh singleton-pool connection. Two
-  # reasons: (a) `CREATE INDEX` is significantly faster than `CONCURRENTLY`
-  # on the small test DB (single table scan, no waiting for in-flight
-  # transactions); (b) the synchronous path takes no SHARE lock, so the
-  # per-test `TRUNCATE` cannot deadlock against in-flight DDL. The
-  # concurrent path is still exercised in `spec/index/manager_spec.cr`'s
-  # "concurrent mode" example group — see `Manager.synchronous?`'s doc for
-  # the production default and the pattern (mirrors
-  # `Event::Publisher.manager = InProcessManager.new`).
-  Facet::Index::Manager.synchronous = true
+  SpecResourceContext.suite do
+    SpecResourceCleanupProbe.record_suite_setup
+    # Run `Index::Manager.sync` in synchronous mode for the duration of the
+    # spec suite. This swaps the production non-blocking behaviour
+    # (`CREATE INDEX CONCURRENTLY` + background fiber + per-test drain) for
+    # an inline `CREATE INDEX` on a fresh singleton-pool connection. Two
+    # reasons: (a) `CREATE INDEX` is significantly faster than `CONCURRENTLY`
+    # on the small test DB (single table scan, no waiting for in-flight
+    # transactions); (b) the synchronous path takes no SHARE lock, so the
+    # per-test `TRUNCATE` cannot deadlock against in-flight DDL. The
+    # concurrent path is still exercised in `spec/index/manager_spec.cr`'s
+    # "concurrent mode" example group — see `Manager.synchronous?`'s doc for
+    # the production default and the pattern (mirrors
+    # `Event::Publisher.manager = InProcessManager.new`).
+    Facet::Index::Manager.synchronous = true
 
-  # Skip the `core.Currency` seed *documents* for every re-seed in this
-  # suite. Money validation reads the in-memory registry registered just
-  # below — it never consults the currency rows — and re-creating ~160
-  # currency documents through the full document pipeline on every
-  # per-example `Seed.seed` call dominated the suite's runtime (~300 ms of
-  # each ~500 ms re-seed). Definitions still seed; the DB-coupled currency
-  # hydration path stays covered by `spec/currency_spec.cr`, which
-  # builds its own currency rows.
-  Facet::Doctype::Seed.document_exclusions = ["core.Currency"]
+    # Skip the `core.Currency` seed *documents* for every re-seed in this
+    # suite. Money validation reads the in-memory registry registered just
+    # below — it never consults the currency rows — and re-creating ~160
+    # currency documents through the full document pipeline on every
+    # per-example `Seed.seed` call dominated the suite's runtime (~300 ms of
+    # each ~500 ms re-seed). Definitions still seed; the DB-coupled currency
+    # hydration path stays covered by `spec/currency_spec.cr`, which
+    # builds its own currency rows.
+    Facet::Doctype::Seed.document_exclusions = ["core.Currency"]
 
-  # Register the currency seed set into the in-memory registry so money
-  # fixture seeding (which writes `{"currency":"USD"}` money objects) passes
-  # per-value `MoneyType#validate`, and so money filter parsing in list specs
-  # can resolve known tickers. The per-example truncation wipes the seeded
-  # `core.Currency` projections, so specs rely on the in-memory registration;
-  # the DB-coupled hydration path is exercised in `spec/currency_spec.cr`.
-  register_seed_currencies
+    # Register the currency seed set into the in-memory registry so money
+    # fixture seeding (which writes `{"currency":"USD"}` money objects) passes
+    # per-value `MoneyType#validate`, and so money filter parsing in list specs
+    # can resolve known tickers. The per-example truncation wipes the seeded
+    # `core.Currency` projections, so specs rely on the in-memory registration;
+    # the DB-coupled hydration path is exercised in `spec/currency_spec.cr`.
+    register_seed_currencies
 
-  verify_test_database
-  setup_template_database
-  provision_worker_database
+    verify_test_database
+    setup_template_database
+    provision_worker_database
 
-  # Snapshot the seeded baseline before anything truncates it. Every later
-  # `restore_seeded_baseline` call copies these rows back in ~13 ms instead
-  # of re-running the ~320 ms seed pipeline (see seeded_baseline_helper.cr).
-  DB.open(ENV.fetch("DATABASE_URL")) do |db|
-    conn = db.checkout
-    begin
-      SeededBaseline.create_snapshot(conn)
-    ensure
-      conn.release
+    # Snapshot the seeded baseline before anything truncates it. Every later
+    # `restore_seeded_baseline` call copies these rows back in ~13 ms instead
+    # of re-running the ~320 ms seed pipeline (see seeded_baseline_helper.cr).
+    DB.open(ENV.fetch("DATABASE_URL")) do |db|
+      conn = db.checkout
+      begin
+        SeededBaseline.create_snapshot(conn)
+      ensure
+        conn.release
+      end
     end
-  end
 
-  # Reload the config before the pools open. Seeding the template runs the
-  # document pipeline, and its hooks read `Config.instance` — the first
-  # load froze `!env DATABASE_URL` expansions while ENV still pointed at
-  # the template database. The cluster's pool URLs must point at the
-  # worker database this process owns, so drop the cached instance; the
-  # next access reloads config.test.yml against the worker URL.
-  Facet::Config.reset!
+    # Reload the config before the pools open. Seeding the template runs the
+    # document pipeline, and its hooks read `Config.instance` — the first
+    # load froze `!env DATABASE_URL` expansions while ENV still pointed at
+    # the template database. The cluster's pool URLs must point at the
+    # worker database this process owns, so drop the cached instance; the
+    # next access reloads config.test.yml against the worker URL.
+    Facet::Config.reset!
 
-  # Initialize the singleton connection pool for the worker's private DB.
-  # Initialize OpenTelemetry with NullExporter for tests
-  Facet::Telemetry.init
+    # Initialize the singleton connection pool for the worker's private DB.
+    # Initialize OpenTelemetry with NullExporter for tests
+    Facet::Telemetry.init
 
-  init_suite_database_pool
+    init_suite_database_pool
 
-  # Set up an InProcessManager so specs that touch Publisher.enqueue/flush
-  # work without a real Redis connection. Events are stored in memory.
-  Facet::Event::Publisher.manager = Facet::Event::InProcessManager.new
+    # Set up an InProcessManager so specs that touch Publisher.enqueue/flush
+    # work without a real Redis connection. Events are stored in memory.
+    Facet::Event::Publisher.manager = Facet::Event::InProcessManager.new
 
-  # Snapshot the managed indexes and statistics objects present at suite
-  # start. The per-example `reset_managed_indexes` drops only what this
-  # snapshot does not contain, so a seeded index (and its `doctype_indexes`
-  # row) survives — `sync` then keeps it `active` and never re-creates a
-  # physical unique index over seeded rows (which would reject a legitimate
-  # duplicate insert, e.g. two `test@example.com` accounts). See
-  # `reset_managed_indexes`.
-  DB.open(ENV.fetch("DATABASE_URL")) do |db|
-    ManagedIndexBaseline.capture(db)
+    # Snapshot the managed indexes and statistics objects present at suite
+    # start. The per-example `reset_managed_indexes` drops only what this
+    # snapshot does not contain, so a seeded index (and its `doctype_indexes`
+    # row) survives — `sync` then keeps it `active` and never re-creates a
+    # physical unique index over seeded rows (which would reject a legitimate
+    # duplicate insert, e.g. two `test@example.com` accounts). See
+    # `reset_managed_indexes`.
+    DB.open(ENV.fetch("DATABASE_URL")) do |db|
+      ManagedIndexBaseline.capture(db)
+    end
   end
 end
 
@@ -351,7 +354,8 @@ Spec.before_each do
   # fallback rather than the main code path; it costs nothing when not
   # engaged. It also resets the accumulated managed indexes and statistics
   # objects before truncating; see `reset_managed_indexes`.
-  truncate_with_retry
+  SpecResourceContext.validate_current!
+  truncate_with_retry if SpecResourceContext.database_cleanup?
 
   # Clear the fiber-local doctype definition cache to prevent tests from
   # seeing stale definitions (e.g. a doctype definition that was loaded in
@@ -506,6 +510,7 @@ end
 # `doctype_indexes` rows. The `doctype_indexes` rows go with the indexes: a
 # dropped index left marked `active` would make `sync` skip re-creating it.
 private def reset_managed_indexes(db : DB::Database) : Nil
+  SpecResourceCleanupProbe.record_index_reset
   baseline_indexes = ManagedIndexBaseline.index_names
   baseline_stats = ManagedIndexBaseline.statistics_names
 
@@ -546,6 +551,7 @@ private def truncate_with_retry(max_attempts : Int = 5) : Nil
   reset_managed_indexes(db)
   attempts = 0
   loop do
+    SpecResourceCleanupProbe.record_truncate
     db.exec(SeededBaseline::TRUNCATE_SQL)
     return
   rescue ex : PQ::PQError
@@ -581,13 +587,19 @@ end
 # The same contract applies to the test upload directory: at_exit runs even
 # on a killed worker, so the `tmp/uploads/test` tree is swept reliably.
 at_exit do
-  teardown_worker_database
-  teardown_test_uploads
+  SpecResourceContext.suite do
+    SpecResourceCleanupProbe.record_suite_teardown
+    teardown_worker_database
+    teardown_test_uploads
+  end
 end
 
 Spec.after_suite do
-  teardown_worker_database
-  teardown_test_uploads
+  SpecResourceContext.suite do
+    SpecResourceCleanupProbe.record_suite_teardown
+    teardown_worker_database
+    teardown_test_uploads
+  end
 end
 
 # ── Database reset helper (kept for backward compat) ──────────────────────
@@ -598,6 +610,17 @@ def db_reset : Nil
 end
 
 require "spec"
+
+require "./support/resource_context"
+require "./support/resource_cleanup_probe"
+require "./support/resource_guard"
+
+# Set the resource context outside every local around_each hook.
+Spec.around_each do |procsy|
+  SpecResourceContext.activate(procsy.example) do
+    procsy.run
+  end
+end
 
 # ── Load shared spec support ────────────────────────────────────────────────
 require "./support/db_helper"
@@ -610,6 +633,7 @@ require "./support/result_helper"
 require "./support/wait_helper"
 require "./support/redis_helper"
 require "./support/redis_proxy"
+require "./support/resource_redis_proxy_guard"
 require "./support/event_helper"
 require "./support/iam_helper"
 require "./support/rbac_helper"

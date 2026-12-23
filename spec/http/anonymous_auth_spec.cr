@@ -43,7 +43,7 @@ def seed_anonymous_usd(db : DB::Connection) : Nil
   result.should be_a(Facet::Document::Create::Result)
 end
 
-describe "HTTP anonymous role fallback" do
+describe "HTTP anonymous role fallback", tags: "db" do
   around_each do |example|
     Facet::HTTP::AuthHandler.enabled = true
     begin

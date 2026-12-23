@@ -41,7 +41,7 @@ private def ws_notifications_app_ctx : Facet::RBAC::AuthContext
 end
 
 describe Facet::Websocket::SubscriptionResolver do
-  describe "path resolution" do
+  describe "path resolution", tags: "db" do
     it "resolves a root document path" do
       Facet::Database.with_db do |db|
         create_test_document(db, "hr", "Employee", "hr.Employee.e1")
@@ -100,7 +100,7 @@ describe Facet::Websocket::SubscriptionResolver do
     end
   end
 
-  describe "RBAC authorization" do
+  describe "RBAC authorization", tags: "db" do
     it "allows system principal (full bypass)" do
       Facet::Database.with_db do |db|
         create_test_document(db, "hr", "Employee", "hr.Employee.e2")

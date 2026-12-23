@@ -28,7 +28,7 @@ private def fetch_row(db, id : String)
   end
 end
 
-describe Facet::Notification::Send do
+describe Facet::Notification::Send, tags: "db" do
   before_each do
     # The global per-example truncate covers `mutations` / `projections`
     # and their cascade children; `notifications` is not in the truncate

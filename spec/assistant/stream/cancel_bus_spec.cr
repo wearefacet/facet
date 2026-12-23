@@ -29,7 +29,7 @@ private def with_cancel_redis(url : String, & : ::Redis::Client ->)
   end
 end
 
-describe Facet::Assistant::Stream::CancelBus do
+describe Facet::Assistant::Stream::CancelBus, tags: "redis" do
   redis_url = TEST_CANCEL_REDIS_URL
 
   before_each do
@@ -37,12 +37,12 @@ describe Facet::Assistant::Stream::CancelBus do
   end
 
   describe ".publish / .channel / .cancel_key" do
-    it "builds channel and key names from the turn token" do
+    it "builds channel and key names from the turn token and sets the cancel key with a TTL on publish" do
+      # builds channel and key names from the turn token
       Facet::Assistant::Stream::CancelBus.channel("01ABC").should eq("assistant:cancel:01ABC")
       Facet::Assistant::Stream::CancelBus.cancel_key("01ABC").should eq("assistant:cancel:01ABC")
-    end
 
-    it "sets the cancel key with a TTL on publish" do
+      # sets the cancel key with a TTL on publish
       Facet::Assistant::Stream::CancelBus.publish("tok-ttl", redis_url, ttl_seconds: 10)
       with_cancel_redis(redis_url) do |r|
         r.get("assistant:cancel:tok-ttl").should eq("1")
@@ -51,7 +51,8 @@ describe Facet::Assistant::Stream::CancelBus do
   end
 
   describe ".subscribe" do
-    it "receives the cancel via live Pub/Sub when subscribed before publish" do
+    it "delivers live and raced cancels, arms the TTL, and closes idempotently" do
+      # receives the cancel via live Pub/Sub when subscribed before publish
       received = Channel(Bool).new
       turn_token = "tok-live-#{Unique.next}"
 
@@ -74,9 +75,8 @@ describe Facet::Assistant::Stream::CancelBus do
 
       received.receive.should be_true
       handle.close
-    end
 
-    it "catches a cancel that raced the subscription via the pre-loop GET" do
+      # catches a cancel that raced the subscription via the pre-loop GET
       received = Channel(Bool).new
       turn_token = "tok-race-#{Unique.next}"
 
@@ -89,9 +89,8 @@ describe Facet::Assistant::Stream::CancelBus do
 
       received.receive.should be_true
       handle.close
-    end
 
-    it "arms the publish TTL on the cancel key" do
+      # arms the publish TTL on the cancel key
       ttl = 10
       turn_token = "tok-exp-#{Unique.next}"
       Facet::Assistant::Stream::CancelBus.publish(turn_token, redis_url, ttl_seconds: ttl)
@@ -106,9 +105,8 @@ describe Facet::Assistant::Stream::CancelBus do
       with_cancel_redis(redis_url) do |r|
         r.get("assistant:cancel:#{turn_token}").should be_nil
       end
-    end
 
-    it "closing the handle is idempotent and unblocks the subscriber" do
+      # closing the handle is idempotent and unblocks the subscriber
       turn_token = "tok-close-#{Unique.next}"
       handle = Facet::Assistant::Stream::CancelBus.subscribe(turn_token, redis_url) { }
       handle.close

@@ -255,7 +255,22 @@ private def stop_worker(worker : Facet::Jobs::Worker) : Nil
   nil
 end
 
-describe Facet::Jobs::Worker do
+private def worker_reset_scenario : Nil
+  with_db do |db|
+    db.exec(SeededBaseline::TRUNCATE_SQL)
+    db.exec("DELETE FROM background_jobs")
+    db.exec("DELETE FROM webhook_calls")
+  end
+  Facet::Doctype::DefinitionStore.cache.clear
+  Facet::Grants::Registry.mark_stale
+  Fiber.current.auth_context = nil
+  Facet::MetricsCollectors.reset!
+  WorkerSpecState.reset
+  Facet::Metrics.reset
+  BlockingRegistry.current = BlockingState.new
+end
+
+describe Facet::Jobs::Worker, tags: "db" do
   before_each do
     # `background_jobs` (and any attempt-log tables) are not in the global
     # truncation list; each spec cleans up its own rows.
@@ -268,7 +283,9 @@ describe Facet::Jobs::Worker do
   end
 
   describe "#enqueue / #start" do
-    it "executes an enqueued job and writes succeeded" do
+    it "enqueues jobs, leaves them pending and persists handler result payloads" do
+
+      # executes an enqueued job and writes succeeded
       with_db do |db|
         worker = new_worker
         id = worker.enqueue(db, "test", JSON.parse(%({"n": 1})))
@@ -281,9 +298,9 @@ describe Facet::Jobs::Worker do
         row[:run_after].should be_nil
         stop_worker(worker)
       end
-    end
 
-    it "returns the new row id and leaves the row pending" do
+      # returns the new row id and leaves the row pending
+      worker_reset_scenario
       with_db do |db|
         worker = new_worker
         id = worker.enqueue(db, "test", JSON.parse(%({"n": 1})))
@@ -291,9 +308,9 @@ describe Facet::Jobs::Worker do
         row[:status].should eq "pending"
         row[:attempts].should eq 0
       end
-    end
 
-    it "persists the handler's result payload on the terminal row" do
+      # persists the handler's result payload on the terminal row
+      worker_reset_scenario
       with_db do |db|
         result = JSON.parse(%({"artifact_id": "01JART", "row_count": 7, "format": "json"}))
         WorkerSpecState.next_result = Facet::Jobs::Handler::Result.new(
@@ -314,7 +331,9 @@ describe Facet::Jobs::Worker do
   end
 
   describe "retry semantics" do
-    it "requeues a failed job with run_after pushed out while attempts remain" do
+    it "handles retries, max attempts, non-retryable jobs, exceptions and missing handlers" do
+
+      # requeues a failed job with run_after pushed out while attempts remain
       with_db do |db|
         worker = new_worker
         id = enqueue_row(db, max_attempts: 3, backoff: [3600, 7200])
@@ -345,9 +364,9 @@ describe Facet::Jobs::Worker do
         attempts_of(db, id).should eq 1
         stop_worker(worker)
       end
-    end
 
-    it "marks a job failed after max_attempts is reached" do
+      # marks a job failed after max_attempts is reached
+      worker_reset_scenario
       with_db do |db|
         worker = new_worker
         # nil backoff retries immediately, so attempts 1 and 2 land in
@@ -363,9 +382,9 @@ describe Facet::Jobs::Worker do
         row[:run_after].should be_nil
         stop_worker(worker)
       end
-    end
 
-    it "fails a non-retryable job on the first attempt" do
+      # fails a non-retryable job on the first attempt
+      worker_reset_scenario
       with_db do |db|
         worker = new_worker
         id = enqueue_row(db, max_attempts: 1)
@@ -379,9 +398,9 @@ describe Facet::Jobs::Worker do
         row[:run_after].should be_nil
         stop_worker(worker)
       end
-    end
 
-    it "treats an uncaught handler exception as a failure" do
+      # treats an uncaught handler exception as a failure
+      worker_reset_scenario
       with_db do |db|
         worker = new_worker(handlers: {"test" => ExplodingHandler} of String => Facet::Jobs::Handler.class)
         id = enqueue_row(db, max_attempts: 1)
@@ -396,9 +415,9 @@ describe Facet::Jobs::Worker do
         worker.running?.should be_true
         stop_worker(worker)
       end
-    end
 
-    it "records the exception class name when the exception has no message" do
+      # records the exception class name when the exception has no message
+      worker_reset_scenario
       with_db do |db|
         worker = new_worker(handlers: {"test" => SilentExplodingHandler} of String => Facet::Jobs::Handler.class)
         id = enqueue_row(db, max_attempts: 1)
@@ -408,9 +427,9 @@ describe Facet::Jobs::Worker do
         job_row(db, id).not_nil![:last_error].should eq "WorkerSpecMessageLessError"
         stop_worker(worker)
       end
-    end
 
-    it "appends the cause message when the exception has one" do
+      # appends the cause message when the exception has one
+      worker_reset_scenario
       with_db do |db|
         worker = new_worker(handlers: {"test" => CausedExplodingHandler} of String => Facet::Jobs::Handler.class)
         id = enqueue_row(db, max_attempts: 1)
@@ -420,9 +439,9 @@ describe Facet::Jobs::Worker do
         job_row(db, id).not_nil![:last_error].should eq "WorkerSpecMessageLessError: connection reset"
         stop_worker(worker)
       end
-    end
 
-    it "fails a job whose kind has no registered handler" do
+      # fails a job whose kind has no registered handler
+      worker_reset_scenario
       with_db do |db|
         worker = new_worker
         id = enqueue_row(db, "mystery")
@@ -437,6 +456,8 @@ describe Facet::Jobs::Worker do
 
   describe "claim gating" do
     it "does not claim a job whose run_after is in the future" do
+
+      # does not claim a job whose run_after is in the future
       with_db do |db|
         worker = new_worker
         future_id = enqueue_row(db, run_after: Time.utc + 1.hour)
@@ -454,7 +475,9 @@ describe Facet::Jobs::Worker do
   end
 
   describe "lifecycle" do
-    it "does not pick up jobs enqueued after stop" do
+    it "stops picking up jobs after stop and resumes after a stop/start cycle" do
+
+      # does not pick up jobs enqueued after stop
       worker = new_worker
       worker.start
       # `stop_worker` waits for the loop fiber to die, so the loop can no
@@ -467,9 +490,9 @@ describe Facet::Jobs::Worker do
         wait_until(0.5.seconds) { (attempts_of(db, id) || 0) > 0 }.should be_false
         job_row(db, id).not_nil![:status].should eq "pending"
       end
-    end
 
-    it "resumes after a stop/start cycle" do
+      # resumes after a stop/start cycle
+      worker_reset_scenario
       with_db do |db|
         worker = new_worker
         worker.start
@@ -488,7 +511,9 @@ describe Facet::Jobs::Worker do
   end
 
   describe "attempt hooks" do
-    it "invokes started and finished per attempt, in order" do
+    it "runs attempt hooks in order, survives raising hooks and fires abandoned on sweep" do
+
+      # invokes started and finished per attempt, in order
       with_db do |db|
         # nil backoff retries immediately, so both attempts land in quick
         # succession.
@@ -507,9 +532,9 @@ describe Facet::Jobs::Worker do
         ])
         stop_worker(worker)
       end
-    end
 
-    it "a raising hook never breaks the job outcome" do
+      # a raising hook never breaks the job outcome
+      worker_reset_scenario
       with_db do |db|
         id = enqueue_row(db, max_attempts: 1)
         worker = new_worker(handlers: {"test" => ExplodingHooksHandler} of String => Facet::Jobs::Handler.class)
@@ -521,9 +546,9 @@ describe Facet::Jobs::Worker do
         job_row(db, id).not_nil![:attempts].should eq(1)
         stop_worker(worker)
       end
-    end
 
-    it "fires the abandoned hook from the lease sweep, before the re-claim" do
+      # fires the abandoned hook from the lease sweep, before the re-claim
+      worker_reset_scenario
       with_db do |db|
         id = enqueue_row(db)
         claimed = Facet::Jobs::Queries.claim(db, "manual-claimer", 60, 10)
@@ -545,7 +570,9 @@ describe Facet::Jobs::Worker do
   end
 
   describe "concurrency gate" do
-    it "runs at most max_concurrent jobs at once" do
+    it "bounds concurrency and releases parked claim passes on stop" do
+
+      # runs at most max_concurrent jobs at once
       with_db do |db|
         state = BlockingState.new
         BlockingRegistry.current = state
@@ -579,9 +606,9 @@ describe Facet::Jobs::Worker do
           stop_worker(worker)
         end
       end
-    end
 
-    it "stop releases a claim pass parked on a full gate" do
+      # stop releases a claim pass parked on a full gate
+      worker_reset_scenario
       with_db do |db|
         state = BlockingState.new
         BlockingRegistry.current = state
@@ -611,7 +638,9 @@ describe Facet::Jobs::Worker do
   end
 
   describe "attempt-log prune" do
-    it "delegates the prune pass to handlers with the queue's retention horizon" do
+    it "delegates prune passes with the retention horizon" do
+
+      # delegates the prune pass to handlers with the queue's retention horizon
       worker = new_worker(handlers: {"test" => PruneCountingHandler} of String => Facet::Jobs::Handler.class)
       worker.start
 
@@ -623,7 +652,9 @@ describe Facet::Jobs::Worker do
   end
 
   describe "lease sweep" do
-    it "requeues a row with an expired lease and re-executes it" do
+    it "requeues expired leases and re-executes them" do
+
+      # requeues a row with an expired lease and re-executes it
       with_db do |db|
         worker = new_worker
         id = enqueue_row(db)
@@ -645,7 +676,9 @@ describe Facet::Jobs::Worker do
   end
 
   describe "owner liveness sweep" do
-    it "refreshes the instance liveness key on each sweep tick" do
+    it "refreshes liveness and sweeps dead or live owners with retry caps" do
+
+      # refreshes the instance liveness key on each sweep tick
       with_db do
         liveness = SpecLiveness.new
         worker = new_worker(liveness: liveness)
@@ -654,9 +687,9 @@ describe Facet::Jobs::Worker do
         wait_until { liveness.refreshes > 0 }.should be_true
         stop_worker(worker)
       end
-    end
 
-    it "requeues a row owned by a dead instance while its lease is valid" do
+      # requeues a row owned by a dead instance while its lease is valid
+      worker_reset_scenario
       with_db do |db|
         id = enqueue_row(db)
         claimed = Facet::Jobs::Queries.claim(db, "dead-instance:worker-1", 3600, 10)
@@ -675,9 +708,9 @@ describe Facet::Jobs::Worker do
         abandoned_at.should be < started_second_at
         stop_worker(worker)
       end
-    end
 
-    it "does not requeue a live owner's row while its lease is valid" do
+      # does not requeue a live owner's row while its lease is valid
+      worker_reset_scenario
       with_db do |db|
         id = enqueue_row(db)
         claimed = Facet::Jobs::Queries.claim(db, "live-instance:worker-1", 3600, 10)
@@ -692,9 +725,9 @@ describe Facet::Jobs::Worker do
         attempts_of(db, id).should eq 1
         stop_worker(worker)
       end
-    end
 
-    it "marks a dead-owner row failed when the retry cap is reached" do
+      # marks a dead-owner row failed when the retry cap is reached
+      worker_reset_scenario
       with_db do |db|
         id = enqueue_row(db, max_attempts: 1)
         claimed = Facet::Jobs::Queries.claim(db, "dead-instance:worker-1", 3600, 10)
@@ -717,7 +750,9 @@ describe Facet::Jobs::Worker do
   end
 
   describe "metrics counters" do
-    it "counts enqueue, claim, and success per kind" do
+    it "counts enqueued, claimed, succeeded, failed and abandoned jobs" do
+
+      # counts enqueue, claim, and success per kind
       with_db do |db|
         worker = new_worker
         id = worker.enqueue(db, "test", JSON.parse(%({"n": 1})))
@@ -732,9 +767,9 @@ describe Facet::Jobs::Worker do
         Facet::Metrics.value("facet_jobs_failed_total", {"kind" => "test"}).should eq(0.0)
         Facet::Metrics.value("facet_jobs_abandoned_total", {"kind" => "test"}).should eq(0.0)
       end
-    end
 
-    it "counts a failed attempt per kind" do
+      # counts a failed attempt per kind
+      worker_reset_scenario
       with_db do |db|
         WorkerSpecState.next_result = Facet::Jobs::Handler::Result.new(status: Facet::Jobs::Handler::Kind::Failed, error: "boom")
         worker = new_worker
@@ -747,9 +782,9 @@ describe Facet::Jobs::Worker do
         Facet::Metrics.value("facet_jobs_failed_total", {"kind" => "test"}).should eq(1.0)
         Facet::Metrics.value("facet_jobs_succeeded_total", {"kind" => "test"}).should eq(0.0)
       end
-    end
 
-    it "counts a lease-swept row as abandoned" do
+      # counts a lease-swept row as abandoned
+      worker_reset_scenario
       with_db do |db|
         id = enqueue_row(db)
         claimed = Facet::Jobs::Queries.claim(db, "manual-claimer", 60, 10)
@@ -768,7 +803,9 @@ describe Facet::Jobs::Worker do
   end
 
   describe "multi-worker claim isolation" do
-    it "two workers on the same database claim disjoint rows" do
+    it "claims disjoint rows across two workers" do
+
+      # two workers on the same database claim disjoint rows
       with_db do |db|
         10.times do
           enqueue_row(db)

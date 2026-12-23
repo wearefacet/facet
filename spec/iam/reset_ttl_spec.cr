@@ -68,7 +68,17 @@ private def request_reset_token(db, email) : String
   token.as(String)
 end
 
-describe "PasswordReset TTL from config (B-142)" do
+private def reset_ttl_reset_between : Nil
+  redis_cleanup
+  Facet::BaseEmail.reset_configuration!
+  db_truncate_mutations
+  Facet::Doctype::DefinitionStore.cache.clear
+  Facet::Grants::Registry.mark_stale
+  Fiber.current.auth_context = nil
+  Facet::SystemSettings.reset_cache!
+end
+
+describe "PasswordReset TTL from config (B-142)", tags: ["db", "redis"] do
   around_each do |example|
     redis_cleanup
     Facet::BaseEmail.reset_configuration!
@@ -79,7 +89,8 @@ describe "PasswordReset TTL from config (B-142)" do
     end
   end
 
-  it "refuses a link minted through the request path once the configured TTL elapses" do
+  it "refuses an expired link and keeps a live link one-shot" do
+    # refuses a link minted through the request path once the configured TTL elapses
     with_short_reset_ttl do
       with_db do |db|
         account_id = create_test_account(db, email: "ttl-expiry@example.com", password: "old-password-1")
@@ -112,9 +123,8 @@ describe "PasswordReset TTL from config (B-142)" do
         refused.as(Facet::ServiceError).status.should eq(401)
       end
     end
-  end
-
-  it "stays one-shot within the window: first confirm resets, second refuses" do
+    # stays one-shot within the window: first confirm resets, second refuses
+    reset_ttl_reset_between
     with_short_reset_ttl do
       with_db do |db|
         create_test_account(db, email: "ttl-once@example.com", password: "old-password-1")
@@ -139,7 +149,7 @@ describe "PasswordReset TTL from config (B-142)" do
   end
 end
 
-describe "PasswordReset TTL from the runtime key (B-142)" do
+describe "PasswordReset TTL from the runtime key (B-142)", tags: ["db", "redis"] do
   around_each do |example|
     Facet::SystemSettings.reset_cache!
     begin
@@ -149,7 +159,8 @@ describe "PasswordReset TTL from the runtime key (B-142)" do
     end
   end
 
-  it "reads the document value when the runtime key is pinned, overriding the file tier" do
+  it "mints the reset and invite tokens with the pinned window and falls back to the file value" do
+    # reads the document value when the runtime key is pinned, overriding the file tier
     with_db do |db|
       ensure_settings_doc(db)
       pin_settings(db, %({"iam": {"change_password_expiration": 7200}}))
@@ -159,18 +170,16 @@ describe "PasswordReset TTL from the runtime key (B-142)" do
       Facet::IAM::Policy.change_password_expiration(db)
         .should_not eq(Facet::IAM::Config.change_password_expiration)
     end
-  end
-
-  it "falls back to the file value when the document does not pin the key" do
+    # falls back to the file value when the document does not pin the key
+    reset_ttl_reset_between
     with_db do |db|
       ensure_settings_doc(db)
 
       Facet::IAM::Policy.change_password_expiration(db)
         .should eq(Facet::IAM::Config.change_password_expiration)
     end
-  end
-
-  it "mints the reset token with the pinned window through the request path" do
+    # mints the reset token with the pinned window through the request path
+    reset_ttl_reset_between
     with_db do |db|
       ensure_settings_doc(db)
       pin_settings(db, %({"iam": {"change_password_expiration": 7200}}))
@@ -184,9 +193,8 @@ describe "PasswordReset TTL from the runtime key (B-142)" do
         account_id, as: {Time, Time})
       (expires_at - set_at).total_seconds.should be_close(7200, 5)
     end
-  end
-
-  it "mints the invite token with the pinned window through the invite path" do
+    # mints the invite token with the pinned window through the invite path
+    reset_ttl_reset_between
     with_db do |db|
       ensure_settings_doc(db)
       pin_settings(db, %({"iam": {"change_password_expiration": 7200}}))

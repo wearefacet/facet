@@ -177,7 +177,7 @@ describe "F07-N6 — one hook fire per source event" do
 
   # ── Handler scope ───────────────────────────────────────────────────
 
-  describe Facet::Hooks::Handler do
+  describe Facet::Hooks::Handler, tags: "db" do
     it "runs only the consuming domain's hook when two domains hook one source" do
       with_db do |db|
         restore_seeded_baseline(db)
@@ -227,7 +227,7 @@ describe "F07-N6 — one hook fire per source event" do
 
   # ── Manager wiring ──────────────────────────────────────────────────
 
-  describe Facet::Hooks::Manager do
+  describe Facet::Hooks::Manager, tags: ["db", "redis"] do
     it "wires one subscription per owning domain and each read runs one hook" do
       with_db do |db|
         restore_seeded_baseline(db)

@@ -53,7 +53,7 @@ private def await_advisory_waiter(db : DB::Connection, context : String) : Nil
 end
 
 module Facet::RBAC
-  describe RoleComposition do
+  describe RoleComposition, tags: "db" do
     it "composes a role from its templates" do
       with_db do |db|
         seed_role_composition(db)

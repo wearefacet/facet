@@ -79,7 +79,7 @@ private def migratedown_index_count(url : String, index_name : String) : Int64
   end
 end
 
-describe "Facet::Migrate.down" do
+describe "Facet::Migrate.down", tags: "db" do
   it "reverts migrations in reverse filename order with down-to-target semantics" do
     original_url = ENV.fetch("DATABASE_URL")
     migratedown_drop_scratch
@@ -147,7 +147,8 @@ describe "Facet::Migrate.down" do
 end
 
 describe "Facet::Migrate sections" do
-  it "splits the UP and DOWN sections" do
+  it "splits UP and DOWN sections and ignores prose or trailing spaces" do
+    # splits the UP and DOWN sections
     sql = "-- UP\nCREATE TABLE a(id int);\n\n-- DOWN\nDROP TABLE a;\n"
     up = Facet::Migrate.up_section(sql)
     up.should contain("CREATE TABLE a")
@@ -156,23 +157,20 @@ describe "Facet::Migrate sections" do
     down = Facet::Migrate.down_section(sql)
     down.should_not be_nil
     down.not_nil!.should contain("DROP TABLE a")
-  end
 
-  it "treats a missing or whitespace-only DOWN section as nil" do
+    # treats a missing or whitespace-only DOWN section as nil
     Facet::Migrate.down_section("-- UP\nCREATE TABLE a;").should be_nil
     Facet::Migrate.down_section("-- UP\nCREATE TABLE a;\n-- DOWN\n\n").should be_nil
-  end
 
-  it "ignores prose that starts with the marker word" do
+    # ignores prose that starts with the marker word
     sql = "-- UP\n-- DOWN restores the function body from 0001.\nCREATE TABLE a;\n-- DOWN\nDROP TABLE a;\n"
 
     up = Facet::Migrate.up_section(sql)
     up.should contain("DOWN restores the function body")
     up.should contain("CREATE TABLE a")
     Facet::Migrate.down_section(sql).not_nil!.should contain("DROP TABLE a")
-  end
 
-  it "treats a marker with trailing spaces as a marker" do
+    # treats a marker with trailing spaces as a marker
     sql = "-- UP\nCREATE TABLE a;\n-- DOWN   \nDROP TABLE a;\n"
     Facet::Migrate.down_section(sql).not_nil!.should contain("DROP TABLE a")
   end

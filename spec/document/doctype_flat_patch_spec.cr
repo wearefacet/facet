@@ -43,9 +43,18 @@ private def fp_put(doctype_id : String, body : String) : HTTP::Client::Response
   call_api(request)
 end
 
-describe "flat PATCH on core.DocType dispatches through Doctype::Update (B-371)" do
-  it "refuses a same-schema_version field-type change with the 422 the PUT answers" do
+private def reset_flat_patch_state
+  db_truncate_mutations
+  with_db(&.exec("DELETE FROM doctype_indexes WHERE domain = 'fpdom'"))
+  Facet::Doctype::DefinitionStore.cache.clear
+  Facet::Grants::Registry.mark_stale
+  Fiber.current.auth_context = nil
+end
+
+describe "flat PATCH on core.DocType dispatches through Doctype::Update (B-371)", tags: "db" do
+  it "refuses same-version edits, answers 404 for unknown rows, and persists accepted edits" do
     with_db do |db|
+      # refuses a same-schema_version field-type change with the 422 the PUT answers
       ensure_domain(db, "fpdom")
 
       # The PUT path: the same edit through the authoring door.
@@ -67,11 +76,9 @@ describe "flat PATCH on core.DocType dispatches through Doctype::Update (B-371)"
         defn = Facet::Doctype::DefinitionStore.fetch_uncached(db, doctype_id).not_nil!
         defn.fields["qty"].type.try(&.type_name).should eq("integer")
       end
-    end
-  end
 
-  it "answers 422 on a same-schema_version destructive edit and 404 on an unknown row" do
-    with_db do |db|
+      # answers 422 on a same-schema_version destructive edit and 404 on an unknown row
+      reset_flat_patch_state
       ensure_domain(db, "fpdom")
 
       doctype_id = fp_create_doctype("fpdom", "FpRemove", %({"qty": {"type": "integer"}, "name": {"type": "string"}}))
@@ -82,11 +89,9 @@ describe "flat PATCH on core.DocType dispatches through Doctype::Update (B-371)"
 
       missing = fp_patch("fpdom.FpGhost", %({"description": "x"}))
       assert_http_status(missing, 404)
-    end
-  end
 
-  it "persists an accepted additive edit and converges doctype_indexes" do
-    with_db do |db|
+      # persists an accepted additive edit and converges doctype_indexes
+      reset_flat_patch_state
       ensure_domain(db, "fpdom")
 
       doctype_id = fp_create_doctype("fpdom", "FpGrow", %({"qty": {"type": "integer"}}))
@@ -106,11 +111,9 @@ describe "flat PATCH on core.DocType dispatches through Doctype::Update (B-371)"
       rows.should contain({"label", "active"})
 
       db.exec("DELETE FROM doctype_indexes WHERE domain = 'fpdom'")
-    end
-  end
 
-  it "persists a version bump with the migration map through the flat PATCH" do
-    with_db do |db|
+      # persists a version bump with the migration map through the flat PATCH
+      reset_flat_patch_state
       ensure_domain(db, "fpdom")
 
       script = <<-LUA

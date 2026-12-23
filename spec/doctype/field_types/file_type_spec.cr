@@ -15,61 +15,57 @@ module Facet
       # ── validate (ULID shape) ───────────────────────────────────────────
 
       describe "#validate" do
-        fd = FieldDefinition.new(type: FileType.new)
-        base_path = "avatar"
-
-        it "passes for a 26-character ULID" do
+        it "checks artifact id shape by case" do
+          # passes for a 26-character ULID
           errors = [] of Facet::ValidationError
-          subject.validate(JSON::Any.new("01HZZZZZZZZZZZZZZZZZZZZZZZ"), fd, base_path, errors)
+          subject.validate(JSON::Any.new("01HZZZZZZZZZZZZZZZZZZZZZZZ"), FieldDefinition.new(type: FileType.new), "avatar", errors)
           errors.should be_empty
-        end
 
-        it "rejects non-string values" do
+          # rejects non-string values
           errors = [] of Facet::ValidationError
-          subject.validate(JSON::Any.new(42), fd, base_path, errors)
-          errors.first.code.should eq("invalid_type")
-        end
+          subject.validate(JSON::Any.new(42), FieldDefinition.new(type: FileType.new), "avatar", errors)
+          errors.map(&.code).should eq(["invalid_type"])
 
-        it "rejects a malformed ULID" do
+          # rejects a malformed ULID
           errors = [] of Facet::ValidationError
-          subject.validate(JSON::Any.new("not-a-ulid"), fd, base_path, errors)
-          errors.first.code.should eq("invalid_format")
+          subject.validate(JSON::Any.new("not-a-ulid"), FieldDefinition.new(type: FileType.new), "avatar", errors)
+          errors.map(&.code).should eq(["invalid_format"])
         end
       end
 
       # ── validate_definition (accept allow-list) ────────────────────────
 
       describe "#validate_definition" do
-        it "adds no errors when accept is absent" do
+        it "checks accept patterns by case" do
+          # adds no errors when accept is absent
           errors = [] of Facet::ValidationError
           fd = FieldDefinition.new(type: FileType.new)
           subject.validate_definition(fd, "avatar", errors)
           errors.should be_empty
-        end
 
-        it "adds no errors for valid accept patterns" do
+          # adds no errors for valid accept patterns
           errors = [] of Facet::ValidationError
           fd = FieldDefinition.new(type: FileType.new, accept: ["image/*", "application/pdf"])
           subject.validate_definition(fd, "avatar", errors)
           errors.should be_empty
-        end
 
-        it "adds an error for a malformed accept pattern" do
+          # adds an error for a malformed accept pattern
           errors = [] of Facet::ValidationError
           fd = FieldDefinition.new(type: FileType.new, accept: ["image/*", "not-a-mime"])
           subject.validate_definition(fd, "avatar", errors)
-          errors.should_not be_empty
+          errors.size.should eq(1)
           errors.first.field.should eq("avatar.accept")
           errors.first.code.should eq("invalid_format")
-          errors.first.message.should contain("not-a-mime")
-        end
+          errors.first.message.should eq("invalid MIME pattern 'not-a-mime' (expected 'type/subtype', subtype may be '*')")
 
-        it "rejects a wildcard type" do
+          # rejects a wildcard type
           errors = [] of Facet::ValidationError
           fd = FieldDefinition.new(type: FileType.new, accept: ["*/vnd.ms-excel"])
           subject.validate_definition(fd, "avatar", errors)
-          errors.should_not be_empty
-          errors.first.message.should contain("*/vnd.ms-excel")
+          errors.size.should eq(1)
+          errors.first.field.should eq("avatar.accept")
+          errors.first.code.should eq("invalid_format")
+          errors.first.message.should eq("invalid MIME pattern '*/vnd.ms-excel' (expected 'type/subtype', subtype may be '*')")
         end
       end
     end

@@ -65,20 +65,17 @@ describe Facet::Logging do
   end
 
   describe ".setup" do
-    it "binds the configured level to every source" do
+    it "binds the configured level and validates and replaces the builder" do
+      # binds the configured level to every source
       builder = ::Log::Builder.new
       Facet::Logging.setup(Facet::Config::LogsConfig.new(format: "text", level: "warn"), builder: builder)
       builder.for("facet.probe").level.should eq(::Log::Severity::Warn)
-    end
-
-    it "raises on an invalid level" do
+      # raises on an invalid level
       builder = ::Log::Builder.new
       expect_raises(ArgumentError, "logs.level") do
         Facet::Logging.setup(Facet::Config::LogsConfig.new(format: "text", level: "bogus"), builder: builder)
       end
-    end
-
-    it "replaces a previously bound builder (the explicit setup wins)" do
+      # replaces a previously bound builder (the explicit setup wins)
       # Simulate the shrine require-time binding: LOG_LEVEL-driven, all
       # sources. The explicit setup must replace, not stack on, that
       # binding — `Log.setup` clears the builder first.
@@ -97,13 +94,12 @@ describe Facet::Logging do
   end
 
   describe ".service_name" do
-    it "defaults to facet" do
+    it "defaults to facet and honours OTEL_SERVICE_NAME" do
+      # defaults to facet
       with_env({"OTEL_SERVICE_NAME" => nil}) do
         Facet::Logging.service_name.should eq("facet")
       end
-    end
-
-    it "honours OTEL_SERVICE_NAME" do
+      # honours OTEL_SERVICE_NAME
       with_env({"OTEL_SERVICE_NAME" => "facet-cell-01"}) do
         Facet::Logging.service_name.should eq("facet-cell-01")
       end
@@ -111,27 +107,22 @@ describe Facet::Logging do
   end
 
   describe ".resource_attributes" do
-    it "is empty when the variable is unset" do
+    it "parses, validates, and preserves resource attribute pairs" do
+      # is empty when the variable is unset
       with_env({"OTEL_RESOURCE_ATTRIBUTES" => nil}) do
         Facet::Logging.resource_attributes.should be_empty
       end
-    end
-
-    it "parses comma-separated key=value pairs" do
+      # parses comma-separated key=value pairs
       with_env({"OTEL_RESOURCE_ATTRIBUTES" => "deployment.environment=prod,facet.cell=cell-01"}) do
         attributes = Facet::Logging.resource_attributes
         attributes["deployment.environment"].should eq("prod")
         attributes["facet.cell"].should eq("cell-01")
       end
-    end
-
-    it "keeps the value when it carries an equals sign" do
+      # keeps the value when it carries an equals sign
       with_env({"OTEL_RESOURCE_ATTRIBUTES" => "facet.note=a=b"}) do
         Facet::Logging.resource_attributes["facet.note"].should eq("a=b")
       end
-    end
-
-    it "drops malformed pairs and service.name" do
+      # drops malformed pairs and service.name
       with_env({"OTEL_RESOURCE_ATTRIBUTES" => "novalue,service.name=other,facet.cell=cell-01"}) do
         attributes = Facet::Logging.resource_attributes
         attributes.has_key?("novalue").should be_false
@@ -153,7 +144,8 @@ describe Facet::Logging do
   end
 
   describe "JSON format" do
-    it "renders the entry shape" do
+    it "renders entries, resources, exceptions, context, data, and filters" do
+      # renders the entry shape
       io = IO::Memory.new
       Facet::Logging.formatter("json").format(make_log_entry(:info, "hello"), io)
 
@@ -167,9 +159,7 @@ describe Facet::Logging do
       as_object.has_key?("exception").should be_false
       as_object.has_key?("context").should be_false
       as_object.has_key?("domain").should be_false
-    end
-
-    it "carries the service and the resource attributes" do
+      # carries the service and the resource attributes
       io = IO::Memory.new
       formatter = Facet::Logging::JsonFormatter.new(
         service: "facet-cell-01",
@@ -183,17 +173,13 @@ describe Facet::Logging do
       # Tenant stays an ordinary attribute (high cardinality) — never a
       # dedicated field.
       entry["resource"]["facet.tenant"].as_s.should eq("acme")
-    end
-
-    it "omits the resource object when there are no attributes" do
+      # omits the resource object when there are no attributes
       io = IO::Memory.new
       Facet::Logging::JsonFormatter.new(resource: {} of String => String)
         .format(make_log_entry(:info, "hello"), io)
 
       JSON.parse(io.to_s).as_h.has_key?("resource").should be_false
-    end
-
-    it "carries the exception class, message and a bounded backtrace" do
+      # carries the exception class, message and a bounded backtrace
       io = IO::Memory.new
       exception = begin
         raise RuntimeError.new("boom")
@@ -209,9 +195,7 @@ describe Facet::Logging do
       backtrace = entry["exception"]["backtrace"].as_a
       backtrace.size.should be <= Facet::Logging::BACKTRACE_FRAMES
       backtrace.empty?.should be_false
-    end
-
-    it "carries the log context when non-empty" do
+      # carries the log context when non-empty
       builder, io = captured_log_builder(Facet::Logging.formatter("json"), :info)
       Log.context.clear
       begin
@@ -225,9 +209,7 @@ describe Facet::Logging do
 
       entry = JSON.parse(io.to_s)
       entry["context"]["request_id"].as_s.should eq("abc-123")
-    end
-
-    it "promotes the domain from the context to its own field" do
+      # promotes the domain from the context to its own field
       builder, io = captured_log_builder(Facet::Logging.formatter("json"), :info)
       Log.context.clear
       begin
@@ -241,9 +223,7 @@ describe Facet::Logging do
       entry = JSON.parse(io.to_s)
       entry["domain"].as_s.should eq("crm")
       entry.as_h.has_key?("context").should be_false
-    end
-
-    it "carries structured emit data under data" do
+      # carries structured emit data under data
       builder, io = captured_log_builder(Facet::Logging.formatter("json"), :info)
       builder.for("facet.request").info &.emit(
         "200 GET /Api/crm/Contact",
@@ -255,17 +235,13 @@ describe Facet::Logging do
       entry["data"]["http"]["method"].as_s.should eq("GET")
       entry["data"]["http"]["status"].as_i.should eq(200)
       entry["data"]["http"]["duration_ms"].as_f.should eq(4.2)
-    end
-
-    it "encodes a non-finite float as null" do
+      # encodes a non-finite float as null
       builder, io = captured_log_builder(Facet::Logging.formatter("json"), :info)
       builder.for("facet.probe").info &.emit("weird", ratio: Float64::NAN)
 
       entry = JSON.parse(io.to_s)
       entry["data"]["ratio"].raw.should be_nil
-    end
-
-    it "filters entries below the bound level" do
+      # filters entries below the bound level
       builder, io = captured_log_builder(Facet::Logging.formatter("json"), :warn)
       builder.for("facet.probe").info { "hidden" }
       builder.for("facet.probe").warn { "kept" }

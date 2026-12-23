@@ -15,37 +15,33 @@ module Facet
       describe "#validate" do
         fd = FieldDefinition.new(type: AnyType.new)
 
-        it "passes for string values" do
+        it "accepts each JSON value by case" do
+          # passes for string values
           errors = [] of Facet::ValidationError
           subject.validate(JSON::Any.new("hello"), fd, "data", errors)
           errors.should be_empty
-        end
 
-        it "passes for integer values" do
+          # passes for integer values
           errors = [] of Facet::ValidationError
           subject.validate(JSON::Any.new(42_i64), fd, "data", errors)
           errors.should be_empty
-        end
 
-        it "passes for boolean values" do
+          # passes for boolean values
           errors = [] of Facet::ValidationError
           subject.validate(JSON::Any.new(true), fd, "data", errors)
           errors.should be_empty
-        end
 
-        it "passes for null values" do
+          # passes for null values
           errors = [] of Facet::ValidationError
           subject.validate(JSON::Any.new(nil), fd, "data", errors)
           errors.should be_empty
-        end
 
-        it "passes for array values" do
+          # passes for array values
           errors = [] of Facet::ValidationError
           subject.validate(JSON.parse(%([1, 2, 3])), fd, "data", errors)
           errors.should be_empty
-        end
 
-        it "passes for object values" do
+          # passes for object values
           errors = [] of Facet::ValidationError
           subject.validate(JSON.parse(%({"key": "val"})), fd, "data", errors)
           errors.should be_empty

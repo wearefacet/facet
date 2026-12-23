@@ -56,7 +56,8 @@ end
 
 describe Facet::Doctype::Validation do
   describe ".shared_column_leaks" do
-    it "reports a hidden display_name and search template, and treats the wildcard as visible" do
+    it "reports leaking templates and respects visible tags and inspection failures" do
+      # reports a hidden display_name and search template, and treats the wildcard as visible
       defn = Facet::Doctype::DoctypeDefinition.from_json(
         legacy_definition_json("hr", "Employee", "{{ name }} {{ salary }}", "{{ name }} {{ salary }}")
       )
@@ -72,9 +73,8 @@ describe Facet::Doctype::Validation do
       wildcard = Facet::Doctype::Validation.shared_column_leaks(defn, Set{"*"})
       wildcard[:display_name].should be_false
       wildcard[:search].should be_false
-    end
 
-    it "follows the reserved display_name value into the search corpus" do
+      # follows the reserved display_name value into the search corpus
       defn = Facet::Doctype::DoctypeDefinition.from_json(
         legacy_definition_json("hr", "Employee", "{{ name }} {{ salary }}", "{{ display_name }}")
       )
@@ -82,9 +82,8 @@ describe Facet::Doctype::Validation do
       leaks = Facet::Doctype::Validation.shared_column_leaks(defn, Set{"default"})
       leaks[:display_name].should be_true
       leaks[:search].should be_true
-    end
 
-    it "treats the display_name fallback corpus as leaking when the label leaks" do
+      # treats the display_name fallback corpus as leaking when the label leaks
       defn = Facet::Doctype::DoctypeDefinition.from_json(
         legacy_definition_json("hr", "Employee", "{{ name }} {{ salary }}", "")
       )
@@ -92,9 +91,8 @@ describe Facet::Doctype::Validation do
       leaks = Facet::Doctype::Validation.shared_column_leaks(defn, Set{"default"})
       leaks[:display_name].should be_true
       leaks[:search].should be_true
-    end
 
-    it "fails closed when a template cannot be inspected" do
+      # fails closed when a template cannot be inspected
       defn = Facet::Doctype::DoctypeDefinition.from_json(
         legacy_definition_json("hr", "Employee", "{{ name }} {% include 'other' %}", "{{ name }}")
       )
@@ -105,8 +103,9 @@ describe Facet::Doctype::Validation do
   end
 end
 
-describe "legacy shared-column runtime guard" do
-  it "redacts the list label and refuses the leaked search corpus for a role without the hidden field" do
+describe "legacy shared-column runtime guard", tags: "db" do
+  it "redacts leaked labels and search corpora for restricted roles while keeping safe corpora matchable" do
+    # redacts the list label and refuses the leaked search corpus for a role without the hidden field
     with_db do |db|
       domain = "leglegacy#{unique_suffix}"
       doctype = "Employee"
@@ -157,9 +156,12 @@ describe "legacy shared-column runtime guard" do
       privileged_hits = Facet::Search::Query.domain_search("SecretSalary42", domain, privileged)
       privileged_hits.not_nil!.size.should eq(1)
     end
-  end
 
-  it "keeps a safe search corpus matchable while redacting a leaking label" do
+    # keeps a safe search corpus matchable while redacting a leaking label
+    db_truncate_mutations
+    Facet::Doctype::DefinitionStore.cache.clear
+    Facet::Grants::Registry.mark_stale
+    Fiber.current.auth_context = nil
     with_db do |db|
       domain = "legleglab#{unique_suffix}"
       doctype = "Person"
@@ -187,8 +189,9 @@ describe "legacy shared-column runtime guard" do
   end
 end
 
-describe Facet::Domain::PublishGate do
-  it "validates an unchanged legacy draft instead of returning early on structural equality" do
+describe Facet::Domain::PublishGate, tags: "db" do
+  it "validates an unchanged legacy draft and still accepts an unchanged valid draft" do
+    # validates an unchanged legacy draft instead of returning early on structural equality
     with_db do |db|
       live = Facet::Doctype::DoctypeDefinition.from_json(
         legacy_definition_json("orders", "Legacy", "{{ name }} {{ salary }}", "{{ name }} {{ salary }}")
@@ -201,9 +204,12 @@ describe Facet::Domain::PublishGate do
       problems.should_not be_empty
       problems.any? { |p| p.kind == :validation && p.message.includes?("tagged field 'salary'") }.should be_true
     end
-  end
 
-  it "still accepts an unchanged valid draft" do
+    # still accepts an unchanged valid draft
+    db_truncate_mutations
+    Facet::Doctype::DefinitionStore.cache.clear
+    Facet::Grants::Registry.mark_stale
+    Fiber.current.auth_context = nil
     with_db do |db|
       live = Facet::Doctype::DoctypeDefinition.from_json(%({
         "doctype": "Clean",

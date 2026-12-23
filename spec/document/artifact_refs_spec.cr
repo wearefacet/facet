@@ -100,7 +100,7 @@ def seed_artifacts(db, *ids)
   ids.each { |id| seed_artifact(db, id) }
 end
 
-describe Facet::Document::ArtifactRefs do
+describe Facet::Document::ArtifactRefs, tags: "db" do
   before_each do
     truncate_artifact_refs
     with_db { |db| seed_artifacts(db, ART_1, ART_2, ART_3) }

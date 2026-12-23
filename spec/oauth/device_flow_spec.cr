@@ -105,7 +105,7 @@ private def device_poll_body(device_code : String, client_id : String) : String
   })
 end
 
-describe "OAuth — device authorization flow (RFC 8628)" do
+describe "OAuth — device authorization flow (RFC 8628)", tags: ["db", "redis"] do
   around_each do |example|
     redis_cleanup
     cleanup_device_redis

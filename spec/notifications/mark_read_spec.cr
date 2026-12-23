@@ -15,7 +15,15 @@ private def fetch_read_at(db, id : String) : Time?
   db.query_one?("SELECT read_at FROM notifications WHERE id = $1", id, as: Time?)
 end
 
-describe Facet::Notification::MarkRead do
+private def mark_read_reset_between : Nil
+  db_truncate_mutations
+  with_db(&.exec("TRUNCATE notifications"))
+  Facet::Doctype::DefinitionStore.cache.clear
+  Facet::Grants::Registry.mark_stale
+  Fiber.current.auth_context = nil
+end
+
+describe Facet::Notification::MarkRead, tags: "db" do
   before_each do
     # The global per-example truncate covers `mutations` / `projections`
     # and their cascade children; `notifications` is not in the truncate
@@ -24,7 +32,8 @@ describe Facet::Notification::MarkRead do
   end
 
   describe ".mark_read" do
-    it "sets read_at; re-marking is a no-op that returns false" do
+    it "marks owned notifications read and validates unknown, foreign, and blank ids" do
+      # sets read_at; re-marking is a no-op that returns false
       with_db do |db|
         account_id = create_test_account(db)
         notification = send_notification(db, account_id)
@@ -41,17 +50,15 @@ describe Facet::Notification::MarkRead do
         marked.should be_false
         fetch_read_at(db, notification.id).should eq(read_at)
       end
-    end
-
-    it "returns false for an unknown id" do
+      # returns false for an unknown id
+      mark_read_reset_between
       with_db do |db|
         account_id = create_test_account(db)
         Facet::Notification::MarkRead.mark_read(db, account_id, Facet::Util::ScriptHelpers.ulid)
           .should be_false
       end
-    end
-
-    it "returns false for a not-owned id and leaves the row untouched" do
+      # returns false for a not-owned id and leaves the row untouched
+      mark_read_reset_between
       with_db do |db|
         account_a = create_test_account(db, email: "a-#{unique_suffix}@example.com")
         account_b = create_test_account(db, email: "b-#{unique_suffix}@example.com")
@@ -63,9 +70,8 @@ describe Facet::Notification::MarkRead do
         # The owner can still mark it afterwards.
         Facet::Notification::MarkRead.mark_read(db, account_a, notification.id).should be_true
       end
-    end
-
-    it "raises ArgumentError on a blank account_id or id" do
+      # raises ArgumentError on a blank account_id or id
+      mark_read_reset_between
       with_db do |db|
         account_id = create_test_account(db)
         expect_raises(ArgumentError, "account_id") do
@@ -79,7 +85,8 @@ describe Facet::Notification::MarkRead do
   end
 
   describe ".mark_all_read" do
-    it "marks every unread row, returns the count, and is idempotent" do
+    it "marks every unread row, returns the count, is idempotent, and validates blanks" do
+      # marks every unread row, returns the count, and is idempotent
       with_db do |db|
         account_a = create_test_account(db, email: "a-#{unique_suffix}@example.com")
         account_b = create_test_account(db, email: "b-#{unique_suffix}@example.com")
@@ -103,16 +110,14 @@ describe Facet::Notification::MarkRead do
         fetch_read_at(db, foreign.id).should be_nil
         Facet::Notification::List.unread_count(db, account_b).should eq(1)
       end
-    end
-
-    it "returns 0 when the account has no notifications" do
+      # returns 0 when the account has no notifications
+      mark_read_reset_between
       with_db do |db|
         account_id = create_test_account(db)
         Facet::Notification::MarkRead.mark_all_read(db, account_id).should eq(0)
       end
-    end
-
-    it "raises ArgumentError on a blank account_id" do
+      # raises ArgumentError on a blank account_id
+      mark_read_reset_between
       with_db do |db|
         expect_raises(ArgumentError, "account_id") do
           Facet::Notification::MarkRead.mark_all_read(db, "")

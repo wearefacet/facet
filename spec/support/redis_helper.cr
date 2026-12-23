@@ -11,6 +11,7 @@
 # `event.url` from `config.{env}.yml` (per the AGENTS.md config golden rule —
 # never read `ENV["REDIS_URL"]` directly for config values).
 def with_redis(& : ::Redis::Client -> Nil)
+  SpecResourceContext.guard_redis!
   url = Facet::Config.instance.event.url
   client = ::Redis::Client.new(URI.parse(url))
   begin
@@ -24,6 +25,7 @@ end
 # and manager specs use a dedicated database 9 imported through their own
 # `EVENT_REDIS_URL` env default). Yields the client and closes it after.
 def with_event_redis(url : String, & : ::Redis::Client ->)
+  SpecResourceContext.guard_redis!
   client = ::Redis::Client.new(URI.parse(url))
   begin
     yield client

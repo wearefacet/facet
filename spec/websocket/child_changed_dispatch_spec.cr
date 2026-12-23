@@ -113,9 +113,17 @@ def child_changed_wire_message(domain, parent_doctype, parent_doc_id, child_doct
   )
 end
 
+private def child_frame_reset_between : Nil
+  db_truncate_mutations
+  Facet::Doctype::DefinitionStore.cache.clear
+  Facet::Grants::Registry.mark_stale
+  Fiber.current.auth_context = nil
+end
+
 describe "WebSocket dispatch of aggregate child_changed frames" do
   describe "Manager#dispatch on a per-document parent channel" do
-    it "delivers to a connection whose role can read the child" do
+    it "delivers child_changed frames only to authorized roles and keeps the direct-deliver fast path", tags: "db" do
+      # delivers to a connection whose role can read the child
       with_db do |db|
         parent, child, parent_id, child_id = setup_child_frame_pair(db)
         # A child is reached through its parent: the role needs a read line on
@@ -138,9 +146,8 @@ describe "WebSocket dispatch of aggregate child_changed frames" do
         conn.delivered_messages.size.should eq(1)
         conn.delivered_messages[0].content["child"]["doc_id"].as_s.should eq(child_id)
       end
-    end
-
-    it "suppresses delivery to a connection whose role cannot read the child" do
+      # suppresses delivery to a connection whose role cannot read the child
+      child_frame_reset_between
       with_db do |db|
         parent, child, parent_id, child_id = setup_child_frame_pair(db)
         # The role reads the PARENT only — the frame names a child whose own
@@ -164,24 +171,9 @@ describe "WebSocket dispatch of aggregate child_changed frames" do
         filtered.delivered_messages.size.should eq(0)
         allowed.delivered_messages.size.should eq(1)
       end
-    end
 
-    it "drops a frame whose payload carries no child pointer" do
-      fanout = ChildFrameFanout.new
-      manager = Facet::Websocket::Manager.new(fanout)
-      conn = ChildFrameConnection.new
-      manager.register(conn, "fanout:#{CHILD_DOMAIN}.P1:p1")
-
-      broken = Facet::Event::Message.unpack(
-        %({"i":"m-2","c":{"id":"p1"},"h":{"event":"child_changed","domain":"#{CHILD_DOMAIN}","doc_type":"P1"}}),
-        channel: "fanout:#{CHILD_DOMAIN}.P1:p1",
-      )
-      manager.dispatch("fanout:#{CHILD_DOMAIN}.P1:p1", broken)
-
-      conn.delivered_messages.size.should eq(0)
-    end
-
-    it "keeps the direct-deliver fast path for non-aggregate per-document frames" do
+      # keeps the direct-deliver fast path for non-aggregate per-document frames
+      child_frame_reset_between
       with_db do |db|
         parent, _, parent_id, _ = setup_child_frame_pair(db)
         # A role that cannot read the CHILD — an ordinary parent update
@@ -203,6 +195,21 @@ describe "WebSocket dispatch of aggregate child_changed frames" do
 
         conn.delivered_messages.size.should eq(1)
       end
+    end
+
+    it "drops a frame whose payload carries no child pointer" do
+      fanout = ChildFrameFanout.new
+      manager = Facet::Websocket::Manager.new(fanout)
+      conn = ChildFrameConnection.new
+      manager.register(conn, "fanout:#{CHILD_DOMAIN}.P1:p1")
+
+      broken = Facet::Event::Message.unpack(
+        %({"i":"m-2","c":{"id":"p1"},"h":{"event":"child_changed","domain":"#{CHILD_DOMAIN}","doc_type":"P1"}}),
+        channel: "fanout:#{CHILD_DOMAIN}.P1:p1",
+      )
+      manager.dispatch("fanout:#{CHILD_DOMAIN}.P1:p1", broken)
+
+      conn.delivered_messages.size.should eq(0)
     end
   end
 end

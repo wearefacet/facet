@@ -175,7 +175,7 @@ private def doctype_put_lock_seed_draft(db : DB::Connection) : {String, String, 
   {draft_id, doctype_id, "pub#{unique_suffix}"}
 end
 
-describe "Doctype PUT locking" do
+describe "Doctype PUT locking", tags: "db" do
   it "locks the domain row before the definition row" do
     with_temp_doctype("doctypeputlock") do |db, domain, doctype|
       restore_seeded_baseline(db)
@@ -318,7 +318,7 @@ describe "Doctype PUT locking" do
   end
 end
 
-describe "Doctype::Update access answers" do
+describe "Doctype::Update access answers", tags: "db" do
   it "answers 404 for missing and out-of-scope definitions, and 403 for class denial" do
     with_db do |db|
       restore_seeded_baseline(db)

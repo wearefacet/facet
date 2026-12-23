@@ -41,7 +41,7 @@ ensure
   Facet::SystemSettings.reset_cache!
 end
 
-describe Facet::Assistant::CustomPrompt do
+describe Facet::Assistant::CustomPrompt, tags: "db" do
   before_each do
     # The per-example truncation wipes the projection row but no process
     # cache; drop it so every example resolves from its own DB state.

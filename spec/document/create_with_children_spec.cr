@@ -9,7 +9,7 @@ require "../../src/document"
 require "../../src/rbac"
 require "../support/composition_helper"
 
-describe Facet::Document::CreateWithChildren do
+describe Facet::Document::CreateWithChildren, tags: "db" do
   it "creates a parent document with children atomically" do
     with_temp_doctype("cwcbasic") do |db, domain, doctype|
       ensure_domain(db, domain)

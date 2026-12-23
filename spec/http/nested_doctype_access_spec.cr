@@ -11,7 +11,7 @@ HTTPTest.init
 
 # Nested `core.Domain -> core.DocType` and view URLs must prove the stored
 # Domain link under the shared Domain-first lock order.
-describe "nested core.Domain -> core.DocType access" do
+describe "nested core.Domain -> core.DocType access", tags: "db" do
   it "patches and deletes a DocType and its view under the URL Domain parent" do
     with_db do |db|
       restore_seeded_baseline(db)

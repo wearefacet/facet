@@ -16,7 +16,7 @@ private def send_notification(
     Facet::Util::ScriptHelpers.ulid, kind, title, icon: icon)
 end
 
-describe Facet::Notification::List do
+describe Facet::Notification::List, tags: "db" do
   before_each do
     # The global per-example truncate covers `mutations` / `projections`
     # and their cascade children; `notifications` is not in the truncate

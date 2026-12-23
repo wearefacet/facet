@@ -21,7 +21,7 @@ private def doctype_body(overrides : String) : String
      "aggregate_root": true, "search": "{{ display_name }}", #{overrides}})
 end
 
-describe "Doctype definition unknown nested keys (B-13)" do
+describe "Doctype definition unknown nested keys (B-13)", tags: "db" do
   it "answers 422 on the create path when a field carries an unknown key" do
     with_db do |db|
       ensure_domain(db, "b13dom")

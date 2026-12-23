@@ -16,19 +16,20 @@ require "../support/redis_helper"
 # pattern as `IAM::LoginThrottle.increment_ip_attempts`. The cap and window
 # are overridable in tests so we don't have to issue 30 requests.
 
-describe "OAuth::RateLimiter" do
+describe "OAuth::RateLimiter", tags: "redis" do
   before_each { redis_cleanup }
   after_each { redis_cleanup }
 
-  it "allows requests under the cap" do
+  it "allows under the cap, throttles past it, isolates buckets and fails open when the IP is missing" do
+    # allows requests under the cap
     throttled = Facet::OAuth::RateLimiter.check("client_1", "1.2.3.4", cap: 3, window_s: 60)
     throttled.should be_nil
 
     throttled = Facet::OAuth::RateLimiter.check("client_1", "1.2.3.4", cap: 3, window_s: 60)
     throttled.should be_nil
-  end
 
-  it "returns Throttled when the cap is exceeded" do
+    # returns Throttled when the cap is exceeded
+    redis_cleanup
     cap = 3
     (1..cap).each do
       Facet::OAuth::RateLimiter.check("client_2", "5.6.7.8", cap: cap, window_s: 60).should be_nil
@@ -38,26 +39,26 @@ describe "OAuth::RateLimiter" do
     t = throttled.as(Facet::OAuth::RateLimiter::Throttled)
     t.count.should eq(cap + 1)
     t.cap.should eq(cap)
-  end
 
-  it "isolates buckets by client_id" do
+    # isolates buckets by client_id
+    redis_cleanup
     # Burn the budget for (client_A, IP).
     Facet::OAuth::RateLimiter.check("client_A", "9.9.9.9", cap: 1, window_s: 60).should be_nil
     Facet::OAuth::RateLimiter.check("client_A", "9.9.9.9", cap: 1, window_s: 60).should_not be_nil
 
     # (client_B, same IP) is unaffected.
     Facet::OAuth::RateLimiter.check("client_B", "9.9.9.9", cap: 1, window_s: 60).should be_nil
-  end
 
-  it "isolates buckets by IP" do
+    # isolates buckets by IP
+    redis_cleanup
     Facet::OAuth::RateLimiter.check("client_X", "10.0.0.1", cap: 1, window_s: 60).should be_nil
     Facet::OAuth::RateLimiter.check("client_X", "10.0.0.1", cap: 1, window_s: 60).should_not be_nil
 
     # Same client, different IP — different bucket.
     Facet::OAuth::RateLimiter.check("client_X", "10.0.0.2", cap: 1, window_s: 60).should be_nil
-  end
 
-  it "fails open when the IP is missing (degenerate request)" do
+    # fails open when the IP is missing (degenerate request)
+    redis_cleanup
     # No `remote_address` — e.g. a proxied request. Fail open: PKCE + the
     # single-use code + refresh rotation is the actual security surface.
     Facet::OAuth::RateLimiter.check("client_Y", nil).should be_nil
@@ -85,11 +86,12 @@ end
 # client_id to key on — dynamic client registration. Same fixed-window
 # counter, bucket namespaced by the scope so a registration counter can
 # never collide with a token counter for the same IP.
-describe "OAuth::RateLimiter.check_ip" do
+describe "OAuth::RateLimiter.check_ip", tags: "redis" do
   before_each { redis_cleanup }
   after_each { redis_cleanup }
 
-  it "allows requests under the cap and throttles past it" do
+  it "allows under the cap, throttles past it, isolates scoped buckets and fails open without an IP" do
+    # allows requests under the cap and throttles past it
     cap = 2
     2.times do
       Facet::OAuth::RateLimiter.check_ip("1.2.3.4", "register", cap: cap, window_s: 60).should be_nil
@@ -99,17 +101,17 @@ describe "OAuth::RateLimiter.check_ip" do
     t = throttled.as(Facet::OAuth::RateLimiter::Throttled)
     t.count.should eq(cap + 1)
     t.cap.should eq(cap)
-  end
 
-  it "isolates the scoped bucket from the token bucket for the same IP" do
+    # isolates the scoped bucket from the token bucket for the same IP
+    redis_cleanup
     Facet::OAuth::RateLimiter.check_ip("10.0.0.1", "register", cap: 1, window_s: 60).should be_nil
     Facet::OAuth::RateLimiter.check_ip("10.0.0.1", "register", cap: 1, window_s: 60).should_not be_nil
 
     # The (client_id, IP) token bucket is unaffected by the scoped counter.
     Facet::OAuth::RateLimiter.check("client_Z", "10.0.0.1", cap: 1, window_s: 60).should be_nil
-  end
 
-  it "fails open when the IP is missing" do
+    # fails open when the IP is missing
+    redis_cleanup
     Facet::OAuth::RateLimiter.check_ip(nil, "register").should be_nil
     Facet::OAuth::RateLimiter.check_ip("", "register").should be_nil
   end

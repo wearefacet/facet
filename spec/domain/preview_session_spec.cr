@@ -59,7 +59,7 @@ def no_perms_auth_context(account_id : String = "account_nobody") : Facet::RBAC:
   Facet::RBAC::AuthContext.authenticated(account_id, role)
 end
 
-describe "POST /Api/core/Domain/:id/preview-session" do
+describe "POST /Api/core/Domain/:id/preview-session", tags: "db" do
   # AuthHandler is OFF — these specs inject real auth contexts through
   # `Fiber.current.auth_context` directly, like the collection_view specs.
   # The endpoint itself rejects `system`/denied principals regardless of

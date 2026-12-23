@@ -111,7 +111,7 @@ private def adm_auth(db, account_id : String, role_id : String, perms : Array(JS
   Facet::RBAC::AuthContext.authenticated(account_id, role)
 end
 
-describe Facet::Artifact::Admin do
+describe Facet::Artifact::Admin, tags: "db" do
   before_each { adm_truncate }
 
   it "lists live artifacts with their child-table counts" do
@@ -451,7 +451,7 @@ describe Facet::Artifact::Admin do
   end
 end
 
-describe "GET /Api/Artifacts" do
+describe "GET /Api/Artifacts", tags: "db" do
   before_each { adm_truncate }
 
   it "returns the listing in the { data, meta } shape" do
@@ -540,7 +540,7 @@ describe "GET /Api/Artifacts" do
   end
 end
 
-describe "GET /Api/Artifacts/:id/grants and /references" do
+describe "GET /Api/Artifacts/:id/grants and /references", tags: "db" do
   before_each { adm_truncate }
 
   it "returns the grants and references of one artifact" do
@@ -656,7 +656,7 @@ describe "GET /Api/Artifacts/:id/grants and /references" do
   end
 end
 
-describe "revoke *.* operator branch of Grants.revoke" do
+describe "revoke *.* operator branch of Grants.revoke", tags: "db" do
   before_each { adm_truncate }
 
   it "lets a revoke-*.* holder delete a grant without publish_artifact" do

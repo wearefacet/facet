@@ -38,7 +38,7 @@ end
 #   field as `RbacDenied`, and rows outside the caller's RBAC scope do
 #   not contribute.
 # - All three are visible only to a role with a read grant.
-describe "AgentTools::Read" do
+describe "AgentTools::Read", tags: "db" do
   before_each do
     with_db do |db|
       seed_iam_doctypes(db)

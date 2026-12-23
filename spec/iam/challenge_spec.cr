@@ -4,7 +4,7 @@
 require "../spec_helper"
 require "../../src/iam"
 
-describe Facet::IAM::Challenge do
+describe Facet::IAM::Challenge, tags: ["db", "redis"] do
   before_each do
     redis_cleanup
   end

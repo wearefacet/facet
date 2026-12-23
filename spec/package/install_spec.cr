@@ -171,7 +171,7 @@ end
 
 module Facet
   module Package
-    describe Install do
+    describe Install, tags: "db" do
       describe "plan" do
         it "refuses a target name a live domain already holds, naming the rename escape" do
           with_db do |db|

@@ -55,7 +55,7 @@ def endpoints_request(token : String?) : HTTP::Client::Response
   call_api(HTTP::Request.new("GET", "#{Facet::MCP::PATH_PREFIX}/endpoints", headers: headers))
 end
 
-describe "GET /Api/_mcp/endpoints" do
+describe "GET /Api/_mcp/endpoints", tags: "db" do
   it "lists one endpoint per held role with the exact resource identifier" do
     with_db do |db|
       seed_iam_doctypes(db)

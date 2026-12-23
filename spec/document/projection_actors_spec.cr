@@ -36,7 +36,7 @@ private def actor_create_schema(db : DB::Connection, domain : String, doctype : 
   expect_create_success(Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system))
 end
 
-describe "projection actor columns" do
+describe "projection actor columns", tags: "db" do
   it "stamps created_by and last_updated_by with the creating actor" do
     with_temp_doctype("actorcreate") do |db, domain, doctype|
       actor_create_schema(db, domain, doctype)

@@ -55,7 +55,7 @@ describe "iam.LoginEvent seed enum (B-137)" do
     end
   end
 
-  it "accepts every live name through the write path" do
+  it "accepts every live name through the write path", tags: "db" do
     with_db do |db|
       Facet::Doctype::Seed.ensure_doctype(db, "iam", "LoginEvent")
       Facet::Doctype::DefinitionStore.cache.clear

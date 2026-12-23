@@ -22,7 +22,7 @@ def create_account_loader_account(db, account_id, role_ids)
 end
 
 module Facet::RBAC
-  describe AccountLoader do
+  describe AccountLoader, tags: "db" do
     # ── load_role_ids ──────────────────────────────────────────────────────
 
     describe ".load_role_ids" do

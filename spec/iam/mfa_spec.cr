@@ -33,7 +33,7 @@ private def mfa_receive_verify_outcome(
   outcome
 end
 
-describe Facet::IAM::MFA do
+describe Facet::IAM::MFA, tags: ["db", "redis"] do
   before_each do
     redis_cleanup
   end

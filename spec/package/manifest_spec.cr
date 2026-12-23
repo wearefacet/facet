@@ -32,6 +32,7 @@ end
 
 module Facet
   module Package
+    # Pure string parsing only: no PostgreSQL, Redis, or filesystem access.
     describe Manifest do
       describe ".parse" do
         it "parses the documented manifest shape" do
@@ -84,9 +85,8 @@ module Facet
         expect_raises(Package::Error, /unsupported manifest format 2/) do
           Manifest.parse(valid_manifest.sub("format: 1", "format: 2"))
         end
-      end
 
-      it "refuses an unknown top-level field (a typo must not drop a requirement)" do
+        # Case: refuses an unknown top-level field (a typo must not drop a requirement)
         expect_raises(Package::Error, /unknown manifest field\(s\): requres/) do
           Manifest.parse(valid_manifest + "\nrequres:\n  domains: [iam]\n")
         end
@@ -97,9 +97,8 @@ module Facet
         expect_raises(Package::Error, /unknown provides field\(s\): widgets/) do
           Manifest.parse(content)
         end
-      end
 
-      it "refuses an unknown requires field" do
+        # Case: refuses an unknown requires field
         content = valid_manifest.sub("  packages: []", "  packages: []\n  widgets: [x]")
         expect_raises(Package::Error, /unknown requires field\(s\): widgets/) do
           Manifest.parse(content)
@@ -110,9 +109,8 @@ module Facet
         expect_raises(Package::Error, /invalid name 'Crm B2B'/) do
           Manifest.parse(valid_manifest.sub("name: crm-b2b", "name: Crm B2B"))
         end
-      end
 
-      it "refuses a version outside the semver shape" do
+        # Case: refuses a version outside the semver shape
         expect_raises(Package::Error, /invalid version '1\.2'/) do
           Manifest.parse(valid_manifest.sub("version: 1.2.0", "version: '1.2'"))
         end
@@ -122,9 +120,8 @@ module Facet
         expect_raises(Package::Error, /facet: invalid version/) do
           Manifest.parse(valid_manifest.sub("facet: \">=0.3.0 <0.5.0\"", "facet: \">=0.3\""))
         end
-      end
 
-      it "refuses a migrates_from outside the grammar" do
+        # Case: refuses a migrates_from outside the grammar
         content = valid_manifest + "\nmigrates_from: soon\n"
         expect_raises(Package::Error, /migrates_from: invalid version 'soon'/) do
           Manifest.parse(content)
@@ -135,9 +132,8 @@ module Facet
         expect_raises(Package::Error, /provides\.domains must list at least one domain/) do
           Manifest.parse(valid_manifest.sub("  domains: [crm]", "  domains: []"))
         end
-      end
 
-      it "refuses a missing provides section" do
+        # Case: refuses a missing provides section
         content = <<-YAML
           format: 1
           name: crm-b2b
@@ -158,9 +154,8 @@ module Facet
         expect_raises(Package::Error, /requires\.packages must be empty in v1/) do
           Manifest.parse(content)
         end
-      end
 
-      it "refuses a domain in both provides and requires" do
+        # Case: refuses a domain in both provides and requires
         content = valid_manifest.sub("  domains: [iam]", "  domains: [crm]")
         expect_raises(Package::Error, /crm appear in both provides\.domains and requires\.domains/) do
           Manifest.parse(content)
@@ -171,9 +166,8 @@ module Facet
         expect_raises(Package::Error, /missing the required string field: summary/) do
           Manifest.parse(valid_manifest.lines.reject(&.starts_with?("summary:")).join('\n'))
         end
-      end
 
-      it "refuses a broken YAML document and names the path" do
+        # Case: refuses a broken YAML document and names the path
         expect_raises(Package::Error, /package\.yml: line \d+/) do
           Manifest.parse("format: [unclosed\n", "package.yml")
         end
@@ -183,9 +177,8 @@ module Facet
         expect_raises(Package::Error, /must be a YAML mapping/) do
           Manifest.parse("- just\n- a list\n")
         end
-      end
 
-      it "refuses a version field that YAML reads as a number" do
+        # Case: refuses a version field that YAML reads as a number
         expect_raises(Package::Error, /manifest field version must be a string \(got 1\.2\)/) do
           Manifest.parse(valid_manifest.sub("version: 1.2.0", "version: 1.2"))
         end

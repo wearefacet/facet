@@ -32,7 +32,7 @@ def idx_list_count(domain : String) : Int64
   end
 end
 
-describe Facet::Index::List do
+describe Facet::Index::List, tags: "db" do
   before_each do
     with_db do |db|
       db.exec("DELETE FROM doctype_indexes WHERE domain = $1", IDX_DOMAIN)
@@ -255,7 +255,7 @@ describe Facet::Index::List do
   end
 end
 
-describe "GET /Api/Indexes" do
+describe "GET /Api/Indexes", tags: "db" do
   before_each do
     with_db do |db|
       db.exec("DELETE FROM doctype_indexes WHERE domain = $1", IDX_DOMAIN)
@@ -358,7 +358,7 @@ describe "GET /Api/Indexes" do
   end
 end
 
-describe "QUERY /Api/Indexes" do
+describe "QUERY /Api/Indexes", tags: "db" do
   before_each do
     with_db do |db|
       db.exec("DELETE FROM doctype_indexes WHERE domain = $1", IDX_DOMAIN)
@@ -464,7 +464,7 @@ private def idx_retry_row_status(index_name : String) : {String, String?}
   end
 end
 
-describe "POST /Api/Indexes/:id/retry" do
+describe "POST /Api/Indexes/:id/retry", tags: "db" do
   before_each do
     with_db do |db|
       db.exec("DELETE FROM doctype_indexes WHERE domain = $1", IDX_DOMAIN)

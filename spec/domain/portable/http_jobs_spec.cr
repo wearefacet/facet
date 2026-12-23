@@ -133,7 +133,7 @@ private def reader_only_auth(account_id : String = "iam.Account.reader") : Facet
   Facet::RBAC::AuthContext.authenticated(account_id, rbac_role([rbac_perm("read", "core.Domain")], "reader"))
 end
 
-describe Facet::Domain::Portable::ExportJob do
+describe Facet::Domain::Portable::ExportJob, tags: "db" do
   before_each do
     Facet::Config.reset!
     Facet::Config.instance
@@ -237,7 +237,7 @@ describe Facet::Domain::Portable::ExportJob do
   end
 end
 
-describe Facet::Domain::Portable::ImportJob do
+describe Facet::Domain::Portable::ImportJob, tags: "db" do
   before_each do
     Facet::Config.reset!
     Facet::Config.instance

@@ -96,7 +96,7 @@ private def index_manager_register_definition(db, domain : String, doctype : Str
   Facet::Doctype::DefinitionStore.invalidate("#{domain}.#{doctype}")
 end
 
-describe Facet::Index::Manager do
+describe Facet::Index::Manager, tags: "db" do
   describe ".sync" do
     it "inserts rows into doctype_indexes and synchronously builds the index" do
       with_db do |db|
@@ -892,11 +892,16 @@ describe Facet::Index::Manager do
       holder_ready.receive
 
       entered = Channel(Nil).new(1)
+      waiter_done = Channel(Nil).new(1)
       spawn do
-        Facet::Database.with_db do |db|
-          Facet::Index::Manager.with_ddl_gate(db) do
-            entered.send(nil)
+        begin
+          Facet::Database.with_db do |db|
+            Facet::Index::Manager.with_ddl_gate(db) do
+              entered.send(nil)
+            end
           end
+        ensure
+          waiter_done.send(nil)
         end
       end
 
@@ -923,6 +928,7 @@ describe Facet::Index::Manager do
       # The waiter still converges into the gate once the holder leaves.
       release.send(nil)
       entered.receive
+      waiter_done.receive
       holder_done.receive
     end
 

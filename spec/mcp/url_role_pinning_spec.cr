@@ -29,7 +29,7 @@ def sign_pinned_token(account_id : String, role : String, aud : String) : String
   Facet::IAM::JWT.sign(payload, Facet::IAM::TokenEmitter.signing_key, Facet::IAM::TokenEmitter.kid)
 end
 
-describe "MCP URL role pinning" do
+describe "MCP URL role pinning", tags: "db" do
   before_each do
     with_db do |db|
       seed_iam_doctypes(db)

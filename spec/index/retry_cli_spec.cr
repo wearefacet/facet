@@ -58,7 +58,7 @@ private def capture_stdout(& : -> Nil) : String
   content
 end
 
-describe Facet::Index::RetryCLI do
+describe Facet::Index::RetryCLI, tags: "db" do
   # The suite runs `Index::Manager` in synchronous mode, so the retried
   # CREATE runs inline (no `CONCURRENTLY`, no background fiber) — the
   # leftover pre-drop and the status flow stay identical.

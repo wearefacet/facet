@@ -87,7 +87,7 @@ private def restore_http_create_relation_doctypes(db) : Nil
   end
 end
 
-describe "Document restore HTTP endpoint" do
+describe "Document restore HTTP endpoint", tags: "db" do
   before_each do
     with_db do |db|
       restore_http_create_doctype(db, "Task")
@@ -194,7 +194,7 @@ describe "Document restore HTTP endpoint" do
   end
 end
 
-describe "Trash listing (?deleted=true)" do
+describe "Trash listing (?deleted=true)", tags: "db" do
   before_each do
     with_db do |db|
       restore_http_create_doctype(

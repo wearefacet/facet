@@ -72,7 +72,7 @@ private def build_independent_recovery_cluster(url : String, replica_url : Strin
   )
 end
 
-describe "Facet::Database cluster" do
+describe "Facet::Database cluster", tags: "db" do
   after_each do
     # Restore the suite setup — configured timeout + session tuning — for
     # every example that follows.

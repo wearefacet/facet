@@ -18,7 +18,7 @@ private def lef_seed_login_event_doctype(db) : Nil
   Facet::Doctype::DefinitionStore.cache.clear
 end
 
-describe "iam.LoginEvent account_id filter" do
+describe "iam.LoginEvent account_id filter", tags: "db" do
   it "serves account_id__eq on the seeded definition" do
     with_db do |db|
       lef_seed_login_event_doctype(db)

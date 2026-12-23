@@ -484,8 +484,8 @@ private def write_lock_check_direct_lock_order(operation : String) : Nil
   end
 end
 
-describe "Document write locking" do
-  it "completes a direct delete while lazy migration runs" do
+describe "Document write locking", tags: "db" do
+  it "completes direct writes and outer transactions while lazy migration runs and locks root first" do
     doctype, id = write_lock_stale_document
     migration_state, result = write_lock_during_slow_migration(doctype, id) do |db|
       Facet::Document::Delete.call(db, WRITE_LOCK_DOMAIN, doctype, id, Facet::RBAC::AuthContext.system)
@@ -498,9 +498,8 @@ describe "Document write locking" do
       proj.deleted_at.should_not be_nil
       proj.content["priority"].as_s.should eq("normal")
     end
-  end
 
-  it "completes a direct action while lazy migration runs" do
+    # completes a direct action while lazy migration runs
     doctype, id = write_lock_stale_document
     migration_state, result = write_lock_during_slow_migration(doctype, id) do |db|
       Facet::Document::Action.call(
@@ -514,9 +513,8 @@ describe "Document write locking" do
     proj = result.as(Facet::Document::Action::Result).projection
     proj.content["priority"].as_s.should eq("normal")
     proj.content["status"].as_s.should eq("boosted")
-  end
 
-  it "joins an outer transaction for action and delete" do
+    # joins an outer transaction for action and delete
     doctype, id = write_lock_stale_document
     with_db do |db|
       Facet::Database.with_transaction(db) do |txn|
@@ -535,9 +533,8 @@ describe "Document write locking" do
       proj = Facet::Mutation::Client.fetch_projection(db, WRITE_LOCK_DOMAIN, doctype, id)
       proj.deleted_at.should_not be_nil
     end
-  end
 
-  it "locks the root ancestor before the immediate parent during child create" do
+    # locks the root ancestor before the immediate parent during child create
     with_temp_doctype("lock") do |db, domain, root|
       ensure_domain(db, domain)
       child = "#{root}Item"
@@ -577,8 +574,8 @@ describe "Document write locking" do
   end
 end
 
-describe "Document root-first write locking" do
-  it "reports the real target and ancestors root-first" do
+describe "Document root-first write locking", tags: "db" do
+  it "locks chains root-first, serializes writers and rejects reparented nested updates" do
     with_temp_doctype("lock") do |db, domain, root|
       fixture = write_lock_setup_fixture(db, domain, root)
       grand_id = composition_create_grand_id(db, domain, fixture.grand, fixture.child_id)
@@ -601,9 +598,8 @@ describe "Document root-first write locking" do
         chain.ancestors.map(&.deleted).should eq([false, false])
       end
     end
-  end
 
-  it "locks multiple chains in one root-first lock set" do
+    # locks multiple chains in one root-first lock set
     with_temp_doctype("lock") do |db, domain, root|
       fixture = write_lock_setup_fixture(db, domain, root)
       child_one = composition_create_child(db, domain, fixture.child, fixture.root_id)
@@ -628,9 +624,8 @@ describe "Document root-first write locking" do
         chains[3].target.try(&.id).should eq(fixture.root_id)
       end
     end
-  end
 
-  it "does not deadlock a grandchild create against a child writer that recomputes the root" do
+    # does not deadlock a grandchild create against a child writer that recomputes the root
     with_temp_doctype("lock") do |db, domain, root|
       fixture = write_lock_setup_fixture(db, domain, root)
       update_outcome, create_outcome = write_lock_run_grand_create_race(db, fixture)
@@ -643,9 +638,8 @@ describe "Document root-first write locking" do
       child_proj.content["summary"].as_s.should eq("Note")
       composition_count(db, domain, fixture.grand).should eq(1)
     end
-  end
 
-  it "does not deadlock when two grandchild writes recompute their shared parent" do
+    # does not deadlock when two grandchild writes recompute their shared parent
     with_temp_doctype("lock") do |db, domain, root|
       fixture = write_lock_setup_fixture(db, domain, root)
       first_id = composition_create_grand_id(db, domain, fixture.grand, fixture.child_id)
@@ -663,9 +657,8 @@ describe "Document root-first write locking" do
       child_proj = Facet::Mutation::Client.fetch_projection(db, domain, fixture.child, fixture.child_id)
       child_proj.content["summary"].as_s.split(',').sort!.should eq(["A", "B"])
     end
-  end
 
-  it "serializes writes to different children of one root and then succeeds" do
+    # serializes writes to different children of one root and then succeeds
     with_temp_doctype("lock") do |db, domain, root|
       fixture = write_lock_setup_fixture(db, domain, root)
       first_id = composition_create_child(db, domain, fixture.child, fixture.root_id)
@@ -683,21 +676,17 @@ describe "Document root-first write locking" do
       root_proj = Facet::Mutation::Client.fetch_projection(db, domain, fixture.root, fixture.root_id)
       root_proj.content["summary"].as_s.split(',').sort!.should eq(["A", "B", "Child"])
     end
-  end
 
-  it "locks real ancestors root-first before the target during update" do
+    # locks real ancestors root-first before the target during update
     write_lock_check_direct_lock_order("update")
-  end
 
-  it "locks real ancestors root-first before the target during delete" do
+    # locks real ancestors root-first before the target during delete
     write_lock_check_direct_lock_order("delete")
-  end
 
-  it "locks real ancestors root-first before the target during action" do
+    # locks real ancestors root-first before the target during action
     write_lock_check_direct_lock_order("action")
-  end
 
-  it "locks rows in byte order regardless of the database collation" do
+    # locks rows in byte order regardless of the database collation
     with_temp_doctype("lock") do |db, domain, doctype|
       %w[a B].each do |doc_id|
         db.exec(
@@ -777,9 +766,8 @@ describe "Document root-first write locking" do
         probe_pool.close
       end
     end
-  end
 
-  it "keeps a live-row lock-order index matching the keyset lock order" do
+    # keeps a live-row lock-order index matching the keyset lock order
     with_db do |db|
       definition = db.query_one?(
         "SELECT indexdef FROM pg_indexes WHERE schemaname = 'public' " \
@@ -789,9 +777,8 @@ describe "Document root-first write locking" do
       definition.to_s.should contain("COLLATE \"C\"")
       definition.to_s.should contain("deleted_at IS NULL")
     end
-  end
 
-  it "rejects a nested update when the parent link changes while it waits" do
+    # rejects a nested update when the parent link changes while it waits
     with_temp_doctype("lock") do |db, domain, root|
       fixture = write_lock_setup_fixture(db, domain, root)
       grand_id = composition_create_grand_id(db, domain, fixture.grand, fixture.child_id)

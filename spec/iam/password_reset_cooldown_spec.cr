@@ -49,7 +49,7 @@ private def reset_cooldown_token(body : String) : String
   match[1]
 end
 
-describe "POST /Api/iam/password-reset/request cooldown" do
+describe "POST /Api/iam/password-reset/request cooldown", tags: ["db", "redis"] do
   around_each do |example|
     redis_cleanup
     Facet::BaseEmail.reset_configuration!

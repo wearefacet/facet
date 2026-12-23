@@ -20,7 +20,8 @@ describe "Event::Publisher LSN stamping" do
     Facet::Event::Publisher.discard
   end
 
-  it "stamps the commit LSN on every flushed event" do
+  it "stamps, omits and discards the commit LSN on flushed events" do
+    # stamps the commit LSN on every flushed event
     manager = Facet::Event::Publisher.manager.as(Facet::Event::InProcessManager)
     manager.clear!
 
@@ -30,9 +31,10 @@ describe "Event::Publisher LSN stamping" do
 
     message = manager.events_for("FACET:RESOURCE:hr:Employee").first
     message.headers["lsn"]?.not_nil!.as_s.should eq("16/B374D848")
-  end
 
-  it "omits the lsn header when no commit token was captured" do
+    # omits the lsn header when no commit token was captured
+    Fiber.current.commit_lsn = nil
+    Facet::Event::Publisher.discard
     manager = Facet::Event::Publisher.manager.as(Facet::Event::InProcessManager)
     manager.clear!
 
@@ -41,9 +43,24 @@ describe "Event::Publisher LSN stamping" do
 
     message = manager.events_for("FACET:RESOURCE:hr:Employee").first
     message.headers.has_key?("lsn").should be_false
+
+    # never publishes events buffered on a discarded (rolled-back) transaction
+    Fiber.current.commit_lsn = nil
+    Facet::Event::Publisher.discard
+    manager = Facet::Event::Publisher.manager.as(Facet::Event::InProcessManager)
+    manager.clear!
+
+    Fiber.current.commit_lsn = Facet::LSN.parse?("1/0")
+    Facet::Event::Publisher.enqueue("hr", "Employee", "e-3", "created")
+    Facet::Event::Publisher.discard # what a rollback does
+    Fiber.current.commit_lsn = nil
+    Facet::Event::Publisher.flush
+
+    manager.events_for("FACET:RESOURCE:hr:Employee").should be_empty
   end
 
-  it "uses the event's own transaction scope commit LSN over the fiber token" do
+  it "keeps the scoped commit LSN on flush and across rollback", tags: "db" do
+    # uses the event's own transaction scope commit LSN over the fiber token
     manager = Facet::Event::Publisher.manager.as(Facet::Event::InProcessManager)
     manager.clear!
     Fiber.current.event_scope_stack = nil
@@ -61,9 +78,11 @@ describe "Event::Publisher LSN stamping" do
 
     message = manager.events_for("FACET:RESOURCE:hr:Employee").first
     message.headers["lsn"]?.not_nil!.as_s.should eq("16/AAAA")
-  end
 
-  it "keeps the previous commit token when a transaction rolls back" do
+    # keeps the previous commit token when a transaction rolls back
+    Fiber.current.event_scope_stack = nil
+    Fiber.current.commit_lsn = nil
+    Facet::Event::Publisher.discard
     with_db do |db|
       # A fresh rw checkout clears the token; set it after checkout, as a
       # prior committed transaction on this fiber would have.
@@ -76,16 +95,4 @@ describe "Event::Publisher LSN stamping" do
     end
   end
 
-  it "never publishes events buffered on a discarded (rolled-back) transaction" do
-    manager = Facet::Event::Publisher.manager.as(Facet::Event::InProcessManager)
-    manager.clear!
-
-    Fiber.current.commit_lsn = Facet::LSN.parse?("1/0")
-    Facet::Event::Publisher.enqueue("hr", "Employee", "e-3", "created")
-    Facet::Event::Publisher.discard # what a rollback does
-    Fiber.current.commit_lsn = nil
-    Facet::Event::Publisher.flush
-
-    manager.events_for("FACET:RESOURCE:hr:Employee").should be_empty
-  end
 end

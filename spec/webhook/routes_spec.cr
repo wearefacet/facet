@@ -79,7 +79,22 @@ private def outsider_auth(db) : Facet::RBAC::AuthContext
   Facet::RBAC::AuthContext.authenticated(account_id, active_role)
 end
 
-describe "Webhook call-log HTTP routes" do
+# Re-establishes the group `before_each` / `after_each` contract between
+# inlined scenarios.
+private def reset_webhook_routes_scenario! : Nil
+  db_truncate_mutations
+  Facet::Doctype::DefinitionStore.cache.clear
+  Facet::Grants::Registry.mark_stale
+  Fiber.current.auth_context = nil
+  with_db do |db|
+    db.exec("DELETE FROM background_jobs")
+    db.exec("DELETE FROM webhook_calls")
+  end
+  Facet::Jobs::Manager.reset!
+  Facet::Jobs::Manager.instance = Facet::Jobs::Manager.new
+end
+
+describe "Webhook call-log HTTP routes", tags: "db" do
   before_each do
     # `background_jobs` and `webhook_calls` are not in the global
     # truncation list; each spec cleans up its own rows. The manager is
@@ -99,7 +114,8 @@ describe "Webhook call-log HTTP routes" do
   # ── Setup (helpers at file scope — Crystal does not allow defs inside
   #    describe blocks) ──────────────────────────────────────────────────
 
-  it "lists calls newest first, paginated, scoped to the webhook" do
+  it "lists, filters, exposes and guards webhook call history" do
+    # lists calls newest first, paginated, scoped to the webhook
     with_db do |db|
       setup_webhook(db)
       insert_call(db, "wh-log", "c-1", age_seconds: 30)
@@ -131,9 +147,10 @@ describe "Webhook call-log HTTP routes" do
       json["meta"]["count"].as_i.should eq(1)
       json["meta"]["more"].as_bool.should be_false
     end
-  end
 
-  it "filters calls by status" do
+    reset_webhook_routes_scenario!
+
+    # filters calls by status
     with_db do |db|
       setup_webhook(db)
       insert_call(db, "wh-log", "c-1", status: "succeeded", http_status: 200, age_seconds: 30)
@@ -148,18 +165,20 @@ describe "Webhook call-log HTTP routes" do
       json["data"][0]["meta"]["id"].as_s.should eq("c-2")
       json["meta"]["count"].as_i.should eq(1)
     end
-  end
 
-  it "rejects an unknown status filter with 422" do
+    reset_webhook_routes_scenario!
+
+    # rejects an unknown status filter with 422
     with_db do |db|
       setup_webhook(db)
 
       response = call_api(HTTP::Request.new("GET", "/Api/core/Webhook/wh-log/calls?status=dead"))
       assert_http_status(response, 422)
     end
-  end
 
-  it "exposes the call fields, including the captured response body" do
+    reset_webhook_routes_scenario!
+
+    # exposes the call fields, including the captured response body
     with_db do |db|
       setup_webhook(db)
       insert_call(db, "wh-log", "c-1", status: "failed", http_status: 500, error: "receiver exploded")
@@ -187,9 +206,10 @@ describe "Webhook call-log HTTP routes" do
       # The signing secret never enters the call log, so it cannot echo here.
       response.body.should_not contain("secret-key-123456")
     end
-  end
 
-  it "returns 404 for a non-existent call" do
+    reset_webhook_routes_scenario!
+
+    # returns 404 for a non-existent call
     with_db do |db|
       setup_webhook(db)
 
@@ -197,9 +217,10 @@ describe "Webhook call-log HTTP routes" do
       response = call_api(request)
       assert_http_status(response, 404)
     end
-  end
 
-  it "returns 404 for a call owned by another webhook" do
+    reset_webhook_routes_scenario!
+
+    # returns 404 for a call owned by another webhook
     with_db do |db|
       setup_webhook(db)
       insert_call(db, "wh-other", "c-1")
@@ -208,9 +229,10 @@ describe "Webhook call-log HTTP routes" do
       response = call_api(request)
       assert_http_status(response, 404)
     end
-  end
 
-  it "denies a caller without read on core.Webhook with a non-disclosing 404" do
+    reset_webhook_routes_scenario!
+
+    # denies a caller without read on core.Webhook with a non-disclosing 404
     with_db do |db|
       setup_webhook(db)
       insert_call(db, "wh-log", "c-1")
@@ -228,7 +250,8 @@ describe "Webhook call-log HTTP routes" do
 
   # ── POST /calls/:id/replay ──────────────────────────────────────────
 
-  it "replay through a call id re-runs the enqueue-time check and enqueues a fresh row" do
+  it "replays calls after re-running the enqueue-time check and rejects probes, losses, revoked bindings and denials" do
+    # replay through a call id re-runs the enqueue-time check and enqueues a fresh row
     with_db do |db|
       setup_webhook(db)
       # The original row was enqueued with a transport snapshot that has
@@ -267,9 +290,10 @@ describe "Webhook call-log HTTP routes" do
       replayed_row[1]["url"].as_s.should eq("https://receiver.test/hook")
       replayed_row[1]["secret"].as_s.should eq("secret-key-123456")
     end
-  end
 
-  it "replay of a test probe (no parent job) returns 422" do
+    reset_webhook_routes_scenario!
+
+    # replay of a test probe (no parent job) returns 422
     with_db do |db|
       setup_webhook(db)
       insert_call(db, "wh-log", "c-1", job_id: nil, event: "test")
@@ -282,9 +306,10 @@ describe "Webhook call-log HTTP routes" do
       count = db.query_one("SELECT count(*) FROM background_jobs", as: Int64)
       count.should eq(0)
     end
-  end
 
-  it "replay when the original job row is no longer retained returns 422" do
+    reset_webhook_routes_scenario!
+
+    # replay when the original job row is no longer retained returns 422
     with_db do |db|
       setup_webhook(db)
       # The call row survives, the parent job row does not (past the
@@ -298,9 +323,10 @@ describe "Webhook call-log HTTP routes" do
 
       JSON.parse(response.body)["error"].to_s.should contain("no longer retained")
     end
-  end
 
-  it "replay with a revoked binding returns 422 naming the failed check, original rows untouched" do
+    reset_webhook_routes_scenario!
+
+    # replay with a revoked binding returns 422 naming the failed check, original rows untouched
     with_db do |db|
       account_id, _role_id = setup_webhook(db)
       insert_call(db, "wh-log", "c-1")
@@ -323,9 +349,10 @@ describe "Webhook call-log HTTP routes" do
       count = db.query_one("SELECT count(*) FROM background_jobs", as: Int64)
       count.should eq(1)
     end
-  end
 
-  it "replay of a non-existent call returns 404" do
+    reset_webhook_routes_scenario!
+
+    # replay of a non-existent call returns 404
     with_db do |db|
       setup_webhook(db)
 
@@ -333,9 +360,10 @@ describe "Webhook call-log HTTP routes" do
       response = call_api(request)
       assert_http_status(response, 404)
     end
-  end
 
-  it "replay denies a caller without update on core.Webhook with a non-disclosing 404" do
+    reset_webhook_routes_scenario!
+
+    # replay denies a caller without update on core.Webhook with a non-disclosing 404
     with_db do |db|
       setup_webhook(db)
       insert_call(db, "wh-log", "c-1")

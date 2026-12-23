@@ -78,10 +78,11 @@ def mint_revoke_grant(db, art_id)
   grant.as(Facet::Artifact::Grants::SignedURL)
 end
 
-describe Facet::Artifact::RevokeCLI do
+describe Facet::Artifact::RevokeCLI, tags: "db" do
   before_each { truncate_revoke_tables }
 
-  it "invalidates every URL already issued for the artifact" do
+  it "invalidates issued URLs, leaves other artifacts valid, and keeps grant rows" do
+    # invalidates every URL already issued for the artifact
     with_db do |db|
       doctype, doc_id = setup_revoke_doctype(db, "Asset")
       art_id, _path, _owner_id = upload_revoke_fixture(db, doctype, doc_id)
@@ -98,9 +99,12 @@ describe Facet::Artifact::RevokeCLI do
       Facet::Artifact::Grants.verify(db, signed.grant_id, exp, sig)
         .should be_a(Facet::Artifact::Grants::InvalidResult)
     end
-  end
 
-  it "does not invalidate grants on other artifacts" do
+    # does not invalidate grants on other artifacts
+    truncate_revoke_tables
+    Facet::Doctype::DefinitionStore.cache.clear
+    Facet::Grants::Registry.mark_stale
+    Fiber.current.auth_context = nil
     with_db do |db|
       doctype, doc_id = setup_revoke_doctype(db, "Asset")
       art_a, _pa, _oa = upload_revoke_fixture(db, doctype, doc_id)
@@ -120,9 +124,12 @@ describe Facet::Artifact::RevokeCLI do
       Facet::Artifact::Grants.verify(db, signed_b.grant_id, exp_b, sig_b)
         .should be_a(Facet::Artifact::Grants::ValidResult)
     end
-  end
 
-  it "keeps the grant rows when revoking" do
+    # keeps the grant rows when revoking
+    truncate_revoke_tables
+    Facet::Doctype::DefinitionStore.cache.clear
+    Facet::Grants::Registry.mark_stale
+    Fiber.current.auth_context = nil
     with_db do |db|
       doctype, doc_id = setup_revoke_doctype(db, "Asset")
       art_id, _path, _owner_id = upload_revoke_fixture(db, doctype, doc_id)

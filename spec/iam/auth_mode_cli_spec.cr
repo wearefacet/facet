@@ -21,7 +21,7 @@ require "../../src/iam/auth_mode_cli"
 # process's connections. The event-publication wiring it relies on is
 # pinned by the publisher CLI specs.
 module Facet
-  describe IAM::AuthModeCLI do
+  describe IAM::AuthModeCLI, tags: "db" do
     before_each do
       with_db do |db|
         Facet::Doctype::Seed.ensure_doctype(db, "core", "SystemSettings")

@@ -46,7 +46,7 @@ private def stage_secret(db, field_path : String, plaintext : String) : String
   handle
 end
 
-describe Facet::SystemSettings do
+describe Facet::SystemSettings, tags: "db" do
   before_each do
     Facet::SystemSettings.reset_cache!
     with_db do |db|

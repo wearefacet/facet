@@ -67,30 +67,40 @@ private def during_lazy_migration(kind, doctype, id, &) : HTTP::Client::Response
   end
 end
 
-describe "Lazy migration integrity" do
-  it "leaves a tombstone deleted when the trash is listed" do
+describe "Lazy migration integrity", tags: "db" do
+  it "preserves deleted rows and concurrent writes across list and read paths" do
+    # leaves a tombstone deleted when the trash is listed
     doctype, id = stale_document(deleted: true)
     list_documents_http(LAZY_MIGRATION_DOMAIN, doctype, "deleted=true").status_code.should eq(200)
     stored(doctype, id).deleted_at.should_not be_nil
-  end
 
-  it "does not bring a pruned tombstone back as an empty live document" do
+    # does not bring a pruned tombstone back as an empty live document
+    db_truncate_mutations
+    Facet::Doctype::DefinitionStore.cache.clear
+    Facet::Grants::Registry.mark_stale
+    Fiber.current.auth_context = nil
     doctype, id = stale_document(deleted: true, pruned: true)
     list_documents_http(LAZY_MIGRATION_DOMAIN, doctype, "deleted=true").status_code.should eq(200)
     stored(doctype, id).deleted_at.should_not be_nil
-  end
 
-  {"list", "read"}.each do |kind|
-    it "keeps an update that commits during a #{kind}" do
+    {"list", "read"}.each do |kind|
+      # keeps an update that commits during a #{kind}
+      db_truncate_mutations
+      Facet::Doctype::DefinitionStore.cache.clear
+      Facet::Grants::Registry.mark_stale
+      Fiber.current.auth_context = nil
       doctype, id = stale_document
       response = during_lazy_migration(kind, doctype, id) do
         patch_document_http(LAZY_MIGRATION_DOMAIN, doctype, id, %({"title": "edited"})).status_code.should eq(200)
       end
       response.status_code.should eq(200)
       stored(doctype, id).content["title"].as_s.should eq("edited")
-    end
 
-    it "keeps a delete that commits during a #{kind}" do
+      # keeps a delete that commits during a #{kind}
+      db_truncate_mutations
+      Facet::Doctype::DefinitionStore.cache.clear
+      Facet::Grants::Registry.mark_stale
+      Fiber.current.auth_context = nil
       doctype, id = stale_document
       response = during_lazy_migration(kind, doctype, id) do
         delete_document_http(LAZY_MIGRATION_DOMAIN, doctype, id).status_code.should eq(204)

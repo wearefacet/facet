@@ -30,7 +30,7 @@ private def mb43_early_return : String
   end
 end
 
-describe "Redis client lifetimes" do
+describe "Redis client lifetimes", tags: "redis" do
   before_each { redis_cleanup }
   after_each { redis_cleanup }
 

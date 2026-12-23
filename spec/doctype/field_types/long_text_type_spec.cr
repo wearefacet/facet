@@ -13,21 +13,19 @@ module Facet
       end
 
       describe "#validate" do
-        fd = FieldDefinition.new(type: LongTextType.new)
-
-        it "passes for string values" do
+        it "checks scalar input by case and validates pattern when present" do
+          # checks scalar input by case
+          # passes for string values
           errors = [] of Facet::ValidationError
-          subject.validate(JSON::Any.new("long content here"), fd, "bio", errors)
+          subject.validate(JSON::Any.new("long content here"), FieldDefinition.new(type: LongTextType.new), "bio", errors)
           errors.should be_empty
-        end
 
-        it "rejects non-string values" do
+          # rejects non-string values
           errors = [] of Facet::ValidationError
-          subject.validate(JSON::Any.new(42), fd, "bio", errors)
+          subject.validate(JSON::Any.new(42), FieldDefinition.new(type: LongTextType.new), "bio", errors)
           errors.map(&.message).should eq(["must be a string"])
-        end
 
-        it "validates pattern when present" do
+          # validates pattern when present
           fd_with_pattern = FieldDefinition.new(type: LongTextType.new, pattern: "\\d{3,}")
           errors = [] of Facet::ValidationError
           subject.validate(JSON::Any.new("abc123def"), fd_with_pattern, "code", errors)

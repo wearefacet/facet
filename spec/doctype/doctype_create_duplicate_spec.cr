@@ -65,7 +65,7 @@ private def dup_create_receive(done : Channel(String), description : String) : S
   end
 end
 
-describe "Doctype::Create duplicate registration" do
+describe "Doctype::Create duplicate registration", tags: "db" do
   it "returns 201 on the first registration" do
     with_db do |db|
       ensure_domain(db, "dupdom")

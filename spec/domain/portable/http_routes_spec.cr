@@ -342,7 +342,7 @@ private def viewer_auth(account_id : String = "iam.Account.viewer") : Facet::RBA
   Facet::RBAC::AuthContext.authenticated(account_id, rbac_role([] of Facet::RBAC::Permission, "domain_nobody"))
 end
 
-describe Facet::Domain::Portable::Routes do
+describe Facet::Domain::Portable::Routes, tags: "db" do
   before_each do
     Facet::Config.reset!
     Facet::Config.instance

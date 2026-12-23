@@ -60,7 +60,8 @@ describe Facet::ImportExport::CallerContext do
     register_seed_currencies
   end
 
-  it "role_reference builds the qualified form from an ActiveRole built the AuthHandler way" do
+  it "role_reference builds the qualified form and rebuild resolves the round trip", tags: "db" do
+    # role_reference builds the qualified form from an ActiveRole built the AuthHandler way
     with_db do |db|
       # Seed the role the production way: doc_id is the qualified
       # reference (`iam.Roles.<name>`), content.name the bare name.
@@ -84,9 +85,10 @@ describe Facet::ImportExport::CallerContext do
       Facet::ImportExport::CallerContext.role_reference(auth)
         .should eq("iam.Roles.impex_ref_role")
     end
-  end
 
-  it "rebuild resolves a context from the role_reference round trip" do
+    reset_caller_context_scenario!
+
+    # rebuild resolves a context from the role_reference round trip
     with_db do |db|
       Facet::Mutation::Client.create(
         db, "iam", "Roles",
@@ -121,8 +123,9 @@ describe Facet::ImportExport::CallerContext do
       .should be_nil
   end
 
-  describe "role-less payload" do
-    it "rebuilds into the system context for the system account" do
+  describe "role-less payload", tags: "db" do
+    it "rebuilds the system account and fails closed for non-system callers" do
+      # rebuilds into the system context for the system account
       with_db do |db|
         caller = Facet::ImportExport::CallerContext::Caller.new(
           account_id: "system",
@@ -134,9 +137,10 @@ describe Facet::ImportExport::CallerContext do
         rebuilt.system?.should be_true
         rebuilt.account_id.should eq("system")
       end
-    end
 
-    it "fails closed for a real account with no role, app, or API key" do
+      reset_caller_context_scenario!
+
+      # fails closed for a real account with no role, app, or API key
       with_db do |db|
         caller = Facet::ImportExport::CallerContext::Caller.new(
           account_id: "impex_non_system",
@@ -149,9 +153,10 @@ describe Facet::ImportExport::CallerContext do
         end
         Facet::ImportExport::CallerContext.rebuild_or_nil(db, caller).should be_nil
       end
-    end
 
-    it "fails closed for a system-prefixed account that is not the system principal" do
+      reset_caller_context_scenario!
+
+      # fails closed for a system-prefixed account that is not the system principal
       with_db do |db|
         caller = Facet::ImportExport::CallerContext::Caller.new(
           account_id: "system:assistant",
@@ -166,8 +171,9 @@ describe Facet::ImportExport::CallerContext do
     end
   end
 
-  describe "live revalidation" do
-    it "rebuilds live role, API-key, and app-scoped contexts" do
+  describe "live revalidation", tags: "db" do
+    it "rebuilds live contexts and refuses stale account, role, key and app state" do
+      # rebuilds live role, API-key, and app-scoped contexts
       with_db do |db|
         role_id = create_test_role(db, "impex_live_role", [permission_json("read", "crm.Contact")], 20, ["api"])
         create_account_projection(db, "impex_live_owner", [role_id])
@@ -185,9 +191,10 @@ describe Facet::ImportExport::CallerContext do
         app_auth.app_id.should eq(app_id)
         app_auth.app_scoped?.should be_true
       end
-    end
 
-    it "refuses an account that is no longer active" do
+      reset_caller_context_scenario!
+
+      # refuses an account that is no longer active
       with_db do |db|
         role_id = create_test_role(db, "impex_inactive_role", [] of JSON::Any)
         create_account_projection(db, "impex_inactive_owner", [role_id])
@@ -198,9 +205,10 @@ describe Facet::ImportExport::CallerContext do
           Facet::ImportExport::CallerContext.rebuild(db, impex_caller("impex_inactive_owner", role_id))
         end
       end
-    end
 
-    it "refuses a role no longer assigned to the account" do
+      reset_caller_context_scenario!
+
+      # refuses a role no longer assigned to the account
       with_db do |db|
         role_id = create_test_role(db, "impex_unassigned_role", [] of JSON::Any)
         create_account_projection(db, "impex_unassigned_owner", [role_id])
@@ -211,9 +219,10 @@ describe Facet::ImportExport::CallerContext do
           Facet::ImportExport::CallerContext.rebuild(db, impex_caller("impex_unassigned_owner", role_id))
         end
       end
-    end
 
-    it "refuses a role projection that no longer exists" do
+      reset_caller_context_scenario!
+
+      # refuses a role projection that no longer exists
       with_db do |db|
         role_id = create_test_role(db, "impex_deleted_role", [] of JSON::Any)
         create_account_projection(db, "impex_deleted_owner", [role_id])
@@ -223,9 +232,10 @@ describe Facet::ImportExport::CallerContext do
           Facet::ImportExport::CallerContext.rebuild(db, impex_caller("impex_deleted_owner", role_id))
         end
       end
-    end
 
-    it "refuses a revoked API key" do
+      reset_caller_context_scenario!
+
+      # refuses a revoked API key
       with_db do |db|
         role_id = create_test_role(db, "impex_key_role", [permission_json("read", "crm.Contact")], 20, ["api"])
         create_account_projection(db, "impex_key_owner", [role_id])
@@ -236,9 +246,10 @@ describe Facet::ImportExport::CallerContext do
           Facet::ImportExport::CallerContext.rebuild(db, impex_caller("impex_key_owner", role_id, api_key_id: key.id))
         end
       end
-    end
 
-    it "refuses a disabled app and a grant that no longer covers the role" do
+      reset_caller_context_scenario!
+
+      # refuses a disabled app and a grant that no longer covers the role
       with_db do |db|
         role_id = create_test_role(db, "impex_app_role", [permission_json("read", "crm.Contact")], 20, ["api"])
         create_account_projection(db, "impex_app_owner", [role_id])
@@ -263,4 +274,13 @@ describe Facet::ImportExport::CallerContext do
       end
     end
   end
+end
+
+# Re-establishes the per-example database and cache contract between
+# inlined scenarios.
+private def reset_caller_context_scenario! : Nil
+  db_truncate_mutations
+  Facet::Doctype::DefinitionStore.cache.clear
+  Facet::Grants::Registry.mark_stale
+  Fiber.current.auth_context = nil
 end

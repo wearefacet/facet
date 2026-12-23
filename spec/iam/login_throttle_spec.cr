@@ -4,7 +4,7 @@
 require "../spec_helper"
 require "../../src/iam/login_throttle"
 
-describe Facet::IAM::LoginThrottle do
+describe Facet::IAM::LoginThrottle, tags: "redis" do
   # The IAM Redis state shares one Redis instance across the suite. We clean
   # up all IAM keys before each test.
   before_each do
@@ -15,13 +15,14 @@ describe Facet::IAM::LoginThrottle do
     redis_cleanup
   end
 
-  it "checks lockout state" do
+  it "tracks lockouts, attempts, MFA reservations and reset cooldowns" do
+    # checks lockout state
     Facet::IAM::LoginThrottle.locked_out?("account_123").should be_false
     Facet::IAM::LoginThrottle.set_lockout("account_123")
     Facet::IAM::LoginThrottle.locked_out?("account_123").should be_true
-  end
 
-  it "increments and resets password attempts" do
+    # increments and resets password attempts
+    redis_cleanup
     count = Facet::IAM::LoginThrottle.increment_pwd_attempts("account_123")
     count.should eq(1)
     count = Facet::IAM::LoginThrottle.increment_pwd_attempts("account_123")
@@ -31,18 +32,18 @@ describe Facet::IAM::LoginThrottle do
 
     Facet::IAM::LoginThrottle.reset_pwd_attempts("account_123")
     Facet::IAM::LoginThrottle.get_pwd_attempts("account_123").should eq(0)
-  end
 
-  it "increments and resets IP attempts" do
+    # increments and resets IP attempts
+    redis_cleanup
     count = Facet::IAM::LoginThrottle.increment_ip_attempts("192.168.1.1")
     count.should eq(1)
     Facet::IAM::LoginThrottle.get_ip_attempts("192.168.1.1").should eq(1)
 
     Facet::IAM::LoginThrottle.reset_pwd_attempts("account_123", "192.168.1.1")
     Facet::IAM::LoginThrottle.get_ip_attempts("192.168.1.1").should eq(0)
-  end
 
-  it "reserves recent-confirmation attempts atomically up to the limit" do
+    # reserves recent-confirmation attempts atomically up to the limit
+    redis_cleanup
     (1..5).each do |attempt|
       Facet::IAM::LoginThrottle.reserve_mfa_confirm_attempt("account_123", 5).should eq(attempt)
     end
@@ -52,9 +53,9 @@ describe Facet::IAM::LoginThrottle do
     Facet::IAM::LoginThrottle.reset_mfa_confirm_attempts("account_123")
     Facet::IAM::LoginThrottle.get_mfa_confirm_attempts("account_123").should eq(0)
     Facet::IAM::LoginThrottle.reserve_mfa_confirm_attempt("account_123", 5).should eq(1)
-  end
 
-  it "grants at most the limit under concurrent reservations" do
+    # grants at most the limit under concurrent reservations
+    redis_cleanup
     results = Channel(Int32?).new
     20.times do
       spawn do
@@ -65,9 +66,9 @@ describe Facet::IAM::LoginThrottle do
     counts.compact.size.should eq(5)
     counts.compact.sort!.should eq([1, 2, 3, 4, 5])
     Facet::IAM::LoginThrottle.get_mfa_confirm_attempts("account_concurrent").should eq(5)
-  end
 
-  it "claims password-reset cooldowns atomically per account and IP" do
+    # claims password-reset cooldowns atomically per account and IP
+    redis_cleanup
     Facet::IAM::LoginThrottle.claim_password_reset_account("account_123", 60).should be_true
     Facet::IAM::LoginThrottle.claim_password_reset_account("account_123", 60).should be_false
 

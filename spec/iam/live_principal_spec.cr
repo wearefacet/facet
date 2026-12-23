@@ -5,8 +5,9 @@ require "../spec_helper"
 require "../../src/iam"
 require "../../src/iam/live_principal"
 
-describe Facet::IAM::LivePrincipal do
-  it "admits the anonymous fallback only for a roleless account" do
+describe Facet::IAM::LivePrincipal, tags: "db" do
+  it "admits anonymous fallback and rejects disabled, statusless or missing accounts" do
+    # admits the anonymous fallback only for a roleless account
     with_db do |db|
       create_test_role(db, "anonymous", [] of NamedTuple(action: String, on: String), 10,
         connectivity: [] of String)
@@ -28,9 +29,12 @@ describe Facet::IAM::LivePrincipal do
           db, holder_id, Facet::IAM::ANONYMOUS_ROLE_ID)
       end
     end
-  end
 
-  it "rejects a disabled account and an account with no status" do
+    # rejects a disabled account and an account with no status
+    db_truncate_mutations
+    Facet::Doctype::DefinitionStore.cache.clear
+    Facet::Grants::Registry.mark_stale
+    Fiber.current.auth_context = nil
     with_db do |db|
       disabled_id = create_test_account(db, email: "live-disabled@example.com",
         status: "disabled", roles: ["iam.Roles.editor"], default_role: "iam.Roles.editor")
@@ -50,9 +54,12 @@ describe Facet::IAM::LivePrincipal do
       Facet::IAM::LivePrincipal.session_context(
         db, missing_status_id, "iam.Roles.editor").should be_nil
     end
-  end
 
-  it "rejects a missing account" do
+    # rejects a missing account
+    db_truncate_mutations
+    Facet::Doctype::DefinitionStore.cache.clear
+    Facet::Grants::Registry.mark_stale
+    Fiber.current.auth_context = nil
     with_db do |db|
       expect_raises(Facet::IAM::LivePrincipal::Invalid, /no longer exists/) do
         Facet::IAM::LivePrincipal.live_account!(db, "account_missing")

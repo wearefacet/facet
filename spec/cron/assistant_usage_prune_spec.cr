@@ -66,15 +66,20 @@ end
 
 # ── Specs ────────────────────────────────────────────────────────────────
 
-describe Facet::Cron::AssistantUsagePrune do
+private def prune_spec_cleanup : Nil
+  with_db do |db|
+    db.exec("DELETE FROM assistant_usage")
+    db.exec("DELETE FROM agent_conversations")
+  end
+end
+
+describe Facet::Cron::AssistantUsagePrune, tags: "db" do
   before_each do
-    with_db do |db|
-      db.exec("DELETE FROM assistant_usage")
-      db.exec("DELETE FROM agent_conversations")
-    end
+    prune_spec_cleanup
   end
 
-  it "prunes rows of a conversation not updated within the window" do
+  it "enforces the retention window on stale, fresh, orphan and zero-retention usage rows" do
+    # prunes rows of a conversation not updated within the window
     with_db do |db|
       stale_conv = seed_prune_conversation(db)
       fresh_conv = seed_prune_conversation(db)
@@ -87,9 +92,9 @@ describe Facet::Cron::AssistantUsagePrune do
       deleted.should eq(1)
       prune_usage_row_count(db).should eq(1)
     end
-  end
 
-  it "keeps every row of a conversation updated within the window, however old the rows are" do
+    # keeps every row of a conversation updated within the window, however old the rows are
+    prune_spec_cleanup
     with_db do |db|
       conv = seed_prune_conversation(db)
       old_row = seed_prune_usage(db, conv)
@@ -100,9 +105,9 @@ describe Facet::Cron::AssistantUsagePrune do
       deleted.should eq(0)
       prune_usage_row_count(db).should eq(2)
     end
-  end
 
-  it "keeps a row recorded inside the window even when its conversation is stale" do
+    # keeps a row recorded inside the window even when its conversation is stale
+    prune_spec_cleanup
     with_db do |db|
       conv = seed_prune_conversation(db)
       row = seed_prune_usage(db, conv)
@@ -117,9 +122,9 @@ describe Facet::Cron::AssistantUsagePrune do
       deleted.should eq(0)
       prune_usage_row_count(db).should eq(1)
     end
-  end
 
-  it "prunes orphaned rows (conversation gone) once they age past the window" do
+    # prunes orphaned rows (conversation gone) once they age past the window
+    prune_spec_cleanup
     with_db do |db|
       # The ledger carries no FK, so a row can point at a conversation
       # row that does not exist.
@@ -130,9 +135,9 @@ describe Facet::Cron::AssistantUsagePrune do
       deleted.should eq(1)
       prune_usage_row_count(db).should eq(0)
     end
-  end
 
-  it "keeps a young orphaned row until it ages past the window" do
+    # keeps a young orphaned row until it ages past the window
+    prune_spec_cleanup
     with_db do |db|
       seed_prune_usage(db, "conv-#{Facet::Util::ScriptHelpers.ulid}")
 
@@ -140,9 +145,9 @@ describe Facet::Cron::AssistantUsagePrune do
       deleted.should eq(0)
       prune_usage_row_count(db).should eq(1)
     end
-  end
 
-  it "never deletes when the retention window is 0" do
+    # never deletes when the retention window is 0
+    prune_spec_cleanup
     with_db do |db|
       conv = seed_prune_conversation(db)
       row = seed_prune_usage(db, conv)
@@ -153,9 +158,9 @@ describe Facet::Cron::AssistantUsagePrune do
       deleted.should eq(0)
       prune_usage_row_count(db).should eq(1)
     end
-  end
 
-  it "runs as a no-op pass with the default config (retention 0 = never)" do
+    # runs as a no-op pass with the default config (retention 0 = never)
+    prune_spec_cleanup
     Facet::Config.instance.assistant.usage_retention_days.should eq(0)
 
     with_db do |db|
@@ -170,9 +175,9 @@ describe Facet::Cron::AssistantUsagePrune do
     with_db do |db|
       prune_usage_row_count(db).should eq(1)
     end
-  end
 
-  it "is idempotent: a second pass deletes nothing" do
+    # is idempotent: a second pass deletes nothing
+    prune_spec_cleanup
     with_db do |db|
       conv = seed_prune_conversation(db)
       row = seed_prune_usage(db, conv)

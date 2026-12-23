@@ -23,7 +23,7 @@ HTTPTest.init
 # AuthHandler runs for real here: the Bearer token is verified and the
 # fiber-local context carries the elected role.
 
-describe "POST /Api/iam/RoleTemplate/:name/impact" do
+describe "POST /Api/iam/RoleTemplate/:name/impact", tags: ["db", "redis"] do
   around_each do |example|
     redis_cleanup
     Facet::HTTP::AuthHandler.enabled = true

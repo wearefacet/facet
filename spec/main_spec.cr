@@ -19,14 +19,14 @@
 
 require "./spec_helper"
 
-describe "Boot schema gate probe (B-205)" do
-  it "answers true on a migrated database" do
+describe "Boot schema gate probe (B-205)", tags: "db" do
+  it "probes projections presence on migrated and unmigrated search paths" do
+    # answers true on a migrated database
     with_db do |db|
       db.query_one("SELECT to_regclass('projections') IS NOT NULL", as: Bool).should be_true
     end
-  end
 
-  it "answers false when projections is not on the search path" do
+    # answers false when projections is not on the search path
     conn = db_open
     begin
       conn.exec("SET search_path = pg_catalog")

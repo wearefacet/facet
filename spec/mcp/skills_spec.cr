@@ -65,7 +65,7 @@ private def mb22_skills_with_bytes(bytes : Int32, & : -> Nil) : Nil
   end
 end
 
-describe "MCP read_skill" do
+describe "MCP read_skill", tags: "db" do
   before_each do
     with_db do |db|
       seed_iam_doctypes(db)

@@ -50,7 +50,7 @@ private def fresh_domain(prefix : String) : String
   domain
 end
 
-describe "Write limiter at the database choke point" do
+describe "Write limiter at the database choke point", tags: "db" do
   it "does no throttling and installs no limiter when disabled" do
     Facet::WriteLimiter.reset
     domain = fresh_domain("limiteroff")

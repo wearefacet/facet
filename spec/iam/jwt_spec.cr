@@ -5,7 +5,8 @@ require "../spec_helper"
 require "../../src/iam/jwt"
 
 describe Facet::IAM::JWT do
-  it "signs and verifies a token" do
+  it "signs, verifies and rejects bad tokens, and builds payloads with a P-256 key" do
+    # signs and verifies a token
     pem_key = Facet::IAM::JWT.generate_key_pem
     payload, _exp = Facet::IAM::JWT.build_access_payload("account_123", "session_abc", "admin")
     token = Facet::IAM::JWT.sign(payload, pem_key, "test-key-1")
@@ -14,9 +15,8 @@ describe Facet::IAM::JWT do
     decoded.payload["role"].should eq(JSON::Any.new("admin"))
     decoded.payload["typ"].should eq(JSON::Any.new("access"))
     decoded.kid.should eq("test-key-1")
-  end
 
-  it "rejects a token with wrong key" do
+    # rejects a token with wrong key
     pem_key = Facet::IAM::JWT.generate_key_pem
     payload, _exp = Facet::IAM::JWT.build_access_payload("account_123", "session_abc", "admin")
     token = Facet::IAM::JWT.sign(payload, pem_key, "test-key-1")
@@ -24,9 +24,8 @@ describe Facet::IAM::JWT do
     expect_raises(Facet::IAM::JWT::Error) do
       Facet::IAM::JWT.decode(token, {"test-key-1" => wrong_key})
     end
-  end
 
-  it "rejects a token with alg:none" do
+    # rejects a token with alg:none
     pem_key = Facet::IAM::JWT.generate_key_pem
     payload, _exp = Facet::IAM::JWT.build_access_payload("account_123", "session_abc", "admin")
     # Manually craft a token with alg: none
@@ -36,9 +35,8 @@ describe Facet::IAM::JWT do
     expect_raises(Facet::IAM::JWT::Error, /ES256/) do
       Facet::IAM::JWT.decode(token, {"test-key-1" => pem_key})
     end
-  end
 
-  it "rejects a token with a different algorithm" do
+    # rejects a token with a different algorithm
     pem_key = Facet::IAM::JWT.generate_key_pem
     payload, _exp = Facet::IAM::JWT.build_access_payload("account_123", "session_abc", "admin")
     header_b64 = Base64.urlsafe_encode(%({"alg":"HS256","typ":"JWT"}))
@@ -47,9 +45,8 @@ describe Facet::IAM::JWT do
     expect_raises(Facet::IAM::JWT::Error, /ES256/) do
       Facet::IAM::JWT.decode(token, {"test-key-1" => pem_key})
     end
-  end
 
-  it "rejects an expired token" do
+    # rejects an expired token
     pem_key = Facet::IAM::JWT.generate_key_pem
     now = Time.utc.to_unix
     expired_payload = {
@@ -65,9 +62,8 @@ describe Facet::IAM::JWT do
     expect_raises(Facet::IAM::JWT::Error) do
       Facet::IAM::JWT.decode(token, {"test-key-1" => pem_key})
     end
-  end
 
-  it "builds a payload with standard claims" do
+    # builds a payload with standard claims
     payload, exp = Facet::IAM::JWT.build_access_payload("account_123", "session_abc", "admin")
     payload["sub"].should eq(JSON::Any.new("account_123"))
     payload["sid"].should eq(JSON::Any.new("session_abc"))
@@ -77,9 +73,8 @@ describe Facet::IAM::JWT do
     payload.keys.should contain("iat")
     payload.keys.should contain("exp")
     exp.should be > Time.utc.to_unix
-  end
 
-  it "generates a PEM-encoded P-256 key" do
+    # generates a PEM-encoded P-256 key
     pem = Facet::IAM::JWT.generate_key_pem
     pem.should be_a(String)
     pem.should contain("BEGIN EC PRIVATE KEY")

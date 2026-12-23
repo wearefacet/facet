@@ -239,7 +239,7 @@ describe Facet::HTTP::DomainGate do
     end
   end
 
-  describe "over the HTTP chain" do
+  describe "over the HTTP chain", tags: "db" do
     before_each do
       with_db do |db|
         gate_chain_create_doctype(db, "iam2", "Thing")

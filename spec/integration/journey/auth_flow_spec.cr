@@ -12,7 +12,7 @@ require "../../support/doctype_helper"
 # Initialize the HTTP handler chain once (idempotent across spec files)
 HTTPTest.init
 
-describe "Full authentication journey" do
+describe "Full authentication journey", tags: ["db", "redis"] do
   around_each do |example|
     redis_cleanup
     # Enable AuthHandler so JWT tokens are validated and RBAC is enforced

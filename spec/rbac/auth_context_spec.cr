@@ -9,21 +9,22 @@ module Facet::RBAC
     # ── Principal::System ─────────────────────────────────────────────────
 
     describe "AuthContext.system" do
-      it "creates a system principal" do
+      it "creates default and custom system principals" do
+        # creates a system principal
         ctx = AuthContext.system
         ctx.system?.should be_true
         ctx.account_id.should eq("system")
         ctx.principal.should be_a(Principal::System)
-      end
 
-      it "accepts a custom account_id" do
+        # accepts a custom account_id
         ctx = AuthContext.system("system:assistant")
         ctx.system?.should be_true
         ctx.account_id.should eq("system:assistant")
         ctx.principal.should be_a(Principal::System)
       end
 
-      it "can? returns All for any action and path" do
+      it "returns All for any action and path" do
+        # can? returns All for any action and path
         ctx = AuthContext.system
 
         result = ctx.can?("read", "crm", ["Project"])
@@ -37,9 +38,8 @@ module Facet::RBAC
 
         result = ctx.can?("promote", "crm", ["Project"])
         result.should be_a(CanResult::All)
-      end
 
-      it "can? with dot-path returns All" do
+        # can? with dot-path returns All
         ctx = AuthContext.system
         result = ctx.can?("read", "crm.Project")
         result.should be_a(CanResult::All)
@@ -61,14 +61,14 @@ module Facet::RBAC
         ctx.principal.should be_a(Principal::Real)
       end
 
-      it "raises ArgumentError when account_id is 'system'" do
+      it "rejects reserved account ids" do
+        # raises ArgumentError when account_id is 'system'
         role = ActiveRole.new(role_id: "admin", visible_tags: Set{"*"}, permissions: [] of Permission)
         expect_raises(ArgumentError, /reserved/) do
           AuthContext.authenticated("system", role)
         end
-      end
 
-      it "raises ArgumentError when account_id is 'anonymous'" do
+        # raises ArgumentError when account_id is 'anonymous'
         role = ActiveRole.new(role_id: "admin", visible_tags: Set{"*"}, permissions: [] of Permission)
         expect_raises(ArgumentError, /reserved/) do
           AuthContext.authenticated("anonymous", role)
@@ -91,7 +91,8 @@ module Facet::RBAC
         result.should be_a(CanResult::Denied)
       end
 
-      it "returns All when a matching permission has an empty scope" do
+      it "returns All for unrestricted matching permissions" do
+        # returns All when a matching permission has an empty scope
         perm = Permission.new(
           action: "read",
           domain: "crm",
@@ -107,9 +108,8 @@ module Facet::RBAC
 
         result = ctx.can?("read", "crm", ["Project"])
         result.should be_a(CanResult::All)
-      end
 
-      it "returns All when a matching permission has the wildcard action '*'" do
+        # returns All when a matching permission has the wildcard action '*'
         perm = Permission.new(
           action: "*",
           domain: "crm",
@@ -125,9 +125,8 @@ module Facet::RBAC
 
         result = ctx.can?("update", "crm", ["Project"])
         result.should be_a(CanResult::All)
-      end
 
-      it "returns All when a matching permission has the wildcard path '*.*'" do
+        # returns All when a matching permission has the wildcard path '*.*'
         perm = Permission.new(
           action: "read",
           domain: "*",
@@ -142,6 +141,24 @@ module Facet::RBAC
         ctx = AuthContext.authenticated("god_1", role)
 
         result = ctx.can?("read", "any", ["Thing"])
+        result.should be_a(CanResult::All)
+
+        # matches nested child paths via prefix matching
+        # Permission on "Project" should match "Project.Comment"
+        perm = Permission.new(
+          action: "read",
+          domain: "crm",
+          path: ["Project"],
+          scope: nil
+        )
+        role = ActiveRole.new(
+          role_id: "reader",
+          visible_tags: Set{"default"},
+          permissions: [perm]
+        )
+        ctx = AuthContext.authenticated("account_1", role)
+
+        result = ctx.can?("read", "crm", ["Project", "Comment"])
         result.should be_a(CanResult::All)
       end
 
@@ -189,31 +206,13 @@ module Facet::RBAC
         result.should be_a(CanResult::Scoped)
         result.as(CanResult::Scoped).permissions.size.should eq(2)
       end
-
-      it "matches nested child paths via prefix matching" do
-        # Permission on "Project" should match "Project.Comment"
-        perm = Permission.new(
-          action: "read",
-          domain: "crm",
-          path: ["Project"],
-          scope: nil
-        )
-        role = ActiveRole.new(
-          role_id: "reader",
-          visible_tags: Set{"default"},
-          permissions: [perm]
-        )
-        ctx = AuthContext.authenticated("account_1", role)
-
-        result = ctx.can?("read", "crm", ["Project", "Comment"])
-        result.should be_a(CanResult::All)
-      end
     end
 
     # ── dot-path overload ─────────────────────────────────────────────────
 
     describe "#can? with dot-path" do
-      it "parses 'crm.Project' into domain='crm', path=['Project']" do
+      it "parses domain and doctype paths" do
+        # parses 'crm.Project' into domain='crm', path=['Project']
         perm = Permission.new(
           action: "read",
           domain: "crm",
@@ -227,9 +226,8 @@ module Facet::RBAC
         )
         ctx = AuthContext.authenticated("account_1", role)
         ctx.can?("read", "crm.Project").should be_a(CanResult::All)
-      end
 
-      it "parses 'crm.Project.Comment' into domain='crm', path=['Project','Comment']" do
+        # parses 'crm.Project.Comment' into domain='crm', path=['Project','Comment']
         perm = Permission.new(
           action: "read",
           domain: "crm",
@@ -261,11 +259,11 @@ module Facet::RBAC
     # ── operator_authorized? ──────────────────────────────────────
 
     describe "#operator_authorized?" do
-      it "allows the system principal" do
+      it "allows system and unrestricted wildcard operators" do
+        # allows the system principal
         AuthContext.system.operator_authorized?("read").should be_true
-      end
 
-      it "allows an unrestricted wildcard grant" do
+        # allows an unrestricted wildcard grant
         role = ActiveRole.new(
           role_id: "operator",
           visible_tags: ActiveRole::DEFAULT_VISIBLE_TAGS,
@@ -275,7 +273,8 @@ module Facet::RBAC
         ctx.operator_authorized?("read").should be_true
       end
 
-      it "refuses a scoped wildcard grant" do
+      it "refuses scoped, app-scoped, denied, and preview operators" do
+        # refuses a scoped wildcard grant
         role = ActiveRole.new(
           role_id: "scoped_operator",
           visible_tags: ActiveRole::DEFAULT_VISIBLE_TAGS,
@@ -283,9 +282,8 @@ module Facet::RBAC
         )
         ctx = AuthContext.authenticated("operator_1", role)
         ctx.operator_authorized?("read").should be_false
-      end
 
-      it "refuses an app-scoped identity carrying a wildcard role" do
+        # refuses an app-scoped identity carrying a wildcard role
         role = ActiveRole.new(
           role_id: "operator",
           visible_tags: ActiveRole::DEFAULT_VISIBLE_TAGS,
@@ -294,9 +292,8 @@ module Facet::RBAC
         grant = EffectiveScope.new([] of EffectiveScope::Entry)
         ctx = AuthContext.app_scoped("operator_app", role, grant, "app_1")
         ctx.operator_authorized?("read").should be_false
-      end
 
-      it "refuses a denied or preview principal" do
+        # refuses a denied or preview principal
         AuthContext.denied.operator_authorized?("read").should be_false
         AuthContext.preview("operator_1", "_draft").operator_authorized?("read").should be_false
       end
@@ -305,12 +302,17 @@ module Facet::RBAC
     # ── CanResult type hierarchy ──────────────────────────────────────────
 
     describe CanResult do
-      it "Denied is a CanResult" do
+      it "exposes Denied, All, and Scoped as CanResult variants" do
+        # Denied is a CanResult
         CanResult::Denied.new.should be_a(CanResult)
-      end
 
-      it "All is a CanResult" do
+        # All is a CanResult
         CanResult::All.new.should be_a(CanResult)
+
+        # is_a? works for all three variants
+        CanResult::Denied.new.should be_a(CanResult::Denied)
+        CanResult::All.new.should be_a(CanResult::All)
+        CanResult::Scoped.new([] of Permission).should be_a(CanResult::Scoped)
       end
 
       it "Scoped is a CanResult carrying permissions" do
@@ -322,12 +324,6 @@ module Facet::RBAC
         scoped.should be_a(CanResult)
         scoped.permissions.size.should eq(1)
         scoped.permissions.first.action.should eq("read")
-      end
-
-      it "is_a? works for all three variants" do
-        CanResult::Denied.new.should be_a(CanResult::Denied)
-        CanResult::All.new.should be_a(CanResult::All)
-        CanResult::Scoped.new([] of Permission).should be_a(CanResult::Scoped)
       end
     end
 
@@ -363,37 +359,36 @@ module Facet::RBAC
     # ── AuthContext.preview ─────────────────────────────────────────────
 
     describe "AuthContext.preview" do
-      it "creates a preview principal bound to a draft domain" do
+      it "creates a preview principal without app provenance" do
+        # creates a preview principal bound to a draft domain
         ctx = AuthContext.preview("account_1", "_abc")
         ctx.system?.should be_false
         ctx.preview?.should be_true
         ctx.account_id.should eq("account_1")
         ctx.preview_domain.should eq("_abc")
         ctx.principal.should be_a(Principal::Preview)
-      end
 
-      it "raises ArgumentError when account_id is 'system'" do
-        expect_raises(ArgumentError, /reserved/) do
-          AuthContext.preview("system", "_abc")
-        end
-      end
-
-      it "raises ArgumentError when account_id is 'anonymous'" do
-        expect_raises(ArgumentError, /reserved/) do
-          AuthContext.preview("anonymous", "_abc")
-        end
-      end
-
-      it "raises ArgumentError when preview_domain is empty" do
-        expect_raises(ArgumentError, /preview_domain/) do
-          AuthContext.preview("account_1", "")
-        end
-      end
-
-      it "carries no app grant or app id" do
+        # carries no app grant or app id
         ctx = AuthContext.preview("account_1", "_abc")
         ctx.app_grant.should be_nil
         ctx.app_id.should be_nil
+      end
+
+      it "rejects invalid identities and domains" do
+        # raises ArgumentError when account_id is 'system'
+        expect_raises(ArgumentError, /reserved/) do
+          AuthContext.preview("system", "_abc")
+        end
+
+        # raises ArgumentError when account_id is 'anonymous'
+        expect_raises(ArgumentError, /reserved/) do
+          AuthContext.preview("anonymous", "_abc")
+        end
+
+        # raises ArgumentError when preview_domain is empty
+        expect_raises(ArgumentError, /preview_domain/) do
+          AuthContext.preview("account_1", "")
+        end
       end
 
       it "#can? raises — preview does not consult the role/permission system" do
@@ -413,16 +408,16 @@ module Facet::RBAC
         permissions: [Permission.new(action: "read", domain: "core", path: ["Currency"], scope: nil)],
       )
 
-      it "creates a real principal carrying the reserved anonymous identity" do
+      it "creates an anonymous principal without request provenance" do
+        # creates a real principal carrying the reserved anonymous identity
         ctx = AuthContext.anonymous(anonymous_role)
         ctx.system?.should be_false
         ctx.preview?.should be_false
         ctx.account_id.should eq("anonymous")
         ctx.principal.should be_a(Principal::Real)
         ctx.principal.as(Principal::Real).active_role.role_id.should eq("anonymous")
-      end
 
-      it "carries no app grant, app id, acting role, or api key id" do
+        # carries no app grant, app id, acting role, or api key id
         ctx = AuthContext.anonymous(anonymous_role)
         ctx.app_grant.should be_nil
         ctx.app_id.should be_nil

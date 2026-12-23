@@ -261,7 +261,7 @@ end
 
 # ── Endpoint specs ──────────────────────────────────────────────────────────
 
-describe "GET /Api/dev/check-report" do
+describe "GET /Api/dev/check-report", tags: ["db", "redis"] do
   around_each do |example|
     redis_cleanup
     begin
@@ -378,7 +378,7 @@ end
 
 # ── Watcher integration ─────────────────────────────────────────────────────
 
-describe "DomainWatcher check-report integration" do
+describe "DomainWatcher check-report integration", tags: "db" do
   after_each do
     Facet::Dev::CheckReport.clear
   end
@@ -441,7 +441,7 @@ describe "DomainWatcher check-report integration" do
   end
 end
 
-describe "DomainWatcher check-report removal" do
+describe "DomainWatcher check-report removal", tags: "db" do
   after_each do
     Facet::Dev::CheckReport.clear
   end

@@ -33,11 +33,12 @@ private def mb_cron_persist(redis : ::Redis::Client, key : String) : Nil
   nil
 end
 
-describe Facet::Cron::IamRedisIndexReconcile do
+describe Facet::Cron::IamRedisIndexReconcile, tags: "redis" do
   before_each { cleanup_mb_cron_redis }
   after_each { cleanup_mb_cron_redis }
 
-  it "removes only stale IDs from account, app, and enroll sets" do
+  it "reconciles stale IDs, live replacement, large SSCAN batches, and uses an hourly schedule" do
+    # removes only stale IDs from account, app, and enroll sets
     session_id, _ = Facet::IAM::RedisSession.create_app_session(
       account_id: "account_123", active_role: "iam.Roles.admin",
       app: "app_123", client_id: "client_123")
@@ -70,9 +71,9 @@ describe Facet::Cron::IamRedisIndexReconcile do
     mb_cron_members(account_key).should be_empty
     mb_cron_members(app_key).should be_empty
     mb_cron_members(enroll_key).should be_empty
-  end
 
-  it "keeps a live replacement when an older primary expires and returns to baseline" do
+    # keeps a live replacement when an older primary expires and returns to baseline
+    cleanup_mb_cron_redis
     old_id, _ = Facet::IAM::RedisSession.create(
       account_id: "account_123", active_role: "iam.Roles.admin")
     live_id, _ = Facet::IAM::RedisSession.create(
@@ -93,9 +94,9 @@ describe Facet::Cron::IamRedisIndexReconcile do
     end
     mb_cron_reconcile.should eq(1)
     mb_cron_members(account_key).should be_empty
-  end
 
-  it "reconciles a large set across SSCAN cursor batches" do
+    # reconciles a large set across SSCAN cursor batches
+    cleanup_mb_cron_redis
     batch_size_hint = Facet::Redis::Script::RECONCILE_SET_BATCH_SIZE_HINT
     suffix = unique_suffix
     set_key = "account_sessions:batch-#{suffix}"
@@ -155,9 +156,8 @@ describe Facet::Cron::IamRedisIndexReconcile do
       redis.ttl(set_key).should be > 0
       redis.ttl(set_key).should be <= ttl_before
     end
-  end
 
-  it "uses a valid hourly schedule" do
+    # uses a valid hourly schedule
     next_run = Facet::Cron::Parser.new(Facet::Cron::IamRedisIndexReconcile::CRON).next(
       Time.utc(2026, 12, 20, 10, 30, 0))
     next_run.should eq(Time.utc(2026, 12, 20, 11, 0, 0))

@@ -26,7 +26,7 @@ private def pin_setting(db, patch : String) : Nil
   Facet::SystemSettings.mark_stale
 end
 
-describe Facet::SystemSettings::MailView do
+describe Facet::SystemSettings::MailView, tags: "db" do
   before_each do
     Facet::SystemSettings.reset_cache!
   end
@@ -68,7 +68,7 @@ describe Facet::SystemSettings::MailView do
   end
 end
 
-describe Facet::SystemSettings::AssistantView do
+describe Facet::SystemSettings::AssistantView, tags: "db" do
   before_each do
     Facet::SystemSettings.reset_cache!
   end

@@ -51,7 +51,16 @@ private def forged_cookie_headers(bearer : String, victim_id : String) : HTTP::H
   }
 end
 
-describe "IAM route identity comes from the verified context (S1)" do
+private def route_identity_reset_between : Nil
+  redis_cleanup
+  db_truncate_mutations
+  Facet::Doctype::DefinitionStore.cache.clear
+  Facet::Grants::Registry.mark_stale
+  Fiber.current.auth_context = nil
+  with_db { |db| seed_iam_doctypes(db) }
+end
+
+describe "IAM route identity comes from the verified context (S1)", tags: ["db", "redis"] do
   around_each do |example|
     redis_cleanup
     Facet::HTTP::AuthHandler.enabled = true
@@ -67,7 +76,8 @@ describe "IAM route identity comes from the verified context (S1)" do
     with_db { |db| seed_iam_doctypes(db) }
   end
 
-  it "GET /Api/iam/me answers the verified caller, not the forged cookie's sub" do
+  it "answers routes from the verified caller and rejects inactive tokens" do
+    # GET /Api/iam/me answers the verified caller, not the forged cookie's sub
     with_db do |db|
       attacker_id = create_test_account(db, email: "attacker@example.com", password: "pw-pw-pw")
       create_test_account(db, email: "victim@example.com", password: "pw-pw-pw")
@@ -81,9 +91,8 @@ describe "IAM route identity comes from the verified context (S1)" do
       body["account"]["id"].to_s.should eq(attacker_id.to_s)
       body["account"]["email"].to_s.should eq("attacker@example.com")
     end
-  end
-
-  it "GET /Api/iam/sessions lists the verified caller's sessions, not the forged sub's" do
+    # GET /Api/iam/sessions lists the verified caller's sessions, not the forged sub's
+    route_identity_reset_between
     with_db do |db|
       attacker_id = create_test_account(db, email: "attacker@example.com", password: "pw-pw-pw")
       victim_id = create_test_account(db, email: "victim@example.com", password: "pw-pw-pw")
@@ -99,9 +108,8 @@ describe "IAM route identity comes from the verified context (S1)" do
       ids.should_not contain(victim_sid)
       Facet::IAM::RedisSession.list_account_sessions(attacker_id).should_not be_empty
     end
-  end
-
-  it "DELETE /Api/iam/sessions/:id cannot revoke the victim's session via a forged cookie" do
+    # DELETE /Api/iam/sessions/:id cannot revoke the victim's session via a forged cookie
+    route_identity_reset_between
     with_db do |db|
       create_test_account(db, email: "attacker@example.com", password: "pw-pw-pw")
       victim_id = create_test_account(db, email: "victim@example.com", password: "pw-pw-pw")
@@ -115,9 +123,8 @@ describe "IAM route identity comes from the verified context (S1)" do
       assert_http_status(resp, 403)
       Facet::IAM::RedisSession.load(victim_sid).should_not be_nil
     end
-  end
-
-  it "GET /Api/notifications answers the verified caller's rows, not the forged sub's" do
+    # GET /Api/notifications answers the verified caller's rows, not the forged sub's
+    route_identity_reset_between
     with_db do |db|
       attacker_id = create_test_account(db, email: "attacker@example.com", password: "pw-pw-pw")
       victim_id = create_test_account(db, email: "victim@example.com", password: "pw-pw-pw")
@@ -133,9 +140,8 @@ describe "IAM route identity comes from the verified context (S1)" do
       titles.should_not contain("victim-only")
       Facet::Notification::List.unread_count(db, attacker_id).should eq(0)
     end
-  end
-
-  it "POST /Api/iam/mfa/totp/setup targets the verified caller, not the forged sub's account" do
+    # POST /Api/iam/mfa/totp/setup targets the verified caller, not the forged sub's account
+    route_identity_reset_between
     with_db do |db|
       attacker_id = create_test_account(db, email: "attacker@example.com", password: "pw-pw-pw")
       victim_id = create_test_account(db, email: "victim@example.com", password: "pw-pw-pw")
@@ -149,9 +155,8 @@ describe "IAM route identity comes from the verified context (S1)" do
       Facet::Secrets.reveal(db, "iam.Account.#{attacker_id}", "mfa").should_not be_nil
       Facet::Secrets.reveal(db, "iam.Account.#{victim_id}", "mfa").should be_nil
     end
-  end
-
-  it "GET /Api/iam/apps answers the verified caller's role, not the forged role claim" do
+    # GET /Api/iam/apps answers the verified caller's role, not the forged role claim
+    route_identity_reset_between
     with_db do |db|
       create_test_account(db, email: "attacker@example.com", password: "pw-pw-pw")
 
@@ -163,9 +168,8 @@ describe "IAM route identity comes from the verified context (S1)" do
 
       assert_http_status(resp, 200)
     end
-  end
-
-  it "rejects a valid access token after the account becomes suspended or disabled" do
+    # rejects a valid access token after the account becomes suspended or disabled
+    route_identity_reset_between
     with_db do |db|
       account_id = create_test_account(db, email: "inactive-token@example.com", password: "pw-pw-pw")
       token = login_token("inactive-token@example.com", "pw-pw-pw")
@@ -182,9 +186,8 @@ describe "IAM route identity comes from the verified context (S1)" do
         assert_http_status(call_api(HTTP::Request.new("GET", "/Api/iam/me", headers: bearer_headers(token))), 401)
       end
     end
-  end
-
-  it "rejects a valid access token after its role is removed from the account" do
+    # rejects a valid access token after its role is removed from the account
+    route_identity_reset_between
     with_db do |db|
       account_id = create_test_account(db, email: "removed-role@example.com", password: "pw-pw-pw")
       token = login_token("removed-role@example.com", "pw-pw-pw")
@@ -197,9 +200,8 @@ describe "IAM route identity comes from the verified context (S1)" do
       )
       assert_http_status(call_api(HTTP::Request.new("GET", "/Api/iam/me", headers: bearer_headers(token))), 401)
     end
-  end
-
-  it "GET /Api/iam/apps resolves the caller's role by its qualified id" do
+    # GET /Api/iam/apps resolves the caller's role by its qualified id
+    route_identity_reset_between
     with_db do |db|
       seed_app_doctypes(db)
       create_test_app(db, "portal",
@@ -223,12 +225,11 @@ describe "IAM route identity comes from the verified context (S1)" do
 end
 
 describe "IAM route identity — verified JWT claim helpers (S1)" do
-  it "rejects a forged token's claims" do
+  it "rejects forged token claims and reads claims from a signed token" do
+    # rejects a forged token's claims
     forged = forged_unsigned_jwt({"sub" => JSON::Any.new("victim")} of String => JSON::Any)
     Facet::IAM::Helpers.verified_jwt_claim(forged, "sub").should be_nil
-  end
-
-  it "reads claims from a correctly signed token" do
+    # reads claims from a correctly signed token
     payload, _exp = Facet::IAM::JWT.build_access_payload(
       account_id: "real-account", session_id: "sid-1", role: "iam.Roles.admin")
     token = Facet::IAM::JWT.sign(payload, Facet::IAM::TokenEmitter.signing_key, Facet::IAM::TokenEmitter.kid)

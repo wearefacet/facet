@@ -149,11 +149,22 @@ def portable_template_mutation_count(db, name : String) : Int64
   db.query_one("SELECT count(*) FROM mutations WHERE domain = 'iam' AND doc_type = 'RoleTemplate' AND doc_id = $1", "iam.RoleTemplate.#{name}", as: Int64)
 end
 
+private def portable_ie_reset_scenario : Nil
+  with_db do |db|
+    db.exec("TRUNCATE #{SeededBaseline::TABLES.join(", ")} RESTART IDENTITY CASCADE")
+  end
+  Facet::Doctype::DefinitionStore.cache.clear
+  Facet::Grants::Registry.mark_stale
+  Fiber.current.auth_context = nil
+end
+
 describe "Domain::Portable end-to-end" do
   # ── Export ──────────────────────────────────────────────────────────
 
-  describe "Export" do
-    it "captures the domain, doctypes, document views, and general collection views" do
+  describe "Export", tags: "db" do
+    it "captures export bundles, refuses draft domains and 404s missing domains" do
+
+      # captures the domain, doctypes, document views, and general collection views
       with_db do |db|
         portable_reseed_core(db)
         portable_seed_crm_shaped_domain(db, "exporttest")
@@ -174,9 +185,9 @@ describe "Domain::Portable end-to-end" do
         res.document_view_count.should eq(1)
         res.collection_view_count.should eq(1)
       end
-    end
 
-    it "refuses to export a draft domain" do
+      # refuses to export a draft domain
+      portable_ie_reset_scenario
       with_db do |db|
         portable_reseed_core(db)
 
@@ -195,9 +206,9 @@ describe "Domain::Portable end-to-end" do
         err.status.should eq(422)
         err.message.should contain("draft")
       end
-    end
 
-    it "returns a 404 when the domain does not exist" do
+      # returns a 404 when the domain does not exist
+      portable_ie_reset_scenario
       with_db do |db|
         portable_reseed_core(db)
         result = Facet::Domain::Portable::Export.call(db, "nonexistent")
@@ -209,8 +220,10 @@ describe "Domain::Portable end-to-end" do
 
   # ── Import ──────────────────────────────────────────────────────────
 
-  describe "Import" do
-    it "creates the target domain on fresh import" do
+  describe "Import", tags: "db" do
+    it "imports domains fresh and with merge, round-trips scripts and documents and enforces bundle gates" do
+
+      # creates the target domain on fresh import
       with_db do |db|
         portable_reseed_core(db)
         portable_seed_crm_shaped_domain(db, "sourcedomain")
@@ -250,9 +263,9 @@ describe "Domain::Portable end-to-end" do
         domain = Facet::Mutation::Client.fetch_projection(db, "core", "Domain", "targetdomain")
         domain.content["color"].as_s.should eq("blue")
       end
-    end
 
-    it "re-stages the projection GUCs when a merge upsert changes a definition (B-78)" do
+      # re-stages the projection GUCs when a merge upsert changes a definition (B-78)
+      portable_ie_reset_scenario
       with_db do |db|
         portable_reseed_core(db)
         portable_seed_crm_shaped_domain(db, "sourcedomain")
@@ -295,9 +308,9 @@ describe "Domain::Portable end-to-end" do
         row[:search].should eq("mergedomain.widget")
         row[:display_name].should eq("Widget")
       end
-    end
 
-    it "refuses without --merge when the target domain already exists" do
+      # refuses without --merge when the target domain already exists
+      portable_ie_reset_scenario
       with_db do |db|
         portable_reseed_core(db)
         portable_seed_crm_shaped_domain(db, "sourcedomain")
@@ -319,9 +332,9 @@ describe "Domain::Portable end-to-end" do
         err.status.should eq(409)
         err.message.should contain("--merge")
       end
-    end
 
-    it "creates the target domain when --merge is passed and the target does not exist" do
+      # creates the target domain when --merge is passed and the target does not exist
+      portable_ie_reset_scenario
       with_db do |db|
         portable_reseed_core(db)
         portable_seed_crm_shaped_domain(db, "sourcedomain")
@@ -336,9 +349,9 @@ describe "Domain::Portable end-to-end" do
         res.created.should be_true
         res.doctypes_created.should eq(1)
       end
-    end
 
-    it "is idempotent when re-importing an identical domain with --merge" do
+      # is idempotent when re-importing an identical domain with --merge
+      portable_ie_reset_scenario
       with_db do |db|
         portable_reseed_core(db)
         portable_seed_crm_shaped_domain(db, "sourcedomain")
@@ -362,9 +375,9 @@ describe "Domain::Portable end-to-end" do
         res.document_views_updated.should eq(0)
         res.document_views_deleted.should eq(0)
       end
-    end
 
-    it "deletes a target-only document view when the merged bundle carries views for the doctype" do
+      # deletes a target-only document view when the merged bundle carries views for the doctype
+      portable_ie_reset_scenario
       with_db do |db|
         # The counterpart of the iam-fixture rule: once the bundle carries
         # at least one view for the doctype, it owns the set — a live kind
@@ -402,9 +415,9 @@ describe "Domain::Portable end-to-end" do
         SQL
         live.should eq(1)
       end
-    end
 
-    it "rejects a version-decrease when merging" do
+      # rejects a version-decrease when merging
+      portable_ie_reset_scenario
       with_db do |db|
         portable_reseed_core(db)
         portable_seed_crm_shaped_domain(db, "sourcedomain")
@@ -434,9 +447,9 @@ describe "Domain::Portable end-to-end" do
         err.status.should eq(422)
         err.message.should contain("schema_version cannot decrease")
       end
-    end
 
-    it "rejects a bundle whose core.Domain has draft=true (defense-in-depth)" do
+      # rejects a bundle whose core.Domain has draft=true (defense-in-depth)
+      portable_ie_reset_scenario
       with_db do |db|
         portable_reseed_core(db)
         portable_seed_crm_shaped_domain(db, "sourcedomain")
@@ -466,9 +479,9 @@ describe "Domain::Portable end-to-end" do
         err.status.should eq(422)
         err.message.should contain("draft")
       end
-    end
 
-    it "round-trips through a directory on disk" do
+      # round-trips through a directory on disk
+      portable_ie_reset_scenario
       path = File.join(Dir.tempdir, "facet-portable-spec-#{Random::Secure.hex(8)}")
       Dir.mkdir_p(path)
       begin
@@ -493,9 +506,9 @@ describe "Domain::Portable end-to-end" do
       ensure
         FileUtils.rm_r(path) if Dir.exists?(path)
       end
-    end
 
-    it "externalizes doctype and hook scripts to sidecars on disk and round-trips them" do
+      # externalizes doctype and hook scripts to sidecars on disk and round-trips them
+      portable_ie_reset_scenario
       path = File.join(Dir.tempdir, "facet-portable-ext-spec-#{Random::Secure.hex(8)}")
       Dir.mkdir_p(path)
       begin
@@ -548,11 +561,9 @@ describe "Domain::Portable end-to-end" do
       ensure
         FileUtils.rm_r(path) if Dir.exists?(path)
       end
-    end
 
-    # ── Documents (`--with-documents`) ────────────────────────────────────
-
-    it "does NOT capture documents by default" do
+      # does NOT capture documents by default
+      portable_ie_reset_scenario
       with_db do |db|
         portable_reseed_core(db)
         portable_seed_doc_shaped_domain(db, "nodefault")
@@ -563,9 +574,9 @@ describe "Domain::Portable end-to-end" do
         res.document_count.should eq(0)
         res.bundle.documents.should be_empty
       end
-    end
 
-    it "captures documents with with_documents: true and excludes core.*" do
+      # captures documents with with_documents: true and excludes core.*
+      portable_ie_reset_scenario
       with_db do |db|
         bundle : Facet::Domain::Portable::Archive::Bundle?
         portable_reseed_core(db)
@@ -590,9 +601,9 @@ describe "Domain::Portable end-to-end" do
       ensure
         bundle.try(&.close)
       end
-    end
 
-    it "round-trips documents on a fresh import" do
+      # round-trips documents on a fresh import
+      portable_ie_reset_scenario
       with_db do |db|
         bundle : Facet::Domain::Portable::Archive::Bundle?
         portable_reseed_core(db)
@@ -620,9 +631,9 @@ describe "Domain::Portable end-to-end" do
       ensure
         bundle.try(&.close)
       end
-    end
 
-    it "rewrites document ids and reference tokens under --into" do
+      # rewrites document ids and reference tokens under --into
+      portable_ie_reset_scenario
       with_db do |db|
         bundle : Facet::Domain::Portable::Archive::Bundle?
         portable_reseed_core(db)
@@ -645,9 +656,9 @@ describe "Domain::Portable end-to-end" do
       ensure
         bundle.try(&.close)
       end
-    end
 
-    it "relinks same-domain reference targets in doctype definitions under --into" do
+      # relinks same-domain reference targets in doctype definitions under --into
+      portable_ie_reset_scenario
       with_db do |db|
         portable_reseed_core(db)
         portable_seed_doc_shaped_domain(db, "relinksrc")
@@ -664,9 +675,9 @@ describe "Domain::Portable end-to-end" do
         note_def = Facet::Mutation::Client.fetch_projection(db, "core", "DocType", "relinktgt.WidgetNote")
         note_def.content["fields"]["widget"]["doctype"].as_s.should eq("relinktgt.Widget")
       end
-    end
 
-    it "round-trips documents through disk (directory layout)" do
+      # round-trips documents through disk (directory layout)
+      portable_ie_reset_scenario
       path = File.join(Dir.tempdir, "facet-portable-docs-spec-#{Random::Secure.hex(8)}")
       Dir.mkdir_p(path)
       begin
@@ -696,9 +707,9 @@ describe "Domain::Portable end-to-end" do
       ensure
         FileUtils.rm_r(path) if Dir.exists?(path)
       end
-    end
 
-    it "is idempotent for documents on re-import with --merge" do
+      # is idempotent for documents on re-import with --merge
+      portable_ie_reset_scenario
       with_db do |db|
         bundle : Facet::Domain::Portable::Archive::Bundle?
         portable_reseed_core(db)
@@ -718,9 +729,9 @@ describe "Domain::Portable end-to-end" do
       ensure
         bundle.try(&.close)
       end
-    end
 
-    it "refuses a merge bundle whose document violates a unique constraint (B-32)" do
+      # refuses a merge bundle whose document violates a unique constraint (B-32)
+      portable_ie_reset_scenario
       with_db do |db|
         bundle : Facet::Domain::Portable::Archive::Bundle?
         portable_reseed_core(db)
@@ -770,9 +781,9 @@ describe "Domain::Portable end-to-end" do
       ensure
         bundle.try(&.close)
       end
-    end
 
-    it "files an inactive grant ticket for a bundled cross-domain replicate edge (B-10)" do
+      # files an inactive grant ticket for a bundled cross-domain replicate edge (B-10)
+      portable_ie_reset_scenario
       with_db do |db|
         portable_reseed_core(db)
 
@@ -837,9 +848,9 @@ describe "Domain::Portable end-to-end" do
         resources.to_s.should contain("PDoc")
         resources.to_s.should contain("ops")
       end
-    end
 
-    it "still merges a non-colliding document bundle" do
+      # still merges a non-colliding document bundle
+      portable_ie_reset_scenario
       with_db do |db|
         bundle : Facet::Domain::Portable::Archive::Bundle?
         portable_reseed_core(db)
@@ -891,32 +902,29 @@ describe "Domain::Portable end-to-end" do
 
   describe Facet::Domain::Portable::CLI do
     describe ".expand_comma_list" do
-      it "accepts whitespace-separated values" do
+      it "expands comma lists across separators, dedupes and rejects empty tokens" do
+
+        # accepts whitespace-separated values
         Facet::Domain::Portable::CLI.expand_comma_list(["crm", "hr", "production"])
           .should eq(["crm", "hr", "production"])
-      end
 
-      it "accepts one comma-separated token" do
+        # accepts one comma-separated token
         Facet::Domain::Portable::CLI.expand_comma_list(["crm,hr,production"])
           .should eq(["crm", "hr", "production"])
-      end
 
-      it "accepts a mix of comma and whitespace separators" do
+        # accepts a mix of comma and whitespace separators
         Facet::Domain::Portable::CLI.expand_comma_list(["crm,hr", "production,identity"])
           .should eq(["crm", "hr", "production", "identity"])
-      end
 
-      it "strips whitespace around every comma-separated token" do
+        # strips whitespace around every comma-separated token
         Facet::Domain::Portable::CLI.expand_comma_list([" crm , hr ,production "])
           .should eq(["crm", "hr", "production"])
-      end
 
-      it "de-duplicates while preserving order" do
+        # de-duplicates while preserving order
         Facet::Domain::Portable::CLI.expand_comma_list(["crm,hr", "crm,production"])
           .should eq(["crm", "hr", "production"])
-      end
 
-      it "rejects empty tokens" do
+        # rejects empty tokens
         Facet::Domain::Portable::CLI.expand_comma_list(["crm,,hr, "])
           .should eq(["crm", "hr"])
       end
@@ -926,7 +934,7 @@ describe "Domain::Portable end-to-end" do
   # ── End-to-end multi-domain loop (mirrors what CLI.run_export/run_import ─
   # exactly) ────────────────────────────────────────────────────────────────
 
-  describe "Multi-domain export/import loop" do
+  describe "Multi-domain export/import loop", tags: "db" do
     it "exports two domains and imports them back aligned with --into" do
       with_db do |db|
         portable_reseed_core(db)
@@ -973,9 +981,11 @@ describe "Domain::Portable end-to-end" do
 
   # ── Role templates ────────────────────────────────────────────────
 
-  describe "role templates in bundles" do
+  describe "role templates in bundles", tags: "db" do
     describe "Export selection" do
-      it "captures the templates whose permission lines govern the source domain" do
+      it "selects role templates that govern the source domain and drops stale parent links" do
+
+        # captures the templates whose permission lines govern the source domain
         with_db do |db|
           portable_reseed_core(db)
           portable_seed_crm_shaped_domain(db, "crmexport")
@@ -992,9 +1002,9 @@ describe "Domain::Portable end-to-end" do
           res.bundle.role_templates.map(&.name).should eq(["governs_crm"])
           res.bundle.role_templates[0].entry.content["permissions"][0]["on"].as_s.should eq("crmexport.Widget")
         end
-      end
 
-      it "drops a stale meta.parent_id — aggregate roots have none" do
+        # drops a stale meta.parent_id — aggregate roots have none
+        portable_ie_reset_scenario
         with_db do |db|
           portable_reseed_core(db)
           portable_seed_crm_shaped_domain(db, "crmexport")
@@ -1004,9 +1014,9 @@ describe "Domain::Portable end-to-end" do
           res = Facet::Domain::Portable::Export.call(db, "crmexport").as(Facet::Domain::Portable::Export::Result)
           res.bundle.role_templates[0].entry.meta.as_h.has_key?("parent_id").should be_false
         end
-      end
 
-      it "never double-ships iam.RoleTemplate rows into documents/ when exporting iam" do
+        # never double-ships iam.RoleTemplate rows into documents/ when exporting iam
+        portable_ie_reset_scenario
         with_db do |db|
           bundle : Facet::Domain::Portable::Archive::Bundle?
           portable_reseed_core(db)
@@ -1024,7 +1034,9 @@ describe "Domain::Portable end-to-end" do
     end
 
     describe "Import — the package-lineage gate" do
-      it "creates an absent template with the source stamp" do
+      it "imports role templates with lineage, drift, rewriting and composition rules" do
+
+        # creates an absent template with the source stamp
         with_db do |db|
           portable_reseed_core(db)
           bundle = portable_template_bundle("rtcreate", [portable_template_entry("sales_rep", "rtcreate.Widget")])
@@ -1041,9 +1053,9 @@ describe "Domain::Portable end-to-end" do
           row["source"]["version"].as_s.should match(/\A[0-9a-f]{12}\z/)
           row["permissions"][0]["on"].as_s.should eq("rtcreate.Widget")
         end
-      end
 
-      it "re-importing an identical bundle is a no-op — no mutation, no event" do
+        # re-importing an identical bundle is a no-op — no mutation, no event
+        portable_ie_reset_scenario
         with_db do |db|
           portable_reseed_core(db)
           bundle = portable_template_bundle("rtnoop", [portable_template_entry("sales_rep", "rtnoop.Widget")])
@@ -1056,9 +1068,9 @@ describe "Domain::Portable end-to-end" do
           res.role_templates_updated.should eq(0)
           portable_template_mutation_count(db, "sales_rep").should eq(before)
         end
-      end
 
-      it "merges a changed template under the same package and refreshes the version" do
+        # merges a changed template under the same package and refreshes the version
+        portable_ie_reset_scenario
         with_db do |db|
           portable_reseed_core(db)
           bundle = portable_template_bundle("rtmerge", [portable_template_entry("sales_rep", "rtmerge.Widget")])
@@ -1076,9 +1088,9 @@ describe "Domain::Portable end-to-end" do
           row["source"]["package"].as_s.should eq("rtmerge")
           row["source"]["version"].as_s.should_not eq(old_version)
         end
-      end
 
-      it "refuses a name held by a hand-authored template (no source lineage)" do
+        # refuses a name held by a hand-authored template (no source lineage)
+        portable_ie_reset_scenario
         with_db do |db|
           portable_reseed_core(db)
           portable_seed_role_template(db, "hand_made", "[{\"action\": \"read\", \"on\": \"rtauth.Widget\"}]")
@@ -1092,9 +1104,9 @@ describe "Domain::Portable end-to-end" do
           err.message.should contain("role_templates/hand_made.yml")
           err.message.should contain("hand-authored")
         end
-      end
 
-      it "refuses a name held by another package's lineage" do
+        # refuses a name held by another package's lineage
+        portable_ie_reset_scenario
         with_db do |db|
           portable_reseed_core(db)
           portable_seed_role_template(db, "forked", "[{\"action\": \"read\", \"on\": \"rtfork.Widget\"}]",
@@ -1107,9 +1119,9 @@ describe "Domain::Portable end-to-end" do
           err.status.should eq(422)
           err.message.should contain("elsewhere")
         end
-      end
 
-      it "refuses a template hand-edited after the last import (422 template_modified)" do
+        # refuses a template hand-edited after the last import (422 template_modified)
+        portable_ie_reset_scenario
         with_db do |db|
           portable_reseed_core(db)
           bundle = portable_template_bundle("rtdrift", [portable_template_entry("sales_rep", "rtdrift.Widget")])
@@ -1131,9 +1143,9 @@ describe "Domain::Portable end-to-end" do
           err.message.should contain("template_modified")
           err.message.should contain("iam.RoleTemplate.sales_rep")
         end
-      end
 
-      it "overrides the drift refusal when the caller owns the content (the dev-watcher consent line)" do
+        # overrides the drift refusal when the caller owns the content (the dev-watcher consent line)
+        portable_ie_reset_scenario
         with_db do |db|
           portable_reseed_core(db)
           bundle = portable_template_bundle("rtforce", [portable_template_entry("sales_rep", "rtforce.Widget")])
@@ -1154,9 +1166,9 @@ describe "Domain::Portable end-to-end" do
           row = portable_template_row(db, "sales_rep").not_nil!
           row["description"].as_s.should eq("template sales_rep")
         end
-      end
 
-      it "rewrites permission paths, except entries, and visible_tags keys under --into" do
+        # rewrites permission paths, except entries, and visible_tags keys under --into
+        portable_ie_reset_scenario
         with_db do |db|
           portable_reseed_core(db)
 
@@ -1188,9 +1200,9 @@ describe "Domain::Portable end-to-end" do
           tags.has_key?("*.*").should be_true
           tags.has_key?("rtsrc.*").should be_false
         end
-      end
 
-      it "never deletes a template that leaves the bundle" do
+        # never deletes a template that leaves the bundle
+        portable_ie_reset_scenario
         with_db do |db|
           portable_reseed_core(db)
           with_template = portable_template_bundle("rtdel", [portable_template_entry("sales_rep", "rtdel.Widget")])
@@ -1202,9 +1214,9 @@ describe "Domain::Portable end-to-end" do
 
           portable_template_row(db, "sales_rep").should_not be_nil
         end
-      end
 
-      it "re-merges every composed role on a merge and binds the cause chain" do
+        # re-merges every composed role on a merge and binds the cause chain
+        portable_ie_reset_scenario
         with_db do |db|
           portable_reseed_core(db)
 
@@ -1239,9 +1251,9 @@ describe "Domain::Portable end-to-end" do
           template_cause = db.query_one("SELECT cause_name FROM mutations WHERE domain = 'iam' AND doc_type = 'RoleTemplate' AND doc_id = 'iam.RoleTemplate.sales_rep' ORDER BY idx DESC LIMIT 1", as: String)
           template_cause.should eq("role_template_import")
         end
-      end
 
-      it "ignores a source stamp carried inside the bundle — the landing bundle decides the lineage" do
+        # ignores a source stamp carried inside the bundle — the landing bundle decides the lineage
+        portable_ie_reset_scenario
         with_db do |db|
           portable_reseed_core(db)
 
@@ -1266,9 +1278,9 @@ describe "Domain::Portable end-to-end" do
           row["source"]["package"].as_s.should eq("rtforge")
           row["source"]["version"].as_s.should match(/\A[0-9a-f]{12}\z/)
         end
-      end
 
-      it "refuses a bundled row whose target doctype is not registered" do
+        # refuses a bundled row whose target doctype is not registered
+        portable_ie_reset_scenario
         # The seed definition is the live gate: a bundle exported from an
         # instance whose iam.RoleTemplate definition carries a field this
         # instance does not know cannot land silently. The schema pass
@@ -1301,8 +1313,10 @@ describe "Domain::Portable end-to-end" do
     end
   end
 
-  describe "importing the crm fixture bundle" do
-    it "populates the search column so a full domain value matches" do
+  describe "importing the crm fixture bundle", tags: "db" do
+    it "imports the crm fixture bundle with search, operators and idempotent re-import" do
+
+      # populates the search column so a full domain value matches
       with_db do |db|
         portable_reseed_core(db)
 
@@ -1323,9 +1337,9 @@ describe "Domain::Portable end-to-end" do
         result_list.items.size.should eq(1)
         result_list.items.first.content["name"].as_s.should eq("Acme Corp")
       end
-    end
 
-    it "stamps the derived per-field operators onto the stored definition" do
+      # stamps the derived per-field operators onto the stored definition
+      portable_ie_reset_scenario
       with_db do |db|
         portable_reseed_core(db)
 
@@ -1354,9 +1368,9 @@ describe "Domain::Portable end-to-end" do
         # A field without `filters` carries no derived member.
         content["fields"]["address"].as_h.has_key?("operators").should be_false
       end
-    end
 
-    it "re-import of the stamped bundle stays a no-op" do
+      # re-import of the stamped bundle stays a no-op
+      portable_ie_reset_scenario
       with_db do |db|
         portable_reseed_core(db)
 
@@ -1381,8 +1395,10 @@ describe "Domain::Portable end-to-end" do
     end
   end
 
-  describe "importing the iam fixture bundle" do
-    it "merges into the seed-created iam domain with every doctype unchanged" do
+  describe "importing the iam fixture bundle", tags: "db" do
+    it "imports the iam fixture bundle and keeps seed document views" do
+
+      # merges into the seed-created iam domain with every doctype unchanged
       with_db do |db|
         # The dev flow: `IAM::Seed` pre-creates the iam doctypes from
         # `data/seeds/` (here: the same content, via the spec helper), then
@@ -1411,9 +1427,9 @@ describe "Domain::Portable end-to-end" do
         merged.doctypes_created.should eq(0)
         merged.doctypes_updated.should eq(0)
       end
-    end
 
-    it "keeps the seed-created document views when the bundle carries none for the doctype" do
+      # keeps the seed-created document views when the bundle carries none for the doctype
+      portable_ie_reset_scenario
       with_db do |db|
         # The dev flow: `db_reset` seeds every core doctype — including the
         # `core.DocumentView` templates for the iam doctypes (the full seed

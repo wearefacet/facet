@@ -16,7 +16,7 @@ HTTPTest.init
 # `GET /Api/Audit`) share the same `{ data: [...], meta: { count, more } }`
 # facet as document lists — the frontend's History view reads
 # `history.data`. These specs guard the contract.
-describe "Audit history HTTP response shape" do
+describe "Audit history HTTP response shape", tags: "db" do
   before_each do
     # Seed the `identity.Person` doctype (also used by server_spec.cr) so a
     # backing document exists to query history for.
@@ -83,7 +83,7 @@ end
 # history. The HTTP surface stays the same { data, meta:{count,more} }
 # facet, with the count taken across both branches (parent rows + child
 # rows, each counted once) and the 1000 cap applied over the merged set.
-describe "Audit history aggregate (include=children)" do
+describe "Audit history aggregate (include=children)", tags: "db" do
   # Registers one parent + one child doctype pair through the services and
   # seeds a parent document plus one child (nested-route style). Doctypes
   # carry a display_name template so labels land on the projection rows.

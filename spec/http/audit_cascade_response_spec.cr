@@ -67,7 +67,7 @@ private def cas_post_restore(domain : String, doctype : String, doc_id : String)
   call_api(HTTP::Request.new("POST", "/Api/#{domain}/#{doctype}/#{doc_id}/restore"))
 end
 
-describe "Audit cascade_restored HTTP response field" do
+describe "Audit cascade_restored HTTP response field", tags: "db" do
   it "restore of a cascade-deleted composition parent returns 200 with cascade_restored entries" do
     parent_dt = ""
     child_dt = ""

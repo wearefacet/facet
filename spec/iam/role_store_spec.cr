@@ -23,7 +23,8 @@ private def make_role_content(name : String) : JSON::Any
 end
 
 describe Facet::IAM::RoleStore::ProcessCache do
-  it "caches a loaded role and does not call the loader again" do
+  it "caches hits, keyed misses, eviction, TTL bounds, capacities and sweeps" do
+    # caches a loaded role and does not call the loader again
     cache = Facet::IAM::RoleStore::ProcessCache.new
     loads = 0
 
@@ -34,9 +35,8 @@ describe Facet::IAM::RoleStore::ProcessCache do
     cache.fetch("iam.Roles.editor") { loads += 1; make_role_content("editor") }.should_not be_nil
 
     loads.should eq(1)
-  end
 
-  it "caches a nil result as a keyed miss (unknown role)" do
+    # caches a nil result as a keyed miss (unknown role)
     cache = Facet::IAM::RoleStore::ProcessCache.new
     loads = 0
 
@@ -50,9 +50,8 @@ describe Facet::IAM::RoleStore::ProcessCache do
     end.should be_nil
 
     loads.should eq(1)
-  end
 
-  it "clear_key drops a hit and a keyed miss independently" do
+    # clear_key drops a hit and a keyed miss independently
     cache = Facet::IAM::RoleStore::ProcessCache.new
     loads = 0
 
@@ -64,9 +63,8 @@ describe Facet::IAM::RoleStore::ProcessCache do
     cache.fetch("iam.Roles.editor") { loads += 1; make_role_content("editor") }
     cache.fetch("iam.Roles.Ghost") { loads += 1; nil }
     loads.should eq(3)
-  end
 
-  it "clear drops every entry and miss" do
+    # clear drops every entry and miss
     cache = Facet::IAM::RoleStore::ProcessCache.new
     loads = 0
 
@@ -78,9 +76,8 @@ describe Facet::IAM::RoleStore::ProcessCache do
     cache.fetch("iam.Roles.A") { loads += 1; make_role_content("a") }
     cache.fetch("iam.Roles.B") { loads += 1; nil }
     loads.should eq(4)
-  end
 
-  it "reloads an entry when the staleness bound expires" do
+    # reloads an entry when the staleness bound expires
     with_cache_ttl(1) do
       cache = Facet::IAM::RoleStore::ProcessCache.new
       loads = 0
@@ -108,9 +105,8 @@ describe Facet::IAM::RoleStore::ProcessCache do
       end
       loads.should be >= 2
     end
-  end
 
-  it "reloads a keyed miss when the staleness bound expires" do
+    # reloads a keyed miss when the staleness bound expires
     with_cache_ttl(1) do
       cache = Facet::IAM::RoleStore::ProcessCache.new
       loads = 0
@@ -141,9 +137,8 @@ describe Facet::IAM::RoleStore::ProcessCache do
       end
       loads.should eq(2)
     end
-  end
 
-  it "never expires when the bound is disabled" do
+    # never expires when the bound is disabled
     # config.test.yml sets `cache.staleness_ttl_s: 0` — the bound is off.
     Facet::Config.instance.cache.staleness_ttl_s.should eq(0)
 
@@ -159,9 +154,8 @@ describe Facet::IAM::RoleStore::ProcessCache do
     # the entry is served regardless of age.
     cache.fetch("iam.Roles.Stable") { loads += 1; make_role_content("stable") }.not_nil!
     loads.should eq(1)
-  end
 
-  it "enforces separate hit and miss capacities" do
+    # enforces separate hit and miss capacities
     cache = Facet::IAM::RoleStore::ProcessCache.new(hit_capacity: 1, miss_capacity: 2)
     hit_loads = Hash(String, Int32).new(0)
     miss_loads = Hash(String, Int32).new(0)
@@ -190,9 +184,8 @@ describe Facet::IAM::RoleStore::ProcessCache do
     miss_loads["iam.Roles.X"].should eq(2)
     miss_loads["iam.Roles.Y"].should eq(1)
     miss_loads["iam.Roles.Z"].should eq(1)
-  end
 
-  it "sweeps expired hits and misses without rereading them" do
+    # sweeps expired hits and misses without rereading them
     with_cache_ttl(60) do
       now = Time.instant
       cache = Facet::IAM::RoleStore::ProcessCache.new(clock: -> { now })
@@ -217,7 +210,7 @@ describe Facet::IAM::RoleStore::PassThrough do
   end
 end
 
-describe Facet::IAM::RoleStore do
+describe Facet::IAM::RoleStore, tags: "db" do
   # Restores the default (pass-through) cache — the suite must never run
   # with a live process cache, or wiped projections would serve stale roles
   # across examples.
@@ -225,7 +218,8 @@ describe Facet::IAM::RoleStore do
     Facet::IAM::RoleStore.cache = Facet::IAM::RoleStore::PassThrough.new
   end
 
-  it "delegates fetch through the configured cache" do
+  it "delegates fetch, invalidates and reloads after expiry" do
+    # delegates fetch through the configured cache
     Facet::IAM::RoleStore.cache = Facet::IAM::RoleStore::ProcessCache.new
 
     with_db do |db|
@@ -243,9 +237,14 @@ describe Facet::IAM::RoleStore do
       cached.should_not be_nil
       cached.not_nil!["name"].as_s.should eq("viewer")
     end
-  end
 
-  it "invalidate evicts the configured cache so the next fetch reloads" do
+    db_truncate_mutations
+    Facet::Doctype::DefinitionStore.cache.clear
+    Facet::Grants::Registry.mark_stale
+    Fiber.current.auth_context = nil
+    Facet::IAM::RoleStore.cache = Facet::IAM::RoleStore::PassThrough.new
+
+    # invalidate evicts the configured cache so the next fetch reloads
     Facet::IAM::RoleStore.cache = Facet::IAM::RoleStore::ProcessCache.new
 
     with_db do |db|
@@ -259,9 +258,14 @@ describe Facet::IAM::RoleStore do
       Facet::IAM::RoleStore.invalidate("iam.Roles.viewer")
       Facet::IAM::RoleStore.fetch(db, "iam.Roles.viewer").should be_nil
     end
-  end
 
-  it "loads current database content after expiry" do
+    db_truncate_mutations
+    Facet::Doctype::DefinitionStore.cache.clear
+    Facet::Grants::Registry.mark_stale
+    Fiber.current.auth_context = nil
+    Facet::IAM::RoleStore.cache = Facet::IAM::RoleStore::PassThrough.new
+
+    # loads current database content after expiry
     with_cache_ttl(60) do
       now = Time.instant
       Facet::IAM::RoleStore.cache = Facet::IAM::RoleStore::ProcessCache.new(clock: -> { now })
@@ -286,7 +290,8 @@ describe Facet::Event::Subscriber::RoleCache do
     Facet::IAM::RoleStore.cache = Facet::IAM::RoleStore::PassThrough.new
   end
 
-  it "evicts the role content cache on a per-document fanout message" do
+  it "evicts the role content cache and marks the MCP tools registry stale" do
+    # evicts the role content cache on a per-document fanout message
     store = Facet::IAM::RoleStore::ProcessCache.new
     Facet::IAM::RoleStore.cache = store
 
@@ -306,9 +311,11 @@ describe Facet::Event::Subscriber::RoleCache do
     subscriber.handle_message("fanout:iam.Roles:iam.Roles.Ghost", "{}")
     store.fetch("iam.Roles.Ghost") { loads += 1; nil }.should be_nil
     loads.should eq(4)
-  end
 
-  it "still marks the MCP tools registry stale" do
+    # Mirror the group `after_each` before the next inlined scenario.
+    Facet::IAM::RoleStore.cache = Facet::IAM::RoleStore::PassThrough.new
+
+    # still marks the MCP tools registry stale
     generation_before = Facet::AgentTools.current_generation
 
     subscriber = Facet::Event::Subscriber::RoleCache.new("redis://localhost:6379/0", "spec-role-cache")

@@ -113,7 +113,7 @@ module Facet::Hooks
   describe Scheduler do
     # ── Pure-logic (no Redis): bucket computation + draft gating ────────
 
-    describe "tick (pure logic)" do
+    describe "tick (pure logic)", tags: "db" do
       it "computes the fire bucket as the most recent cron instant at or before now" do
         # Seed in its own transaction so the scheduler — which opens its own
         # `Database.with_db` connection to fire the hook — sees the committed
@@ -215,7 +215,7 @@ module Facet::Hooks
 
     # ── Redis-backed: lease + double-fire prevention ──────────────────────
 
-    describe "lease (real Redis)" do
+    describe "lease (real Redis)", tags: ["db", "redis"] do
       before_each do
         with_scheduler_redis(&.flushdb)
       end

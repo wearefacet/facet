@@ -61,7 +61,7 @@ private def lea_claims(sub : String, email : String) : Facet::IAM::OIDC::Identit
   Facet::IAM::OIDC::Identity::Claims.new(sub: sub, email: email, email_verified: true, display_name: nil)
 end
 
-describe "iam.LoginEvent actioner attribution" do
+describe "iam.LoginEvent actioner attribution", tags: ["db", "redis"] do
   before_each do
     redis_cleanup
   end

@@ -57,7 +57,7 @@ private def seedcore_seed_tickers : Array(String)
   YAML.parse(File.read(path)).as_a.map(&.["content"]["ticker"].as_s)
 end
 
-describe "Facet::Migrate.seed_core" do
+describe "Facet::Migrate.seed_core", tags: "db" do
   it "seeds an empty migrated database and is idempotent on the second run" do
     original_url = ENV.fetch("DATABASE_URL")
     seedcore_drop_scratch

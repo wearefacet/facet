@@ -18,7 +18,7 @@ private def cluster_cap_trace : String
   "01" + "Z" * 24
 end
 
-describe "Audit::Rollback cluster cap" do
+describe "Audit::Rollback cluster cap", tags: "db" do
   it "refuses a cluster above the cap and leaves the connection clean" do
     before = Facet::Metrics.value("facet_db_poisoned_discards_total")
     trace = cluster_cap_trace

@@ -103,7 +103,7 @@ describe Facet::Metrics do
   end
 end
 
-describe "GET /metrics" do
+describe "GET /metrics", tags: ["db", "redis"] do
   it "returns 200 with the Prometheus exposition content type" do
     Facet::Metrics.reset
     request = HTTP::Request.new("GET", "/metrics")

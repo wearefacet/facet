@@ -31,8 +31,9 @@ require "../../src/domain/portable"
 # alone is `spec/doctype/seed_validity_spec.cr`'s job, and it passed while
 # the behavior was broken.
 module Facet::Doctype
-  describe "Seed projection staging" do
-    it "renders the search corpus and display_name for a definition row" do
+  describe "Seed projection staging", tags: "db" do
+    it "renders corpora and display names from the stored core.DocType definition" do
+      # renders the search corpus and display_name for a definition row
       with_db do |db|
         Facet::Doctype::Seed.seed(db)
 
@@ -47,9 +48,12 @@ module Facet::Doctype
         row[:search].should eq("core.doctype")
         row[:display_name].should eq("DocType")
       end
-    end
 
-    it "renders every definition row whose staging path could know the template" do
+      # renders every definition row whose staging path could know the template
+      db_truncate_mutations
+      Facet::Doctype::DefinitionStore.cache.clear
+      Facet::Grants::Registry.mark_stale
+      Fiber.current.auth_context = nil
       with_db do |db|
         Facet::Doctype::Seed.seed(db)
 
@@ -71,9 +75,12 @@ module Facet::Doctype
           SQL
         offenders.should eq([] of String)
       end
-    end
 
-    it "keeps a definition row matching through the generic list filter" do
+      # keeps a definition row matching through the generic list filter
+      db_truncate_mutations
+      Facet::Doctype::DefinitionStore.cache.clear
+      Facet::Grants::Registry.mark_stale
+      Fiber.current.auth_context = nil
       with_db do |db|
         Facet::Doctype::Seed.seed(db)
 
@@ -85,9 +92,12 @@ module Facet::Doctype
         ids = result.as(Facet::Document::List::Result).items.map(&.id)
         ids.should contain("core.DocType")
       end
-    end
 
-    it "stages from the stored core.DocType definition, not the seeded one" do
+      # stages from the stored core.DocType definition, not the seeded one
+      db_truncate_mutations
+      Facet::Doctype::DefinitionStore.cache.clear
+      Facet::Grants::Registry.mark_stale
+      Fiber.current.auth_context = nil
       with_db do |db|
         Facet::Doctype::Seed.seed(db)
 
@@ -105,9 +115,12 @@ module Facet::Doctype
         row[:search].should eq("iam.account")
         row[:display_name].should eq("Account")
       end
-    end
 
-    it "seeds core.DocType ahead of its siblings so every row reaches the stored definition" do
+      # seeds core.DocType ahead of its siblings so every row reaches the stored definition
+      db_truncate_mutations
+      Facet::Doctype::DefinitionStore.cache.clear
+      Facet::Grants::Registry.mark_stale
+      Fiber.current.auth_context = nil
       with_db do |db|
         Facet::Doctype::Seed.seed(db)
 
@@ -123,9 +136,12 @@ module Facet::Doctype
         row[:search].should eq("app.app")
         row[:display_name].should eq("App")
       end
-    end
 
-    it "renders rows whose seed does not parse as a definition" do
+      # renders rows whose seed does not parse as a definition
+      db_truncate_mutations
+      Facet::Doctype::DefinitionStore.cache.clear
+      Facet::Grants::Registry.mark_stale
+      Fiber.current.auth_context = nil
       with_db do |db|
         # `core.Domain`'s seed uses an unregistered field type (`"type": "any"`),
         # so it cannot parse as a DoctypeDefinition. That no longer decides
@@ -143,9 +159,12 @@ module Facet::Doctype
         row.not_nil![:search].should eq("core.domain")
         row.not_nil![:display_name].should eq("Domain")
       end
-    end
 
-    it "leaves no live definition row with a NULL corpus" do
+      # leaves no live definition row with a NULL corpus
+      db_truncate_mutations
+      Facet::Doctype::DefinitionStore.cache.clear
+      Facet::Grants::Registry.mark_stale
+      Fiber.current.auth_context = nil
       with_db do |db|
         Facet::Doctype::Seed.seed(db)
 
@@ -163,9 +182,12 @@ module Facet::Doctype
           SQL
         offenders.should eq([] of String)
       end
-    end
 
-    it "renders fixture-imported definition rows end to end" do
+      # renders fixture-imported definition rows end to end
+      db_truncate_mutations
+      Facet::Doctype::DefinitionStore.cache.clear
+      Facet::Grants::Registry.mark_stale
+      Fiber.current.auth_context = nil
       with_db do |db|
         Facet::Doctype::Seed.seed(db)
         Facet::Doctype::DefinitionStore.cache.clear

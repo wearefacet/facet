@@ -97,8 +97,9 @@ private def created_id(result : Facet::Document::Create::Result | Facet::Service
   end
 end
 
-describe "CollectionView title template write gate" do
-  it "rejects a create whose template references an unknown field" do
+describe "CollectionView title template write gate", tags: "db" do
+  it "gates creates and config-touching updates, and lets a rename-only patch on a stale template through" do
+    # rejects a create whose template references an unknown field
     parent_id = create_parent_doctype("GateDealA", {"name" => "string", "due" => "date"})
     result = create_view(parent_id, "Broken", "{{ ghost }}")
     case result
@@ -108,9 +109,8 @@ describe "CollectionView title template write gate" do
     else
       fail "expected the create to be rejected"
     end
-  end
 
-  it "rejects a create whose template has a syntax error" do
+    # rejects a create whose template has a syntax error
     parent_id = create_parent_doctype("GateDealB", {"name" => "string", "due" => "date"})
     result = create_view(parent_id, "Broken syntax", "{% if name %}")
     case result
@@ -120,15 +120,13 @@ describe "CollectionView title template write gate" do
     else
       fail "expected the create to be rejected"
     end
-  end
 
-  it "saves a create with a valid template" do
+    # saves a create with a valid template
     parent_id = create_parent_doctype("GateDealC", {"name" => "string", "due" => "date"})
     result = create_view(parent_id, "Timeline", "{{ name }}")
     created_id(result).should_not be_empty
-  end
 
-  it "rejects a config-touching update whose template references an unknown field" do
+    # rejects a config-touching update whose template references an unknown field
     parent_id = create_parent_doctype("GateDealD", {"name" => "string", "due" => "date"})
     doc_id = created_id(create_view(parent_id, "ConfigEdit", "{{ name }}"))
 
@@ -143,9 +141,8 @@ describe "CollectionView title template write gate" do
     else
       fail "expected the update to be rejected"
     end
-  end
 
-  it "lets a rename-only patch through on a stale template" do
+    # lets a rename-only patch through on a stale template
     parent_id = create_parent_doctype("GateDealE", {"name" => "string", "due" => "date"})
     doc_id = created_id(create_view(parent_id, "RenameOnly", "{{ name }}"))
 

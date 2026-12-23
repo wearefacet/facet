@@ -15,13 +15,13 @@ module Facet::Document
     # ── Create context ──────────────────────────────────────────────
 
     describe "CreateContext" do
-      it "passes when the script has no export table" do
+      it "runs create scripts and exposes ctx.root, actor and now" do
+        # passes when the script has no export table
         ScriptContext::Create.new("-- no return table", JSON.parse(%({"title": "hello"}))) do |ctx|
           ctx.run.should be_empty
         end
-      end
 
-      it "passes when export.create is absent" do
+        # passes when export.create is absent
         script = <<-LUA
           local export = {}
           return export
@@ -29,9 +29,8 @@ module Facet::Document
         ScriptContext::Create.new(script, JSON.parse(%({"quantity": 5}))) do |ctx|
           ctx.run.should be_empty
         end
-      end
 
-      it "passes when create() does not call ctx.error()" do
+        # passes when create() does not call ctx.error()
         script = <<-LUA
           local export = {}
           function export.create(ctx)
@@ -42,9 +41,8 @@ module Facet::Document
         ScriptContext::Create.new(script, JSON.parse(%({"quantity": 5}))) do |ctx|
           ctx.run.should be_empty
         end
-      end
 
-      it "collects errors when create() calls ctx.error()" do
+        # collects errors when create() calls ctx.error()
         script = <<-LUA
           local export = {}
           function export.create(ctx)
@@ -57,9 +55,8 @@ module Facet::Document
         ScriptContext::Create.new(script, JSON.parse(%({"quantity": 0}))) do |ctx|
           ctx.run.map(&.message).should eq(["quantity must be > 0"])
         end
-      end
 
-      it "collects multiple errors from create()" do
+        # collects multiple errors from create()
         script = <<-LUA
           local export = {}
           function export.create(ctx)
@@ -77,9 +74,8 @@ module Facet::Document
           errors.should contain("quantity must be > 0")
           errors.should contain("title is required")
         end
-      end
 
-      it "exposes document fields via ctx.root as a Lua table" do
+        # exposes document fields via ctx.root as a Lua table
         script = <<-LUA
           local export = {}
           function export.create(ctx)
@@ -95,9 +91,8 @@ module Facet::Document
         ScriptContext::Create.new(script, JSON.parse(%({"title": "Hello", "count": 42}))) do |ctx|
           ctx.run.should be_empty
         end
-      end
 
-      it "handles nested document fields as nested tables" do
+        # handles nested document fields as nested tables
         script = <<-LUA
           local export = {}
           function export.create(ctx)
@@ -110,9 +105,8 @@ module Facet::Document
         ScriptContext::Create.new(script, JSON.parse(%({"address": {"city": "Paris"}}))) do |ctx|
           ctx.run.should be_empty
         end
-      end
 
-      it "handles document arrays as Lua arrays" do
+        # handles document arrays as Lua arrays
         script = <<-LUA
           local export = {}
           function export.create(ctx)
@@ -128,9 +122,8 @@ module Facet::Document
         ScriptContext::Create.new(script, JSON.parse(%({"tags": ["a", "b", "c"]}))) do |ctx|
           ctx.run.should be_empty
         end
-      end
 
-      it "mutates ctx.root and exposes it via root_document" do
+        # mutates ctx.root and exposes it via root_document
         script = <<-LUA
           local export = {}
           function export.create(ctx)
@@ -148,9 +141,8 @@ module Facet::Document
           root["status"].as_s.should eq("draft")
           root["title"].as_s.should eq("My Document")
         end
-      end
 
-      it "provides ctx.actor_id and ctx.now" do
+        # provides ctx.actor_id and ctx.now
         script = <<-LUA
           local export = {}
           function export.create(ctx)
@@ -172,7 +164,8 @@ module Facet::Document
     # ── ctx.actor (RBAC surface) ──────────────────────────────────
 
     describe "ctx.actor" do
-      it "is nil when no auth_context is passed (backward compat)" do
+      it "exposes actor identity, tags and scope aliases" do
+        # is nil when no auth_context is passed (backward compat)
         script = <<-LUA
           local export = {}
           function export.create(ctx)
@@ -185,9 +178,8 @@ module Facet::Document
         ScriptContext::Create.new(script, JSON.parse(%({}))) do |ctx|
           ctx.run.should be_empty
         end
-      end
 
-      it "exposes a minimal table for a system principal" do
+        # exposes a minimal table for a system principal
         script = <<-LUA
           local export = {}
           function export.create(ctx)
@@ -205,9 +197,8 @@ module Facet::Document
         ) do |ctx|
           ctx.run.should be_empty
         end
-      end
 
-      it "exposes role_id, visible_tags, and system=false for a real principal" do
+        # exposes role_id, visible_tags, and system=false for a real principal
         role = Facet::RBAC::ActiveRole.new(
           role_id: "editor",
           visible_tags: Set{"default", "confidential"},
@@ -235,9 +226,8 @@ module Facet::Document
         ) do |ctx|
           ctx.run.should be_empty
         end
-      end
 
-      it "exposes a minimal table for a preview principal" do
+        # exposes a minimal table for a preview principal
         auth = Facet::RBAC::AuthContext.preview("previewer_1", "_draft_abc")
         script = <<-LUA
           local export = {}
@@ -261,9 +251,8 @@ module Facet::Document
         ) do |ctx|
           ctx.run.should be_empty
         end
-      end
 
-      it "still exposes role_id for a real principal" do
+        # still exposes role_id for a real principal
         role = Facet::RBAC::ActiveRole.new(
           role_id: "editor",
           visible_tags: Set{"default"},
@@ -283,9 +272,8 @@ module Facet::Document
         ) do |ctx|
           ctx.run.should be_empty
         end
-      end
 
-      it "exposes the create-permission scope alias when domain/doc_type are set" do
+        # exposes the create-permission scope alias when domain/doc_type are set
         perms = [
           Facet::RBAC::Permission.new(
             action: "create", domain: "crm", path: ["Project"], scope: "$mine",
@@ -316,9 +304,8 @@ module Facet::Document
         ) do |ctx|
           ctx.run.should be_empty
         end
-      end
 
-      it "leaves scope nil for an unrestricted create permission" do
+        # leaves scope nil for an unrestricted create permission
         perms = [
           Facet::RBAC::Permission.new(
             action: "create", domain: "crm", path: ["Project"], scope: nil,
@@ -351,7 +338,8 @@ module Facet::Document
     # ── ctx.actor on Update/Delete/Action ───────────────────────
 
     describe "ctx.actor across hooks" do
-      it "Update exposes the update-permission scope alias" do
+      it "exposes actor scope aliases on update, delete and action hooks" do
+        # Update exposes the update-permission scope alias
         perms = [
           Facet::RBAC::Permission.new(
             action: "update", domain: "crm", path: ["Project"], scope: "$mine",
@@ -382,9 +370,8 @@ module Facet::Document
         ) do |ctx|
           ctx.run.should be_empty
         end
-      end
 
-      it "Delete exposes the delete-permission scope alias (not update)" do
+        # Delete exposes the delete-permission scope alias (not update)
         # Role has an update permission AND a distinct delete permission.
         # The hook must reflect the DELETE permission's scope, proving delete
         # checks its own action name.
@@ -417,9 +404,8 @@ module Facet::Document
         ) do |ctx|
           ctx.run.should be_empty
         end
-      end
 
-      it "Delete leaves scope nil when the role only has an unrestricted delete permission" do
+        # Delete leaves scope nil when the role only has an unrestricted delete permission
         perms = [
           Facet::RBAC::Permission.new(
             action: "delete", domain: "crm", path: ["Project"], scope: nil,
@@ -446,9 +432,8 @@ module Facet::Document
         ) do |ctx|
           ctx.run.should be_empty
         end
-      end
 
-      it "Action exposes the named-action permission's scope alias" do
+        # Action exposes the named-action permission's scope alias
         perms = [
           Facet::RBAC::Permission.new(
             action: "promote", domain: "hr", path: ["Employee"], scope: "$mine",
@@ -475,9 +460,8 @@ module Facet::Document
         ) do |ctx|
           ctx.run.should be_empty
         end
-      end
 
-      it "Action leaves scope nil for an unrestricted action permission" do
+        # Action leaves scope nil for an unrestricted action permission
         perms = [
           Facet::RBAC::Permission.new(
             action: "promote", domain: "hr", path: ["Employee"], scope: nil,
@@ -503,9 +487,8 @@ module Facet::Document
         ) do |ctx|
           ctx.run.should be_empty
         end
-      end
 
-      it "Update/Delete/Action expose a minimal system table for system auth_context" do
+        # Update/Delete/Action expose a minimal system table for system auth_context
         script = <<-LUA
           local export = {}
           function export.update(ctx)
@@ -530,13 +513,13 @@ module Facet::Document
     # ── Update context ─────────────────────────────────────────────
 
     describe "UpdateContext" do
-      it "passes when the script has no update() function" do
+      it "runs update scripts with ctx.root and ctx.patch" do
+        # passes when the script has no update() function
         ScriptContext::Update.new("-- no function", JSON.parse(%({"old": 1}))) do |ctx|
           ctx.run.should be_empty
         end
-      end
 
-      it "passes when update() does not call ctx.error()" do
+        # passes when update() does not call ctx.error()
         script = <<-LUA
           local export = {}
           function export.update(ctx)
@@ -547,9 +530,8 @@ module Facet::Document
         ScriptContext::Update.new(script, JSON.parse(%({"status": "draft"}))) do |ctx|
           ctx.run.should be_empty
         end
-      end
 
-      it "provides ctx.root as the current document state" do
+        # provides ctx.root as the current document state
         script = <<-LUA
           local export = {}
           function export.update(ctx)
@@ -562,9 +544,8 @@ module Facet::Document
         ScriptContext::Update.new(script, JSON.parse(%({"status": "draft"}))) do |ctx|
           ctx.run.should be_empty
         end
-      end
 
-      it "rejects update when script calls ctx.error()" do
+        # rejects update when script calls ctx.error()
         script = <<-LUA
           local export = {}
           function export.update(ctx)
@@ -577,9 +558,8 @@ module Facet::Document
         ScriptContext::Update.new(script, JSON.parse(%({"status": "archived"}))) do |ctx|
           ctx.run.map(&.message).should eq(["cannot update archived documents"])
         end
-      end
 
-      it "mutates ctx.root via update" do
+        # mutates ctx.root via update
         script = <<-LUA
           local export = {}
           function export.update(ctx)
@@ -591,9 +571,8 @@ module Facet::Document
           ctx.run.should be_empty
           ctx.root_document["status"].as_s.should eq("updated")
         end
-      end
 
-      it "exposes ctx.patch as the partial PATCH body the caller submitted" do
+        # exposes ctx.patch as the partial PATCH body the caller submitted
         script = <<-LUA
           local export = {}
           function export.update(ctx)
@@ -614,9 +593,8 @@ module Facet::Document
         ScriptContext::Update.new(script, merged, patch: patch) do |ctx|
           ctx.run.map(&.message).should eq(["status is in the patch"])
         end
-      end
 
-      it "does not set ctx.patch when no patch is supplied (backward compatible)" do
+        # does not set ctx.patch when no patch is supplied (backward compatible)
         script = <<-LUA
           local export = {}
           function export.update(ctx)
@@ -635,13 +613,13 @@ module Facet::Document
     # ── Delete context ──────────────────────────────────────────────
 
     describe "DeleteContext" do
-      it "passes when the script has no delete() function" do
+      it "runs delete scripts and exposes ctx.root" do
+        # passes when the script has no delete() function
         ScriptContext::Delete.new("-- no function", JSON.parse(%({"status": "draft"}))) do |ctx|
           ctx.run.should be_empty
         end
-      end
 
-      it "passes when delete() does not call ctx.error()" do
+        # passes when delete() does not call ctx.error()
         script = <<-LUA
           local export = {}
           function export.delete(ctx)
@@ -652,9 +630,8 @@ module Facet::Document
         ScriptContext::Delete.new(script, JSON.parse(%({"status": "draft"}))) do |ctx|
           ctx.run.should be_empty
         end
-      end
 
-      it "provides ctx.root as the current document state" do
+        # provides ctx.root as the current document state
         script = <<-LUA
           local export = {}
           function export.delete(ctx)
@@ -673,7 +650,8 @@ module Facet::Document
     # ── Action context ──────────────────────────────────────────────
 
     describe "ActionContext" do
-      it "calls the named action function with ctx and args" do
+      it "calls the named action function with ctx and args and collects errors" do
+        # calls the named action function with ctx and args
         script = <<-LUA
           local export = {}
           function export.promote(ctx, args)
@@ -685,9 +663,8 @@ module Facet::Document
           ctx.run.should be_empty
           ctx.root_document["job_title"].as_s.should eq("Senior")
         end
-      end
 
-      it "collects errors via ctx.error()" do
+        # collects errors via ctx.error()
         script = <<-LUA
           local export = {}
           function export.promote(ctx, args)
@@ -706,7 +683,8 @@ module Facet::Document
     # ── Int64 precision ──────────────────────────────────────────────
 
     describe "int64 precision" do
-      it "preserves int64 fields through create ctx.root round-trip" do
+      it "preserves int64 fields through create and update round-trips" do
+        # preserves int64 fields through create ctx.root round-trip
         script = <<-LUA
           local export = {}
           function export.create(ctx)
@@ -725,9 +703,8 @@ module Facet::Document
           root["echoed_id"].raw.should be_a(Int64)
           root["echoed_id"].raw.should eq BIG_INT64_SC
         end
-      end
 
-      it "preserves int64 fields through update ctx.root round-trip" do
+        # preserves int64 fields through update ctx.root round-trip
         script = <<-LUA
           local export = {}
           function export.update(ctx)
@@ -750,26 +727,25 @@ module Facet::Document
     # ── Lua runtime errors ──────────────────────────────────────────
 
     describe "runtime errors" do
-      it "raises ScriptContext::Error on Lua syntax error" do
+      it "raises ScriptContext::Error on syntax, runtime and wrapper-line errors" do
+        # raises ScriptContext::Error on Lua syntax error
         expect_raises(ScriptContext::Error) do
           ScriptContext::Create.new("local export = {}; @@@ invalid syntax @@@ ; return export", JSON.parse(%({}))) do |ctx|
             ctx.run
           end
         end
-      end
 
-      it "raises ScriptContext::Error on Lua runtime error (non-error() call)" do
+        # raises ScriptContext::Error on Lua runtime error (non-error() call)
         expect_raises(ScriptContext::Error) do
           ScriptContext::Create.new("local export = {}; function export.create(ctx) mistake() end; return export", JSON.parse(%({}))) do |ctx|
             ctx.run
           end
         end
-      end
 
-      # The 422 body embeds this message verbatim (B-131), so it must name
-      # the author's line, not the generated wrapper's chunk name and line
-      # shift (B-318).
-      it "reports a runtime error against the author's script line, without the wrapper chunk name" do
+        # The 422 body embeds this message verbatim (B-131), so it must name
+        # the author's line, not the generated wrapper's chunk name and line
+        # shift (B-318).
+        # reports a runtime error against the author's script line, without the wrapper chunk name
         script = <<-LUA
           local export = {}
           function export.create(ctx)

@@ -62,7 +62,7 @@ private def record_usage(db, account_id : String, total : Int64, days_ago : Int3
   )
 end
 
-describe Facet::Assistant::Limits do
+describe Facet::Assistant::Limits, tags: "db" do
   it "allows an account with no budget set (unlimited)" do
     with_db do |db|
       create_budget_role(db, "free", nil)

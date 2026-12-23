@@ -24,10 +24,18 @@ private def create_norm_doc(db, domain, doctype, content)
   Facet::Document::Create.call(db, domain, doctype, content, Facet::RBAC::AuthContext.system)
 end
 
-describe "normalize-on-write storage contract" do
+private def reset_norm_storage_state
+  db_truncate_mutations
+  Facet::Doctype::DefinitionStore.cache.clear
+  Facet::Grants::Registry.mark_stale
+  Fiber.current.auth_context = nil
+end
+
+describe "normalize-on-write storage contract", tags: "db" do
   describe "color fields (B-103)" do
-    it "stores each accepted input form as #RRGGBBAA" do
+    it "stores accepted color forms canonically and rejects unparseable input" do
       with_temp_doctype("normcolor", "Swatch") do |db, domain, dt|
+        # stores each accepted input form as #RRGGBBAA
         create_norm_doctype(db, domain, dt, %({"accent": {"type": "color"}}))
 
         cases = {
@@ -44,11 +52,9 @@ describe "normalize-on-write storage contract" do
           created = result.as(Facet::Document::Create::Result)
           created.projection.content["accent"].as_s.should eq(stored)
         end
-      end
-    end
 
-    it "rejects unparseable input with a field-level 422" do
-      with_temp_doctype("normcolor", "Swatch") do |db, domain, dt|
+        # rejects unparseable input with a field-level 422
+        reset_norm_storage_state
         create_norm_doctype(db, domain, dt, %({"accent": {"type": "color"}}))
 
         result = create_norm_doc(db, domain, dt, %({"accent": "not-a-color"}))
@@ -60,8 +66,9 @@ describe "normalize-on-write storage contract" do
   end
 
   describe "reference URN values (B-104)" do
-    it "accepts a URN and stores the dotted qualified form that resolves" do
+    it "accepts a URN and rejects malformed or state-pinned URNs" do
       with_temp_doctype("normref", "Task") do |db, domain, dt|
+        # accepts a URN and stores the dotted qualified form that resolves
         create_norm_doctype(db, domain, "Company",
           %({"status": {"type": "enum", "values": [{"key": "active"}, {"key": "inactive"}]}}))
         company = create_norm_doc(db, domain, "Company", %({"status": "active"}))
@@ -74,11 +81,9 @@ describe "normalize-on-write storage contract" do
 
         created = result.as(Facet::Document::Create::Result)
         created.projection.content["company"].as_s.should eq("#{domain}.Company.#{company_id}")
-      end
-    end
 
-    it "rejects a malformed URN with a clear 422" do
-      with_temp_doctype("normref", "Task") do |db, domain, dt|
+        # rejects a malformed URN with a clear 422
+        reset_norm_storage_state
         create_norm_doctype(db, domain, "Company",
           %({"status": {"type": "enum", "values": [{"key": "active"}, {"key": "inactive"}]}}))
         create_norm_doctype(db, domain, dt,
@@ -88,11 +93,9 @@ describe "normalize-on-write storage contract" do
         err = result.as(Facet::ServiceError)
         err.status.should eq(422)
         err.details.not_nil!.first.message.should contain("well-formed facet document URN")
-      end
-    end
 
-    it "rejects a state-pinned URN with a clear 422" do
-      with_temp_doctype("normref", "Task") do |db, domain, dt|
+        # rejects a state-pinned URN with a clear 422
+        reset_norm_storage_state
         create_norm_doctype(db, domain, "Company",
           %({"status": {"type": "enum", "values": [{"key": "active"}, {"key": "inactive"}]}}))
         create_norm_doctype(db, domain, dt,

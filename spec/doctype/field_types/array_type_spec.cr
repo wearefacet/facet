@@ -13,32 +13,30 @@ module Facet
       end
 
       describe "#validate" do
-        it "passes for array values" do
+        it "validates array values, element types, and null elements" do
+          # passes for array values
           items_fd = FieldDefinition.new(type: StringType.new)
           fd = FieldDefinition.new(type: ArrayType.new, items: items_fd)
           errors = [] of Facet::ValidationError
           subject.validate(JSON.parse(%(["a", "b", "c"])), fd, "tags", errors)
           errors.should be_empty
-        end
 
-        it "rejects non-array values" do
+          # rejects non-array values
           fd = FieldDefinition.new(type: ArrayType.new)
           errors = [] of Facet::ValidationError
           subject.validate(JSON::Any.new("string"), fd, "tags", errors)
           errors.map(&.message).should eq(["must be an array"])
           errors.first.try(&.field).should eq("tags")
-        end
 
-        it "validates element types when items is present" do
+          # validates element types when items is present
           items_fd = FieldDefinition.new(type: IntegerType.new)
           fd = FieldDefinition.new(type: ArrayType.new, items: items_fd)
           errors = [] of Facet::ValidationError
           subject.validate(JSON.parse(%([1, "not-a-number", 3])), fd, "scores", errors)
           errors.map(&.message).should eq(["must be an integer"])
           errors.first.try(&.field).should eq("scores.1")
-        end
 
-        it "allows null elements" do
+          # allows null elements
           items_fd = FieldDefinition.new(type: StringType.new)
           fd = FieldDefinition.new(type: ArrayType.new, items: items_fd)
           errors = [] of Facet::ValidationError
@@ -48,15 +46,15 @@ module Facet
       end
 
       describe "#validate_definition" do
-        it "adds error when items is missing" do
+        it "requires items and passes when it is defined" do
+          # adds error when items is missing
           errors = [] of Facet::ValidationError
           fd = FieldDefinition.new(type: ArrayType.new)
           subject.validate_definition(fd, "tags", errors)
           errors.map(&.message).should eq(["of type 'array' must define 'items'"])
           errors.first.try(&.field).should eq("tags")
-        end
 
-        it "passes when items is defined" do
+          # passes when items is defined
           items_fd = FieldDefinition.new(type: StringType.new)
           fd = FieldDefinition.new(type: ArrayType.new, items: items_fd)
           errors = [] of Facet::ValidationError

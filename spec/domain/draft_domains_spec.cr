@@ -54,7 +54,7 @@ end
 # …). The global TRUNCATE before each example wipes the seeded `core.DocType`
 # projections, so any spec that exercises `Document::Update.call` on such a
 # doctype must re-create the definition first.
-def seed_core_doctype(db, name)
+private def seed_core_doctype(db, name)
   defn_path = File.join(__DIR__, "..", "..", "data", "seeds", "core.#{name}", "definition.yml")
   yaml = YAML.parse(File.read(defn_path))
   json_any = Facet::Doctype::YamlHelper.to_json_any(yaml)
@@ -68,12 +68,12 @@ def seed_core_doctype(db, name)
   Facet::Doctype::DefinitionStore.invalidate("core.#{name}")
 end
 
-def seed_core_domain_doctype(db)
+private def seed_core_domain_doctype(db)
   seed_core_doctype(db, "Domain")
 end
 
 # Creates a draft domain via the Draft module and returns its name.
-def create_draft_domain(db, content = "{}")
+private def create_draft_domain(db, content = "{}")
   result = Facet::Domain::Draft.create(
     db, content,
     "system:test",
@@ -82,30 +82,8 @@ def create_draft_domain(db, content = "{}")
   result.as(Facet::Domain::Draft::Result).projection.id
 end
 
-# Persists a doctype definition under the given draft domain by writing
-# directly to core.DocType — bypasses Doctype::Create's domain-name regex
-# (which rejects the `_` prefix) the same way Domain::Copy does.
-#
-# `extra` is an optional raw JSON fragment merged into the definition root
-# (e.g. `%("children": {...})` or `%("member_of": "Parent")`).
-def create_doctype_in_domain(db, domain, doctype, fields = nil, extra = nil)
-  content = if fields
-              %({"doctype": "#{doctype}", "domain": "#{domain}", "schema_version": 1, "search": "{{ display_name }}", "fields": #{fields}#{extra ? ", " + extra : ""}})
-            else
-              %({"doctype": "#{doctype}", "domain": "#{domain}", "schema_version": 1, "search": "{{ display_name }}", "fields": {}#{extra ? ", " + extra : ""}})
-            end
-  doc_id = "#{domain}.#{doctype}"
-  mut = Facet::Mutation::Client.create(
-    db, "core", "DocType",
-    doc_id: doc_id,
-    content: content,
-    actioner_id: "system:test",
-  )
-  {mut, doc_id}
-end
-
 # Creates a document under the (draft) domain + doctype.
-def create_doc(db, domain, doctype, content = "{}")
+private def create_doc(db, domain, doctype, content = "{}")
   doc_id = Facet::Util::ScriptHelpers.ulid
   Facet::Mutation::Client.create(
     db, domain, doctype,
@@ -119,7 +97,7 @@ end
 # Creates a `core.DocumentView` child of the qualified doctype id
 # (e.g. `"_draftX.Widget"`). The parent link lives on `meta.parent_id`;
 # `content.parent_doctype` mirrors it.
-def create_document_view(db, doctype_id, kind = "table")
+private def create_document_view(db, doctype_id, kind = "table")
   Facet::Mutation::Client.create(
     db, "core", "DocumentView",
     content: %({"parent_doctype": "#{doctype_id}", "kind": "#{kind}", "template": {}}),
@@ -131,7 +109,7 @@ end
 # Creates a `core.DocumentView` child of the qualified doctype id with a
 # caller-supplied `template` (raw JSON). Used to prove that publish relinks
 # the `doctype` a `relation` node names inside the template.
-def create_document_view_with_template(db, doctype_id, kind, template_json)
+private def create_document_view_with_template(db, doctype_id, kind, template_json)
   Facet::Mutation::Client.create(
     db, "core", "DocumentView",
     content: %({"parent_doctype": "#{doctype_id}", "kind": "#{kind}", "template": #{template_json}}),
@@ -142,7 +120,7 @@ end
 
 # Returns the live `core.DocumentView` rows of the qualified doctype id,
 # keyed by `kind` → parsed template.
-def fetch_document_views_by_kind(db, doctype_id)
+private def fetch_document_views_by_kind(db, doctype_id)
   db.query_all(
     "SELECT content->>'kind', content->'template' FROM projections " \
     "WHERE domain = 'core' AND doc_type = 'DocumentView' " \
@@ -156,7 +134,7 @@ end
 # Creates a `core.CollectionView` child of the qualified doctype id and
 # returns its projection id. `owner_id` omitted → general (shared) view; set
 # → personal view. `config` is the optional raw `config` JSON fragment.
-def create_collection_view(db, doctype_id, owner_id = nil, config = nil)
+private def create_collection_view(db, doctype_id, owner_id = nil, config = nil)
   body = {"name" => JSON::Any.new("v-#{unique_suffix}"), "surface" => JSON::Any.new("table")}
   body["owner_id"] = JSON::Any.new(owner_id) if owner_id
   body["config"] = JSON.parse(config) if config
@@ -178,7 +156,7 @@ end
 
 # Seeds one `doctype_indexes` tracking row for the domain and returns the
 # number of tracking rows for the domain afterwards.
-def seed_doctype_index_row(db, domain)
+private def seed_doctype_index_row(db, domain)
   db.exec(
     "INSERT INTO doctype_indexes (domain, doc_type, field_name, index_type, index_name) VALUES ($1, 'Widget', 'name', 'btree', 'idx-#{unique_suffix}')",
     domain,
@@ -192,28 +170,30 @@ end
 # `live_fields` is the live doctype's fields. `draft_fields` / `draft_version` /
 # `draft_migrations` / `draft_script` shape the draft's doctype definition
 # relative to the live one (defaults: same fields, same version, no migrations).
-def seed_live_and_draft(
+private def seed_live_and_draft(
   db,
   live_fields = %({"name": {"type": "string"}}),
   draft_fields = nil,
   draft_version = 1,
   draft_migrations = nil,
   draft_script = nil,
+  domain = "orders",
+  doctype = "Widget",
 )
   draft_fields = draft_fields || live_fields
 
-  ensure_domain(db, "orders")
-  create_doctype_in_domain(db, "orders", "Widget", live_fields)
-  create_doc(db, "orders", "Widget", %({"name": "alice"}))
+  ensure_domain(db, domain)
+  create_doctype_in_domain(db, domain, doctype, live_fields)
+  create_doc(db, domain, doctype, %({"name": "alice"}))
 
-  draft_result = Facet::Domain::Draft.create_from(db, "orders", "user-1")
+  draft_result = Facet::Domain::Draft.create_from(db, domain, "user-1")
   draft_result.should be_a(Facet::Domain::Draft::Result)
   draft = draft_result.as(Facet::Domain::Draft::Result).projection.id
 
-  # Overwrite the draft's Widget definition with the caller's shape.
+  # Overwrite the draft's doctype definition with the caller's shape.
   content = JSON.build do |j|
     j.object do
-      j.field "doctype", "Widget"
+      j.field "doctype", doctype
       j.field "domain", draft
       j.field "schema_version", draft_version
       j.field "search", "{{ display_name }}"
@@ -226,15 +206,16 @@ def seed_live_and_draft(
       end
     end
   end
+  qualified_doctype = "#{draft}.#{doctype}"
   Facet::Mutation::Client.update(
-    db, "core", "DocType", "#{draft}.Widget",
+    db, "core", "DocType", qualified_doctype,
     diff_json: Facet::Mutation::JsonDiff.diff(
-      Facet::Mutation::Client.fetch_content(db, "core", "DocType", "#{draft}.Widget"),
+      Facet::Mutation::Client.fetch_content(db, "core", "DocType", qualified_doctype),
       JSON.parse(content),
     ).to_json,
     actioner_id: "system:test",
   )
-  Facet::Doctype::DefinitionStore.invalidate("#{draft}.Widget")
+  Facet::Doctype::DefinitionStore.invalidate(qualified_doctype)
   draft
 end
 
@@ -246,115 +227,78 @@ private def domain_hooks_content(source_domain : String, hook_id = "notify-credi
 end
 
 module Facet::Domain
-  describe Draft do
+  describe Draft, tags: "db" do
     describe ".create" do
-      it "creates a draft core.Domain document with draft=true and a _ prefixed name" do
+      it "checks plain draft creation bodies" do
         with_db do |db|
+          # creates a draft core.Domain document with draft=true and a _ prefixed name
           result = Draft.create(db, %({"description": "test draft"}), "user-1")
-
           result.should be_a(Draft::Result)
           res = result.as(Draft::Result)
-
           res.projection.id.should start_with("_")
           res.projection.content["draft"].raw.should be_true
           res.projection.content["description"].as_s.should eq("test draft")
-        end
-      end
 
-      it "overwrites any draft field on the input body and forces draft=true" do
-        with_db do |db|
-          # Caller tries to escape draft mode by passing draft: false —
-          # the system must force it to true.
+          # overwrites any draft field on the input body and forces draft=true
           result = Draft.create(db, %({"draft": false}), "user-1")
-          res = result.as(Draft::Result)
-          res.projection.content["draft"].raw.should be_true
-        end
-      end
+          result.should be_a(Draft::Result)
+          result.as(Draft::Result).projection.content["draft"].raw.should be_true
 
-      it "overwrites any id/domain field on the input body" do
-        with_db do |db|
-          # Caller tries to pick their own name — must be ignored.
+          # overwrites any id/domain field on the input body
           result = Draft.create(db, %({"id": "evil", "domain": "evil"}), "user-1")
+          result.should be_a(Draft::Result)
           res = result.as(Draft::Result)
           res.projection.id.should start_with("_")
           res.projection.id.should_not eq("evil")
-        end
-      end
 
-      it "rejects an invalid JSON body" do
-        with_db do |db|
+          # rejects an invalid JSON body
           result = Draft.create(db, "not json", "user-1")
           result.should be_a(Facet::ServiceError)
-          (result.as(Facet::ServiceError)).status.should eq(422)
+          result.as(Facet::ServiceError).status.should eq(422)
         end
       end
 
       # B-307: the draft door writes through `Mutation::Client` directly,
       # so the `name` content field must be checked here — a value the
       # update door would reject must not land on the draft.
-      it "rejects a name that fails the core.Domain pattern (B-307)" do
+      it "validates name and label against core.Domain" do
         with_db do |db|
           seed_core_domain_doctype(db)
 
+          # rejects a name that fails the core.Domain pattern (B-307)
           result = Draft.create(db, %({"name": "Bad Name!"}), "user-1")
           result.should be_a(Facet::ServiceError)
           err = result.as(Facet::ServiceError)
           err.status.should eq(422)
-          details = err.details.not_nil!
-          details.any? { |e| e.field == "name" && e.code == "invalid_format" }.should be_true
-        end
-      end
+          err.details.not_nil!.any? { |e| e.field == "name" && e.code == "invalid_format" }.should be_true
 
-      it "rejects a name that is not a string (B-307)" do
-        with_db do |db|
-          seed_core_domain_doctype(db)
-
+          # rejects a name that is not a string (B-307)
           result = Draft.create(db, %({"name": 42}), "user-1")
           result.should be_a(Facet::ServiceError)
           err = result.as(Facet::ServiceError)
           err.status.should eq(422)
           err.details.not_nil!.any? { |e| e.field == "name" }.should be_true
-        end
-      end
 
-      it "accepts a name that satisfies the core.Domain pattern (B-307)" do
-        with_db do |db|
-          seed_core_domain_doctype(db)
-
+          # accepts a name that satisfies the core.Domain pattern (B-307)
           result = Draft.create(db, %({"name": "orders-2"}), "user-1")
           result.should be_a(Draft::Result)
           result.as(Draft::Result).projection.content["name"].as_s.should eq("orders-2")
-        end
-      end
 
-      it "accepts a label next to the name (B-307)" do
-        with_db do |db|
-          seed_core_domain_doctype(db)
-
+          # accepts a label next to the name (B-307)
           result = Draft.create(db, %({"name": "orders-2", "label": "Orders"}), "user-1")
           result.should be_a(Draft::Result)
           res = result.as(Draft::Result)
           res.projection.content["name"].as_s.should eq("orders-2")
           res.projection.content["label"].as_s.should eq("Orders")
-        end
-      end
 
-      it "rejects a label that is not a string (B-307)" do
-        with_db do |db|
-          seed_core_domain_doctype(db)
-
+          # rejects a label that is not a string (B-307)
           result = Draft.create(db, %({"label": 42}), "user-1")
           result.should be_a(Facet::ServiceError)
           err = result.as(Facet::ServiceError)
           err.status.should eq(422)
           err.details.not_nil!.any? { |e| e.field == "label" }.should be_true
-        end
-      end
 
-      it "rejects a label longer than the definition's max (B-307)" do
-        with_db do |db|
-          seed_core_domain_doctype(db)
-
+          # rejects a label longer than the definition's max (B-307)
           result = Draft.create(db, %({"label": "#{"x" * 65}"}), "user-1")
           result.should be_a(Facet::ServiceError)
           err = result.as(Facet::ServiceError)
@@ -365,50 +309,64 @@ module Facet::Domain
     end
 
     describe ".create_from" do
-      it "copies a live domain's structure into a new draft with source_domain provenance" do
-        with_db do |_db|
-          Facet::Database.with_transaction do |txn|
-            # Source live domain with a doctype + document data.
-            ensure_domain(txn, "hr")
-            create_doctype_in_domain(txn, "hr", "Employee", %({"name": {"type": "string"}}))
-            create_doc(txn, "hr", "Employee", %({"name": "alice"}))
-
-            result = Draft.create_from(txn, "hr", "user-1")
-
+      it "copies live structure without data or source changes" do
+        with_db do |db|
+          # copies a live domain's structure into a new draft with source_domain provenance
+          Facet::Database.with_transaction(db) do |txn|
+            ensure_domain(txn, "hr-provenance")
+            create_doctype_in_domain(txn, "hr-provenance", "Employee", %({"name": {"type": "string"}}))
+            create_doc(txn, "hr-provenance", "Employee", %({"name": "alice"}))
+            result = Draft.create_from(txn, "hr-provenance", "user-1")
             result.should be_a(Draft::Result)
             res = result.as(Draft::Result)
-
-            # New draft has a _-prefixed name, draft=true, source_domain provenance.
             res.projection.id.should start_with("_")
             res.projection.content["draft"].raw.should be_true
-            res.projection.content["source_domain"].as_s.should eq("hr")
-          end
-        end
-      end
-
-      it "copies the doctype definitions but not the document data" do
-        draft_name = uninitialized String
-        with_db do |db|
-          Facet::Database.with_transaction do |txn|
-            ensure_domain(txn, "hr")
-            create_doctype_in_domain(txn, "hr", "Employee", %({"name": {"type": "string"}}))
-            create_doc(txn, "hr", "Employee", %({"name": "alice"}))
-            create_doc(txn, "hr", "Employee", %({"name": "bob"}))
-
-            result = Draft.create_from(txn, "hr", "user-1").as(Draft::Result)
-            draft_name = result.projection.id
+            res.projection.content["source_domain"].as_s.should eq("hr-provenance")
           end
 
-          # Doctype definition copied under the draft domain.
+          # copies the doctype definitions but not the document data
+          draft_name = Facet::Database.with_transaction(db) do |txn|
+            ensure_domain(txn, "hr-data")
+            create_doctype_in_domain(txn, "hr-data", "Employee", %({"name": {"type": "string"}}))
+            create_doc(txn, "hr-data", "Employee", %({"name": "alice"}))
+            create_doc(txn, "hr-data", "Employee", %({"name": "bob"}))
+            result = Draft.create_from(txn, "hr-data", "user-1")
+            result.should be_a(Draft::Result)
+            result.as(Draft::Result).projection.id
+          end
           draft_def = Facet::Mutation::Client.fetch_projection(db, "core", "DocType", "#{draft_name}.Employee")
           draft_def.content["domain"].as_s.should eq(draft_name)
           draft_def.content["doctype"].as_s.should eq("Employee")
-
-          # No document data copied — zero Employee documents under the draft.
-          count = db.query_one(
+          db.query_one(
             "SELECT COUNT(*) FROM projections WHERE domain = $1 AND doc_type = 'Employee'",
-            draft_name, as: Int64)
-          count.should eq(0)
+            draft_name, as: Int64).should eq(0)
+
+          # preserves the source live domain untouched
+          Facet::Database.with_transaction(db) do |txn|
+            ensure_domain(txn, "hr-source")
+            create_doctype_in_domain(txn, "hr-source", "Employee", %({"name": {"type": "string"}}))
+            create_doc(txn, "hr-source", "Employee", %({"name": "alice"}))
+            Draft.create_from(txn, "hr-source", "user-1").should be_a(Draft::Result)
+          end
+          source = Facet::Mutation::Client.fetch_projection(db, "core", "Domain", "hr-source")
+          source.content["draft"]?.should be_nil
+          source.content["source_domain"]?.should be_nil
+          db.query_one(
+            "SELECT COUNT(*) FROM projections WHERE domain = 'hr-source' AND doc_type = 'Employee'",
+            as: Int64).should eq(1)
+
+          # relinks live same-domain reference targets to the draft domain on create_from
+          ensure_domain(db, "orders-relink")
+          create_doctype_in_domain(db, "orders-relink", "Brand", %({"name": {"type": "string"}}))
+          create_doctype_in_domain(
+            db, "orders-relink", "Machine",
+            %({"brand": {"type": "reference", "doctype": "orders-relink.Brand"}}),
+          )
+          result = Draft.create_from(db, "orders-relink", "user-1")
+          result.should be_a(Draft::Result)
+          draft = result.as(Draft::Result).projection.id
+          machine = Facet::Mutation::Client.fetch_projection(db, "core", "DocType", "#{draft}.Machine")
+          machine.content["fields"]["brand"]["doctype"].as_s.should eq("#{draft}.Brand")
         end
       end
 
@@ -457,63 +415,31 @@ module Facet::Domain
         end
       end
 
-      it "preserves the source live domain untouched" do
+      it "rejects invalid source states" do
         with_db do |db|
-          Facet::Database.with_transaction do |txn|
-            ensure_domain(txn, "hr")
-            create_doctype_in_domain(txn, "hr", "Employee", %({"name": {"type": "string"}}))
-            create_doc(txn, "hr", "Employee", %({"name": "alice"}))
-
-            Draft.create_from(txn, "hr", "user-1").as(Draft::Result)
-          end
-
-          # Source domain document still live, no draft flag, no source_domain.
-          hr = Facet::Mutation::Client.fetch_projection(db, "core", "Domain", "hr")
-          hr.content["draft"]?.should be_nil
-          hr.content["source_domain"]?.should be_nil
-
-          # Source doctype + data intact.
-          count = db.query_one(
-            "SELECT COUNT(*) FROM projections WHERE domain = 'hr' AND doc_type = 'Employee'",
-            as: Int64,
-          )
-          count.should eq(1)
-        end
-      end
-
-      it "rejects with 409 if a draft already exists for the source domain" do
-        with_db do |_db|
-          Facet::Database.with_transaction do |txn|
-            ensure_domain(txn, "hr")
-            create_doctype_in_domain(txn, "hr", "Employee", %({"name": {"type": "string"}}))
-
-            Draft.create_from(txn, "hr", "user-1").should be_a(Draft::Result)
-
-            second = Draft.create_from(txn, "hr", "user-1")
-            second.should be_a(Facet::ServiceError)
-            err = second.as(Facet::ServiceError)
+          # rejects with 409 if a draft already exists for the source domain
+          Facet::Database.with_transaction(db) do |txn|
+            ensure_domain(txn, "hr-duplicate")
+            create_doctype_in_domain(txn, "hr-duplicate", "Employee", %({"name": {"type": "string"}}))
+            Draft.create_from(txn, "hr-duplicate", "user-1").should be_a(Draft::Result)
+            result = Draft.create_from(txn, "hr-duplicate", "user-1")
+            result.should be_a(Facet::ServiceError)
+            err = result.as(Facet::ServiceError)
             err.status.should eq(409)
             err.message.should contain("already exists")
           end
-        end
-      end
 
-      it "rejects with 422 if the source does not exist" do
-        with_db do |db|
+          # rejects with 422 if the source does not exist
           result = Draft.create_from(db, "_ghost", "user-1")
           result.should be_a(Facet::ServiceError)
           err = result.as(Facet::ServiceError)
           err.status.should eq(422)
           err.message.should contain("not found")
-        end
-      end
 
-      it "rejects with 422 if the source is itself a draft" do
-        with_db do |_db|
-          Facet::Database.with_transaction do |txn|
+          # rejects with 422 if the source is itself a draft
+          Facet::Database.with_transaction(db) do |txn|
             draft = create_draft_domain(txn)
             create_doctype_in_domain(txn, draft, "Widget", %({"name": {"type": "string"}}))
-
             result = Draft.create_from(txn, draft, "user-1")
             result.should be_a(Facet::ServiceError)
             err = result.as(Facet::ServiceError)
@@ -543,113 +469,50 @@ module Facet::Domain
     end
   end
 
-  describe Scratch do
+  describe Scratch, tags: "db" do
     describe ".drop" do
-      it "soft-deletes a draft domain's projections and preserves the mutation log" do
+      it "disposes draft data, views, and artifact provenance" do
         with_db do |db|
+          # soft-deletes a draft domain's projections and preserves the mutation log
           draft = create_draft_domain(db)
-
-          # Seed a doctype definition + a document under the draft.
           create_doctype_in_domain(db, draft, "Widget", %({"name": {"type": "string"}}))
           create_doc(db, draft, "Widget", %({"name": "w"}))
-
-          # Sanity: rows exist before drop.
           db.query_one("SELECT COUNT(*) FROM projections WHERE domain = $1", draft, as: Int64).should eq(1)
-          Facet::Database.with_transaction do |txn|
-            # core.DocType + core.Domain rows live under core, not the draft name.
-            txn.query_one(
-              "SELECT COUNT(*) FROM projections WHERE domain = 'core' AND doc_type = 'DocType' AND content->>'domain' = $1",
-              draft, as: Int64).should eq(1)
-          end
-
+          db.query_one(
+            "SELECT COUNT(*) FROM projections WHERE domain = 'core' AND doc_type = 'DocType' AND content->>'domain' = $1",
+            draft, as: Int64).should eq(1)
           Scratch.drop(db, draft)
-
-          # Draft's own projections soft-deleted (deleted_at set).
           db.query_one("SELECT COUNT(*) FROM projections WHERE domain = $1 AND deleted_at IS NULL", draft, as: Int64).should eq(0)
           db.query_one("SELECT COUNT(*) FROM projections WHERE domain = $1 AND deleted_at IS NOT NULL", draft, as: Int64).should eq(1)
-
-          # Mutation log is preserved — the append-only contract is intact.
           db.query_one("SELECT COUNT(*) FROM mutations WHERE domain = $1", draft, as: Int64).should_not eq(0)
-
-          # Draft's core.DocType definition rows soft-deleted.
           db.query_one(
-            "SELECT COUNT(*) FROM projections WHERE domain = 'core' AND doc_type = 'DocType' AND content->>'domain' = $1 AND deleted_at IS NULL",
+            "SELECT COUNT(*) FROM projections WHERE domain = 'core' AND doc_type = 'DocType' " \
+            "AND content->>'domain' = $1 AND deleted_at IS NULL",
+            draft, as: Int64).should eq(0)
+          db.query_one(
+            "SELECT COUNT(*) FROM projections WHERE domain = 'core' AND doc_type = 'Domain' " \
+            "AND id = $1 AND deleted_at IS NULL",
             draft, as: Int64).should eq(0)
 
-          # Draft's own core.Domain document soft-deleted.
-          db.query_one(
-            "SELECT COUNT(*) FROM projections WHERE domain = 'core' AND doc_type = 'Domain' AND id = $1 AND deleted_at IS NULL",
-            draft, as: Int64).should eq(0)
-        end
-      end
-
-      it "tombstones the draft's view rows (orphaned-view leak fix)" do
-        with_db do |db|
+          # tombstones the draft's view rows (orphaned-view leak fix)
           draft = create_draft_domain(db)
           create_doctype_in_domain(db, draft, "Widget", %({"name": {"type": "string"}}))
           create_document_view(db, "#{draft}.Widget")
           create_collection_view(db, "#{draft}.Widget")
           create_collection_view(db, "#{draft}.Widget", owner_id: "user-1")
-
-          # Sanity: three live view rows under core before the drop.
-          db.query_one(
-            <<-SQL, draft, as: Int64
-              SELECT COUNT(*) FROM projections
-              WHERE domain = 'core'
-                AND doc_type IN ('DocumentView', 'CollectionView')
-                AND deleted_at IS NULL
-                AND split_part(meta->>'parent_id', '.', 1) = $1
-            SQL
-          ).should eq(3)
-
+          view_count_sql = <<-SQL
+            SELECT COUNT(*) FROM projections
+            WHERE domain = 'core'
+              AND doc_type IN ('DocumentView', 'CollectionView')
+              AND deleted_at IS NULL
+              AND split_part(meta->>'parent_id', '.', 1) = $1
+          SQL
+          db.query_one(view_count_sql, draft, as: Int64).should eq(3)
           Scratch.drop(db, draft)
+          db.query_one(view_count_sql, draft, as: Int64).should eq(0)
 
-          # Every view row of the draft's doctypes is tombstoned —
-          # DocumentView, general CollectionView, and personal
-          # CollectionView alike (the draft is disposed wholesale).
-          db.query_one(
-            <<-SQL, draft, as: Int64
-              SELECT COUNT(*) FROM projections
-              WHERE domain = 'core'
-                AND doc_type IN ('DocumentView', 'CollectionView')
-                AND deleted_at IS NULL
-                AND split_part(meta->>'parent_id', '.', 1) = $1
-            SQL
-          ).should eq(0)
-        end
-      end
-
-      it "refuses to drop a non-draft domain (fail-closed)" do
-        with_db do |db|
-          # `hr` is a live domain (no draft flag, or draft != true).
-          ensure_domain(db, "hr")
-
-          expect_raises(Scratch::Error, /not a draft/) do
-            Scratch.drop(db, "hr")
-          end
-
-          # Live domain's projection must still exist.
-          exists = db.query_one?(
-            "SELECT 1 FROM projections WHERE domain = 'core' AND doc_type = 'Domain' AND id = 'hr'",
-            as: Int32,
-          )
-          exists.should_not be_nil
-        end
-      end
-
-      it "refuses to drop a missing domain" do
-        with_db do |db|
-          expect_raises(Scratch::Error, /not a draft/) do
-            Scratch.drop(db, "_nonexistent")
-          end
-        end
-      end
-
-      it "cleans artifact provenance for the domain but leaves artifacts rows" do
-        with_db do |db|
+          # cleans artifact provenance for the domain but leaves artifacts rows
           draft = create_draft_domain(db)
-
-          # Seed an artifact + owner + reference row scoped to the draft.
           artifact_id = "art-drop-#{unique_suffix}"
           db.exec(
             "INSERT INTO artifacts (id, filename, mime_type, size, signature_sha256, path) VALUES ($1, 'a.txt', 'text/plain', 4, 'sha', 'sha/#{artifact_id}')",
@@ -663,21 +526,37 @@ module Facet::Domain
             "INSERT INTO artifact_references (artifact_id, domain, resource_id, resource_field) VALUES ($1, $2, 'doc-1', 'file')",
             artifact_id, draft,
           )
-
           Scratch.drop(db, draft)
-
-          # Provenance rows for the domain are gone; artifacts rows remain
-          # (they fall out on the next prune, which is join-derived).
           db.query_one("SELECT COUNT(*) FROM artifact_owners WHERE domain = $1", draft, as: Int64).should eq(0)
           db.query_one("SELECT COUNT(*) FROM artifact_references WHERE domain = $1", draft, as: Int64).should eq(0)
           db.query_one("SELECT COUNT(*) FROM artifacts WHERE id = $1", artifact_id, as: Int64).should eq(1)
         end
       end
+
+      it "refuses non-draft and missing domains" do
+        with_db do |db|
+          # refuses to drop a non-draft domain (fail-closed)
+          ensure_domain(db, "hr")
+          expect_raises(Scratch::Error, /not a draft/) do
+            Scratch.drop(db, "hr")
+          end
+          db.query_one?(
+            "SELECT 1 FROM projections WHERE domain = 'core' AND doc_type = 'Domain' AND id = 'hr'",
+            as: Int32,
+          ).should_not be_nil
+
+          # refuses to drop a missing domain
+          expect_raises(Scratch::Error, /not a draft/) do
+            Scratch.drop(db, "_nonexistent")
+          end
+        end
+      end
     end
 
     describe ".dispose_definitions!" do
-      it "removes the definition surface and keeps data rows, personal views, and provenance" do
+      it "removes only the target definition surface" do
         with_db do |db|
+          # removes the definition surface and keeps data rows, personal views, and provenance
           draft = create_draft_domain(db)
           create_doctype_in_domain(db, draft, "Widget", %({"name": {"type": "string"}}))
           create_doc(db, draft, "Widget", %({"name": "w"}))
@@ -685,8 +564,6 @@ module Facet::Domain
           create_collection_view(db, "#{draft}.Widget")
           create_collection_view(db, "#{draft}.Widget", owner_id: "user-1")
           seed_doctype_index_row(db, draft)
-
-          # Seed a provenance row scoped to the domain.
           artifact_id = "art-disp-#{unique_suffix}"
           db.exec(
             "INSERT INTO artifacts (id, filename, mime_type, size, signature_sha256, path) VALUES ($1, 'a.txt', 'text/plain', 4, 'sha', 'sha/#{artifact_id}')",
@@ -696,49 +573,40 @@ module Facet::Domain
             "INSERT INTO artifact_owners (id, artifact_id, domain, doc_type, doc_id, field_path, created_by) VALUES ($1, $2, $3, 'Asset', 'doc-1', 'file', 'sys')",
             "owner-#{artifact_id}", artifact_id, draft,
           )
-
           Scratch.dispose_definitions!(db, draft)
-
-          # core.DocType definition rows tombstoned.
           db.query_one(
-            "SELECT COUNT(*) FROM projections WHERE domain = 'core' AND doc_type = 'DocType' AND content->>'domain' = $1 AND deleted_at IS NULL",
+            "SELECT COUNT(*) FROM projections WHERE domain = 'core' AND doc_type = 'DocType' " \
+            "AND content->>'domain' = $1 AND deleted_at IS NULL",
             draft, as: Int64).should eq(0)
-
-          # core.Domain row tombstoned.
           db.query_one(
-            "SELECT COUNT(*) FROM projections WHERE domain = 'core' AND doc_type = 'Domain' AND id = $1 AND deleted_at IS NULL",
+            "SELECT COUNT(*) FROM projections WHERE domain = 'core' AND doc_type = 'Domain' " \
+            "AND id = $1 AND deleted_at IS NULL",
             draft, as: Int64).should eq(0)
-
-          # DocumentView + general CollectionView tombstoned.
           db.query_one(
             "SELECT COUNT(*) FROM projections WHERE domain = 'core' AND doc_type = 'DocumentView' AND deleted_at IS NULL",
-            as: Int64,
-          ).should eq(0)
+            as: Int64).should eq(0)
           db.query_one(
-            "SELECT COUNT(*) FROM projections WHERE domain = 'core' AND doc_type = 'CollectionView' AND deleted_at IS NULL AND content->>'owner_id' IS NULL",
-            as: Int64,
-          ).should eq(0)
+            "SELECT COUNT(*) FROM projections WHERE domain = 'core' AND doc_type = 'CollectionView' " \
+            "AND deleted_at IS NULL AND content->>'owner_id' IS NULL",
+            as: Int64).should eq(0)
+          db.query_one(
+            "SELECT COUNT(*) FROM projections WHERE domain = 'core' AND doc_type = 'CollectionView' " \
+            "AND content->>'owner_id' = 'user-1' AND deleted_at IS NULL",
+            as: Int64).should eq(1)
+          db.query_one("SELECT COUNT(*) FROM projections WHERE domain = $1 AND deleted_at IS NULL", draft, as: Int64).should eq(1)
+          db.query_one("SELECT COUNT(*) FROM doctype_indexes WHERE domain = $1", draft, as: Int64).should eq(0)
+          db.query_one("SELECT COUNT(*) FROM artifact_owners WHERE domain = $1", draft, as: Int64).should eq(1)
 
-          # Personal (owner-bound) CollectionView kept — user data.
+          # leaves view rows of other domains untouched
+          draft_a = create_draft_domain(db)
+          draft_b = create_draft_domain(db)
+          create_doctype_in_domain(db, draft_a, "Widget", %({"name": {"type": "string"}}))
+          create_doctype_in_domain(db, draft_b, "Widget", %({"name": {"type": "string"}}))
+          create_document_view(db, "#{draft_b}.Widget")
+          Scratch.dispose_definitions!(db, draft_a)
           db.query_one(
-            "SELECT COUNT(*) FROM projections WHERE domain = 'core' AND doc_type = 'CollectionView' AND content->>'owner_id' = 'user-1' AND deleted_at IS NULL",
-            as: Int64,
-          ).should eq(1)
-
-          # Data rows kept live.
-          db.query_one(
-            "SELECT COUNT(*) FROM projections WHERE domain = $1 AND deleted_at IS NULL",
-            draft, as: Int64).should eq(1)
-
-          # doctype_indexes tracking rows hard-deleted.
-          db.query_one(
-            "SELECT COUNT(*) FROM doctype_indexes WHERE domain = $1",
-            draft, as: Int64).should eq(0)
-
-          # Artifact provenance kept.
-          db.query_one(
-            "SELECT COUNT(*) FROM artifact_owners WHERE domain = $1",
-            draft, as: Int64).should eq(1)
+            "SELECT COUNT(*) FROM projections WHERE domain = 'core' AND doc_type = 'DocumentView' AND deleted_at IS NULL",
+            as: Int64).should eq(1)
         end
       end
 
@@ -1003,28 +871,12 @@ module Facet::Domain
             index_name, as: Int64).should eq(1)
         end
       end
-
-      it "leaves view rows of other domains untouched" do
-        with_db do |db|
-          draft_a = create_draft_domain(db)
-          draft_b = create_draft_domain(db)
-          create_doctype_in_domain(db, draft_a, "Widget", %({"name": {"type": "string"}}))
-          create_doctype_in_domain(db, draft_b, "Widget", %({"name": {"type": "string"}}))
-          create_document_view(db, "#{draft_b}.Widget")
-
-          Scratch.dispose_definitions!(db, draft_a)
-
-          db.query_one(
-            "SELECT COUNT(*) FROM projections WHERE domain = 'core' AND doc_type = 'DocumentView' AND deleted_at IS NULL",
-            as: Int64,
-          ).should eq(1)
-        end
-      end
     end
 
     describe ".dispose!" do
-      it "removes definitions, all views (incl. personal), data rows, and provenance" do
+      it "disposes full and marked fixtures" do
         with_db do |db|
+          # removes definitions, all views (incl. personal), data rows, and provenance
           draft = create_draft_domain(db)
           create_doctype_in_domain(db, draft, "Widget", %({"name": {"type": "string"}}))
           create_doc(db, draft, "Widget", %({"name": "w"}))
@@ -1032,7 +884,6 @@ module Facet::Domain
           create_collection_view(db, "#{draft}.Widget")
           create_collection_view(db, "#{draft}.Widget", owner_id: "user-1")
           seed_doctype_index_row(db, draft)
-
           artifact_id = "art-full-#{unique_suffix}"
           db.exec(
             "INSERT INTO artifacts (id, filename, mime_type, size, signature_sha256, path) VALUES ($1, 'a.txt', 'text/plain', 4, 'sha', 'sha/#{artifact_id}')",
@@ -1046,15 +897,11 @@ module Facet::Domain
             "INSERT INTO artifact_references (artifact_id, domain, resource_id, resource_field) VALUES ($1, $2, 'doc-1', 'file')",
             artifact_id, draft,
           )
-
           Scratch.dispose!(db, draft)
-
-          # Definition surface gone.
           db.query_one(
-            "SELECT COUNT(*) FROM projections WHERE domain = 'core' AND doc_type = 'DocType' AND content->>'domain' = $1 AND deleted_at IS NULL",
+            "SELECT COUNT(*) FROM projections WHERE domain = 'core' AND doc_type = 'DocType' " \
+            "AND content->>'domain' = $1 AND deleted_at IS NULL",
             draft, as: Int64).should eq(0)
-
-          # Every view row gone — personal included.
           db.query_one(
             <<-SQL, draft, as: Int64
               SELECT COUNT(*) FROM projections
@@ -1064,32 +911,20 @@ module Facet::Domain
                 AND split_part(meta->>'parent_id', '.', 1) = $1
             SQL
           ).should eq(0)
-
-          # Data rows tombstoned.
-          db.query_one(
-            "SELECT COUNT(*) FROM projections WHERE domain = $1 AND deleted_at IS NULL",
-            draft, as: Int64).should eq(0)
-
-          # Provenance gone; artifacts row remains.
+          db.query_one("SELECT COUNT(*) FROM projections WHERE domain = $1 AND deleted_at IS NULL", draft, as: Int64).should eq(0)
           db.query_one("SELECT COUNT(*) FROM artifact_owners WHERE domain = $1", draft, as: Int64).should eq(0)
           db.query_one("SELECT COUNT(*) FROM artifact_references WHERE domain = $1", draft, as: Int64).should eq(0)
           db.query_one("SELECT COUNT(*) FROM artifacts WHERE id = $1", artifact_id, as: Int64).should eq(1)
-        end
-      end
 
-      it "marks swept tombstones with the unpruned payload marker" do
-        with_db do |db|
+          # marks swept tombstones with the unpruned payload marker
           draft = create_draft_domain(db)
           create_doctype_in_domain(db, draft, "Widget", %({"name": {"type": "string"}}))
           doc_id = create_doc(db, draft, "Widget", %({"name": "w"}))
-
           Scratch.dispose!(db, draft)
-
-          marker = db.query_one(
+          db.query_one(
             "SELECT meta->>'payload_pruned' FROM projections " \
             "WHERE domain = $1 AND doc_type = 'Widget' AND id = $2",
-            draft, doc_id, as: String?)
-          marker.should eq("false")
+            draft, doc_id, as: String?).should eq("false")
         end
       end
 
@@ -1339,33 +1174,54 @@ module Facet::Domain
     end
   end
 
-  describe Copy do
+  describe Copy, tags: "db" do
     describe ".structure" do
-      it "copies the core.Domain document and doctype definitions to the target name" do
+      it "copies live targets and rejects a missing source" do
         with_db do |db|
-          Facet::Database.with_transaction do |txn|
+          # copies the core.Domain document and doctype definitions to the target name
+          Facet::Database.with_transaction(db) do |txn|
             draft = create_draft_domain(txn, %({"description": "draft"}))
-
-            # Seed doctype definitions under the draft.
             create_doctype_in_domain(txn, draft, "Widget", %({"name": {"type": "string"}}))
             create_doctype_in_domain(txn, draft, "Gadget", %({"title": {"type": "string"}}))
-
-            # Copy structure to a real-named target.
-            Copy.structure(txn, from: draft, to: "orders", draft: false)
+            Copy.structure(txn, from: draft, to: "orders-copy-main", draft: false)
           end
-
-          # Target domain document exists with draft=false, description preserved.
-          target = Facet::Mutation::Client.fetch_projection(db, "core", "Domain", "orders")
+          target = Facet::Mutation::Client.fetch_projection(db, "core", "Domain", "orders-copy-main")
           target.content["draft"].raw.should be_false
           target.content["description"].as_s.should eq("draft")
+          widget = Facet::Mutation::Client.fetch_projection(db, "core", "DocType", "orders-copy-main.Widget")
+          widget.content["domain"].as_s.should eq("orders-copy-main")
+          widget.content["doctype"].as_s.should eq("Widget")
+          gadget = Facet::Mutation::Client.fetch_projection(db, "core", "DocType", "orders-copy-main.Gadget")
+          gadget.content["domain"].as_s.should eq("orders-copy-main")
 
-          # Both doctypes were re-created under the new domain string.
-          orders_widget = Facet::Mutation::Client.fetch_projection(db, "core", "DocType", "orders.Widget")
-          orders_widget.content["domain"].as_s.should eq("orders")
-          orders_widget.content["doctype"].as_s.should eq("Widget")
+          # does NOT copy draft document data (structure-only copy)
+          Facet::Database.with_transaction(db) do |txn|
+            draft = create_draft_domain(txn)
+            create_doctype_in_domain(txn, draft, "Widget", %({"name": {"type": "string"}}))
+            create_doc(txn, draft, "Widget", %({"name": "w1"}))
+            create_doc(txn, draft, "Widget", %({"name": "w2"}))
+            Copy.structure(txn, from: draft, to: "orders-copy-data", draft: false)
+          end
+          db.query_one(
+            "SELECT COUNT(*) FROM projections WHERE domain = 'orders-copy-data' AND doc_type = 'Widget'",
+            as: Int64).should eq(0)
 
-          orders_gadget = Facet::Mutation::Client.fetch_projection(db, "core", "DocType", "orders.Gadget")
-          orders_gadget.content["domain"].as_s.should eq("orders")
+          # sets draft=false on the copied core.Domain document
+          Facet::Database.with_transaction(db) do |txn|
+            draft = create_draft_domain(txn)
+            create_doctype_in_domain(txn, draft, "W", %({"n": {"type": "string"}}))
+            Copy.structure(txn, from: draft, to: "livecopy", draft: false)
+          end
+          target = Facet::Mutation::Client.fetch_projection(db, "core", "Domain", "livecopy")
+          target.content["draft"].raw.should be_false
+
+          # raises if the source domain does not exist
+          ex = expect_raises(Exception, /not found/) do
+            Facet::Database.with_transaction(db) do |txn|
+              Copy.structure(txn, from: "_ghost", to: "orders-missing", draft: false)
+            end
+          end
+          ex.class.name.should eq("Exception")
         end
       end
 
@@ -1403,82 +1259,27 @@ module Facet::Domain
         end
       end
 
-      it "does NOT copy draft document data (structure-only copy)" do
+      it "merges extra_content without overriding identity" do
         with_db do |db|
-          Facet::Database.with_transaction do |txn|
-            draft = create_draft_domain(txn)
-            create_doctype_in_domain(txn, draft, "Widget", %({"name": {"type": "string"}}))
-            create_doc(txn, draft, "Widget", %({"name": "w1"}))
-            create_doc(txn, draft, "Widget", %({"name": "w2"}))
+          ensure_domain(db, "source")
+          create_doctype_in_domain(db, "source", "Widget", %({"name": {"type": "string"}}))
 
-            Copy.structure(txn, from: draft, to: "orders", draft: false)
-          end
-
-          # Target domain has zero documents of its doctype (data not copied).
-          count = db.query_one(
-            "SELECT COUNT(*) FROM projections WHERE domain = 'orders' AND doc_type = 'Widget'",
-            as: Int64,
-          )
-          count.should eq(0)
-        end
-      end
-
-      it "sets draft=false on the copied core.Domain document" do
-        with_db do |db|
-          Facet::Database.with_transaction do |txn|
-            draft = create_draft_domain(txn)
-            create_doctype_in_domain(txn, draft, "W", %({"n": {"type": "string"}}))
-            Copy.structure(txn, from: draft, to: "livecopy", draft: false)
-          end
-
-          proj = Facet::Mutation::Client.fetch_projection(db, "core", "Domain", "livecopy")
-          proj.content["draft"].raw.should be_false
-        end
-      end
-
-      it "raises if the source domain does not exist" do
-        with_db do |_db|
-          expect_raises(Exception, /not found/) do
-            Facet::Database.with_transaction do |txn|
-              Copy.structure(txn, from: "_ghost", to: "orders", draft: false)
-            end
-          end
-        end
-      end
-
-      it "merges extra_content fields onto the target domain document" do
-        with_db do |db|
-          Facet::Database.with_transaction do |txn|
-            ensure_domain(txn, "source")
-            create_doctype_in_domain(txn, "source", "Widget", %({"name": {"type": "string"}}))
-
+          # merges extra_content fields onto the target domain document
+          Facet::Database.with_transaction(db) do |txn|
             Copy.structure(
-              txn,
-              from: "source",
-              to: "_draft1",
-              draft: true,
+              txn, from: "source", to: "_draft1", draft: true,
               extra_content: {"source_domain" => JSON::Any.new("source")},
             )
           end
-
           target = Facet::Mutation::Client.fetch_projection(db, "core", "Domain", "_draft1")
           target.content["draft"].raw.should be_true
           target.content["source_domain"].as_s.should eq("source")
           target.content["id"].as_s.should eq("_draft1")
-        end
-      end
 
-      it "lets id and draft always win over extra_content" do
-        with_db do |db|
-          Facet::Database.with_transaction do |txn|
-            ensure_domain(txn, "source")
-            create_doctype_in_domain(txn, "source", "Widget", %({"name": {"type": "string"}}))
-
+          # lets id and draft always win over extra_content
+          Facet::Database.with_transaction(db) do |txn|
             Copy.structure(
-              txn,
-              from: "source",
-              to: "_draft2",
-              draft: true,
+              txn, from: "source", to: "_draft2", draft: true,
               extra_content: {
                 "id"            => JSON::Any.new("evil"),
                 "draft"         => JSON::Any.new(false),
@@ -1486,7 +1287,6 @@ module Facet::Domain
               },
             )
           end
-
           target = Facet::Mutation::Client.fetch_projection(db, "core", "Domain", "_draft2")
           target.id.should eq("_draft2")
           target.content["id"].as_s.should eq("_draft2")
@@ -1497,7 +1297,7 @@ module Facet::Domain
     end
   end
 
-  describe Publish do
+  describe Publish, tags: "db" do
     describe ".call" do
       it "publishes a draft into a fresh real-named domain and drops the draft" do
         with_db do |db|
@@ -1543,17 +1343,40 @@ module Facet::Domain
         end
       end
 
-      it "rejects a target name already owned by a live domain" do
+      it "rejects an owned target and preserves the draft on rollback" do
         with_db do |db|
-          # Pre-create a live domain with the target name.
-          ensure_domain(db, "orders")
-
-          result = Facet::Database.with_transaction do |txn|
+          # rejects a target name already owned by a live domain
+          ensure_domain(db, "orders-owned-error")
+          result = Facet::Database.with_transaction(db) do |txn|
             draft = create_draft_domain(txn)
             create_doctype_in_domain(txn, draft, "W", %({"n": {"type": "string"}}))
-            Publish.call(txn, draft, "orders")
+            Publish.call(txn, draft, "orders-owned-error")
           end
+          result.should be_a(Facet::ServiceError)
+          err = result.as(Facet::ServiceError)
+          err.status.should eq(409)
+          err.message.should contain("already in use")
+          err.message.should contain("overwrite:true")
 
+          # rollback leaves the draft intact when the transaction aborts
+          draft = create_draft_domain(db)
+          create_doctype_in_domain(db, draft, "W", %({"n": {"type": "string"}}))
+          ensure_domain(db, "orders-rollback")
+          result = Facet::Database.with_transaction(db) do |txn|
+            Publish.call(txn, draft, "orders-rollback")
+          end
+          result.should be_a(Facet::ServiceError)
+          draft_doc = Facet::Mutation::Client.fetch_projection(db, "core", "Domain", draft)
+          draft_doc.content["draft"].raw.should be_true
+          draft_dt = Facet::Mutation::Client.fetch_projection(db, "core", "DocType", "#{draft}.W")
+          draft_dt.content["domain"].as_s.should eq(draft)
+
+          # rejects with 409 when overwrite is false and the target exists
+          ensure_domain(db, "orders-owned-empty")
+          draft = create_draft_domain(db)
+          result = Facet::Database.with_transaction(db) do |txn|
+            Publish.call(txn, draft, "orders-owned-empty")
+          end
           result.should be_a(Facet::ServiceError)
           err = result.as(Facet::ServiceError)
           err.status.should eq(409)
@@ -1562,70 +1385,37 @@ module Facet::Domain
         end
       end
 
-      it "rejects a target name starting with _" do
-        with_db do |_db|
-          result = Facet::Database.with_transaction do |txn|
+      it "rejects invalid publish sources and target names" do
+        with_db do |db|
+          # rejects a target name starting with _
+          result = Facet::Database.with_transaction(db) do |txn|
             draft = create_draft_domain(txn)
             Publish.call(txn, draft, "_evil")
           end
-
           result.should be_a(Facet::ServiceError)
           err = result.as(Facet::ServiceError)
           err.status.should eq(422)
           err.message.should contain("must not start with '_'")
-        end
-      end
 
-      it "rejects when the source is not draft=true" do
-        with_db do |db|
-          ensure_domain(db, "hr")
-
-          result = Facet::Database.with_transaction do |txn|
-            Publish.call(txn, "hr", "produced")
+          # rejects when the source is not draft=true
+          ensure_domain(db, "hr-publish-source")
+          result = Facet::Database.with_transaction(db) do |txn|
+            Publish.call(txn, "hr-publish-source", "produced")
           end
-
           result.should be_a(Facet::ServiceError)
           err = result.as(Facet::ServiceError)
           err.status.should eq(422)
           err.message.should contain("not a draft")
-        end
-      end
 
-      it "rejects an invalid target name" do
-        with_db do |_db|
-          result = Facet::Database.with_transaction do |txn|
+          # rejects an invalid target name
+          result = Facet::Database.with_transaction(db) do |txn|
             draft = create_draft_domain(txn)
-            Publish.call(txn, draft, "BadName") # uppercase
+            Publish.call(txn, draft, "BadName")
           end
-
           result.should be_a(Facet::ServiceError)
           err = result.as(Facet::ServiceError)
           err.status.should eq(422)
           err.message.should contain("invalid")
-        end
-      end
-
-      it "rollback leaves the draft intact when the transaction aborts" do
-        with_db do |db|
-          draft = create_draft_domain(db)
-          create_doctype_in_domain(db, draft, "W", %({"n": {"type": "string"}}))
-
-          # Force an abort mid-transaction: pre-create the target so the
-          # publish's target_name_taken? check fails inside the txn.
-          ensure_domain(db, "orders")
-
-          result = Facet::Database.with_transaction do |txn|
-            Publish.call(txn, draft, "orders")
-          end
-          result.should be_a(Facet::ServiceError)
-
-          # Draft domain document should still exist.
-          draft_doc = Facet::Mutation::Client.fetch_projection(db, "core", "Domain", draft)
-          draft_doc.content["draft"].raw.should be_true
-
-          # Draft's doctype definition should still exist.
-          draft_dt = Facet::Mutation::Client.fetch_projection(db, "core", "DocType", "#{draft}.W")
-          draft_dt.content["domain"].as_s.should eq(draft)
         end
       end
 
@@ -1744,24 +1534,6 @@ module Facet::Domain
           # ...while cross-domain targets are untouched.
           cross_relation = views["view"]["children"][1]
           cross_relation["doctype"].as_s.should eq("iam.Account")
-        end
-      end
-
-      it "relinks live same-domain reference targets to the draft domain on create_from" do
-        with_db do |db|
-          ensure_domain(db, "orders")
-          create_doctype_in_domain(db, "orders", "Brand", %({"name": {"type": "string"}}))
-          create_doctype_in_domain(
-            db, "orders", "Machine",
-            %({"brand": {"type": "reference", "doctype": "orders.Brand"}}),
-          )
-
-          draft_result = Facet::Domain::Draft.create_from(db, "orders", "user-1")
-          draft_result.should be_a(Facet::Domain::Draft::Result)
-          draft = draft_result.as(Facet::Domain::Draft::Result).projection.id
-
-          machine = Facet::Mutation::Client.fetch_projection(db, "core", "DocType", "#{draft}.Machine")
-          machine.content["fields"]["brand"]["doctype"].as_s.should eq("#{draft}.Brand")
         end
       end
 
@@ -1965,74 +1737,52 @@ module Facet::Domain
         end
       end
 
-      it "rejects with 422 when structure changed but version is not live + 1" do
+      it "rejects invalid version and migration gates" do
         with_db do |db|
+          # rejects with 422 when structure changed but version is not live + 1
+          domain = "orders-version-same"
           draft = seed_live_and_draft(
             db,
             draft_fields: %({"name": {"type": "string"}, "age": {"type": "integer"}}),
-            draft_version: 1, # same as live — must be 2
+            draft_version: 1, domain: domain,
           )
-
-          result = Facet::Database.with_transaction do |txn|
-            Publish.call(txn, draft, "orders", actioner_id: "user-1", overwrite: true)
+          result = Facet::Database.with_transaction(db) do |txn|
+            Publish.call(txn, draft, domain, actioner_id: "user-1", overwrite: true)
           end
           result.should be_a(Facet::ServiceError)
           err = result.as(Facet::ServiceError)
           err.status.should eq(422)
           err.message.should contain("schema_version must be 2")
-        end
-      end
 
-      it "rejects with 422 when structure changed and the migration entry is missing" do
-        with_db do |db|
+          # rejects with 422 when structure changed and the migration entry is missing
+          domain = "orders-version-missing"
           draft = seed_live_and_draft(
             db,
             draft_fields: %({"name": {"type": "string"}, "age": {"type": "integer"}}),
-            draft_version: 2,
-            # no migrations, no script
+            draft_version: 2, domain: domain,
           )
-
-          result = Facet::Database.with_transaction do |txn|
-            Publish.call(txn, draft, "orders", actioner_id: "user-1", overwrite: true)
+          result = Facet::Database.with_transaction(db) do |txn|
+            Publish.call(txn, draft, domain, actioner_id: "user-1", overwrite: true)
           end
           result.should be_a(Facet::ServiceError)
           err = result.as(Facet::ServiceError)
           err.status.should eq(422)
           err.message.should contain("Migration from v1 to v2 is missing")
-        end
-      end
 
-      it "rejects with 422 when structure changed and the version skipped ahead" do
-        with_db do |db|
+          # rejects with 422 when structure changed and the version skipped ahead
+          domain = "orders-version-skip"
           draft = seed_live_and_draft(
             db,
             draft_fields: %({"name": {"type": "string"}, "age": {"type": "integer"}}),
-            draft_version: 3, # skips v2
+            draft_version: 3, domain: domain,
           )
-
-          result = Facet::Database.with_transaction do |txn|
-            Publish.call(txn, draft, "orders", actioner_id: "user-1", overwrite: true)
+          result = Facet::Database.with_transaction(db) do |txn|
+            Publish.call(txn, draft, domain, actioner_id: "user-1", overwrite: true)
           end
           result.should be_a(Facet::ServiceError)
           err = result.as(Facet::ServiceError)
           err.status.should eq(422)
           err.message.should contain("schema_version must be 2")
-        end
-      end
-
-      it "rejects with 409 when overwrite is false and the target exists" do
-        with_db do |db|
-          ensure_domain(db, "orders")
-          draft = create_draft_domain(db)
-
-          result = Facet::Database.with_transaction do |txn|
-            Publish.call(txn, draft, "orders")
-          end
-          result.should be_a(Facet::ServiceError)
-          err = result.as(Facet::ServiceError)
-          err.status.should eq(409)
-          err.message.should contain("already in use")
-          err.message.should contain("overwrite:true")
         end
       end
 
@@ -2398,31 +2148,46 @@ module Facet::Domain
 end
 
 module Facet::Doctype
-  describe Update do
+  describe Update, tags: "db" do
     describe "draft-mode capability switch" do
-      it "allows a destructive same-version edit on a draft doctype (would be rejected live)" do
-        with_db do |_db|
-          Facet::Database.with_transaction do |txn|
+      it "enforces destructive edit rules by domain state" do
+        with_db do |db|
+          # allows a destructive same-version edit on a draft doctype (would be rejected live)
+          Facet::Database.with_transaction(db) do |txn|
             draft = create_draft_domain(txn)
-
-            # Create v1 with two fields.
-            create_doctype_in_domain(txn, draft, "W",
-              %({"name": {"type": "string"}, "age": {"type": "integer"}}))
-
-            # Same-version edit that removes `age` and changes `name`'s
-            # type — both rejected in live mode without $force.
+            create_doctype_in_domain(
+              txn, draft, "W",
+              %({"name": {"type": "string"}, "age": {"type": "integer"}}),
+            )
             new_def = %({
               "doctype": "W",
               "domain": "#{draft}",
               "schema_version": 1,
-              "fields": {
-                "name": {"type": "integer"}
-              }
+              "fields": {"name": {"type": "integer"}}
             })
-
-            result = Update.call(txn, "#{draft}.W", new_def, Facet::RBAC::AuthContext.system)
-            result.should be_a(Update::Result)
+            Update.call(txn, "#{draft}.W", new_def, Facet::RBAC::AuthContext.system).should be_a(Update::Result)
           end
+
+          # still enforces version constraints on a live domain
+          domain = "live-update"
+          ensure_domain(db, domain)
+          create_doctype_in_domain(
+            db, domain, "W",
+            %({"name": {"type": "string"}, "age": {"type": "integer"}}),
+          )
+          new_def = %({
+            "doctype": "W",
+            "domain": "#{domain}",
+            "schema_version": 1,
+            "fields": {"name": {"type": "integer"}}
+          })
+          result = Facet::Database.with_transaction(db) do |txn|
+            Update.call(txn, "#{domain}.W", new_def, Facet::RBAC::AuthContext.system)
+          end
+          result.should be_a(Facet::ServiceError)
+          err = result.as(Facet::ServiceError)
+          err.status.should eq(422)
+          err.message.should contain("cannot")
         end
       end
 
@@ -2464,39 +2229,10 @@ module Facet::Doctype
           end
         end
       end
-
-      it "still enforces version constraints on a live domain" do
-        with_db do |db|
-          ensure_domain(db, "live")
-
-          create_doctype_in_domain(db, "live", "W",
-            %({"name": {"type": "string"}, "age": {"type": "integer"}}))
-
-          # Same-version destructive edit — must be rejected without $force.
-          new_def = %({
-            "doctype": "W",
-            "domain": "live",
-            "schema_version": 1,
-            "fields": {"name": {"type": "integer"}}
-          })
-
-          result = Facet::Database.with_transaction do |txn|
-            Update.call(txn, "live.W", new_def, Facet::RBAC::AuthContext.system)
-          end
-
-          result.should be_a(Facet::ServiceError)
-          err = result.as(Facet::ServiceError)
-          err.status.should eq(422)
-          # Either the field-removal message or the type-change message
-          # satisfies this — both are destructive same-version edits rejected
-          # in live mode.
-          err.message.should contain("cannot")
-        end
-      end
     end
   end
 
-  describe Create do
+  describe Create, tags: "db" do
     describe "cross-doctype resolution is no longer enforced" do
       it "creates a live doctype with a replicate field whose source doctype does not yet exist" do
         with_db do |db|
@@ -2534,113 +2270,62 @@ module Facet::Doctype
 end
 
 module Facet::Document
-  describe Update do
+  describe Update, tags: "db" do
     describe "draft field state-machine guard" do
-      it "rejects a patch including 'draft' on a draft core.Domain document" do
+      it "checks domain patch content and state" do
         with_db do |db|
           seed_core_domain_doctype(db)
+
+          # rejects a patch including 'draft' on a draft core.Domain document
           draft = create_draft_domain(db)
-
-          result = Facet::Database.with_transaction do |txn|
-            Update.call(
-              txn,
-              "core", "Domain", draft,
-              %({"draft": false}),
-              Facet::RBAC::AuthContext.system,
-            )
+          result = Facet::Database.with_transaction(db) do |txn|
+            Update.call(txn, "core", "Domain", draft, %({"draft": false}), Facet::RBAC::AuthContext.system)
           end
-
           result.should be_a(Facet::ServiceError)
           err = result.as(Facet::ServiceError)
           err.status.should eq(422)
           err.message.should contain("'draft' field cannot be modified")
-        end
-      end
 
-      it "rejects a patch including 'draft' on a live core.Domain document" do
-        with_db do |db|
-          seed_core_domain_doctype(db)
-          ensure_domain(db, "hr")
-
-          result = Facet::Database.with_transaction do |txn|
-            Update.call(
-              txn,
-              "core", "Domain", "hr",
-              %({"draft": true}),
-              Facet::RBAC::AuthContext.system,
-            )
+          # rejects a patch including 'draft' on a live core.Domain document
+          domain = "hr-document-guard"
+          ensure_domain(db, domain)
+          result = Facet::Database.with_transaction(db) do |txn|
+            Update.call(txn, "core", "Domain", domain, %({"draft": true}), Facet::RBAC::AuthContext.system)
           end
-
           result.should be_a(Facet::ServiceError)
           err = result.as(Facet::ServiceError)
           err.status.should eq(422)
           err.message.should contain("'draft' field cannot be modified")
-        end
-      end
 
-      it "allows a normal description update on a draft core.Domain" do
-        with_db do |db|
-          seed_core_domain_doctype(db)
+          # allows a normal description update on a draft core.Domain
           draft = create_draft_domain(db, %({"description": "old"}))
-
-          result = Facet::Database.with_transaction do |txn|
-            Update.call(
-              txn,
-              "core", "Domain", draft,
-              %({"description": "new"}),
-              Facet::RBAC::AuthContext.system,
-            )
+          result = Facet::Database.with_transaction(db) do |txn|
+            Update.call(txn, "core", "Domain", draft, %({"description": "new"}), Facet::RBAC::AuthContext.system)
           end
-
           result.should be_a(Update::Result)
-          proj = result.as(Update::Result).projection
-          proj.content["description"].as_s.should eq("new")
-          proj.content["draft"].raw.should be_true
-        end
-      end
+          projection = result.as(Update::Result).projection
+          projection.content["description"].as_s.should eq("new")
+          projection.content["draft"].raw.should be_true
 
-      it "rejects a draft core.Domain 'name' (display name) that breaks the live-name contract" do
-        with_db do |db|
-          seed_core_domain_doctype(db)
+          # rejects a draft core.Domain 'name' (display name) that breaks the live-name contract
           draft = create_draft_domain(db)
-
-          result = Facet::Database.with_transaction do |txn|
-            Update.call(
-              txn,
-              "core", "Domain", draft,
-              %({"name": "Orders System!"}),
-              Facet::RBAC::AuthContext.system,
-            )
+          result = Facet::Database.with_transaction(db) do |txn|
+            Update.call(txn, "core", "Domain", draft, %({"name": "Orders System!"}), Facet::RBAC::AuthContext.system)
           end
-
           result.should be_a(Facet::ServiceError)
           err = result.as(Facet::ServiceError)
           err.status.should eq(422)
-          # The pattern error rides in `details` (an Array(ValidationError)),
-          # not the top-level message (which is the generic "Document validation
-          # failed").
-          details = err.details.not_nil!
-          details.any? { |e| e.field == "name" && e.message.includes?("does not match pattern") }.should be_true
-        end
-      end
+          err.details.not_nil!.any? do |e|
+            e.field == "name" && e.message.includes?("does not match pattern")
+          end.should be_true
 
-      it "accepts a draft core.Domain 'name' that matches the live-name contract" do
-        with_db do |db|
-          seed_core_domain_doctype(db)
+          # accepts a draft core.Domain 'name' that matches the live-name contract
           draft = create_draft_domain(db)
-
-          result = Facet::Database.with_transaction do |txn|
-            Update.call(
-              txn,
-              "core", "Domain", draft,
-              %({"name": "hr-ops"}),
-              Facet::RBAC::AuthContext.system,
-            )
+          result = Facet::Database.with_transaction(db) do |txn|
+            Update.call(txn, "core", "Domain", draft, %({"name": "hr-ops"}), Facet::RBAC::AuthContext.system)
           end
-
           result.should be_a(Update::Result)
-          proj = result.as(Update::Result).projection
-          proj.content["name"].as_s.should eq("hr-ops")
+          result.as(Update::Result).projection.content["name"].as_s.should eq("hr-ops")
         end
       end
     end
@@ -2648,7 +2333,7 @@ module Facet::Document
 end
 
 module Facet::Replication
-  describe Registry do
+  describe Registry, tags: "db" do
     describe "draft isolation" do
       it "excludes draft-domain doctypes from the binding map" do
         with_db do |db|
@@ -2716,7 +2401,7 @@ module Facet::Replication
     end
   end
 
-  describe Validator do
+  describe Validator, tags: "db" do
     describe "draft source isolation" do
       it "rejects a live consumer replicating from a draft source" do
         with_db do |_db|

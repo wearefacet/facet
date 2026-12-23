@@ -41,7 +41,7 @@ private def latest_cause_kind(db : DB::Connection, doctype_id : String) : String
   )
 end
 
-describe "Doctype::Seed reconcile" do
+describe "Doctype::Seed reconcile", tags: "db" do
   it "is a no-op on a database that already matches the corpus" do
     with_db do |db|
       restore_seeded_baseline(db)

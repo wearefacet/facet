@@ -81,8 +81,18 @@ end
 
 # ── Specs ────────────────────────────────────────────────────────────────
 
+private def stage_reset_and_setup : Nil
+  db_truncate_mutations
+  Facet::Doctype::DefinitionStore.cache.clear
+  Facet::Grants::Registry.mark_stale
+  Fiber.current.auth_context = nil
+  with_db do |db|
+    stage_create_doctype(db)
+  end
+end
+
 module Facet
-  describe HTTP::SecretsRoutes do
+  describe HTTP::SecretsRoutes, tags: "db" do
     HTTPTest.init
 
     before_each do
@@ -91,7 +101,8 @@ module Facet
       end
     end
 
-    it "stages a hash plaintext and returns a shaped handle" do
+    it "stages secrets and enforces permissions and visibility on the staging route" do
+      # stages a hash plaintext and returns a shaped handle
       ctx = with_db { |db| stage_auth(db, "stager-a", ["create"]) }
       response = stage_call(
         %({"domain": "#{STAGE_DOMAIN}", "doctype": "#{STAGE_DOCTYPE}", "field_path": "pw", "value": "abc12345"}),
@@ -111,9 +122,8 @@ module Facet
         row.as(Facet::Secrets::Staging::Row).created_by.should eq("stager-a")
         row.as(Facet::Secrets::Staging::Row).field_path.should eq("pw")
       end
-    end
-
-    it "stages a sealed plaintext" do
+      # stages a sealed plaintext
+      stage_reset_and_setup
       ctx = with_db { |db| stage_auth(db, "stager-b", ["create"]) }
       response = stage_call(
         %({"domain": "#{STAGE_DOMAIN}", "doctype": "#{STAGE_DOCTYPE}", "field_path": "key", "value": "sk-live-123"}),
@@ -130,9 +140,8 @@ module Facet
           row.value, Facet::Secrets::Staging.doc_ref(handle), "key",
         ).should eq("sk-live-123")
       end
-    end
-
-    it "generates the token itself and returns the plaintext exactly once" do
+      # generates the token itself and returns the plaintext exactly once
+      stage_reset_and_setup
       ctx = with_db { |db| stage_auth(db, "stager-c", ["create"]) }
       response = stage_call(
         %({"domain": "#{STAGE_DOMAIN}", "doctype": "#{STAGE_DOCTYPE}", "field_path": "otp"}),
@@ -151,18 +160,16 @@ module Facet
         row.value.should_not contain(raw_token)
         row.value.should eq(Facet::Secrets::Codec.token_payload(raw_token))
       end
-    end
-
-    it "rejects a caller-supplied value in token mode" do
+      # rejects a caller-supplied value in token mode
+      stage_reset_and_setup
       ctx = with_db { |db| stage_auth(db, "stager-c", ["create"]) }
       response = stage_call(
         %({"domain": "#{STAGE_DOMAIN}", "doctype": "#{STAGE_DOCTYPE}", "field_path": "otp", "value": "user-chosen"}),
         ctx,
       )
       assert_http_status(response, 422)
-    end
-
-    it "applies min and pattern to the plaintext" do
+      # applies min and pattern to the plaintext
+      stage_reset_and_setup
       ctx = with_db { |db| stage_auth(db, "stager-d", ["create"]) }
 
       too_short = stage_call(
@@ -176,18 +183,16 @@ module Facet
         ctx,
       )
       assert_http_status(bad_pattern, 422)
-    end
-
-    it "rejects a missing plaintext for hash mode" do
+      # rejects a missing plaintext for hash mode
+      stage_reset_and_setup
       ctx = with_db { |db| stage_auth(db, "stager-e", ["create"]) }
       response = stage_call(
         %({"domain": "#{STAGE_DOMAIN}", "doctype": "#{STAGE_DOCTYPE}", "field_path": "pw"}),
         ctx,
       )
       assert_http_status(response, 422)
-    end
-
-    it "answers 404 for an unknown doctype, an unknown field, and a non-secret field" do
+      # answers 404 for an unknown doctype, an unknown field, and a non-secret field
+      stage_reset_and_setup
       ctx = with_db { |db| stage_auth(db, "stager-f", ["create"]) }
 
       unknown_doctype = stage_call(
@@ -207,9 +212,8 @@ module Facet
         ctx,
       )
       assert_http_status(non_secret, 404)
-    end
-
-    it "answers 404 for tag paths the caller cannot see" do
+      # answers 404 for tag paths the caller cannot see
+      stage_reset_and_setup
       # The `tagged` field carries tags: ["confidential"]; the caller only
       # sees the default tag — the field is invisible to them.
       ctx = with_db { |db| stage_auth(db, "stager-g", ["create"]) }
@@ -218,27 +222,24 @@ module Facet
         ctx,
       )
       assert_http_status(response, 404)
-    end
-
-    it "stages a confidential field when the role can see the tag" do
+      # stages a confidential field when the role can see the tag
+      stage_reset_and_setup
       ctx = with_db { |db| stage_auth(db, "stager-h", ["create"], view_tags: ["default", "confidential"]) }
       response = stage_call(
         %({"domain": "#{STAGE_DOMAIN}", "doctype": "#{STAGE_DOCTYPE}", "field_path": "tagged", "value": "whatever0"}),
         ctx,
       )
       assert_http_status(response, 201)
-    end
-
-    it "rejects a caller without create or update permission" do
+      # rejects a caller without create or update permission
+      stage_reset_and_setup
       ctx = with_db { |db| stage_auth(db, "stager-i", ["read"]) }
       response = stage_call(
         %({"domain": "#{STAGE_DOMAIN}", "doctype": "#{STAGE_DOCTYPE}", "field_path": "pw", "value": "whatever0"}),
         ctx,
       )
       assert_http_status(response, 403)
-    end
-
-    it "accepts a caller with update-only permission when doc_id is present" do
+      # accepts a caller with update-only permission when doc_id is present
+      stage_reset_and_setup
       doc = with_db do |db|
         Facet::Document::Create.call(
           db, STAGE_DOMAIN, STAGE_DOCTYPE, %({"name": "w1"}),
@@ -253,9 +254,8 @@ module Facet
         ctx,
       )
       assert_http_status(response, 201)
-    end
-
-    it "rejects the system principal and API keys" do
+      # rejects the system principal and API keys
+      stage_reset_and_setup
       system_response = stage_call(
         %({"domain": "#{STAGE_DOMAIN}", "doctype": "#{STAGE_DOCTYPE}", "field_path": "pw", "value": "whatever0"}),
         Facet::RBAC::AuthContext.system,

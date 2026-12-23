@@ -52,7 +52,7 @@ describe "Doctype::Validation compute_when authoring" do
     errors.any?(&.message.includes?("nmae")).should be_true
   end
 
-  it "rejects the entry through the doctype create path with a 422" do
+  it "rejects the entry through the doctype create path with a 422", tags: "db" do
     with_db do |db|
       ensure_domain(db, "doc-test")
       defn = %({
@@ -70,7 +70,7 @@ describe "Doctype::Validation compute_when authoring" do
     end
   end
 
-  it "rejects compute on a non-data field through the doctype create path with a 422 (B-274)" do
+  it "rejects compute on a non-data field through the doctype create path with a 422 (B-274)", tags: "db" do
     with_db do |db|
       ensure_domain(db, "doc-test")
       defn = %({

@@ -20,7 +20,7 @@ require "../support/agent_tools_helper"
 # - A `?state=`-pinned reference is a distinct URN from the live one.
 # - The target read gate is one non-disclosing `NotFound` (missing or denied).
 # - `capped` reports honestly when the result set reaches the limit.
-describe Facet::Document::Backrefs do
+describe Facet::Document::Backrefs, tags: "db" do
   before_each do
     with_db do |db|
       seed_iam_doctypes(db)

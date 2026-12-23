@@ -54,7 +54,7 @@ private def tps_create_child(db : DB::Connection, doc_id : String, parent_id : S
 end
 
 module Facet::RBAC
-  describe "ReadEnforcer pruned tombstone scope" do
+  describe "ReadEnforcer pruned tombstone scope", tags: "db" do
     before_each do
       with_db do |db|
         ensure_domain(db, "crm")

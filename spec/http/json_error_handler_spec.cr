@@ -98,7 +98,7 @@ private def lost_connection_error : DB::ConnectionLost
 end
 
 describe Facet::HTTP::JsonErrorHandler do
-  describe "mutation write conflict (23505 on idx_mutations_doc_id_idx)" do
+  describe "mutation write conflict (23505 on idx_mutations_doc_id_idx)", tags: "db" do
     it "renders a 409 with the retry hint" do
       response = render_through_error_handler(idx_conflict_error)
       response.status_code.should eq(409)
@@ -113,7 +113,7 @@ describe Facet::HTTP::JsonErrorHandler do
     end
   end
 
-  describe "unrelated database errors" do
+  describe "unrelated database errors", tags: "db" do
     it "keeps the generic JSON 500 without the SQL text" do
       ex = begin
         with_db do |db|
@@ -198,7 +198,7 @@ describe Facet::HTTP::JsonErrorHandler do
     # connection that died during the PostgreSQL restart, and the driver
     # raises `DB::ConnectionLost` with no SQLSTATE. Same dependency answer
     # as every other connection-level failure, never the opaque 500.
-    it "maps a lost pooled connection (DB::ConnectionLost) to 503 naming postgresql" do
+    it "maps a lost pooled connection (DB::ConnectionLost) to 503 naming postgresql", tags: "db" do
       response = render_through_error_handler(lost_connection_error)
       response.status_code.should eq(503)
       response.headers["Cache-Control"].should eq("no-store")

@@ -140,7 +140,7 @@ def seed_core_draft_context(db : DB::Connection) : Facet::Assistant::DomainBuild
 end
 
 module Facet::Assistant::DomainBuilder
-  describe Registrar do
+  describe Registrar, tags: "db" do
     before_each do
       # The global per-test TRUNCATE wipes the seeded core doctypes
       # (`core.DocType`, `core.Domain`, `core.DocumentView`). The domain
@@ -1584,7 +1584,7 @@ module Facet::Assistant::DomainBuilder
     end
   end
 
-  describe "write tool transactions" do
+  describe "write tool transactions", tags: "db" do
     it "waits for the outer transaction to commit before publishing" do
       with_db do |db|
         context = make_domain_builder_context(db)

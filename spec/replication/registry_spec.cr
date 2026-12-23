@@ -151,11 +151,21 @@ def remove_replicate_field(db)
   res.should be_a(Facet::Doctype::Update::Result)
 end
 
+# Re-establishes the per-example database and cache contract between
+# inlined scenarios.
+private def reset_replication_registry_scenario! : Nil
+  db_truncate_mutations
+  Facet::Doctype::DefinitionStore.cache.clear
+  Facet::Grants::Registry.mark_stale
+  Fiber.current.auth_context = nil
+end
+
 module Facet::Replication
-  describe Registry do
+  describe Registry, tags: "db" do
     # ── Tests ───────────────────────────────────────────────────────
 
-    it "builds a binding for a valid replicate field with grant" do
+    it "builds, indexes, filters and refreshes replicate bindings" do
+      # builds a binding for a valid replicate field with grant
       with_db do |db|
         setup_replicate_pair(db)
 
@@ -176,9 +186,10 @@ module Facet::Replication
         b.source_field.should eq("full_name")
         b.on_source_delete.should eq("keep")
       end
-    end
 
-    it "indexes bindings by source doctype" do
+      reset_replication_registry_scenario!
+
+      # indexes bindings by source doctype
       with_db do |db|
         setup_replicate_pair(db)
 
@@ -188,9 +199,10 @@ module Facet::Replication
         registry.source_doctypes.should contain("identity.Person")
         registry.source_doctypes.should_not contain("hr.Employee")
       end
-    end
 
-    it "lists distinct consuming domains" do
+      reset_replication_registry_scenario!
+
+      # lists distinct consuming domains
       with_db do |db|
         setup_replicate_pair(db)
 
@@ -199,9 +211,10 @@ module Facet::Replication
 
         registry.consumer_domains.should contain("hr")
       end
-    end
 
-    it "skips bindings for consuming domains that are not enabled" do
+      reset_replication_registry_scenario!
+
+      # skips bindings for consuming domains that are not enabled
       with_db do |db|
         setup_replicate_pair(db)
 
@@ -211,9 +224,10 @@ module Facet::Replication
         registry.bindings_for("identity.Person").should be_empty
         registry.consumer_domains.should be_empty
       end
-    end
 
-    it "fails closed (skips + logs) when grant is missing" do
+      reset_replication_registry_scenario!
+
+      # fails closed (skips + logs) when grant is missing
       with_db do |db|
         register_person_doctype(db)
         # No grant inserted on identity.
@@ -225,9 +239,10 @@ module Facet::Replication
         registry.bindings_for("identity.Person").should be_empty
         registry.source_doctypes.should be_empty
       end
-    end
 
-    it "skips bindings when grant exists but does not cover the field" do
+      reset_replication_registry_scenario!
+
+      # skips bindings when grant exists but does not cover the field
       with_db do |db|
         register_person_doctype(db)
         upsert_domain_with_grants(db, "identity", %([
@@ -241,9 +256,10 @@ module Facet::Replication
         # The grant covers email but not full_name → fail-closed skip.
         registry.bindings_for("identity.Person").should be_empty
       end
-    end
 
-    it "accepts wildcard grants" do
+      reset_replication_registry_scenario!
+
+      # accepts wildcard grants
       with_db do |db|
         register_person_doctype(db)
         ensure_domain(db, "identity")
@@ -258,9 +274,10 @@ module Facet::Replication
 
         registry.bindings_for("identity.Person").size.should eq(1)
       end
-    end
 
-    it "rebuilds bindings on each call to #build" do
+      reset_replication_registry_scenario!
+
+      # rebuilds bindings on each call to #build
       with_db do |db|
         setup_replicate_pair(db)
 
@@ -272,9 +289,10 @@ module Facet::Replication
         registry.build(db)
         registry.bindings_for("identity.Person").size.should eq(initial_count)
       end
-    end
 
-    it "picks up new bindings after registry refresh" do
+      reset_replication_registry_scenario!
+
+      # picks up new bindings after registry refresh
       with_db do |db|
         register_person_doctype(db)
         ensure_domain(db, "identity")
@@ -294,9 +312,10 @@ module Facet::Replication
         registry.build(db)
         registry.bindings_for("identity.Person").size.should eq(1)
       end
-    end
 
-    it "respects on_source_delete = unset" do
+      reset_replication_registry_scenario!
+
+      # respects on_source_delete = unset
       with_db do |db|
         setup_replicate_pair(db, on_source_delete: "unset")
 
@@ -315,8 +334,9 @@ module Facet::Replication
   # the `DoctypeCache` Pub/Sub subscriber). Public readers call `ensure_fresh`,
   # which rebuilds from the DB via `Database.with_db` when the flag is set.
   # This is the on-demand recovery half of the invalidate-only pattern.
-  describe "lazy rebuild on staleness" do
-    it "is stale on construction and rebuilds on first read" do
+  describe "lazy rebuild on staleness", tags: "db" do
+    it "rebuilds lazily on stale reads and honours the staleness bound" do
+      # is stale on construction and rebuilds on first read
       with_db do |db|
         setup_replicate_pair(db)
 
@@ -326,9 +346,10 @@ module Facet::Replication
         bindings.size.should eq(1)
         bindings[0].consumer_domain.should eq("hr")
       end
-    end
 
-    it "rebuilds from the DB after mark_stale picks up new edges" do
+      reset_replication_registry_scenario!
+
+      # rebuilds from the DB after mark_stale picks up new edges
       with_db do |db|
         register_person_doctype(db)
         ensure_domain(db, "identity")
@@ -349,9 +370,10 @@ module Facet::Replication
 
         registry.bindings_for("identity.Person").size.should eq(1)
       end
-    end
 
-    it "coalesces a flock of mark_stale calls into a single rebuild" do
+      reset_replication_registry_scenario!
+
+      # coalesces a flock of mark_stale calls into a single rebuild
       with_db do |db|
         register_person_doctype(db)
         ensure_domain(db, "identity")
@@ -378,9 +400,10 @@ module Facet::Replication
           registry.bindings_for("identity.Person").size.should eq(1)
         end
       end
-    end
 
-    it "does not rebuild when not stale" do
+      reset_replication_registry_scenario!
+
+      # does not rebuild when not stale
       with_db do |db|
         setup_replicate_pair(db)
         registry = Registry.new(domain_enabled: ->(_d : String) { true })
@@ -402,9 +425,10 @@ module Facet::Replication
         registry.mark_stale
         registry.bindings_for("identity.Person").should be_empty
       end
-    end
 
-    it "rebuilds on read when the staleness bound expires (fanout lost)" do
+      reset_replication_registry_scenario!
+
+      # rebuilds on read when the staleness bound expires (fanout lost)
       with_db do |db|
         setup_replicate_pair(db)
         registry = Registry.new(domain_enabled: ->(_d : String) { true })

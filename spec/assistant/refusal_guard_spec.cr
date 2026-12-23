@@ -29,31 +29,24 @@ describe Facet::Assistant::RefusalGuard do
   end
 
   describe ".terminal_result?" do
-    it "recognizes its own terminal envelope" do
+    it "recognizes its envelope and rejects non-matching content" do
+      # recognizes its own terminal envelope
       envelope = Facet::Assistant::RefusalGuard.terminal_envelope("create_document")
-
       Facet::Assistant::RefusalGuard.terminal_result?(envelope).should be_true
-    end
 
-    it "recognizes the envelope regardless of JSON key order" do
-      content = %({"terminal":true,"error":"Repeated refused call to 'x' with identical arguments. This refusal is final — stop retrying and tell the user the action did not go through.","ok":false})
+      # recognizes the envelope regardless of JSON key order
+      ordered = %({"terminal":true,"error":"Repeated refused call to 'x' with identical arguments. This refusal is final — stop retrying and tell the user the action did not go through.","ok":false})
+      Facet::Assistant::RefusalGuard.terminal_result?(ordered).should be_true
 
-      Facet::Assistant::RefusalGuard.terminal_result?(content).should be_true
-    end
+      # rejects the normal registrar error envelope
+      normal = %({"ok":false,"error":"Tool 'delete_document' refused","details":{"reason":"rbac_denied"}})
+      Facet::Assistant::RefusalGuard.terminal_result?(normal).should be_false
 
-    it "rejects the normal registrar error envelope" do
-      content = %({"ok":false,"error":"Tool 'delete_document' refused","details":{"reason":"rbac_denied"}})
+      # rejects a terminal flag without the marker
+      unflagged = %({"ok":false,"error":"some other final error","terminal":true})
+      Facet::Assistant::RefusalGuard.terminal_result?(unflagged).should be_false
 
-      Facet::Assistant::RefusalGuard.terminal_result?(content).should be_false
-    end
-
-    it "rejects a terminal flag without the marker" do
-      content = %({"ok":false,"error":"some other final error","terminal":true})
-
-      Facet::Assistant::RefusalGuard.terminal_result?(content).should be_false
-    end
-
-    it "rejects non-JSON, empty, and nil content" do
+      # rejects non-JSON, empty, and nil content
       Facet::Assistant::RefusalGuard.terminal_result?("Error executing tool 'x': boom").should be_false
       Facet::Assistant::RefusalGuard.terminal_result?("").should be_false
       Facet::Assistant::RefusalGuard.terminal_result?(nil).should be_false
@@ -61,17 +54,15 @@ describe Facet::Assistant::RefusalGuard do
   end
 
   describe ".call_key" do
-    it "ignores JSON key order at every depth" do
+    it "ignores key order and separates tools and argument values" do
+      # ignores JSON key order at every depth
       a = JSON.parse(%({"b": 1, "a": {"d": [1, 2], "c": 3}}))
       b = JSON.parse(%({"a": {"c": 3, "d": [1, 2]}, "b": 1}))
-
       Facet::Assistant::RefusalGuard.call_key("t", a)
         .should eq(Facet::Assistant::RefusalGuard.call_key("t", b))
-    end
 
-    it "separates different tools and different argument values" do
+      # separates different tools and different argument values
       args = JSON.parse(%({"a": 1}))
-
       Facet::Assistant::RefusalGuard.call_key("t1", args)
         .should_not eq(Facet::Assistant::RefusalGuard.call_key("t2", args))
       Facet::Assistant::RefusalGuard.call_key("t1", args)
@@ -80,29 +71,25 @@ describe Facet::Assistant::RefusalGuard do
   end
 
   describe "#result" do
-    it "returns the terminal envelope at the limit, identical to .terminal_envelope" do
+    it "returns the terminal envelope at the limit and counts reordered keys as identical" do
+      # returns the terminal envelope at the limit, identical to .terminal_envelope
       guard = Facet::Assistant::RefusalGuard.new
       args = args_from(%({"id": "doc_1"}))
       normal = %({"ok":false,"error":"Tool 'create_document' refused"})
-
       guard.result("create_document", args, normal).should eq(normal)
       guard.result("create_document", args, normal).should eq(normal)
-
       third = guard.result("create_document", args, normal)
       third.should eq(Facet::Assistant::RefusalGuard.terminal_envelope("create_document"))
       third.should contain(%("terminal":true))
-    end
 
-    it "counts calls that differ only in JSON key order as identical" do
-      guard = Facet::Assistant::RefusalGuard.new
-      normal = %({"ok":false,"error":"refused"})
+      # counts calls that differ only in JSON key order as identical
+      guard2 = Facet::Assistant::RefusalGuard.new
+      normal2 = %({"ok":false,"error":"refused"})
       first = args_from(%({"b": "1", "a": "2"}))
       second = args_from(%({"a": "2", "b": "1"}))
-
-      guard.result("t", first, normal).should eq(normal)
-      guard.result("t", second, normal).should eq(normal)
-
-      guard.result("t", first, normal)
+      guard2.result("t", first, normal2).should eq(normal2)
+      guard2.result("t", second, normal2).should eq(normal2)
+      guard2.result("t", first, normal2)
         .should eq(Facet::Assistant::RefusalGuard.terminal_envelope("t"))
     end
   end

@@ -48,11 +48,21 @@ private def rmw_document_rollback_404(doc_id : String, mutation_id : String) : S
   JSON.parse(resp.body)["error"].as_s
 end
 
-describe "Rollback 404 window message singular/plural (B-199)" do
-  {1, 30}.each do |days|
-    plural = days == 1 ? "day" : "days"
+describe "Rollback 404 window message singular/plural (B-199)", tags: "db" do
+  it "reads the singular and plural window on the global and document-scoped routes" do
+    first_scenario = true
+    {1, 30}.each do |days|
+      plural = days == 1 ? "day" : "days"
 
-    it "window #{days} reads '#{days} #{plural}' on the global route" do
+      # window #{days} reads '#{days} #{plural}' on the global route
+      unless first_scenario
+        db_truncate_mutations
+        Facet::Doctype::DefinitionStore.cache.clear
+        Facet::Grants::Registry.mark_stale
+        Fiber.current.auth_context = nil
+      end
+      first_scenario = false
+
       with_db do |db|
         ensure_settings_doc(db)
         pin_settings(db, %({"mutations": {"retention_days": #{days}}}))
@@ -69,9 +79,13 @@ describe "Rollback 404 window message singular/plural (B-199)" do
           pin_settings(db, %({"mutations": {"retention_days": null}}))
         end
       end
-    end
 
-    it "window #{days} reads '#{days} #{plural}' on the document-scoped route" do
+      # window #{days} reads '#{days} #{plural}' on the document-scoped route
+      db_truncate_mutations
+      Facet::Doctype::DefinitionStore.cache.clear
+      Facet::Grants::Registry.mark_stale
+      Fiber.current.auth_context = nil
+
       with_db do |db|
         ensure_settings_doc(db)
         pin_settings(db, %({"mutations": {"retention_days": #{days}}}))

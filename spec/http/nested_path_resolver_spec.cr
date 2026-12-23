@@ -5,7 +5,7 @@ require "../spec_helper"
 require "../../src/http/nested_path_resolver"
 
 describe Facet::HTTP::NestedPathResolver do
-  describe ".resolve" do
+  describe ".resolve", tags: "db" do
     it "returns Error for empty rest segments" do
       with_db do |db|
         result = Facet::HTTP::NestedPathResolver.resolve(

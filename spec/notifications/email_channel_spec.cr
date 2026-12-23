@@ -92,7 +92,7 @@ def run_digest(db, account_id : String, cutoff : Time) : Facet::Jobs::Handler::R
   Facet::Notification::DigestEmailJob.new.execute(job)
 end
 
-describe "notification email channel" do
+describe "notification email channel", tags: "db" do
   around_each do |example|
     Carbon::DevAdapter.reset
     Facet::BaseEmail.reset_configuration!

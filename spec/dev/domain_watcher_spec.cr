@@ -242,7 +242,7 @@ end
 # ── Specs ───────────────────────────────────────────────────────────────────
 
 module Facet
-  describe Dev::DomainWatcher do
+  describe Dev::DomainWatcher, tags: "db" do
     before_each do
       WATCHER_LOGS.clear
     end
@@ -1030,7 +1030,7 @@ module Facet
     end
   end
 
-  describe "role templates in the sync cycle" do
+  describe "role templates in the sync cycle", tags: "db" do
     it "creates the bundled template in iam, stamped with the folder bundle's source_domain" do
       with_watch_root do |root|
         Facet::Database.with_db do |db|

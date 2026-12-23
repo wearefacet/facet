@@ -16,7 +16,7 @@ require "../../support/workspace_test_helpers"
 # write maps to the refused envelope with no permission detail.
 # - `navigate` validates shape and read access; `show_documents` splits ids
 # into rendered and skipped.
-describe Facet::Assistant::Workspace::Registrar do
+describe Facet::Assistant::Workspace::Registrar, tags: "db" do
   before_each do
     with_db do |db|
       seed_iam_doctypes(db)

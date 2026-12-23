@@ -115,14 +115,30 @@ end
 
 # ── Tests ────────────────────────────────────────────────────────────────
 
-describe "Sidecar access regression" do
+private def regression_setup : Nil
+  regression_seed_comment_doctype
+  seed_test_roles(with_db { |db| db })
+  Fiber.current.auth_context = Facet::RBAC::AuthContext.system
+end
+
+# Clean slate between inlined scenarios of a merged example.
+private def regression_reset_scenario : Nil
+  with_db do |db|
+    db.exec(SeededBaseline::TRUNCATE_SQL)
+  end
+  Facet::Doctype::DefinitionStore.cache.clear
+  Facet::Grants::Registry.mark_stale
+  Fiber.current.auth_context = nil
+  regression_setup
+end
+
+describe "Sidecar access regression", tags: "db" do
   before_each do
-    regression_seed_comment_doctype
-    seed_test_roles(with_db { |db| db })
-    Fiber.current.auth_context = Facet::RBAC::AuthContext.system
+    regression_setup
   end
 
-  it "returns 404 for single read and list after the host is deleted, even with an unrestricted read grant" do
+  it "returns 404 for single read, list and ETag revalidation after the host is deleted" do
+    # returns 404 for single read and list after the host is deleted, even with an unrestricted read grant
     regression_create_host_doctype_with_comments_sidecar!("hr", "Employee")
     host_id = regression_create_host_document!("hr", "Employee", "Alice")
     comment_id = create_child_doc_id_http("hr", "Employee", host_id, "comments", %({"body": "orphan text"}))
@@ -146,9 +162,9 @@ describe "Sidecar access regression" do
     assert_http_status(system_single, 404)
     system_list = call_api(HTTP::Request.new("GET", "/Api/hr/Employee/#{host_id}/comments"))
     assert_http_status(system_list, 404)
-  end
 
-  it "returns 404 instead of 304 for a matching sidecar list ETag after the host is deleted" do
+    # returns 404 instead of 304 for a matching sidecar list ETag after the host is deleted
+    regression_reset_scenario
     regression_create_host_doctype_with_comments_sidecar!("hr", "Employee")
     host_id = regression_create_host_document!("hr", "Employee", "Alice")
     create_child_doc_id_http("hr", "Employee", host_id, "comments", %({"body": "cached"}))
@@ -171,7 +187,8 @@ describe "Sidecar access regression" do
     revalidated.body.should_not contain("cached")
   end
 
-  it "returns 404 when the host is live but its parent is deleted" do
+  it "returns 404 when the host's parent is deleted or an ancestor leaves the caller's scope" do
+    # returns 404 when the host is live but its parent is deleted
     regression_create_child_host_doctype_with_comments_sidecar!("hr", "Department", "Employee")
     root_id = create_doc_id_http("hr", "Department", %({"name": "Root"}))
     host_id = create_child_doc_id_http("hr", "Department", root_id, "employees", %({"name": "Child"}))
@@ -193,9 +210,9 @@ describe "Sidecar access regression" do
     assert_http_status(system_single, 404)
     system_list = call_api(HTTP::Request.new("GET", "/Api/hr/Employee/#{host_id}/comments"))
     assert_http_status(system_list, 404)
-  end
 
-  it "returns 404 instead of 304 when an ancestor host leaves the caller's scope" do
+    # returns 404 instead of 304 when an ancestor host leaves the caller's scope
+    regression_reset_scenario
     regression_create_child_host_doctype_with_comments_sidecar!("hr", "Department", "Employee")
     root_id = create_doc_id_http("hr", "Department", %({"name": "Root", "owner_id": "alice"}))
     host_id = create_child_doc_id_http("hr", "Department", root_id, "employees", %({"name": "Child"}))

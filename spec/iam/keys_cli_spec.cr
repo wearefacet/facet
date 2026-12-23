@@ -46,7 +46,23 @@ private def create_browser_only_role(db) : Nil
     content: content, actioner_id: "system")
 end
 
-describe Facet::IAM::KeysCLI do
+# Re-establishes the group `before_each` contract between inlined scenarios.
+private def reset_keys_cli_scenario! : Nil
+  db_truncate_mutations
+  Facet::Doctype::DefinitionStore.cache.clear
+  Facet::Grants::Registry.mark_stale
+  Fiber.current.auth_context = nil
+  with_db do |db|
+    %w[core.DocType core.Domain iam.Account].each do |dir|
+      domain, doctype = dir.split(".", 2)
+      Facet::Doctype::Seed.ensure_doctype(db, domain, doctype)
+    end
+    ensure_seed_roles_with_dependencies(db)
+    Facet::Doctype::DefinitionStore.cache.clear
+  end
+end
+
+describe Facet::IAM::KeysCLI, tags: "db" do
   before_each do
     # The global per-test TRUNCATE wipes the seeded core doctypes; the CLI
     # resolves accounts and roles through the projection pipeline.
@@ -61,7 +77,8 @@ describe Facet::IAM::KeysCLI do
   end
 
   describe ".create_key" do
-    it "issues a key for a bare role name and prints it once" do
+    it "issues keys with role, JSON and expiry options and prints the key once" do
+      # issues a key for a bare role name and prints it once
       with_db do |db|
         account_id = create_test_account(db, email: "mint@example.com", roles: ["iam.Roles.editor"],
           default_role: "iam.Roles.editor")
@@ -101,9 +118,10 @@ describe Facet::IAM::KeysCLI do
         detail.to_s.should contain("Source=cli")
         output.should contain("This key is shown once.")
       end
-    end
 
-    it "accepts a qualified role id" do
+      reset_keys_cli_scenario!
+
+      # accepts a qualified role id
       with_db do |db|
         create_test_account(db, email: "qualified@example.com", roles: ["iam.Roles.viewer"],
           default_role: "iam.Roles.viewer")
@@ -120,9 +138,10 @@ describe Facet::IAM::KeysCLI do
         )
         role_id.should eq("iam.Roles.viewer")
       end
-    end
 
-    it "prints one JSON object with --json and nothing else" do
+      reset_keys_cli_scenario!
+
+      # prints one JSON object with --json and nothing else
       with_db do |db|
         create_test_account(db, email: "json@example.com", roles: ["iam.Roles.editor"],
           default_role: "iam.Roles.editor")
@@ -136,9 +155,10 @@ describe Facet::IAM::KeysCLI do
         payload["id"].as_s.should_not be_empty
         payload["expires_at"].raw.should be_nil
       end
-    end
 
-    it "honours --expires Nd and --expires ISO-8601" do
+      reset_keys_cli_scenario!
+
+      # honours --expires Nd and --expires ISO-8601
       with_db do |db|
         create_test_account(db, email: "expiry@example.com", roles: ["iam.Roles.editor"],
           default_role: "iam.Roles.editor")
@@ -165,7 +185,8 @@ describe Facet::IAM::KeysCLI do
       end
     end
 
-    it "refuses an unknown email" do
+    it "refuses invalid accounts, roles, connectivity and options" do
+      # refuses an unknown email
       with_db do |_db|
         code = 0
         silence_stdout do
@@ -173,9 +194,10 @@ describe Facet::IAM::KeysCLI do
         end
         code.should eq(1)
       end
-    end
 
-    it "refuses an inactive account" do
+      reset_keys_cli_scenario!
+
+      # refuses an inactive account
       with_db do |db|
         account_id = create_test_account(db, email: "paused@example.com", status: "pending",
           roles: ["iam.Roles.editor"], default_role: "iam.Roles.editor")
@@ -189,9 +211,10 @@ describe Facet::IAM::KeysCLI do
         count = db.query_one("SELECT count(*) FROM api_keys WHERE account_id = $1", account_id, as: Int64)
         count.should eq(0)
       end
-    end
 
-    it "refuses an unknown role" do
+      reset_keys_cli_scenario!
+
+      # refuses an unknown role
       with_db do |db|
         account_id = create_test_account(db, email: "norole@example.com")
 
@@ -204,9 +227,10 @@ describe Facet::IAM::KeysCLI do
         count = db.query_one("SELECT count(*) FROM api_keys WHERE account_id = $1", account_id, as: Int64)
         count.should eq(0)
       end
-    end
 
-    it "refuses a role the account does not hold, with the route's message" do
+      reset_keys_cli_scenario!
+
+      # refuses a role the account does not hold, with the route's message
       with_db do |db|
         create_test_account(db, email: "holder@example.com", roles: ["iam.Roles.viewer"],
           default_role: "iam.Roles.viewer")
@@ -218,9 +242,10 @@ describe Facet::IAM::KeysCLI do
         code.should eq(1)
         message.should contain("is not assigned to this account")
       end
-    end
 
-    it "refuses a role whose connectivity excludes api, with the route's message" do
+      reset_keys_cli_scenario!
+
+      # refuses a role whose connectivity excludes api, with the route's message
       with_db do |db|
         create_browser_only_role(db)
         create_test_account(db, email: "browser@example.com", roles: ["iam.Roles.browser_only"],
@@ -233,9 +258,10 @@ describe Facet::IAM::KeysCLI do
         code.should eq(1)
         message.should contain("excludes the 'api' channel")
       end
-    end
 
-    it "refuses a bad name and a past expiry" do
+      reset_keys_cli_scenario!
+
+      # refuses a bad name and a past expiry
       with_db do |db|
         account_id = create_test_account(db, email: "named@example.com")
 
@@ -248,9 +274,10 @@ describe Facet::IAM::KeysCLI do
         count = db.query_one("SELECT count(*) FROM api_keys WHERE account_id = $1", account_id, as: Int64)
         count.should eq(0)
       end
-    end
 
-    it "requires --role" do
+      reset_keys_cli_scenario!
+
+      # requires --role
       with_db do |db|
         create_test_account(db, email: "noarg@example.com")
 

@@ -70,7 +70,7 @@ def fix_doctype_definition(db, domain, dt) : Nil
 end
 
 module Facet::Doctype
-  describe MigrationRetry do
+  describe MigrationRetry, tags: "db" do
     it "re-runs a blocked migration after the definition is fixed (B-301)" do
       with_temp_doctype("retryok") do |db, domain, dt|
         doc_id = seed_blocked_document(db, domain, dt)

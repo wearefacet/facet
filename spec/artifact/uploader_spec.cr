@@ -104,7 +104,7 @@ def gif_bytes : Bytes
   "GIF89a".to_slice
 end
 
-describe Facet::Artifact::Uploader do
+describe Facet::Artifact::Uploader, tags: "db" do
   before_each { truncate_artifact_tables }
 
   # ── 1. Magic-byte sniffer ───────────────────────────────────────────────

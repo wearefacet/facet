@@ -91,7 +91,7 @@ end
 
 # ── Specs ─────────────────────────────────────────────────────────────────
 
-describe Facet::Document::Coalesce do
+describe Facet::Document::Coalesce, tags: "db" do
   describe "write-time coalescing" do
     it "deletes the folded row by its primary key (domain, doc_type, id)" do
       with_coalesce_window(3) do

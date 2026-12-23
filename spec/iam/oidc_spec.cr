@@ -11,7 +11,7 @@ HTTPTest.init
 
 # Reads the `details` of every LoginEvent with the given event name — used
 # to assert audit content without leaking it into responses.
-def oidc_event_details(db, event : String) : Array(String)
+private def oidc_event_details(db, event : String) : Array(String)
   db.query_all(
     "SELECT content->>'details' FROM projections " \
     "WHERE domain = 'iam' AND doc_type = 'LoginEvent' AND deleted_at IS NULL " \
@@ -21,7 +21,7 @@ def oidc_event_details(db, event : String) : Array(String)
 end
 
 # Reads the content of an iam.Account projection.
-def oidc_account_content(db, account_id : String) : JSON::Any
+private def oidc_account_content(db, account_id : String) : JSON::Any
   db.query_one(
     "SELECT content FROM projections WHERE domain = 'iam' AND doc_type = 'Account' " \
     "AND id = $1 AND deleted_at IS NULL",
@@ -31,7 +31,7 @@ end
 
 # Writes a federated identity link straight onto the account document —
 # the manual-link fixture for the step-1 resolution tests.
-def oidc_link_account(db, account_id : String, provider_name : String, subject : String) : Nil
+private def oidc_link_account(db, account_id : String, provider_name : String, subject : String) : Nil
   patch = {
     "federated_identities" => [
       {"provider" => provider_name, "subject" => subject, "linked_at" => Time.utc.to_rfc3339},
@@ -41,7 +41,7 @@ def oidc_link_account(db, account_id : String, provider_name : String, subject :
   raise "failed to link account: #{result.inspect}" if result.is_a?(Facet::ServiceError)
 end
 
-def oidc_links(db, account_id : String) : Array(JSON::Any)
+private def oidc_links(db, account_id : String) : Array(JSON::Any)
   content = oidc_account_content(db, account_id)
   content["federated_identities"]?.try(&.as_a?) || [] of JSON::Any
 end
@@ -80,7 +80,7 @@ private def seed_oidc_fixture(db) : Nil
   seed_oidc_provider(db)
 end
 
-describe Facet::IAM::OIDC::Providers do
+describe Facet::IAM::OIDC::Providers, tags: ["db", "redis"] do
   before_each do
     oidc_redis_cleanup
     with_db do |db|
@@ -149,7 +149,7 @@ describe Facet::IAM::OIDC::Providers do
   end
 end
 
-describe Facet::IAM::OIDC::Discovery do
+describe Facet::IAM::OIDC::Discovery, tags: "redis" do
   before_each do
     oidc_redis_cleanup
     OIDC::Discovery.reset!
@@ -194,7 +194,7 @@ describe Facet::IAM::OIDC::Discovery do
   end
 end
 
-describe Facet::IAM::OIDC::Verify do
+describe Facet::IAM::OIDC::Verify, tags: "redis" do
   rsa = oidc_rsa_key("rsa-1")
   ec = oidc_ec_key("ec-1")
   provider = oidc_provider_record
@@ -328,7 +328,7 @@ describe Facet::IAM::OIDC::Verify do
   end
 end
 
-describe Facet::IAM::OIDC::Identity do
+describe Facet::IAM::OIDC::Identity, tags: ["db", "redis"] do
   before_each do
     oidc_redis_cleanup
     with_db do |db|
@@ -722,7 +722,7 @@ describe Facet::IAM::OIDC::Identity do
   end
 end
 
-describe "GET /auth/oidc/:provider" do
+describe "GET /auth/oidc/:provider", tags: ["db", "redis"] do
   before_each do
     oidc_redis_cleanup
     OIDC::Discovery.reset!
@@ -805,7 +805,7 @@ end
 # Starts the flow against the canonical stub IdP (the token endpoint is
 # stubbed but not yet consumed) and returns the state value and the
 # browser-bound flow cookie pair.
-def start_flow(rsa : OidcRsaKey) : NamedTuple(state: String, cookie: String)
+private def start_flow(rsa : OidcRsaKey) : NamedTuple(state: String, cookie: String)
   stub = OidcIdpStub.new(discovery_body, jwks_body([rsa.oidc_jwk]))
   stub_oidc(stub)
 
@@ -815,7 +815,7 @@ def start_flow(rsa : OidcRsaKey) : NamedTuple(state: String, cookie: String)
   {state: state, cookie: oidc_set_cookie_pair(start, "oidc_flow")}
 end
 
-describe "GET /auth/oidc/:provider/callback" do
+describe "GET /auth/oidc/:provider/callback", tags: ["db", "redis"] do
   before_each do
     oidc_redis_cleanup
     OIDC::Discovery.reset!
@@ -1126,7 +1126,7 @@ describe "GET /auth/oidc/:provider/callback" do
   end
 end
 
-describe "GET /Api/iam/oidc/providers" do
+describe "GET /Api/iam/oidc/providers", tags: "db" do
   before_each do
     with_db do |db|
       ensure_oidc_doctypes(db)
@@ -1172,7 +1172,7 @@ end
 
 # ── Provider doctype pipeline (Lua validation) ─────────────────────────────────
 
-describe "iam.OIDCProvider pipeline" do
+describe "iam.OIDCProvider pipeline", tags: "db" do
   before_each do
     with_db do |db|
       ensure_oidc_doctypes(db)
@@ -1192,8 +1192,9 @@ describe "iam.OIDCProvider pipeline" do
     end
   end
 
-  it "rejects a name outside the [a-z0-9-] grammar and an http issuer" do
+  it "rejects invalid provider create content by case" do
     with_db do |db|
+      # rejects a name outside the [a-z0-9-] grammar and an http issuer
       bad_name = Facet::Document::Create.call(db, "iam", "OIDCProvider",
         oidc_provider_content(name: "Okta Corp"), Facet::RBAC::AuthContext.system)
       bad_name.should be_a(Facet::ServiceError)
@@ -1202,6 +1203,23 @@ describe "iam.OIDCProvider pipeline" do
         oidc_provider_content(name: "http-issuer", issuer: "http://idp.example.test"),
         Facet::RBAC::AuthContext.system)
       bad_issuer.should be_a(Facet::ServiceError)
+
+      # rejects an issuer with a query or fragment
+      ensure_oidc_doctypes(db)
+      seed_test_roles(db)
+      bad = Facet::Document::Create.call(db, "iam", "OIDCProvider",
+        oidc_provider_content(name: "issuer-frag", issuer: "https://idp.example.test/path#frag"),
+        Facet::RBAC::AuthContext.system)
+      bad.should be_a(Facet::ServiceError)
+
+      # enforces the secret placement: plaintext is refused, only handles and markers land
+      ensure_oidc_doctypes(db)
+      seed_test_roles(db)
+      raw = Facet::Document::Create.call(db, "iam", "OIDCProvider",
+        %({"name": "rawsecret", "issuer": "#{OIDC_ISSUER}", "client_id": "cid",
+           "client_secret": "plaintext-never"}),
+        Facet::RBAC::AuthContext.system)
+      raw.should be_a(Facet::ServiceError)
     end
   end
 
@@ -1242,15 +1260,6 @@ describe "iam.OIDCProvider pipeline" do
         oidc_provider_content(name: "remote-http", issuer: "http://idp.example.test"),
         Facet::RBAC::AuthContext.system)
       remote.should be_a(Facet::ServiceError)
-    end
-  end
-
-  it "rejects an issuer with a query or fragment" do
-    with_db do |db|
-      bad = Facet::Document::Create.call(db, "iam", "OIDCProvider",
-        oidc_provider_content(name: "issuer-frag", issuer: "https://idp.example.test/path#frag"),
-        Facet::RBAC::AuthContext.system)
-      bad.should be_a(Facet::ServiceError)
     end
   end
 
@@ -1323,16 +1332,6 @@ describe "iam.OIDCProvider pipeline" do
       result.should be_a(Facet::ServiceError)
       error = result.as(Facet::ServiceError)
       error.details.try(&.any?(&.message.includes?("deleted provider"))).should be_true
-    end
-  end
-
-  it "enforces the secret placement: plaintext is refused, only handles and markers land" do
-    with_db do |db|
-      raw = Facet::Document::Create.call(db, "iam", "OIDCProvider",
-        %({"name": "rawsecret", "issuer": "#{OIDC_ISSUER}", "client_id": "cid",
-           "client_secret": "plaintext-never"}),
-        Facet::RBAC::AuthContext.system)
-      raw.should be_a(Facet::ServiceError)
     end
   end
 end

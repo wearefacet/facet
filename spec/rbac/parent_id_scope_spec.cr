@@ -167,7 +167,7 @@ def pid_ctx(domain : String, account_id : String, child_perms : Array(Facet::RBA
 end
 
 module Facet::RBAC
-  describe "ReadEnforcer $parent_id row gate" do
+  describe "ReadEnforcer $parent_id row gate", tags: "db" do
     it "authorizes the detail read of a row the scoped list shows" do
       with_db do |db|
         domain = pid_create_fixture(db)
@@ -259,7 +259,7 @@ module Facet::RBAC
   # `$parent_id` operator semantics on parented rows. An orphan child (no
   # `meta.parent_id`) is unreachable under the parent-chain rule — a child is
   # always reached through a parent — so the fixtures below use real parents.
-  describe "$parent_id null and ne semantics" do
+  describe "$parent_id null and ne semantics", tags: "db" do
     it "serves only children whose parent_id matches under an eq scope" do
       with_db do |db|
         domain = pid_create_fixture(db)
@@ -298,7 +298,7 @@ module Facet::RBAC
     end
   end
 
-  describe "WriteEnforcer $parent_id row gate" do
+  describe "WriteEnforcer $parent_id row gate", tags: "db" do
     it "authorizes the update of a child inside the caller's scope" do
       with_db do |db|
         domain = pid_create_fixture(db)

@@ -76,64 +76,50 @@ private CORE_FIXTURES = {
 # ── Spec ────────────────────────────────────────────────────────────────────
 
 describe "Fixture validation" do
-  # Validate each fixture that has its own definition + documents
-  FIXTURE_DEFS.each do |qualified_name, definition|
-    domain, doctype = qualified_name.split(".", 2)
-    documents = load_fixture_documents(domain, doctype)
+  it "validates every fixture document and script and rejects duplicate view kinds" do
+    fixture_errors = [] of String
 
-    documents.each do |doc|
-      it "validates #{qualified_name}/#{doc[:id]}" do
-        errors = validate_document(definition, doc[:content], qualified_name, doc[:id])
-        unless errors.empty?
-          fail(errors.join("\n"))
+    # Validate each fixture that has its own definition + documents
+    FIXTURE_DEFS.each do |qualified_name, definition|
+      domain, doctype = qualified_name.split(".", 2)
+      documents = load_fixture_documents(domain, doctype)
+      documents.each do |doc|
+        fixture_errors.concat(validate_document(definition, doc[:content], qualified_name, doc[:id]))
+      end
+    end
+
+    # Validate core-only fixtures (definition from seeds). Documents for these
+    # live in the fixture bundle tree, not in a `documents/core.*/` directory:
+    #   - core.Domain         → each bundle's `domain.yml`
+    #   - core.DocumentView   → each bundle's `views/*/document_views/*.yml`
+    #   - core.CollectionView → each bundle's `views/*/collection_views/*.yml`
+    #   - iam.Account          → the iam bundle's `documents/iam.Account/` shard lines
+    CORE_FIXTURES.each do |qualified_name, definition|
+      documents =
+        case qualified_name
+        when "core.Domain"         then load_fixture_domains
+        when "core.DocumentView"   then load_fixture_document_views
+        when "core.CollectionView" then load_fixture_collection_views
+        else
+          domain, doctype = qualified_name.split(".", 2)
+          load_fixture_documents(domain, doctype)
         end
+
+      documents.each do |doc|
+        fixture_errors.concat(validate_document(definition, doc[:content], qualified_name, doc[:id]))
       end
     end
-  end
 
-  # Validate core-only fixtures (definition from seeds). Documents for these
-  # live in the fixture bundle tree, not in a `documents/core.*/` directory:
-  #   - core.Domain         → each bundle's `domain.yml`
-  #   - core.DocumentView   → each bundle's `views/*/document_views/*.yml`
-  #   - core.CollectionView → each bundle's `views/*/collection_views/*.yml`
-  #   - iam.Account          → the iam bundle's `documents/iam.Account/` shard lines
-  CORE_FIXTURES.each do |qualified_name, definition|
-    documents =
-      case qualified_name
-      when "core.Domain"         then load_fixture_domains
-      when "core.DocumentView"   then load_fixture_document_views
-      when "core.CollectionView" then load_fixture_collection_views
-      else
-        domain, doctype = qualified_name.split(".", 2)
-        load_fixture_documents(domain, doctype)
-      end
-
-    documents.each do |doc|
-      it "validates #{qualified_name}/#{doc[:id]}" do
-        errors = validate_document(definition, doc[:content], qualified_name, doc[:id])
-        unless errors.empty?
-          fail(errors.join("\n"))
-        end
-      end
+    # Validate Lua scripts for fixture definitions that have one
+    FIXTURE_DEFS.each do |qualified_name, definition|
+      fixture_errors.concat(validate_fixture_script(qualified_name, definition))
     end
-  end
 
-  # Validate Lua scripts for fixture definitions that have one
-  FIXTURE_DEFS.each do |qualified_name, definition|
-    it "validates Lua script for #{qualified_name} fixture" do
-      errors = validate_fixture_script(qualified_name, definition)
-      unless errors.empty?
-        fail(errors.join("\n"))
-      end
-    end
-  end
-
-  # Guard against duplicate (parent_doctype, kind) pairs in core.DocumentView
-  # fixtures. The HTTP route's `core.DocumentView/script.lua` rejects duplicate
-  # kinds per parent on create/update, but the portable-domain import bypasses
-  # the route (`Mutation::Client.create`), so a duplicate would silently land
-  # in the database. Catch it here.
-  it "has no duplicate (parent_doctype, kind) pairs in core.DocumentView fixtures" do
+    # Guard against duplicate (parent_doctype, kind) pairs in core.DocumentView
+    # fixtures. The HTTP route's `core.DocumentView/script.lua` rejects duplicate
+    # kinds per parent on create/update, but the portable-domain import bypasses
+    # the route (`Mutation::Client.create`), so a duplicate would silently land
+    # in the database. Catch it here.
     docs = load_fixture_document_views
     docs.should_not be_empty
     seen = {} of {String, String} => Array(String)
@@ -152,5 +138,9 @@ describe "Fixture validation" do
       Duplicate (parent_doctype, kind) pairs found in core.DocumentView fixtures:
       #{duplicates.map { |(p, k), ids| "  #{p} / #{k}: #{ids.join(", ")}" }.join("\n")}
     MSG
+
+    unless fixture_errors.empty?
+      fail(fixture_errors.join("\n"))
+    end
   end
 end

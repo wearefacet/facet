@@ -35,7 +35,7 @@ end
 
 module Facet
   module Jobs
-    describe Queries do
+    describe Queries, tags: "db" do
       before_each do
         # `background_jobs` is not in the global truncation list; each spec
         # cleans up its own rows.

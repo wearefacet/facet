@@ -182,7 +182,7 @@ private def deployed_artifact_mime(db, app_id : String, path : String) : String
   db.query_one("SELECT mime_type FROM artifacts WHERE id = $1", artifact_id, as: String)
 end
 
-describe "app.Deployment deploy route" do
+describe "app.Deployment deploy route", tags: "db" do
   before_each do
     with_db { |db| seed_app_doctypes(db) }
   end

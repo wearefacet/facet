@@ -141,7 +141,7 @@ describe "AgentTools MCP response caps" do
     end
   end
 
-  it "rejects an invalid cursor through the tool boundary" do
+  it "rejects an invalid cursor through the tool boundary", tags: "db" do
     with_db do |db|
       domain, doctype = build_simple_doctype(db, "mb22invalid")
       ctx = build_context(db, "iam.Roles.viewer")
@@ -151,7 +151,7 @@ describe "AgentTools MCP response caps" do
     end
   end
 
-  it "walks byte-truncation cursors without gaps or duplicates" do
+  it "walks byte-truncation cursors without gaps or duplicates", tags: "db" do
     with_db do |db|
       domain, doctype = build_simple_doctype(db, "mb22walk")
       ids = Array.new(12) do |i|
@@ -203,7 +203,7 @@ describe "AgentTools MCP response caps" do
     end
   end
 
-  it "raises instead of issuing an unusable search continuation" do
+  it "raises instead of issuing an unusable search continuation", tags: "db" do
     with_db do |db|
       domain, doctype = build_simple_doctype(db, "mb22search", search: "{{ name }}")
       create_doc_via_service(db, domain, doctype, %({"name":"Acme"}))
@@ -216,7 +216,7 @@ describe "AgentTools MCP response caps" do
     end
   end
 
-  it "does not emit a false cursor for an exact-fit final page" do
+  it "does not emit a false cursor for an exact-fit final page", tags: "db" do
     with_db do |db|
       domain, doctype = build_simple_doctype(db, "mb22exact")
       2.times { |i| create_doc_via_service(db, domain, doctype, %({"name":"doc-#{i}"})) }

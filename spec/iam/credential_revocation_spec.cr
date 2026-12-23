@@ -14,7 +14,7 @@ HTTPTest.init
 # Credential revocation after a password write: sessions are deleted and API
 # keys are soft-revoked so credentials minted under the old password cannot
 # keep refreshing or authenticating.
-describe "IAM credential revocation on password write" do
+describe "IAM credential revocation on password write", tags: ["db", "redis"] do
   around_each do |example|
     redis_cleanup
     begin

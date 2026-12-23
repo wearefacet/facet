@@ -18,8 +18,8 @@ require "../domain/draft_domains_spec"
 # draft doctype. This proves the enforcer branch + document services
 # compose correctly end-to-end — the feature's central acceptance test.
 #
-# The draft helpers (`seed_core_domain_doctype`, `create_doctype_in_domain`)
-# are imported from `draft_domains_spec.cr`.
+# The draft doctype helper `create_doctype_in_domain` is loaded from
+# `spec/support/doctype_helper.cr` through `spec_helper.cr`.
 
 # Fixture: create an empty draft domain, a doctype under it, and yield the
 # draft id. Mirrors what `seed_live_and_draft` does but for an empty draft
@@ -94,9 +94,17 @@ def create_second_draft_with_doc(db, doc_id : String) : String
   end
 end
 
-describe "Preview mode end-to-end" do
+private def preview_reset_between : Nil
+  db_truncate_mutations
+  Facet::Doctype::DefinitionStore.cache.clear
+  Facet::Grants::Registry.mark_stale
+  Fiber.current.auth_context = nil
+end
+
+describe "Preview mode end-to-end", tags: "db" do
   describe "Document::Create" do
-    it "allows creating a document of the draft doctype" do
+    it "allows creating on the bound draft and denies creating on a live domain" do
+      # allows creating a document of the draft doctype
       with_previewable_draft do |draft_id|
         with_db do |db|
           result = Facet::Document::Create.call(
@@ -119,9 +127,8 @@ describe "Preview mode end-to-end" do
           actioner.should eq("account_1")
         end
       end
-    end
-
-    it "denies creating a document on a live domain (no live-data modification through preview)" do
+      # denies creating a document on a live domain (no live-data modification through preview)
+      preview_reset_between
       with_previewable_draft do |draft_id|
         with_db do |db|
           ensure_domain(db, "live")
@@ -141,7 +148,8 @@ describe "Preview mode end-to-end" do
   end
 
   describe "Document::Read + List" do
-    it "reads and lists draft documents under the bound draft" do
+    it "reads and lists under the bound draft and denies other drafts" do
+      # reads and lists draft documents under the bound draft
       with_previewable_draft do |draft_id|
         with_db do |db|
           # Seed two documents on the draft.
@@ -173,9 +181,8 @@ describe "Preview mode end-to-end" do
           list.as(Facet::Document::List::Result).total.should eq(2)
         end
       end
-    end
-
-    it "denies reading a draft document under a different draft" do
+      # denies reading a draft document under a different draft
+      preview_reset_between
       with_previewable_draft do |draft_id|
         with_db do |db|
           other_doc_id = Facet::Util::ScriptHelpers.ulid
@@ -187,9 +194,8 @@ describe "Preview mode end-to-end" do
           err.status.should eq(404) # non-disclosing
         end
       end
-    end
-
-    it "denies listing a draft doctype under a different draft" do
+      # denies listing a draft doctype under a different draft
+      preview_reset_between
       with_previewable_draft do |draft_id|
         with_db do |db|
           other_id = create_second_draft_with_doctype(db)
@@ -203,7 +209,8 @@ describe "Preview mode end-to-end" do
   end
 
   describe "Document::Update + Delete" do
-    it "updates and deletes draft documents under the bound draft" do
+    it "updates and deletes under the bound draft and denies other drafts" do
+      # updates and deletes draft documents under the bound draft
       with_previewable_draft do |draft_id|
         with_db do |db|
           doc_id = Facet::Util::ScriptHelpers.ulid
@@ -233,9 +240,8 @@ describe "Preview mode end-to-end" do
           proj.deleted_at.should_not be_nil
         end
       end
-    end
-
-    it "denies updating a draft document under a different draft" do
+      # denies updating a draft document under a different draft
+      preview_reset_between
       with_previewable_draft do |draft_id|
         with_db do |db|
           other_doc_id = Facet::Util::ScriptHelpers.ulid
@@ -259,7 +265,8 @@ describe "Preview mode end-to-end" do
   end
 
   describe "core.Domain read carve-out" do
-    it "allows reading the bound draft's core.Domain projection by id" do
+    it "allows reading the bound draft's core.Domain row and denies other drafts" do
+      # allows reading the bound draft's core.Domain projection by id
       with_previewable_draft do |draft_id|
         with_db do |db|
           ctx = preview_principal(draft_id)
@@ -277,9 +284,8 @@ describe "Preview mode end-to-end" do
           res.projection.content["draft"].as_bool.should be_true
         end
       end
-    end
-
-    it "denies reading another draft's core.Domain row (cross-draft leak guard)" do
+      # denies reading another draft's core.Domain row (cross-draft leak guard)
+      preview_reset_between
       with_previewable_draft do |draft_id|
         with_db do |db|
           other_id = create_second_draft_with_doctype(db)
@@ -295,7 +301,8 @@ describe "Preview mode end-to-end" do
   end
 
   describe "core.DocType read carve-out" do
-    it "allows reading the bound draft's core.DocType definition by id" do
+    it "allows reading the bound draft's core.DocType row and denies other drafts" do
+      # allows reading the bound draft's core.DocType definition by id
       with_previewable_draft do |draft_id|
         with_db do |db|
           ctx = preview_principal(draft_id)
@@ -311,9 +318,8 @@ describe "Preview mode end-to-end" do
           res.projection.content["domain"].as_s.should eq(draft_id)
         end
       end
-    end
-
-    it "denies reading another draft's core.DocType row (cross-draft leak guard)" do
+      # denies reading another draft's core.DocType row (cross-draft leak guard)
+      preview_reset_between
       with_previewable_draft do |draft_id|
         with_db do |db|
           other_id = create_second_draft_with_doctype(db)

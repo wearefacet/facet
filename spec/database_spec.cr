@@ -17,7 +17,7 @@ def read_statement_timeout(db : DB::Connection) : String
   )
 end
 
-describe Facet::Database do
+describe Facet::Database, tags: "db" do
   it "with_transaction and with_db use the same connection (singleton pool)" do
     txn_pid = nil
     inner_pid = nil

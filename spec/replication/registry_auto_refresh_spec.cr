@@ -204,12 +204,11 @@ describe "Replication registry auto-refresh on doctype mutations" do
   # early-returns unless `@started` is true, and `Event::Manager.start`
   # needs Redis. When Redis is unreachable, mark the whole block pending
   # rather than failing.
-  redis_available = replication_test_redis_available?
   skip_msg = "requires Redis at #{TEST_REPL_REDIS_URL} (set EVENT_REDIS_URL)"
 
-  describe "create path", tags: %(redis) do
+  describe "create path", tags: ["db", "redis"] do
     it "picks up a new replication edge after Doctype::Create.call" do
-      pending skip_msg unless redis_available
+      pending skip_msg unless replication_test_redis_available?
 
       with_replication_manager do |manager|
         # Before: registry is empty.
@@ -240,9 +239,9 @@ describe "Replication registry auto-refresh on doctype mutations" do
     end
   end
 
-  describe "update path", tags: %(redis) do
+  describe "update path", tags: ["db", "redis"] do
     it "drops a removed replication edge after Doctype::Update.call removes the replicate field" do
-      pending skip_msg unless redis_available
+      pending skip_msg unless replication_test_redis_available?
 
       with_replication_manager do |manager|
         Facet::Database.with_transaction do |db|
@@ -278,9 +277,9 @@ describe "Replication registry auto-refresh on doctype mutations" do
     end
   end
 
-  describe "grant path", tags: %(redis) do
+  describe "grant path", tags: ["db", "redis"] do
     it "picks up an edge when the producer domain's grants are patched (no doctype mutation)" do
-      pending skip_msg unless redis_available
+      pending skip_msg unless replication_test_redis_available?
 
       with_replication_manager do |manager|
         # The consumer doctype already carries the replicate field; the
@@ -344,9 +343,9 @@ describe "Replication registry auto-refresh on doctype mutations" do
     end
   end
 
-  describe "publish path", tags: %(redis) do
+  describe "publish path", tags: ["db", "redis"] do
     it "picks up edges from a published draft's target domain" do
-      pending skip_msg unless redis_available
+      pending skip_msg unless replication_test_redis_available?
 
       with_replication_manager do |manager|
         # Build a draft domain whose Employee doctype references

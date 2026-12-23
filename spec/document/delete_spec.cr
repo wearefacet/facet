@@ -38,8 +38,9 @@ private def delete_broken_chain_tree(
   ids
 end
 
-describe Facet::Document::Delete do
-  it "soft-deletes a document" do
+describe Facet::Document::Delete, tags: "db" do
+  it "enforces the document delete lifecycle and tombstone visibility" do
+    # Case: soft-deletes a document
     with_temp_doctype("deletetest") do |db, domain, doctype|
       ensure_domain(db, domain)
       create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"title": {"type": "string"}}})
@@ -56,18 +57,16 @@ describe Facet::Document::Delete do
       proj = Facet::Mutation::Client.fetch_projection(db, domain, doctype, doc_id)
       proj.deleted_at.should_not be_nil
     end
-  end
 
-  it "returns error for non-existent document" do
+    # Case: returns error for non-existent document
     with_temp_doctype("deletenotfound") do |db, domain, doctype|
       ensure_domain(db, domain)
       result = Facet::Document::Delete.call(db, domain, doctype, "nonexistent", Facet::RBAC::AuthContext.system)
       result.should be_a(Facet::ServiceError)
       result.as(Facet::ServiceError).status.should eq(404)
     end
-  end
 
-  it "rejects deleting an already-deleted document" do
+    # Case: rejects deleting an already-deleted document
     with_temp_doctype("deletetwice") do |db, domain, doctype|
       ensure_domain(db, domain)
       create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"title": {"type": "string"}}})
@@ -86,9 +85,8 @@ describe Facet::Document::Delete do
       err.status.should eq(410)
       err.message.should contain("was already deleted")
     end
-  end
 
-  it "returns 410 only when a scoped caller can see the tombstone" do
+    # Case: returns 410 only when a scoped caller can see the tombstone
     with_temp_doctype("deletetombstonescope") do |db, domain, doctype|
       ensure_domain(db, domain)
       create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"owner_id": {"type": "string"}}, "scopes": {"mine": {"where": {"owner_id": "$self"}}}})
@@ -111,11 +109,10 @@ describe Facet::Document::Delete do
       hidden.should be_a(Facet::ServiceError)
       hidden.as(Facet::ServiceError).status.should eq(404)
     end
-  end
+    # ── Lua delete lifecycle hook ──────────────────────────────────────
 
-  # ── Lua delete lifecycle hook ──────────────────────────────────────
-
-  it "runs the Lua delete hook when the doctype has a script" do
+    # enforces the Lua delete lifecycle
+    # Case: runs the Lua delete hook when the doctype has a script
     with_temp_doctype("luadel1") do |db, domain, doctype|
       ensure_domain(db, domain)
       script = <<-LUA
@@ -138,9 +135,8 @@ describe Facet::Document::Delete do
       proj = Facet::Mutation::Client.fetch_projection(db, domain, doctype, doc_id)
       proj.deleted_at.should_not be_nil
     end
-  end
 
-  it "rejects delete when the Lua delete hook calls ctx.error()" do
+    # Case: rejects delete when the Lua delete hook calls ctx.error()
     with_temp_doctype("luadel2") do |db, domain, doctype|
       ensure_domain(db, domain)
       script = <<-LUA
@@ -166,9 +162,8 @@ describe Facet::Document::Delete do
       err.message.should eq("Script validation failed")
       err.details.not_nil!.map(&.message).should contain("cannot delete protected documents")
     end
-  end
 
-  it "skips the Lua delete hook when the doctype has no script" do
+    # Case: skips the Lua delete hook when the doctype has no script
     with_temp_doctype("luadel3") do |db, domain, doctype|
       ensure_domain(db, domain)
       defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"title": {"type": "string"}}})
@@ -218,7 +213,8 @@ describe Facet::Document::Delete do
   # doctype, linked via meta.parent_id. This is the composition-tree
   # cascade path exercised by Document::Delete#cascade_delete_children.
   describe "owned child cascade" do
-    it "deleting a parent document tombstones its owned child documents" do
+    it "enforces system and class-grant owned child cascades" do
+      # Case: deleting a parent document tombstones its owned child documents
       with_temp_doctype("delcasc") do |db, domain, doctype|
         ensure_domain(db, domain)
 
@@ -258,9 +254,8 @@ describe Facet::Document::Delete do
           child.deleted_at.should_not be_nil
         end
       end
-    end
 
-    it "aborts the whole cascade delete when one owned child is denied" do
+      # Case: aborts the whole cascade delete when one owned child is denied
       with_temp_doctype("delcascdeny") do |db, domain, doctype|
         ensure_domain(db, domain)
         child_dt = "#{doctype}Child"
@@ -294,9 +289,9 @@ describe Facet::Document::Delete do
           Facet::Mutation::Client.fetch_projection(db, domain, child_dt, child_id).deleted_at.should be_nil
         end
       end
-    end
 
-    it "aborts the cascade delete when an owned child fails its row scope" do
+      # enforces row-scope and app-grant owned child cascades
+      # Case: aborts the cascade delete when an owned child fails its row scope
       with_temp_doctype("delcascscope") do |db, domain, doctype|
         ensure_domain(db, domain)
         child_dt = "#{doctype}Child"
@@ -336,9 +331,8 @@ describe Facet::Document::Delete do
         Facet::Mutation::Client.fetch_projection(db, domain, child_dt, allowed_id).deleted_at.should be_nil
         Facet::Mutation::Client.fetch_projection(db, domain, child_dt, denied_id).deleted_at.should be_nil
       end
-    end
 
-    it "aborts the cascade delete when the app grant omits the child doctype" do
+      # Case: aborts the cascade delete when the app grant omits the child doctype
       with_temp_doctype("delcascgrant") do |db, domain, doctype|
         ensure_domain(db, domain)
         child_dt = "#{doctype}Child"
@@ -372,9 +366,8 @@ describe Facet::Document::Delete do
         Facet::Mutation::Client.fetch_projection(db, domain, doctype, parent_id).deleted_at.should be_nil
         Facet::Mutation::Client.fetch_projection(db, domain, child_dt, child_id).deleted_at.should be_nil
       end
-    end
 
-    it "cascades the delete when the caller may delete the parent and every child" do
+      # Case: cascades the delete when the caller may delete the parent and every child
       with_temp_doctype("delcascallow") do |db, domain, doctype|
         ensure_domain(db, domain)
         child_dt = "#{doctype}Child"
@@ -428,9 +421,7 @@ describe Facet::Document::Delete do
         composition_live?(db, domain, child, child_id).should be_false
         composition_live?(db, domain, grand, grand_id).should be_false
       end
-    end
-
-    it "aborts the cascade before any write when an ancestor lacks read access" do
+      # aborts the cascade before any write when an ancestor lacks read access
       with_temp_doctype("cascnoread") do |db, domain, root|
         child = "#{root}Child"
         grand = "#{root}Note"
@@ -449,9 +440,7 @@ describe Facet::Document::Delete do
         composition_live?(db, domain, child, child_id).should be_true
         composition_live?(db, domain, grand, grand_id).should be_true
       end
-    end
-
-    it "aborts the cascade before any write when an ancestor row is out of scope" do
+      # aborts the cascade before any write when an ancestor row is out of scope
       with_temp_doctype("cascscope") do |db, domain, root|
         child = "#{root}Child"
         grand = "#{root}Note"
@@ -471,9 +460,7 @@ describe Facet::Document::Delete do
         composition_live?(db, domain, child, child_id).should be_true
         composition_live?(db, domain, grand, grand_id).should be_true
       end
-    end
-
-    it "applies the per-level app-grant ceiling to a cascade child" do
+      # applies the per-level app-grant ceiling to a cascade child
       with_temp_doctype("cascapp") do |db, domain, root|
         child = "#{root}Child"
         grand = "#{root}Note"
@@ -498,9 +485,7 @@ describe Facet::Document::Delete do
         composition_live?(db, domain, child, child_id).should be_true
         composition_live?(db, domain, grand, grand_id).should be_true
       end
-    end
-
-    it "allows a system cascade delete across a broken stored parent link" do
+      # allows a system cascade delete across a broken stored parent link
       with_temp_doctype("cascbroken") do |db, domain, root|
         child = "#{root}Item"
         grand = "#{root}Note"
@@ -512,9 +497,7 @@ describe Facet::Document::Delete do
         Facet::Mutation::Client.fetch_projection(db, domain, grand, grand_id).deleted_at.should_not be_nil
         Facet::Mutation::Client.fetch_projection(db, domain, root, root_id).deleted_at.should be_nil
       end
-    end
-
-    it "denies a direct delete across a broken stored parent link" do
+      # denies a direct delete across a broken stored parent link
       with_temp_doctype("cascdeny") do |db, domain, root|
         child = "#{root}Item"
         grand = "#{root}Note"
@@ -564,9 +547,7 @@ describe Facet::Document::Delete do
       deleted.empty?.should be_false
       deleted.all? { |m| m.headers["reentrant"]?.try(&.as_bool?) == true }.should be_true
     end
-  end
-
-  it "leaves the deleted event non-reentrant by default" do
+    # leaves the deleted event non-reentrant by default
     with_temp_doctype("delnoreent") do |db, domain, doctype|
       ensure_domain(db, domain)
       create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"title": {"type": "string"}}})

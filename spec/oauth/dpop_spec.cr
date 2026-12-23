@@ -23,7 +23,8 @@ HTU_ROOT = "https://localhost:3000/OAuth/token"
 # each).
 describe Facet::OAuth::DPoP do
   describe ".verify happy path" do
-    it "verifies a well-formed proof and returns the thumbprint" do
+    it "verifies well-formed proofs, ath, query/fragment htu, and rejects mismatches" do
+      # verifies a well-formed proof and returns the thumbprint
       with_dpop_config do
         proof, pair = dpop_proof_for_token_endpoint(HTU_ROOT)
         result = Facet::OAuth::DPoP.verify(proof, htm: "POST", htu: HTU_ROOT)
@@ -32,9 +33,7 @@ describe Facet::OAuth::DPoP do
         result.htu.should eq(HTU_ROOT)
         result.ath.should be_nil
       end
-    end
-
-    it "verifies a proof with ath when caller supplies a matching ath" do
+      # verifies a proof with ath when caller supplies a matching ath
       with_dpop_config do
         pair = dpop_key_pair
         ath = Facet::OAuth::DPoP.compute_ath("fake.access.token")
@@ -43,9 +42,7 @@ describe Facet::OAuth::DPoP do
           htu: "https://localhost:3000/Api/foo", ath: ath)
         result.ath.should eq(ath)
       end
-    end
-
-    it "verifies a proof whose htu carries a query or fragment (RFC 9449 §4.3, B-21)" do
+      # verifies a proof whose htu carries a query or fragment (RFC 9449 §4.3, B-21)
       with_dpop_config do
         pair = dpop_key_pair
         # The client signs the natural request URL; the server expects
@@ -60,9 +57,7 @@ describe Facet::OAuth::DPoP do
         result2 = Facet::OAuth::DPoP.verify(proof2, htm: "GET", htu: "https://localhost:3000/Api/foo")
         result2.jkt.should eq(pair.jkt)
       end
-    end
-
-    it "still rejects an htu whose path differs" do
+      # still rejects an htu whose path differs
       with_dpop_config do
         pair = dpop_key_pair
         proof = sign_dpop_proof(pair, htm: "GET", htu: "https://localhost:3000/Api/other")
@@ -70,9 +65,7 @@ describe Facet::OAuth::DPoP do
           Facet::OAuth::DPoP.verify(proof, htm: "GET", htu: "https://localhost:3000/Api/foo")
         end
       end
-    end
-
-    it "lowercases the expected htm before comparison" do
+      # lowercases the expected htm before comparison
       with_dpop_config do
         pair = dpop_key_pair
         proof = sign_dpop_proof(pair, htm: "POST", htu: HTU_ROOT)
@@ -83,7 +76,8 @@ describe Facet::OAuth::DPoP do
   end
 
   describe ".verify header errors" do
-    it "rejects non-ES256 alg" do
+    it "rejects invalid JOSE headers" do
+      # rejects non-ES256 alg
       with_dpop_config do
         pair = dpop_key_pair
         # alg=RS256 in header but signed as ES256 — the alg in the header
@@ -94,9 +88,8 @@ describe Facet::OAuth::DPoP do
           Facet::OAuth::DPoP.verify(proof, htm: "POST", htu: HTU_ROOT)
         end
       end
-    end
 
-    it "rejects wrong typ" do
+      # rejects wrong typ
       with_dpop_config do
         pair = dpop_key_pair
         proof = sign_dpop_proof(pair, htm: "POST", htu: HTU_ROOT,
@@ -109,9 +102,8 @@ describe Facet::OAuth::DPoP do
           Facet::OAuth::DPoP.verify(proof, htm: "POST", htu: HTU_ROOT)
         end
       end
-    end
 
-    it "rejects missing jwk" do
+      # rejects missing jwk
       with_dpop_config do
         pair = dpop_key_pair
         proof = sign_dpop_proof(pair, htm: "POST", htu: HTU_ROOT,
@@ -123,9 +115,8 @@ describe Facet::OAuth::DPoP do
           Facet::OAuth::DPoP.verify(proof, htm: "POST", htu: HTU_ROOT)
         end
       end
-    end
 
-    it "rejects a jwk containing a `d` private key member" do
+      # rejects a jwk containing a `d` private key member
       with_dpop_config do
         pair = dpop_key_pair
         jwk_with_d = pair.jwk.merge({"d" => JSON::Any.new("cHJpdmF0ZQ")})
@@ -139,9 +130,8 @@ describe Facet::OAuth::DPoP do
           Facet::OAuth::DPoP.verify(proof, htm: "POST", htu: HTU_ROOT)
         end
       end
-    end
 
-    it "rejects a non-P-256 curve" do
+      # rejects a non-P-256 curve
       with_dpop_config do
         pair = dpop_key_pair
         other_curve = pair.jwk.merge({"crv" => JSON::Any.new("P-384")})
@@ -170,25 +160,25 @@ describe Facet::OAuth::DPoP do
   end
 
   describe ".verify claim errors" do
-    it "rejects htm mismatch" do
+    it "rejects mismatched and missing required claims" do
+      # rejects mismatched htm and htu claims
+      # rejects htm mismatch
       with_dpop_config do
         proof, _pair = dpop_proof_for_token_endpoint(HTU_ROOT)
         expect_dpop_error("invalid_claim") do
           Facet::OAuth::DPoP.verify(proof, htm: "GET", htu: HTU_ROOT)
         end
       end
-    end
 
-    it "rejects htu mismatch with query string-style difference" do
+      # rejects htu mismatch with query string-style difference
       with_dpop_config do
         proof, _pair = dpop_proof_for_token_endpoint(HTU_ROOT)
         expect_dpop_error("invalid_claim") do
           Facet::OAuth::DPoP.verify(proof, htm: "POST", htu: "#{HTU_ROOT}?foo=bar")
         end
       end
-    end
-
-    it "rejects missing htm" do
+      # rejects missing required claims
+      # rejects missing htm
       with_dpop_config do
         pair = dpop_key_pair
         proof = sign_proof_without_claim(pair, claim: "htm", htu: HTU_ROOT)
@@ -196,9 +186,8 @@ describe Facet::OAuth::DPoP do
           Facet::OAuth::DPoP.verify(proof, htm: "POST", htu: HTU_ROOT)
         end
       end
-    end
 
-    it "rejects missing htu" do
+      # rejects missing htu
       with_dpop_config do
         pair = dpop_key_pair
         proof = sign_proof_without_claim(pair, claim: "htu", htu: HTU_ROOT)
@@ -206,9 +195,8 @@ describe Facet::OAuth::DPoP do
           Facet::OAuth::DPoP.verify(proof, htm: "POST", htu: HTU_ROOT)
         end
       end
-    end
 
-    it "rejects missing iat" do
+      # rejects missing iat
       with_dpop_config do
         pair = dpop_key_pair
         proof = sign_proof_without_claim(pair, claim: "iat", htu: HTU_ROOT)
@@ -216,9 +204,8 @@ describe Facet::OAuth::DPoP do
           Facet::OAuth::DPoP.verify(proof, htm: "POST", htu: HTU_ROOT)
         end
       end
-    end
 
-    it "rejects missing jti" do
+      # rejects missing jti
       with_dpop_config do
         pair = dpop_key_pair
         proof = sign_proof_without_claim(pair, claim: "jti", htu: HTU_ROOT)
@@ -230,49 +217,40 @@ describe Facet::OAuth::DPoP do
   end
 
   describe ".verify iat skew" do
-    it "accepts iat slightly in the future" do
+    it "accepts and rejects iat according to default and overridden tolerances" do
+      # accepts iat slightly in the future
       with_dpop_config do
         proof, _pair = dpop_proof_for_token_endpoint(HTU_ROOT, iat: Time.utc.to_unix + 9)
         result = Facet::OAuth::DPoP.verify(proof, htm: "POST", htu: HTU_ROOT)
         result.iat.should be > Time.utc.to_unix
       end
-    end
-
-    it "rejects iat too far in the future (11s > 10s tolerance)" do
+      # rejects iat too far in the future (11s > 10s tolerance)
       with_dpop_config do
         proof, _pair = dpop_proof_for_token_endpoint(HTU_ROOT, iat: Time.utc.to_unix + 11)
         expect_dpop_error("invalid_claim") do
           Facet::OAuth::DPoP.verify(proof, htm: "POST", htu: HTU_ROOT)
         end
       end
-    end
-
-    it "accepts iat slightly in the past" do
+      # accepts iat slightly in the past
       with_dpop_config do
         proof, _pair = dpop_proof_for_token_endpoint(HTU_ROOT, iat: Time.utc.to_unix - 29)
         result = Facet::OAuth::DPoP.verify(proof, htm: "POST", htu: HTU_ROOT)
         result.iat.should be < Time.utc.to_unix
       end
-    end
-
-    it "rejects iat too old (31s > 30s tolerance)" do
+      # rejects iat too old (31s > 30s tolerance)
       with_dpop_config do
         proof, _pair = dpop_proof_for_token_endpoint(HTU_ROOT, iat: Time.utc.to_unix - 31)
         expect_dpop_error("invalid_claim") do
           Facet::OAuth::DPoP.verify(proof, htm: "POST", htu: HTU_ROOT)
         end
       end
-    end
-
-    it "respects overridden future tolerance" do
+      # respects overridden future tolerance
       with_dpop_config(future: 60, past: 5) do
         proof, _pair = dpop_proof_for_token_endpoint(HTU_ROOT, iat: Time.utc.to_unix + 50)
         result = Facet::OAuth::DPoP.verify(proof, htm: "POST", htu: HTU_ROOT)
         result.iat.should be > Time.utc.to_unix
       end
-    end
-
-    it "respects overridden past tolerance" do
+      # respects overridden past tolerance
       with_dpop_config(future: 60, past: 5) do
         # past=5 → iat 10s ago rejected.
         proof, _pair = dpop_proof_for_token_endpoint(HTU_ROOT, iat: Time.utc.to_unix - 10)
@@ -284,7 +262,8 @@ describe Facet::OAuth::DPoP do
   end
 
   describe ".verify ath" do
-    it "rejects ath in token-endpoint context" do
+    it "rejects invalid ath claims" do
+      # rejects ath in token-endpoint context
       with_dpop_config do
         pair = dpop_key_pair
         proof = sign_dpop_proof(pair, htm: "POST", htu: HTU_ROOT,
@@ -295,9 +274,8 @@ describe Facet::OAuth::DPoP do
           Facet::OAuth::DPoP.verify(proof, htm: "POST", htu: HTU_ROOT, ath: nil)
         end
       end
-    end
 
-    it "rejects ath mismatch when caller requires it" do
+      # rejects ath mismatch when caller requires it
       with_dpop_config do
         pair = dpop_key_pair
         proof = sign_dpop_proof(pair, htm: "GET", htu: "https://localhost:3000/Api/foo",
@@ -308,9 +286,8 @@ describe Facet::OAuth::DPoP do
             ath: Facet::OAuth::DPoP.compute_ath("different"))
         end
       end
-    end
 
-    it "rejects missing ath when caller requires it" do
+      # rejects missing ath when caller requires it
       with_dpop_config do
         pair = dpop_key_pair
         proof = sign_dpop_proof(pair, htm: "GET", htu: "https://localhost:3000/Api/foo")

@@ -230,7 +230,7 @@ end
 
 module Facet
   module Package
-    describe Upgrade do
+    describe Upgrade, tags: "db" do
       describe "plan" do
         it "answers the versions, surfaces, and an empty drift on a clean release" do
           with_db do |db|

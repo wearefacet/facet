@@ -37,7 +37,8 @@ end
 # property test covers the rest over random documents.
 describe Facet::Mutation::JsonDiff do
   describe ".compose case table" do
-    it "keeps second's unset when second unsets a path" do
+    it "composes diffs across the case table" do
+      # keeps second's unset when second unsets a path
       x = JSON.parse(%({"a": 1, "b": 2}))
       y = JSON.parse(%({"a": 1, "b": 2, "c": 3}))
       z = JSON.parse(%({"a": 1, "b": 2}))
@@ -48,9 +49,8 @@ describe Facet::Mutation::JsonDiff do
       composed = Facet::Mutation::JsonDiff.compose(d1, d2, y)
       apply_result(x, composed).should eq(z)
       composed.unset.should contain(["c"])
-    end
 
-    it "keeps first's entry when second does not touch the path" do
+      # keeps first's entry when second does not touch the path
       x = JSON.parse(%({"a": 1}))
       y = JSON.parse(%({"a": 2, "b": 1}))
       z = JSON.parse(%({"a": 2, "b": 2}))
@@ -60,9 +60,8 @@ describe Facet::Mutation::JsonDiff do
 
       composed = Facet::Mutation::JsonDiff.compose(d1, d2, y)
       apply_result(x, composed).should eq(z)
-    end
 
-    it "second's literal wins over first's literal (same path)" do
+      # second's literal wins over first's literal (same path)
       x = JSON.parse(%({"a": 1}))
       y = JSON.parse(%({"a": 2}))
       z = JSON.parse(%({"a": 3}))
@@ -74,9 +73,8 @@ describe Facet::Mutation::JsonDiff do
       composed.set.size.should eq(1)
       composed.set.first.value.should eq(JSON.parse("3"))
       apply_result(x, composed).should eq(z)
-    end
 
-    it "second's literal wins over first's patch (same path)" do
+      # second's literal wins over first's patch (same path)
       # A long base, a patch-sized first edit, then a short literal
       # replacement (new below the threshold forces a literal in d2).
       base = (1..60).map { |i| "line #{i}\n" }.join
@@ -96,9 +94,8 @@ describe Facet::Mutation::JsonDiff do
       composed = Facet::Mutation::JsonDiff.compose(d1, d2, y)
       composed.set.first.value.should eq(JSON.parse(short.inspect))
       apply_result(x, composed).should eq(z)
-    end
 
-    it "keeps second's patch when first has no entry for the path" do
+      # keeps second's patch when first has no entry for the path
       base = (1..60).map { |i| "line #{i}\n" }.join
       v2 = base.gsub("line 30\n", "line thirty\n")
 
@@ -111,9 +108,8 @@ describe Facet::Mutation::JsonDiff do
 
       composed = Facet::Mutation::JsonDiff.compose(d1, d2, y)
       apply_result(x, composed).should eq(z)
-    end
 
-    it "composes a patch over a first literal set" do
+      # composes a patch over a first literal set
       v1 = (1..60).map { |i| "line #{i}\n" }.join
       v2 = v1.gsub("line 30\n", "line thirty\n")
 
@@ -129,9 +125,8 @@ describe Facet::Mutation::JsonDiff do
       composed = Facet::Mutation::JsonDiff.compose(d1, d2, y)
       composed.set.first.value.should eq(JSON.parse(v2.inspect))
       apply_result(x, composed).should eq(z)
-    end
 
-    it "composes patch over patch through invert and re-diff" do
+      # composes patch over patch through invert and re-diff
       base = (1..60).map { |i| "line #{i}\n" }.join
       v1 = base.gsub("line 30\n", "line thirty\n")
       v2 = v1.gsub("line 40\n", "line forty\n")
@@ -148,9 +143,8 @@ describe Facet::Mutation::JsonDiff do
       composed = Facet::Mutation::JsonDiff.compose(d1, d2, y)
       apply_result(x, composed).should eq(z)
       # The composed entry may itself be a patch — the differ decides.
-    end
 
-    it "composes patch over patch with moved offsets and merged hunks" do
+      # composes patch over patch with moved offsets and merged hunks
       base = (1..80).map { |i| "line #{i}\n" }.join
       # Two edits in d1 far apart, then d2 edits between them — the composed
       # X→Z patch must span both regions.
@@ -167,9 +161,8 @@ describe Facet::Mutation::JsonDiff do
 
       composed = Facet::Mutation::JsonDiff.compose(d1, d2, y)
       apply_result(x, composed).should eq(z)
-    end
 
-    it "composes unset-then-set across the two diffs" do
+      # composes unset-then-set across the two diffs
       x = JSON.parse(%({"a": 1, "b": 2}))
       y = JSON.parse(%({"b": 2}))
       z = JSON.parse(%({"b": 2, "a": 9}))
@@ -179,9 +172,8 @@ describe Facet::Mutation::JsonDiff do
 
       composed = Facet::Mutation::JsonDiff.compose(d1, d2, y)
       apply_result(x, composed).should eq(z)
-    end
 
-    it "composes set-object then set-nested-key in application order" do
+      # composes set-object then set-nested-key in application order
       x = JSON.parse(%({"a": {"b": 1, "c": 2}}))
       y = JSON.parse(%({"a": {"b": 1, "c": 2, "d": 3}}))
       z = JSON.parse(%({"a": {"b": 1, "c": 2, "d": 4}}))
@@ -191,9 +183,8 @@ describe Facet::Mutation::JsonDiff do
 
       composed = Facet::Mutation::JsonDiff.compose(d1, d2, y)
       apply_result(x, composed).should eq(z)
-    end
 
-    it "composes whole-subtree set then nested set in application order" do
+      # composes whole-subtree set then nested set in application order
       x = JSON.parse(%({"a": {"old": true}}))
       y = JSON.parse(%({"a": {"b": 1, "c": 2}}))
       z = JSON.parse(%({"a": {"b": 9, "c": 2}}))
@@ -203,9 +194,8 @@ describe Facet::Mutation::JsonDiff do
 
       composed = Facet::Mutation::JsonDiff.compose(d1, d2, y)
       apply_result(x, composed).should eq(z)
-    end
 
-    it "raises ArgumentError when patch∘patch arises without middle" do
+      # raises ArgumentError when patch∘patch arises without middle
       base = (1..60).map { |i| "line #{i}\n" }.join
       v1 = base.gsub("line 30\n", "line thirty\n")
       v2 = v1.gsub("line 40\n", "line forty\n")
@@ -220,9 +210,8 @@ describe Facet::Mutation::JsonDiff do
       expect_raises(ArgumentError, /middle content is required/) do
         Facet::Mutation::JsonDiff.compose(d1, d2, nil)
       end
-    end
 
-    it "chains: compose(compose(d1, d2), d3) equals the sequential application" do
+      # chains: compose(compose(d1, d2), d3) equals the sequential application
       x = JSON.parse(%({"n": 0, "s": "seed"}))
       y = JSON.parse(%({"n": 1, "s": "seed one"}))
       z = JSON.parse(%({"n": 2, "s": "seed two"}))
@@ -237,9 +226,8 @@ describe Facet::Mutation::JsonDiff do
 
       apply_result(apply_result(apply_result(x, d1), d2), d3).should eq(w)
       apply_result(x, merged_2).should eq(w)
-    end
 
-    it "composes meta diffs with the same rules" do
+      # composes meta diffs with the same rules
       x = JSON.parse(%({"schema_version": 1}))
       y = JSON.parse(%({"schema_version": 1, "label": "a"}))
       z = JSON.parse(%({"schema_version": 1, "label": "b"}))
@@ -273,7 +261,8 @@ describe Facet::Mutation::JsonDiff do
   end
 
   describe ".compose with stored JSON" do
-    it "composes a Result parsed back from its stored JSON form" do
+    it "round-trips stored Results and parses null or missing entries" do
+      # composes a Result parsed back from its stored JSON form
       base = (1..60).map { |i| "line #{i}\n" }.join
       v1 = base.gsub("line 30\n", "line thirty\n")
       v2 = v1.gsub("line 40\n", "line forty\n")
@@ -288,9 +277,8 @@ describe Facet::Mutation::JsonDiff do
 
       composed = Facet::Mutation::JsonDiff.compose(d1, d2, y)
       apply_result(x, composed).should eq(z)
-    end
 
-    it "round-trips set and unset through from_json" do
+      # round-trips set and unset through from_json
       body_old = "line\n" * 100
       body_new = "edited\n#{"line\n" * 99}"
       x = JSON.parse(%({"a": 1, "b": {"c": 2}, "body": #{body_old.inspect}}))
@@ -302,18 +290,16 @@ describe Facet::Mutation::JsonDiff do
       parsed.set.size.should eq(result.set.size)
       parsed.unset.should eq(result.unset)
       apply_result(x, parsed).should eq(apply_result(x, result))
-    end
 
-    it "parses an explicit null value entry" do
+      # parses an explicit null value entry
       stored = JSON.parse(%({"set": [{"path": ["a"], "value": null}], "unset": []}))
       parsed = Facet::Mutation::JsonDiff::Result.from_json(stored)
       parsed.set.size.should eq(1)
       value = parsed.set.first.value
       value.should_not be_nil
       value.not_nil!.raw.nil?.should be_true
-    end
 
-    it "treats a missing set/unset key as empty" do
+      # treats a missing set/unset key as empty
       stored = JSON.parse(%({"set": []}))
       parsed = Facet::Mutation::JsonDiff::Result.from_json(stored)
       parsed.empty?.should be_true

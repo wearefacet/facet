@@ -91,8 +91,8 @@ private def create_class_gate_app_ctx(
   composition_app_ctx(role, "[#{grants.join(",")}]")
 end
 
-describe "Document::Create child class gates" do
-  it "answers 403 for an existing and a missing parent without a child create grant" do
+describe "Document::Create child class gates", tags: "db" do
+  it "enforces child class gates across missing grants, app grants and complete grants" do
     with_temp_doctype("createclass") do |db, domain, root|
       fixture = create_class_gate_setup(db, domain, root)
       ctx = create_class_gate_ctx(fixture, [
@@ -105,9 +105,8 @@ describe "Document::Create child class gates" do
         expect_create_error(create_class_gate_attempt(db, fixture, ctx, parent_id), 403)
       end
     end
-  end
 
-  it "answers 403 for an existing and a missing parent without an ancestor read grant" do
+      # answers 403 for an existing and a missing parent without an ancestor read grant
     with_temp_doctype("createclass") do |db, domain, root|
       fixture = create_class_gate_setup(db, domain, root)
       ctx = create_class_gate_ctx(fixture, [
@@ -120,9 +119,8 @@ describe "Document::Create child class gates" do
         expect_create_error(create_class_gate_attempt(db, fixture, ctx, parent_id), 403)
       end
     end
-  end
 
-  it "denies a nested child create with an app grant on the parent level only" do
+      # denies a nested child create with an app grant on the parent level only
     with_temp_doctype("createclass") do |db, domain, root|
       fixture = create_class_gate_setup(db, domain, root)
       ctx = create_class_gate_app_ctx(fixture, [fixture.root])
@@ -131,9 +129,8 @@ describe "Document::Create child class gates" do
         expect_create_error(create_class_gate_attempt(db, fixture, ctx, parent_id), 403)
       end
     end
-  end
 
-  it "creates a nested child with an app grant at each level" do
+      # creates a nested child with an app grant at each level
     with_temp_doctype("createclass") do |db, domain, root|
       fixture = create_class_gate_setup(db, domain, root)
       ctx = create_class_gate_app_ctx(fixture, [fixture.root, fixture.child])
@@ -143,9 +140,8 @@ describe "Document::Create child class gates" do
       )
       created.projection.content["note"].as_s.should eq("attempted")
     end
-  end
 
-  it "creates a nested child when read and create grants cover each level" do
+      # creates a nested child when read and create grants cover each level
     with_temp_doctype("createclass") do |db, domain, root|
       fixture = create_class_gate_setup(db, domain, root)
       ctx = create_class_gate_ctx(fixture, [
@@ -160,9 +156,8 @@ describe "Document::Create child class gates" do
       )
       created.projection.content["note"].as_s.should eq("attempted")
     end
-  end
 
-  it "keeps the 404 for a missing parent when class grants cover each level" do
+      # keeps the 404 for a missing parent when class grants cover each level
     with_temp_doctype("createclass") do |db, domain, root|
       fixture = create_class_gate_setup(db, domain, root)
       ctx = create_class_gate_ctx(fixture, [

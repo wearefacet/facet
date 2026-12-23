@@ -32,7 +32,7 @@ private def pgr_seed_docs(db, doctype : String, count : Int32) : Nil
   end
 end
 
-describe "Audit list capped count (B-297)" do
+describe "Audit list capped count (B-297)", tags: "db" do
   # ── Service level ────────────────────────────────────────────────────
 
   it "counts every matching row from the page offset" do

@@ -98,7 +98,7 @@ private def definition_row(db, qualified) : {String, Int64}
 end
 
 module Facet::Doctype::Reproject
-  describe Reproject do
+  describe Reproject, tags: "db" do
     it "writes no mutation rows and leaves state and updated_at untouched" do
       with_temp_doctype("reprojectnomut") do |db, domain, doctype|
         ids = setup_doctype_with_poisoned_search(db, domain, doctype, 2)
@@ -176,7 +176,7 @@ module Facet::Doctype::Reproject
       end
     end
 
-    it "stops mid-run when a newer run owns the cancel key" do
+    it "stops mid-run when a newer run owns the cancel key", tags: "redis" do
       with_temp_doctype("reprojectcancel") do |db, domain, doctype|
         ids = setup_doctype_with_poisoned_search(db, domain, doctype, 2)
         qualified = "#{domain}.#{doctype}"
@@ -197,7 +197,7 @@ module Facet::Doctype::Reproject
       end
     end
 
-    it "runs to completion when the run owns the cancel key" do
+    it "runs to completion when the run owns the cancel key", tags: "redis" do
       with_temp_doctype("reprojectown") do |db, domain, doctype|
         ids = setup_doctype_with_poisoned_search(db, domain, doctype, 2)
         qualified = "#{domain}.#{doctype}"

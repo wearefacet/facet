@@ -50,7 +50,7 @@ def snapshot_count(db, doctype, doc_id)
   )
 end
 
-describe Facet::Audit do
+describe Facet::Audit, tags: "db" do
   # ── Audit::List ──────────────────────────────────────────────────────────
 
   describe "Audit::List" do

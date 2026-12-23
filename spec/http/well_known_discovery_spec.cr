@@ -43,43 +43,41 @@ describe "well-known discovery is unauthenticated" do
   before_each { Facet::HTTP::AuthHandler.enabled = true }
   after_each { Facet::HTTP::AuthHandler.enabled = false }
 
-  it "serves the bare PRM document without auth" do
+  it "serves public well-known documents and passes MCP routes through" do
+    # serves the bare PRM document without auth
     env = build_env("GET", "/.well-known/oauth-protected-resource")
     status = run_handler(env)
     status.should eq(200)
-  end
 
-  it "serves the path-carrying PRM document without auth (the bug)" do
+    # serves the path-carrying PRM document without auth (the bug)
     env = build_env("GET", "/.well-known/oauth-protected-resource/Api/_mcp/iam.Roles.admin")
     status = run_handler(env)
     status.should eq(200)
-  end
 
-  it "serves the AS metadata document without auth" do
+    # serves the AS metadata document without auth
     env = build_env("GET", "/.well-known/oauth-authorization-server")
     status = run_handler(env)
     status.should eq(200)
-  end
 
-  it "still authenticates non-well-known protected routes" do
-    env = build_env("GET", "/Api/crm/Contact")
-    status = run_handler(env)
-    status.should eq(401)
-  end
-
-  it "does not open POST to well-known paths" do
-    env = build_env("POST", "/.well-known/oauth-authorization-server")
-    status = run_handler(env)
-    status.should eq(401)
-  end
-
-  it "lets MCP routes through to their own 401 handshake" do
+    # lets MCP routes through to their own 401 handshake
     # The handler passes the request down; the MCP route (not the handler)
     # owns authentication there. The terminal stub proves the chain reached
     # the route layer instead of being pre-empted by a bare 401.
     env = build_env("POST", "/Api/_mcp/iam.Roles.admin")
     status = run_handler(env)
     status.should eq(200)
+  end
+
+  it "still authenticates non-well-known routes and refuses POST to well-known paths", tags: "db" do
+    # still authenticates non-well-known protected routes
+    env = build_env("GET", "/Api/crm/Contact")
+    status = run_handler(env)
+    status.should eq(401)
+
+    # does not open POST to well-known paths
+    env = build_env("POST", "/.well-known/oauth-authorization-server")
+    status = run_handler(env)
+    status.should eq(401)
   end
 end
 

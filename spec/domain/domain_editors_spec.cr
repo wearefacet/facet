@@ -39,9 +39,17 @@ private def create_domain_row(db, domain_id : String, content = %({})) : Nil
   Facet::Mutation::Client.create(db, "core", "Domain", doc_id: domain_id, content: content, actioner_id: "system")
 end
 
-describe "core.DomainEditor doctype" do
+private def reset_domain_editor_state
+  db_truncate_mutations
+  Facet::Doctype::DefinitionStore.cache.clear
+  Facet::Grants::Registry.mark_stale
+  Fiber.current.auth_context = nil
+end
+
+describe "core.DomainEditor doctype", tags: "db" do
   describe "guard hook" do
-    it "rejects a system domain as the grant target" do
+    it "rejects system, missing, tombstoned targets and re-checks the target on update" do
+      # rejects a system domain as the grant target
       with_db do |db|
         seed_editor_infrastructure(db)
         ensure_iam_account(db, "acc_1")
@@ -57,9 +65,9 @@ describe "core.DomainEditor doctype" do
         error.details.should_not be_nil
         error.details.not_nil!.first.message.should contain("system domain")
       end
-    end
 
-    it "rejects a target with no live core.Domain row" do
+      # rejects a target with no live core.Domain row
+      reset_domain_editor_state
       with_db do |db|
         seed_editor_infrastructure(db)
         ensure_iam_account(db, "acc_1")
@@ -75,9 +83,9 @@ describe "core.DomainEditor doctype" do
         error.details.should_not be_nil
         error.details.not_nil!.first.message.should contain("does not exist")
       end
-    end
 
-    it "rejects a target whose core.Domain row is tombstoned" do
+      # rejects a target whose core.Domain row is tombstoned
+      reset_domain_editor_state
       with_db do |db|
         seed_editor_infrastructure(db)
         ensure_iam_account(db, "acc_1")
@@ -92,9 +100,9 @@ describe "core.DomainEditor doctype" do
         result.should be_a(Facet::ServiceError)
         result.as(Facet::ServiceError).details.not_nil!.first.message.should contain("does not exist")
       end
-    end
 
-    it "re-checks the target on update" do
+      # re-checks the target on update
+      reset_domain_editor_state
       with_db do |db|
         seed_editor_infrastructure(db)
         ensure_iam_account(db, "acc_1")
@@ -152,7 +160,8 @@ describe "core.DomainEditor doctype" do
   end
 
   describe "editor-role denial" do
-    it "denies an editor creating a grant" do
+    it "denies an editor creating, updating, and deleting a grant" do
+      # denies an editor creating a grant
       with_db do |db|
         seed_editor_infrastructure(db)
         ensure_iam_account(db, "acc_1")
@@ -166,9 +175,9 @@ describe "core.DomainEditor doctype" do
         result.should be_a(Facet::ServiceError)
         result.as(Facet::ServiceError).status.should eq(403)
       end
-    end
 
-    it "denies an editor updating a grant" do
+      # denies an editor updating a grant
+      reset_domain_editor_state
       with_db do |db|
         seed_editor_infrastructure(db)
         ensure_iam_account(db, "acc_1")
@@ -182,17 +191,17 @@ describe "core.DomainEditor doctype" do
         created.should be_a(Facet::Document::Create::Result)
         doc_id = created.as(Facet::Document::Create::Result).projection.id
 
-        result = Facet::Document::Update.call(
+        result_upd = Facet::Document::Update.call(
           db, "core", "DomainEditor", doc_id,
           %({"domain": "live1"}),
           editor_ctx(db, "acc_1"),
         )
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(403)
+        result_upd.should be_a(Facet::ServiceError)
+        result_upd.as(Facet::ServiceError).status.should eq(403)
       end
-    end
 
-    it "denies an editor deleting a grant" do
+      # denies an editor deleting a grant
+      reset_domain_editor_state
       with_db do |db|
         seed_editor_infrastructure(db)
         ensure_iam_account(db, "acc_1")
@@ -206,15 +215,16 @@ describe "core.DomainEditor doctype" do
         created.should be_a(Facet::Document::Create::Result)
         doc_id = created.as(Facet::Document::Create::Result).projection.id
 
-        result = Facet::Document::Delete.call(db, "core", "DomainEditor", doc_id, editor_ctx(db, "acc_1"))
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(403)
+        result_del = Facet::Document::Delete.call(db, "core", "DomainEditor", doc_id, editor_ctx(db, "acc_1"))
+        result_del.should be_a(Facet::ServiceError)
+        result_del.as(Facet::ServiceError).status.should eq(403)
       end
     end
   end
 
   describe "Domain::Editors helpers" do
-    it "member? reports membership from the stored rows" do
+    it "reports membership, skips non-account grants, transfers rows, and gates doctype creation" do
+      # member? reports membership from the stored rows
       with_db do |db|
         seed_editor_infrastructure(db)
         ensure_iam_account(db, "acc_1")
@@ -225,9 +235,9 @@ describe "core.DomainEditor doctype" do
         Facet::Domain::Editors.member?(db, "live1", "acc_1").should be_true
         Facet::Domain::Editors.member?(db, "other", "acc_1").should be_false
       end
-    end
 
-    it "grant skips non-account actioners" do
+      # grant skips non-account actioners
+      reset_domain_editor_state
       with_db do |db|
         seed_editor_infrastructure(db)
 
@@ -235,9 +245,9 @@ describe "core.DomainEditor doctype" do
         Facet::Domain::Editors.grant(db, "live1", "system:test", "system:test")
         Facet::Domain::Editors.member?(db, "live1", "system").should be_false
       end
-    end
 
-    it "transfer copies rows and skips existing pairs" do
+      # transfer copies rows and skips existing pairs
+      reset_domain_editor_state
       with_db do |db|
         seed_editor_infrastructure(db)
         ensure_iam_account(db, "acc_1")
@@ -262,9 +272,9 @@ describe "core.DomainEditor doctype" do
         )
         count.should eq(2)
       end
-    end
 
-    it "authorize_doctype_create? allows All, gates Scoped on membership" do
+      # authorize_doctype_create? allows All, gates Scoped on membership
+      reset_domain_editor_state
       with_db do |db|
         seed_editor_infrastructure(db)
         ensure_iam_account(db, "acc_1")

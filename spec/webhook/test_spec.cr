@@ -67,7 +67,7 @@ private def outsider_auth(db) : Facet::RBAC::AuthContext
   tester_auth(db, account_id, role_id)
 end
 
-describe "Webhook test action" do
+describe "Webhook test action", tags: "db" do
   before_each do
     Facet::Webhook::Test.reset_transport
     with_db do |db|

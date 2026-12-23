@@ -65,7 +65,7 @@ private def sign_consent_preview_token(account_id : String, role : String, previ
   Facet::IAM::JWT.sign(payload, Facet::IAM::TokenEmitter.signing_key, Facet::IAM::TokenEmitter.kid)
 end
 
-describe "OAuth — consent routes reject machine tokens" do
+describe "OAuth — consent routes reject machine tokens", tags: ["db", "redis"] do
   around_each do |example|
     redis_cleanup
     cleanup_device_redis

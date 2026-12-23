@@ -119,7 +119,7 @@ end
 module Facet
   module Event
     module Subscriber
-      describe SidecarSweep::Handler do
+      describe SidecarSweep::Handler, tags: "db" do
         before_each do
           seed_sidecar_comment_for_sweep
           register_sweep_host_doctype("hr", "Employee")

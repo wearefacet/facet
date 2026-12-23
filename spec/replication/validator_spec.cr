@@ -14,7 +14,7 @@ require "../../src/rbac"
 # spec-defs gate forbids a second public copy).
 
 module Facet::Replication
-  describe Validator do
+  describe Validator, tags: "db" do
     # ── Success cases ────────────────────────────────────────────
 
     it "passes validation for a valid replicate field with grant" do
@@ -375,7 +375,7 @@ module Facet::Replication
   # `validate_invariants` backs the create/update 422 gate. It covers only
   # the self-contained hard invariants; the advisory grant/existence checks
   # stay in `validate` (asserted above).
-  describe "Validator.validate_invariants" do
+  describe "Validator.validate_invariants", tags: "db" do
     it "returns no errors for a valid replicate field" do
       with_db do |db|
         create_simple_doctype(db, "identity", "Person", %({

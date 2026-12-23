@@ -90,7 +90,7 @@ def post_upload(url : String, content_type : String? = "multipart/form-data; bou
   call_api(request)
 end
 
-describe "Artifact::UploadGrants" do
+describe "Artifact::UploadGrants", tags: ["db", "redis"] do
   before_each { redis_cleanup }
   after_each { redis_cleanup }
 
@@ -239,7 +239,7 @@ describe "Artifact::UploadGrants" do
   end
 end
 
-describe "POST /A/upload/:uid (upload capability route)" do
+describe "POST /A/upload/:uid (upload capability route)", tags: ["db", "redis"] do
   before_each do
     redis_cleanup
     # The global per-example TRUNCATE covers mutations/projections; the

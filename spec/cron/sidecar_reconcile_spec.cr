@@ -108,15 +108,25 @@ end
 # reschedule) is already covered by `spec/cron/scheduler_spec.cr`. This spec
 # focuses on the task's own behavior.
 
+private def sidecar_reconcile_reset_and_setup : Nil
+  db_truncate_mutations
+  Facet::Doctype::DefinitionStore.cache.clear
+  Facet::Grants::Registry.mark_stale
+  Fiber.current.auth_context = nil
+  seed_sidecar_comment_for_reconcile
+  register_reconcile_host_doctype("hr", "Employee")
+end
+
 module Facet
   module Cron
-    describe SidecarReconcile do
+    describe SidecarReconcile, tags: "db" do
       before_each do
         seed_sidecar_comment_for_reconcile
         register_reconcile_host_doctype("hr", "Employee")
       end
 
-      it "tombstones sidecar records whose host was hard-deleted (orphan)" do
+      it "tombstones orphaned sidecars and leaves live and soft-deleted hosts handled" do
+        # tombstones sidecar records whose host was hard-deleted (orphan)
         host = create_reconcile_host("hr", "Employee", "Alice")
         comment_id = create_reconcile_comment("hr.Employee.#{host}", "orphaned")
 
@@ -130,18 +140,18 @@ module Facet
         SidecarReconcile.call
 
         comment_tombstoned_by_reconcile?(comment_id).should be_true
-      end
 
-      it "does not tombstone sidecar records whose host is still live" do
+        # does not tombstone sidecar records whose host is still live
+        sidecar_reconcile_reset_and_setup
         host = create_reconcile_host("hr", "Employee", "Alice")
         live_comment = create_reconcile_comment("hr.Employee.#{host}", "live host")
 
         SidecarReconcile.call
 
         comment_tombstoned_by_reconcile?(live_comment).should be_false
-      end
 
-      it "does not tombstone sidecar records whose host was soft-deleted normally" do
+        # does not tombstone sidecar records whose host was soft-deleted normally
+        sidecar_reconcile_reset_and_setup
         # A host soft-deleted through `Document::Delete` is already tombstoned
         # (deleted_at IS NOT NULL), so the existence check
         # (`deleted_at IS NULL`) treats it as gone → the sidecar becomes an
@@ -163,9 +173,9 @@ module Facet
         SidecarReconcile.call
 
         comment_tombstoned_by_reconcile?(comment_id).should be_true
-      end
 
-      it "is idempotent: a second run does not raise and leaves orphans tombstoned" do
+        # is idempotent: a second run does not raise and leaves orphans tombstoned
+        sidecar_reconcile_reset_and_setup
         host = create_reconcile_host("hr", "Employee", "Alice")
         comment_id = create_reconcile_comment("hr.Employee.#{host}", "orphaned")
         hard_delete_host("hr", "Employee", host)
@@ -177,9 +187,9 @@ module Facet
         # query filters it out (deleted_at IS NULL). Must not raise.
         SidecarReconcile.call
         comment_tombstoned_by_reconcile?(comment_id).should be_true
-      end
 
-      it "is a no-op when there are no sidecar doctypes registered" do
+        # is a no-op when there are no sidecar doctypes registered
+        sidecar_reconcile_reset_and_setup
         # Truncate the core.DocType projections so the sidecar doctype
         # query returns empty. Must not raise.
         with_db do |db|
@@ -190,9 +200,9 @@ module Facet
         SidecarReconcile.call
 
         true.should be_true
-      end
 
-      it "handles a reference value whose id segment contains a dot (qualified id contract)" do
+        # handles a reference value whose id segment contains a dot (qualified id contract)
+        sidecar_reconcile_reset_and_setup
         # The qualified reference storage contract: the id segment may
         # itself contain a dot. The reconcile splits on the FIRST TWO dots
         # only, so a target like `hr.Employee.<id>.extra` parses with id

@@ -8,7 +8,7 @@ require "../../src/iam"
 # the same id shape for an `iam.Account`. The document pipeline derives the id
 # from the lowercased email (`Document::Create.resolve_account_id`); the seed
 # path must derive it the same way instead of minting a ULID.
-describe "Facet::IAM::Seed admin id" do
+describe "Facet::IAM::Seed admin id", tags: "db" do
   before_each do
     # The global per-test TRUNCATE wipes the seeded core doctypes. Re-ensure
     # the definitions the seed and the pipeline read (idempotent, ~10 ms).

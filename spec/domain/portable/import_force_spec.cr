@@ -138,7 +138,7 @@ def force_expect_shape_rejection(result, label)
   err.message.should contain(label)
 end
 
-describe "Domain::Portable::Import $force" do
+describe "Domain::Portable::Import $force", tags: "db" do
   it "rejects a same-version field removal without $force" do
     with_db do |db|
       force_reseed_core(db)

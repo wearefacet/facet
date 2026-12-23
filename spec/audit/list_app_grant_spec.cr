@@ -56,7 +56,7 @@ private def wildcard_read_ctx_with_narrow_grant : Facet::RBAC::AuthContext
   app_audit_ctx(r, grant)
 end
 
-describe "Audit::List global mode under an app-scoped identity" do
+describe "Audit::List global mode under an app-scoped identity", tags: "db" do
   it "denies the global list before the role check (wildcard read, narrow grant)" do
     with_db do |db|
       seed_audit_target(db, "crm", "Contact", "alice")

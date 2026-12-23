@@ -86,7 +86,8 @@ describe Facet::ImportExport::Staging do
   end
 
   describe ".read_capped_body" do
-    it "spools a body within the cap and closes the anonymous file" do
+    it "spools within the cap and drains before answering 413" do
+      # spools a body within the cap and closes the anonymous file
       cap = Facet::Config.instance.artifact.max_upload_bytes
       io = FillerIO.new(cap)
       context = capped_body_env(io)
@@ -106,9 +107,8 @@ describe Facet::ImportExport::Staging do
         File.exists?(body.path).should be_false
         Dir.children(dir).should be_empty
       end
-    end
 
-    it "drains the body and removes the spool before answering 413" do
+      # drains the body and removes the spool before answering 413
       cap = Facet::Config.instance.artifact.max_upload_bytes
       io = FillerIO.new(cap + 1)
       context = capped_body_env(io)
@@ -120,9 +120,8 @@ describe Facet::ImportExport::Staging do
         io.pos.should eq(cap + 1)
         Dir.children(dir).should be_empty
       end
-    end
 
-    it "stops draining past the hard ceiling and removes the spool" do
+      # stops draining past the hard ceiling and removes the spool
       cap = Facet::Config.instance.artifact.max_upload_bytes
       size = cap * 2 + 1_000_000
       io = FillerIO.new(size)
@@ -139,7 +138,8 @@ describe Facet::ImportExport::Staging do
   end
 
   describe ".detect_format" do
-    it "sniffs a JSON array from the spool without loading it as a string" do
+    it "sniffs JSON from the spool and closes it when the format is refused" do
+      # sniffs a JSON array from the spool without loading it as a string
       with_staging_temp_dir do |dir|
         env = capped_body_env(IO::Memory.new(" \n [{\"content\": {}}]"))
         body = Facet::ImportExport::Staging.read_capped_body(env, dir)
@@ -151,9 +151,8 @@ describe Facet::ImportExport::Staging do
           body.close
         end
       end
-    end
 
-    it "closes the spool when the format is refused" do
+      # closes the spool when the format is refused
       with_staging_temp_dir do |dir|
         env = capped_body_env(IO::Memory.new("not an import"), "/Api/x/Y/import?format=xml")
         body = Facet::ImportExport::Staging.read_capped_body(env, dir)
@@ -167,8 +166,9 @@ describe Facet::ImportExport::Staging do
     end
   end
 
-  describe ".stage_import" do
-    it "preserves JSON ids and supplied flags in a sequential manifest" do
+  describe ".stage_import", tags: "db" do
+    it "stages JSON and CSV manifests and refuses over-row-cap files" do
+      # preserves JSON ids and supplied flags in a sequential manifest
       with_temp_doctype("stagejson") do |db, domain, dt|
         create_staging_doctype(db, domain, dt)
         supplied_id = "json-supplied"
@@ -198,9 +198,8 @@ describe Facet::ImportExport::Staging do
           end
         end
       end
-    end
 
-    it "preserves CSV ids, supplied flags, and data-row numbers" do
+      # preserves CSV ids, supplied flags, and data-row numbers
       with_temp_doctype("stagecsv") do |db, domain, dt|
         create_staging_doctype(db, domain, dt)
 
@@ -222,9 +221,8 @@ describe Facet::ImportExport::Staging do
           Dir.children(dir).should be_empty
         end
       end
-    end
 
-    it "refuses an over-row-cap file before artifacts and removes every temp file" do
+      # refuses an over-row-cap file before artifacts and removes every temp file
       original = Facet::Config.instance
       Facet::Config.instance = Facet::Config.new(
         artifact_grant_secret: original.artifact_grant_secret,

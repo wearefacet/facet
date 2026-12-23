@@ -19,7 +19,7 @@ HTTPTest.init
 # The gate chain mirrors `mfa_disable`: AuthHandler session + CSRF header +
 # `provision_credentials` on `iam.Account` with the system bypass rejected.
 
-describe "IAM credential-bootstrap routes" do
+describe "IAM credential-bootstrap routes", tags: ["db", "redis"] do
   around_each do |example|
     redis_cleanup
     Facet::HTTP::AuthHandler.enabled = true

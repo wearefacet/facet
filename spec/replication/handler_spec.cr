@@ -75,7 +75,7 @@ def source_message(domain, doc_type, event_name, source_id, *, reentrant = false
 end
 
 module Facet::Replication
-  describe Handler do
+  describe Handler, tags: "db" do
     # ── Async propagation (plan tests 5 & 6) ───────────────────────────
 
     it "updates consumer replica when source field changes" do

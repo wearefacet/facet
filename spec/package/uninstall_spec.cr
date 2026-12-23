@@ -207,7 +207,7 @@ end
 
 module Facet
   module Package
-    describe Uninstall do
+    describe Uninstall, tags: "db" do
       describe "plan" do
         it "lists the domains, templates, and apps the teardown removes" do
           with_db do |db|

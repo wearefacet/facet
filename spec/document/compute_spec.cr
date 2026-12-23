@@ -292,7 +292,7 @@ module Facet::Document
   # ── Read-only `document` global (B-110 part 1) ──────────────────
 
   describe "read-only document global" do
-    it "reads through document.get and document.list when db and domain are supplied" do
+    it "reads through document.get and document.list when db and domain are supplied", tags: "db" do
       with_temp_doctype do |db, domain, doctype|
         ensure_domain(db, domain)
         script = <<-LUA
@@ -337,7 +337,7 @@ module Facet::Document
       end
     end
 
-    it "refuses document.create, document.update and document.delete with a clear error" do
+    it "refuses document.create, document.update and document.delete with a clear error", tags: "db" do
       with_temp_doctype do |db, domain, doctype|
         ensure_domain(db, domain)
         script = <<-LUA

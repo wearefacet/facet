@@ -97,7 +97,7 @@ private def reconcile_candidates(db) : Array(String)
   keys
 end
 
-describe Facet::Artifact::Reconcile do
+describe Facet::Artifact::Reconcile, tags: "db" do
   before_each do
     truncate_reconcile_tables
     clear_reconcile_store

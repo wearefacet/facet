@@ -46,7 +46,7 @@ end
 #   confirmation;
 # - the current enrollment and its backup codes stay active until the
 #   replacement secret verifies.
-describe "MFA management security" do
+describe "MFA management security", tags: ["db", "redis"] do
   around_each do |example|
     redis_cleanup
     Facet::HTTP::AuthHandler.enabled = true

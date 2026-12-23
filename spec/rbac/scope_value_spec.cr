@@ -9,54 +9,44 @@ module Facet::RBAC
     # ── parse ──────────────────────────────────────────────────────────────
 
     describe ".parse" do
-      it "parses $self as Self type" do
+      it "parses reserved, literal, null and organizational-unit values" do
+        # parses reserved scope values
+        # parses $self as Self type
         sv = ScopeValue.parse("$self")
         sv.type.should eq(ScopeValueType::Self)
         sv.raw.should eq("$self")
-      end
-
-      it "parses $set_name as ContextSet type" do
+        # parses $set_name as ContextSet type
         sv = ScopeValue.parse("$my_teams")
         sv.type.should eq(ScopeValueType::ContextSet)
         sv.raw.should eq("$my_teams")
-      end
-
-      it "parses a literal string as Literal type" do
-        sv = ScopeValue.parse("engineering")
-        sv.type.should eq(ScopeValueType::Literal)
-        sv.raw.should eq("engineering")
-      end
-
-      it "parses a numeric string as Literal type" do
-        sv = ScopeValue.parse("42")
-        sv.type.should eq(ScopeValueType::Literal)
-        sv.raw.should eq("42")
-      end
-
-      it "parses a boolean literal string as Literal type" do
-        sv = ScopeValue.parse("true")
-        sv.type.should eq(ScopeValueType::Literal)
-        sv.raw.should eq("true")
-      end
-
-      it "parses $null as Null type" do
+        # parses $null as Null type
         sv = ScopeValue.parse("$null")
         sv.type.should eq(ScopeValueType::Null)
         sv.raw.should eq("$null")
-      end
-
-      it "does not parse $null as a context set" do
-        ScopeValue.parse("$null").context_set?.should be_false
-        ScopeValue.parse("$null").context_set_name.should be_nil
-      end
-
-      it "parses $organizational_unit as OrganizationalUnit type" do
+        # parses $organizational_unit as OrganizationalUnit type
         sv = ScopeValue.parse("$organizational_unit")
         sv.type.should eq(ScopeValueType::OrganizationalUnit)
         sv.raw.should eq("$organizational_unit")
-      end
 
-      it "does not parse $organizational_unit as a context set" do
+        # parses literal string values
+        # parses a literal string as Literal type
+        sv = ScopeValue.parse("engineering")
+        sv.type.should eq(ScopeValueType::Literal)
+        sv.raw.should eq("engineering")
+        # parses a numeric string as Literal type
+        sv = ScopeValue.parse("42")
+        sv.type.should eq(ScopeValueType::Literal)
+        sv.raw.should eq("42")
+        # parses a boolean literal string as Literal type
+        sv = ScopeValue.parse("true")
+        sv.type.should eq(ScopeValueType::Literal)
+        sv.raw.should eq("true")
+
+        # does not parse $null as a context set
+        ScopeValue.parse("$null").context_set?.should be_false
+        ScopeValue.parse("$null").context_set_name.should be_nil
+
+        # does not parse $organizational_unit as a context set
         ScopeValue.parse("$organizational_unit").context_set?.should be_false
         ScopeValue.parse("$organizational_unit").context_set_name.should be_nil
       end
@@ -65,15 +55,12 @@ module Facet::RBAC
     # ── context_set? ───────────────────────────────────────────────────────
 
     describe "#context_set?" do
-      it "returns true for a context set value" do
+      it "identifies only context set values" do
+        # returns true for a context set value
         ScopeValue.parse("$my_teams").context_set?.should be_true
-      end
-
-      it "returns false for $self" do
+        # returns false for $self
         ScopeValue.parse("$self").context_set?.should be_false
-      end
-
-      it "returns false for a literal" do
+        # returns false for a literal
         ScopeValue.parse("engineering").context_set?.should be_false
       end
     end
@@ -81,15 +68,14 @@ module Facet::RBAC
     # ── context_set_name ───────────────────────────────────────────────────
 
     describe "#context_set_name" do
-      it "returns the name without $ prefix" do
+      it "returns the name without $ prefix, or nil for $self and literals" do
+        # returns the name without $ prefix
         ScopeValue.parse("$my_teams").context_set_name.should eq("my_teams")
-      end
 
-      it "returns nil for $self" do
+        # returns nil for $self
         ScopeValue.parse("$self").context_set_name.should be_nil
-      end
 
-      it "returns nil for a literal" do
+        # returns nil for a literal
         ScopeValue.parse("engineering").context_set_name.should be_nil
       end
     end
@@ -97,15 +83,14 @@ module Facet::RBAC
     # ── equality ───────────────────────────────────────────────────────────
 
     describe "#==" do
-      it "is equal when type and raw match" do
+      it "compares by type and raw" do
+        # is equal when type and raw match
         ScopeValue.parse("$self").should eq(ScopeValue.parse("$self"))
-      end
 
-      it "is not equal when type differs" do
+        # is not equal when type differs
         ScopeValue.parse("$self").should_not eq(ScopeValue.parse("$team"))
-      end
 
-      it "is not equal when raw differs" do
+        # is not equal when raw differs
         ScopeValue.parse("$team_a").should_not eq(ScopeValue.parse("$team_b"))
       end
     end

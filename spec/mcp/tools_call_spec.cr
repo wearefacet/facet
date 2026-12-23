@@ -78,7 +78,7 @@ private def mb22_mcp_with_bytes(bytes : Int32, & : -> Nil) : Nil
   end
 end
 
-describe "MCP tools/call JSON-RPC envelope" do
+describe "MCP tools/call JSON-RPC envelope", tags: "db" do
   before_each do
     with_db do |db|
       seed_iam_doctypes(db)

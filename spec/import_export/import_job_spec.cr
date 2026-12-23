@@ -135,7 +135,20 @@ private def jimp_notification_rows(db : DB::Connection, account_id : String, kin
   )
 end
 
-describe Facet::Document::ImportJob do
+private def jimp_reset : Nil
+  db_truncate_mutations
+  Facet::Doctype::DefinitionStore.cache.clear
+  Facet::Grants::Registry.mark_stale
+  Fiber.current.auth_context = nil
+  Facet::Config.reset!
+  Facet::Config.instance
+  register_seed_currencies
+  with_db(&.exec("DELETE FROM background_jobs"))
+  with_db(&.exec("DELETE FROM notifications"))
+  Facet::Event::Publisher.manager = Facet::Event::InProcessManager.new
+end
+
+describe Facet::Document::ImportJob, tags: "db" do
   before_each do
     Facet::Config.reset!
     Facet::Config.instance
@@ -148,7 +161,8 @@ describe Facet::Document::ImportJob do
   end
 
   describe "success outcome" do
-    it "runs the file end to end: rows exist, report correct, event + notification land" do
+    it "imports JSON, CSV and legacy manifests and reports failures with events" do
+      # runs the file end to end: rows exist, report correct, event + notification land
       with_temp_doctype("jimpok") do |db, domain, dt|
         create_jimp_doctype(db, domain, dt, %({"name": {"type": "string"}}))
         role_id = create_test_role(db, "jimp_owner_role", [
@@ -201,9 +215,9 @@ describe Facet::Document::ImportJob do
         title, _body, _data = rows[0]
         title.should eq("Import ready")
       end
-    end
 
-    it "drives CSV through the same service (decode + report match JSON)" do
+      # drives CSV through the same service (decode + report match JSON)
+      jimp_reset
       with_temp_doctype("jimpcsv") do |db, domain, dt|
         create_jimp_doctype(db, domain, dt,
           %({"label": {"type": "string"}, "price": {"type": "money"}}))
@@ -227,9 +241,9 @@ describe Facet::Document::ImportJob do
           domain, dt, as: String)
         prices.should eq(["EUR", "EUR"])
       end
-    end
 
-    it "reads a legacy JSON manifest from an already queued job" do
+      # reads a legacy JSON manifest from an already queued job
+      jimp_reset
       with_temp_doctype("jimplegacy") do |db, domain, dt|
         create_jimp_doctype(db, domain, dt, %({"name": {"type": "string"}}))
         id = Facet::Util::ScriptHelpers.ulid
@@ -241,9 +255,9 @@ describe Facet::Document::ImportJob do
         jimp_outcome(db, job_id).status.should eq("succeeded")
         jimp_doc_exists(db, domain, dt, id).should be_true
       end
-    end
 
-    it "notifies with the recovery message on a failing row, and emits import_failed" do
+      # notifies with the recovery message on a failing row, and emits import_failed
+      jimp_reset
       with_temp_doctype("jimpfail") do |db, domain, dt|
         create_jimp_doctype(db, domain, dt, %({"name": {"type": "string", "required": true}}))
         role_id = create_test_role(db, "jimp_fail_role", [
@@ -285,7 +299,8 @@ describe Facet::Document::ImportJob do
   end
 
   describe "row-count guard (B-272)" do
-    it "fails a staged import above the limit with the limit named, before any row is written" do
+    it "refuses imports above the row limit and accepts a file at the limit" do
+      # fails a staged import above the limit with the limit named, before any row is written
       original = Facet::Config.instance
       Facet::Config.instance = Facet::Config.new(
         artifact_grant_secret: original.artifact_grant_secret,
@@ -344,9 +359,9 @@ describe Facet::Document::ImportJob do
       ensure
         Facet::Config.instance = original
       end
-    end
 
-    it "imports a file at the limit unchanged" do
+      # imports a file at the limit unchanged
+      jimp_reset
       original = Facet::Config.instance
       Facet::Config.instance = Facet::Config.new(
         artifact_grant_secret: original.artifact_grant_secret,
@@ -419,7 +434,8 @@ describe Facet::Document::ImportJob do
   end
 
   describe "credential revalidation" do
-    it "runs a queued import under a live account and role, then aborts after disablement" do
+    it "revalidates the account and role before an import runs" do
+      # runs a queued import under a live account and role, then aborts after disablement
       with_temp_doctype("jimpcred") do |db, domain, dt|
         create_jimp_doctype(db, domain, dt, %({"name": {"type": "string"}}))
         role_id = create_test_role(db, "jimp_cred_role", [
@@ -442,9 +458,9 @@ describe Facet::Document::ImportJob do
           Facet::Document::ImportJob.new.execute(job)
         end
       end
-    end
 
-    it "aborts a queued import when the role is unassigned from the account" do
+      # aborts a queued import when the role is unassigned from the account
+      jimp_reset
       with_temp_doctype("jimprole") do |db, domain, dt|
         create_jimp_doctype(db, domain, dt, %({"name": {"type": "string"}}))
         role_id = create_test_role(db, "jimp_unassigned_role", [

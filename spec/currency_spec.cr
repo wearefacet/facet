@@ -41,7 +41,7 @@ def delete_currency_document(db : DB::Connection, ticker : String) : Nil
 end
 
 module Facet
-  describe Currency::Registry do
+  describe Currency::Registry, tags: "db" do
     before_each do
       register_seed_currencies
     end

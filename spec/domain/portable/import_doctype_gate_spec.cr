@@ -181,7 +181,7 @@ DTG_DOMAIN_DRIFT = %({
   "fields": {"name": {"type": "string"}}
 })
 
-describe "Domain::Portable import doctype authoring gate (B-302)" do
+describe "Domain::Portable import doctype authoring gate (B-302)", tags: "db" do
   it "refuses a fresh import whose search template references a secret field (422, all-or-nothing)" do
     with_db do |db|
       dtg_reseed_core(db)

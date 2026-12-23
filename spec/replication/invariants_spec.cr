@@ -14,7 +14,7 @@ require "../../src/rbac"
 # create and update and rejects a violation with a 422 — the advisory
 # grant/existence diagnostics stay on `/check`.
 module Facet::Replication
-  describe "replication invariants at authoring time" do
+  describe "replication invariants at authoring time", tags: "db" do
     # ── B-127: secret source field ───────────────────────────────────
 
     it "rejects create of a doctype replicating from a secret field with 422" do

@@ -84,7 +84,7 @@ private def install_enqueue_only_manager : Facet::Jobs::Manager
   mgr
 end
 
-describe Facet::ImportExport::Routes do
+describe Facet::ImportExport::Routes, tags: "db" do
   before_each do
     Facet::Config.reset!
     Facet::Config.instance

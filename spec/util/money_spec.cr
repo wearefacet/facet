@@ -36,20 +36,19 @@ describe Facet::Util::Money do
   # ── Construction ─────────────────────────────────────────────────────
 
   describe ".new" do
-    it "stores value and currency verbatim" do
-      m = Money.new("123.42", "USD")
-      m.value.should eq("123.42")
-      m.currency.should eq("USD")
-    end
-
-    it "accepts an integer-shaped value string" do
-      m = Money.new("0", "JPY")
-      m.value.should eq("0")
-    end
-
-    it "accepts a negative value string" do
-      m = Money.new("-50.00", "EUR")
-      m.value.should eq("-50.00")
+    it "stores valid value and currency strings verbatim" do
+      # stores value and currency verbatim
+      money = Money.new("123.42", "USD")
+      money.value.should eq("123.42")
+      money.currency.should eq("USD")
+      # accepts an integer-shaped value string
+      money = Money.new("0", "JPY")
+      money.value.should eq("0")
+      money.currency.should eq("JPY")
+      # accepts a negative value string
+      money = Money.new("-50.00", "EUR")
+      money.value.should eq("-50.00")
+      money.currency.should eq("EUR")
     end
 
     it "raises ArgumentError on a non-decimal value" do
@@ -72,14 +71,15 @@ describe Facet::Util::Money do
   end
 
   describe ".amount" do
-    it "returns the value as a BigDecimal" do
-      m = Money.new("123.42", "USD")
-      m.amount.should eq(BigDecimal.new("123.42"))
-    end
-
-    it "round-trips the original string (no normalisation)" do
-      m = Money.new("9.99", "EUR")
-      m.amount.to_s.should eq("9.99")
+    it "returns BigDecimal values and preserves their strings" do
+      # returns the value as a BigDecimal
+      amount = Money.new("123.42", "USD").amount
+      amount.should eq(BigDecimal.new("123.42"))
+      amount.to_s.should eq("123.42")
+      # round-trips the original string (no normalisation)
+      amount = Money.new("9.99", "EUR").amount
+      amount.should eq(BigDecimal.new("9.99"))
+      amount.to_s.should eq("9.99")
     end
   end
 
@@ -91,12 +91,6 @@ describe Facet::Util::Money do
       result.amount.should eq(BigDecimal.new("100.50"))
       result.currency.should eq("USD")
     end
-
-    it "raises CurrencyMismatchError on cross-currency" do
-      expect_raises(Facet::Util::CurrencyMismatchError) do
-        Money.new("100", "USD") + Money.new("100", "EUR")
-      end
-    end
   end
 
   describe "#-" do
@@ -105,9 +99,16 @@ describe Facet::Util::Money do
       result.amount.should eq(BigDecimal.new("99.50"))
       result.currency.should eq("USD")
     end
+  end
 
-    it "raises CurrencyMismatchError on cross-currency" do
-      expect_raises(Facet::Util::CurrencyMismatchError) do
+  describe "currency errors" do
+    it "raises CurrencyMismatchError on cross-currency addition and subtraction" do
+      # raises CurrencyMismatchError on cross-currency — addition
+      expect_raises(Facet::Util::CurrencyMismatchError, "Currency mismatch: USD != EUR") do
+        Money.new("100", "USD") + Money.new("100", "EUR")
+      end
+      # raises CurrencyMismatchError on cross-currency — subtraction
+      expect_raises(Facet::Util::CurrencyMismatchError, "Currency mismatch: USD != EUR") do
         Money.new("100", "USD") - Money.new("100", "EUR")
       end
     end
@@ -138,19 +139,14 @@ describe Facet::Util::Money do
   # ── Comparison ───────────────────────────────────────────────────────
 
   describe "#==" do
-    it "is true when value and currency match exactly" do
+    it "compares values and currencies across exact and numeric cases" do
+      # is true when value and currency match exactly
       Money.new("123.42", "USD").should eq(Money.new("123.42", "USD"))
-    end
-
-    it "is false when currencies differ" do
+      # is false when currencies differ
       Money.new("123", "USD").should_not eq(Money.new("123", "EUR"))
-    end
-
-    it "is false when values differ" do
+      # is false when values differ
       Money.new("100", "USD").should_not eq(Money.new("200", "USD"))
-    end
-
-    it "treats numerically-equal strings (e.g. '100' vs '100.00') as equal" do
+      # treats numerically-equal strings (e.g. '100' vs '100.00') as equal
       Money.new("100", "USD").should eq(Money.new("100.00", "USD"))
     end
   end
@@ -164,15 +160,12 @@ describe Facet::Util::Money do
   # ── String representation ────────────────────────────────────────────
 
   describe "#to_s" do
-    it "formats value and currency separated by a space" do
+    it "formats value and currency strings" do
+      # formats value and currency separated by a space
       Money.new("123.42", "USD").to_s.should eq("123.42 USD")
-    end
-
-    it "formats negative values" do
+      # formats negative values
       Money.new("-50.00", "EUR").to_s.should eq("-50.00 EUR")
-    end
-
-    it "formats zero values" do
+      # formats zero values
       Money.new("0", "JPY").to_s.should eq("0 JPY")
     end
   end

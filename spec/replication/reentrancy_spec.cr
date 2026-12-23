@@ -188,7 +188,7 @@ def c_replica(db, c_id) : JSON::Any?
 end
 
 module Facet::Replication
-  describe Handler, tags: "reentrancy" do
+  describe Handler, tags: ["db", "reentrancy"] do
     # ── Reentrancy invariant (plan test 8) ──────────────────────────────
     #
     # A.x → B.replica_x (replicated) → B.c (computed from replica_x)

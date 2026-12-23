@@ -65,7 +65,8 @@ describe "Facet::Telemetry WebSocket handoff" do
     end
   end
 
-  it "keeps ordinary HTTP tracing unchanged" do
+  it "traces ordinary HTTP, exports at upgrade and resets the root on disconnect or upgrade failure" do
+    # keeps ordinary HTTP tracing unchanged
     exporter = HandoffSpecCaptureExporter.new
     OpenTelemetry.configure(&.exporter=(exporter))
     context = handoff_spec_context(false)
@@ -83,9 +84,9 @@ describe "Facet::Telemetry WebSocket handoff" do
     Fiber.current.current_otel_span.should be_nil
     OpenTelemetry.current_trace_id.should be_nil
     Fiber.current.current_otel_trace.should be_nil
-  end
 
-  it "exports at upgrade and retains no child spans in the old root during frame work" do
+    # exports at upgrade and retains no child spans in the old root during frame work
+    Facet::Telemetry.reset_trace!
     exporter = HandoffSpecCaptureExporter.new
     OpenTelemetry.configure(&.exporter=(exporter))
     context = handoff_spec_context(true)
@@ -126,9 +127,9 @@ describe "Facet::Telemetry WebSocket handoff" do
     names.should_not contain("websocket.child")
     handoff_spec_status(handoff_spec_spans(exporter).first).should eq(101_i64)
     root_trace.as(OpenTelemetry::API::Trace).spans.should be_empty
-  end
 
-  it "preserves an exceptional disconnect without a second root export" do
+    # preserves an exceptional disconnect without a second root export
+    Facet::Telemetry.reset_trace!
     exporter = HandoffSpecCaptureExporter.new
     OpenTelemetry.configure(&.exporter=(exporter))
     context = handoff_spec_context(true)
@@ -146,9 +147,9 @@ describe "Facet::Telemetry WebSocket handoff" do
     Fiber.current.current_otel_span.should be_nil
     OpenTelemetry.current_trace_id.should be_nil
     Fiber.current.current_otel_trace.should be_nil
-  end
 
-  it "ends and resets the root when an upgrade fails before handoff" do
+    # ends and resets the root when an upgrade fails before handoff
+    Facet::Telemetry.reset_trace!
     exporter = HandoffSpecCaptureExporter.new
     OpenTelemetry.configure(&.exporter=(exporter))
     context = handoff_spec_context(true)
@@ -170,7 +171,9 @@ describe "Facet::Telemetry WebSocket handoff" do
     Fiber.current.current_otel_trace.should be_nil
   end
 
-  it "contains an exporter failure at handoff and still resets fiber state" do
+  it "contains exporter failures and keeps the route exception" do
+    # contains an exporter failure at handoff and still resets fiber state
+    Facet::Telemetry.reset_trace!
     exporter = HandoffSpecRaisingExporter.new
     OpenTelemetry.configure(&.exporter=(exporter))
     context = handoff_spec_context(true)
@@ -189,9 +192,9 @@ describe "Facet::Telemetry WebSocket handoff" do
     Fiber.current.current_otel_span.should be_nil
     OpenTelemetry.current_trace_id.should be_nil
     Fiber.current.current_otel_trace.should be_nil
-  end
 
-  it "keeps the route exception when the handoff exporter also fails" do
+    # keeps the route exception when the handoff exporter also fails
+    Facet::Telemetry.reset_trace!
     exporter = HandoffSpecRaisingExporter.new
     OpenTelemetry.configure(&.exporter=(exporter))
     context = handoff_spec_context(true)

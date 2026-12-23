@@ -177,7 +177,7 @@ end
 
 # ── Tests ────────────────────────────────────────────────────────────────
 
-describe "HTTP ETag — nested child single reads" do
+describe "HTTP ETag — nested child single reads", tags: "db" do
   before_each do
     rest_etag_seed_customer_contact!
     Fiber.current.auth_context = Facet::RBAC::AuthContext.system
@@ -248,7 +248,7 @@ describe "HTTP ETag — nested child single reads" do
   end
 end
 
-describe "HTTP ETag — nested child collection reads" do
+describe "HTTP ETag — nested child collection reads", tags: "db" do
   before_each do
     rest_etag_seed_customer_contact!
     Fiber.current.auth_context = Facet::RBAC::AuthContext.system
@@ -380,7 +380,7 @@ describe "HTTP ETag — nested child collection reads" do
   end
 end
 
-describe "HTTP ETag — child collection reads follow ancestor authorization" do
+describe "HTTP ETag — child collection reads follow ancestor authorization", tags: "db" do
   before_each do
     rest_etag_seed_scoped_order!
     Fiber.current.auth_context = Facet::RBAC::AuthContext.system
@@ -457,7 +457,7 @@ describe "HTTP ETag — child collection reads follow ancestor authorization" do
   end
 end
 
-describe "HTTP ETag — sidecar collection reads" do
+describe "HTTP ETag — sidecar collection reads", tags: "db" do
   before_each do
     rest_etag_seed_comment_doctype!
     rest_etag_seed_note_host!

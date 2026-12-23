@@ -103,7 +103,7 @@ def stored_mime(db, app_id, path) : String
   db.query_one("SELECT mime_type FROM artifacts WHERE id = $1", artifact_id, as: String)
 end
 
-describe "app hosting dispatch" do
+describe "app hosting dispatch", tags: "db" do
   before_each do
     with_db { |db| seed_app_doctypes(db) }
     Facet::App::Hosting::HostCache.reset
@@ -451,7 +451,7 @@ describe "app hosting dispatch" do
   end
 end
 
-describe "HostAsk endpoint (Caddy on-demand TLS)" do
+describe "HostAsk endpoint (Caddy on-demand TLS)", tags: "db" do
   before_each do
     with_db { |db| seed_app_doctypes(db) }
     Facet::App::Hosting::HostCache.reset

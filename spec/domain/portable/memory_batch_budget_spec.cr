@@ -116,7 +116,8 @@ describe Facet::Domain::Portable::BatchBudget do
     end
   end
 
-  it "streams direct export in id order through a lazy spool" do
+  it "streams direct export in id order through a lazy spool and refuses an over-limit row", tags: "db" do
+    # streams direct export in id order through a lazy spool
     bundle : Facet::Domain::Portable::Archive::Bundle? = nil
     spool_root : String? = nil
     begin
@@ -155,9 +156,12 @@ describe Facet::Domain::Portable::BatchBudget do
         Dir.exists?(root).should be_false
       end
     end
-  end
 
-  it "refuses an over-limit portable export row" do
+    # refuses an over-limit portable export row
+    db_truncate_mutations
+    Facet::Doctype::DefinitionStore.cache.clear
+    Facet::Grants::Registry.mark_stale
+    Fiber.current.auth_context = nil
     with_db do |db|
       portable_reseed_core(db)
       memory_budget_seed_widget(db, "bytehard", ["x" * 500])
@@ -173,7 +177,8 @@ describe Facet::Domain::Portable::BatchBudget do
     end
   end
 
-  it "keeps publish order across ordered keyset byte batches" do
+  it "keeps publish order across ordered keyset byte batches and imports every bulk row across byte chunks", tags: "db" do
+    # keeps publish order across ordered keyset byte batches
     with_db do |db|
       portable_reseed_core(db)
       memory_budget_seed_publish(db, "memorysrc", "memorytgt")
@@ -201,9 +206,12 @@ describe Facet::Domain::Portable::BatchBudget do
       )
       names.should eq(["first", "second", "third", "last"])
     end
-  end
 
-  it "imports every bulk row when source and prepared chunks split on bytes" do
+    # imports every bulk row when source and prepared chunks split on bytes
+    db_truncate_mutations
+    Facet::Doctype::DefinitionStore.cache.clear
+    Facet::Grants::Registry.mark_stale
+    Fiber.current.auth_context = nil
     bundle : Facet::Domain::Portable::Archive::Bundle? = nil
     begin
       with_db do |db|
@@ -233,7 +241,8 @@ describe Facet::Domain::Portable::BatchBudget do
     end
   end
 
-  it "keeps partial split progress and resumes only the missing row" do
+  it "keeps partial split progress and resumes the missing row, and rolls back definitions past the hard byte limit", tags: "db" do
+    # keeps partial split progress and resumes only the missing row
     bundle : Facet::Domain::Portable::Archive::Bundle? = nil
     definitions : Facet::Domain::Portable::Archive::Bundle? = nil
     previous_synchronous = Facet::Index::Manager.synchronous?
@@ -295,20 +304,23 @@ describe Facet::Domain::Portable::BatchBudget do
       definitions.try(&.close)
       bundle.try(&.close)
     end
-  end
 
-  it "rolls back definitions when a bulk row exceeds the hard byte limit" do
-    bundle : Facet::Domain::Portable::Archive::Bundle? = nil
+    # rolls back definitions when a bulk row exceeds the hard byte limit
+    db_truncate_mutations
+    Facet::Doctype::DefinitionStore.cache.clear
+    Facet::Grants::Registry.mark_stale
+    Fiber.current.auth_context = nil
+    bundle2 : Facet::Domain::Portable::Archive::Bundle? = nil
     begin
       with_db do |db|
         portable_reseed_core(db)
         memory_budget_seed_widget(db, "bulkhard", ["x" * 500])
         exported = Facet::Domain::Portable::Export.call(db, "bulkhard", with_documents: true)
           .as(Facet::Domain::Portable::Export::Result)
-        bundle = exported.bundle
+        bundle2 = exported.bundle
 
         result = Facet::Domain::Portable::Import.call(
-          db, bundle,
+          db, bundle2,
           into: "bulkhardtgt",
           bulk_documents: true,
           chunk_bytes: 128_i64,
@@ -321,7 +333,7 @@ describe Facet::Domain::Portable::BatchBudget do
         db.query_one("SELECT count(*) FROM projections WHERE domain = 'bulkhardtgt'", as: Int64).should eq(0)
       end
     ensure
-      bundle.try(&.close)
+      bundle2.try(&.close)
     end
   end
 end
@@ -339,8 +351,9 @@ describe Facet::Domain::Portable::SpoolDocumentSource do
   end
 end
 
-describe Facet::Domain::Portable::BulkDuplicateTracker do
-  it "keys exact values by doctype and path and drops its temporary table" do
+describe Facet::Domain::Portable::BulkDuplicateTracker, tags: "db" do
+  it "keys exact values by doctype and path and drops its temporary table, also after a rollback" do
+    # keys exact values by doctype and path and drops its temporary table
     with_db do |db|
       Facet::Database.with_transaction(db) do |txn|
         tracker = Facet::Domain::Portable::BulkDuplicateTracker.new(txn)
@@ -356,9 +369,8 @@ describe Facet::Domain::Portable::BulkDuplicateTracker do
         as: Bool,
       ).should be_false
     end
-  end
 
-  it "drops the temporary table when Phase A rolls back" do
+    # drops the temporary table when Phase A rolls back
     with_db do |db|
       begin
         Facet::Database.with_transaction(db) do |txn|

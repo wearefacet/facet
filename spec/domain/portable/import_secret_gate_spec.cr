@@ -78,8 +78,8 @@ end
 # the import actioner.
 private SG_HANDLE = "sh_01ABCDEFGHJKMNPQRSTVWXYZ26"
 
-describe "Domain::Portable import secret-leaf gate (B-370)" do
-  it "refuses a plaintext secret value with 422 naming the field, persisting nothing" do
+describe "Domain::Portable import secret-leaf gate (B-370)", tags: "db" do
+  it "refuses plaintext, forged and unadopted secrets, imports absent secrets, and strips on export" do
     with_db do |db|
       sg_reseed_core(db)
 
@@ -106,9 +106,8 @@ describe "Domain::Portable import secret-leaf gate (B-370)" do
         "SELECT count(*) FROM projections WHERE domain = 'sgtarget'",
         as: Int64).should eq(0)
     end
-  end
 
-  it "refuses a forged marker (shape-valid, no slot) with 422 naming the field" do
+      # refuses a forged marker (shape-valid, no slot) with 422 naming the field
     with_db do |db|
       sg_reseed_core(db)
 
@@ -129,9 +128,8 @@ describe "Domain::Portable import secret-leaf gate (B-370)" do
         "SELECT count(*) FROM mutations WHERE domain = 'sgtarget'",
         as: Int64).should eq(0)
     end
-  end
 
-  it "refuses a stage handle with 422 (no staging row exists for the import)" do
+      # refuses a stage handle with 422 (no staging row exists for the import)
     with_db do |db|
       sg_reseed_core(db)
 
@@ -150,9 +148,8 @@ describe "Domain::Portable import secret-leaf gate (B-370)" do
         "SELECT count(*) FROM mutations WHERE domain = 'sgtarget'",
         as: Int64).should eq(0)
     end
-  end
 
-  it "imports a bundle whose secret leaves are absent or null" do
+      # imports a bundle whose secret leaves are absent or null
     with_db do |db|
       sg_reseed_core(db)
 
@@ -176,9 +173,8 @@ describe "Domain::Portable import secret-leaf gate (B-370)" do
         "SELECT count(*) FROM secrets",
         as: Int64).should eq(0)
     end
-  end
 
-  it "imports a bundle for a doctype with no secret fields unchanged" do
+      # imports a bundle for a doctype with no secret fields unchanged
     with_db do |db|
       sg_reseed_core(db)
 
@@ -196,13 +192,12 @@ describe "Domain::Portable import secret-leaf gate (B-370)" do
       result.should be_a(Facet::Domain::Portable::Import::Result)
       result.as(Facet::Domain::Portable::Import::Result).documents_created.should eq(1)
     end
-  end
 
-  # Seeds a live domain whose `Vault` document carries a real secret marker,
-  # so the export has a marker to strip (F09-03). The marker comes from a
-  # staged handle adopted by the document pipeline — the same shape a live
-  # document stores.
-  it "exports a bundle with --omit-secrets that imports on a fresh instance (F09-03)" do
+      # Seeds a live domain whose `Vault` document carries a real secret marker,
+      # so the export has a marker to strip (F09-03). The marker comes from a
+      # staged handle adopted by the document pipeline — the same shape a live
+      # document stores.
+      # exports a bundle with --omit-secrets that imports on a fresh instance (F09-03)
     with_db do |db|
       carried : Facet::Domain::Portable::Archive::Bundle?
       bundle : Facet::Domain::Portable::Archive::Bundle?

@@ -21,7 +21,7 @@ private def mb21_seed_doctype(db : DB::Connection, domain : String, doctype : St
   id
 end
 
-describe "RBAC doctype batch enumeration" do
+describe "RBAC doctype batch enumeration", tags: "db" do
   it "returns every row once across keyset batches and applies domain filters" do
     with_db do |db|
       domain = "mb21#{unique_suffix}"

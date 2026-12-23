@@ -18,7 +18,7 @@ require "../support/agent_tools_helper"
 # - Every mutation of a batch shares one `cause_trace`.
 # - The op cap raises (`Capped`).
 # - A malformed op fails before any transaction opens.
-describe "AgentTools::Batch" do
+describe "AgentTools::Batch", tags: "db" do
   before_each do
     with_db do |db|
       seed_iam_doctypes(db)

@@ -194,7 +194,7 @@ ensure
   Facet::Config.instance = original.not_nil!
 end
 
-describe "Artifact HTTP routes" do
+describe "Artifact HTTP routes", tags: "db" do
   before_each { truncate_routes_tables }
 
   it "POST /Api/core/artifacts rejects system uploads with 403" do

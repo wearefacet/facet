@@ -85,7 +85,7 @@ private def igo_import(bytes : Bytes | String, query : String, auth : Facet::RBA
   call_api_raw_as(request, auth)
 end
 
-describe "Domain import gate order (B-208)" do
+describe "Domain import gate order (B-208)", tags: "db" do
   it "answers 403 before the format contract when into names the target" do
     igo_install_manager
     with_db do |db|

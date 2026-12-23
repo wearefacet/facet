@@ -25,7 +25,7 @@ HTTPTest.init
 # are CSRF-checked. Deleting an in-flight access token's session does NOT
 # kill the access token — it dies on its ≤15-min TTL on the next refresh.
 
-describe "IAM /Api/iam/sessions*" do
+describe "IAM /Api/iam/sessions*", tags: ["db", "redis"] do
   around_each do |example|
     redis_cleanup
     Facet::HTTP::AuthHandler.enabled = true
@@ -41,12 +41,14 @@ describe "IAM /Api/iam/sessions*" do
     with_db { |db| seed_iam_doctypes(db) }
   end
 
-  it "GET /Api/iam/sessions requires authentication" do
+  it "lists, revokes and guards caller sessions across browser and app sessions" do
+    # GET /Api/iam/sessions requires authentication
     resp = call_api(HTTP::Request.new("GET", "/Api/iam/sessions"))
     assert_http_status(resp, 401)
-  end
 
-  it "GET /Api/iam/sessions lists the caller's browser and app sessions" do
+    reset_sessions_routes_scenario!
+
+    # GET /Api/iam/sessions lists the caller's browser and app sessions
     with_db do |db|
       account_id = create_test_account(db, email: "sessions@example.com", password: "pw-pw-pw")
       # Create one browser session + one app session directly via RedisSession.
@@ -75,9 +77,10 @@ describe "IAM /Api/iam/sessions*" do
       browser_entry = sessions.find!(&.["session_id"].as_s.==(browser_sid))
       browser_entry["app"]?.try(&.as_s?).should be_nil
     end
-  end
 
-  it "DELETE /Api/iam/sessions/:session_id revokes one of the caller's sessions" do
+    reset_sessions_routes_scenario!
+
+    # DELETE /Api/iam/sessions/:session_id revokes one of the caller's sessions
     with_db do |db|
       account_id = create_test_account(db, email: "revoke@example.com", password: "pw-pw-pw")
       sid, _ = Facet::IAM::RedisSession.create(account_id: account_id, active_role: "admin")
@@ -93,9 +96,10 @@ describe "IAM /Api/iam/sessions*" do
 
       Facet::IAM::RedisSession.load(sid).should be_nil
     end
-  end
 
-  it "DELETE /Api/iam/sessions/:session_id is idempotent on a missing session" do
+    reset_sessions_routes_scenario!
+
+    # DELETE /Api/iam/sessions/:session_id is idempotent on a missing session
     with_db do |db|
       create_test_account(db, email: "idem@example.com", password: "pw-pw-pw")
       token = login_token("idem@example.com", "pw-pw-pw")
@@ -108,9 +112,10 @@ describe "IAM /Api/iam/sessions*" do
       body["ok"].as_bool.should be_true
       body["revoked"].as_bool.should be_false
     end
-  end
 
-  it "DELETE /Api/iam/sessions/:session_id rejects another user's session (non-disclosing 403)" do
+    reset_sessions_routes_scenario!
+
+    # DELETE /Api/iam/sessions/:session_id rejects another user's session (non-disclosing 403)
     with_db do |db|
       owner_id = create_test_account(db, email: "owner@example.com", password: "pw-pw-pw",
         roles: ["iam.Roles.admin"], default_role: "iam.Roles.admin")
@@ -128,9 +133,10 @@ describe "IAM /Api/iam/sessions*" do
       # The victim's session is still alive.
       Facet::IAM::RedisSession.load(victim_sid).should_not be_nil
     end
-  end
 
-  it "DELETE /Api/iam/sessions/:session_id requires the CSRF header" do
+    reset_sessions_routes_scenario!
+
+    # DELETE /Api/iam/sessions/:session_id requires the CSRF header
     with_db do |db|
       create_test_account(db, email: "csrf@example.com", password: "pw-pw-pw")
       token = login_token("csrf@example.com", "pw-pw-pw")
@@ -145,9 +151,10 @@ describe "IAM /Api/iam/sessions*" do
       # reads.
       JSON.parse(resp.body.to_s)["error"]?.to_s.should contain("CSRF")
     end
-  end
 
-  it "DELETE /Api/iam/apps/:app_id/sessions revokes the caller's sessions for the app" do
+    reset_sessions_routes_scenario!
+
+    # DELETE /Api/iam/apps/:app_id/sessions revokes the caller's sessions for the app
     with_db do |db|
       account_id = create_test_account(db, email: "apprevoke@example.com", password: "pw-pw-pw")
       app_a = "01FAKEAPP_A_000000000000"
@@ -172,4 +179,15 @@ describe "IAM /Api/iam/sessions*" do
       Facet::IAM::RedisSession.load(b1).should_not be_nil
     end
   end
+end
+
+# Re-establishes the group `before_each` and `around_each` cleanup contract
+# between inlined scenarios.
+private def reset_sessions_routes_scenario! : Nil
+  db_truncate_mutations
+  Facet::Doctype::DefinitionStore.cache.clear
+  Facet::Grants::Registry.mark_stale
+  Fiber.current.auth_context = nil
+  redis_cleanup
+  with_db { |db| seed_iam_doctypes(db) }
 end

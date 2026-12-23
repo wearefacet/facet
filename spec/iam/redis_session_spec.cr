@@ -4,7 +4,7 @@
 require "../spec_helper"
 require "../../src/iam/redis_session"
 
-describe Facet::IAM::RedisSession do
+describe Facet::IAM::RedisSession, tags: "redis" do
   # RedisSession uses a module-level redis method that creates a new connection
   # each time. We clean up all IAM keys before each test.
   before_each do
@@ -16,7 +16,9 @@ describe Facet::IAM::RedisSession do
   end
 
   describe ".create and .load" do
-    it "creates a session and loads it" do
+    it "creates and loads sessions with optional fields, delivery modes, kinds and legacy inference" do
+
+      # creates a session and loads it
       session_id, refresh_id = Facet::IAM::RedisSession.create(
         account_id: "account_123",
         active_role: "iam.Roles.admin",
@@ -33,13 +35,13 @@ describe Facet::IAM::RedisSession do
       session.try(&.user_agent).should eq("TestAgent/1.0")
       session.try(&.ip).should eq("127.0.0.1")
       session.try(&.refresh_id).should eq(refresh_id)
-    end
 
-    it "returns nil for a non-existent session" do
+      # returns nil for a non-existent session
+      redis_cleanup
       Facet::IAM::RedisSession.load("nonexistent").should be_nil
-    end
 
-    it "creates a session without optional fields" do
+      # creates a session without optional fields
+      redis_cleanup
       session_id, _refresh_id = Facet::IAM::RedisSession.create(
         account_id: "account_123",
         active_role: "iam.Roles.viewer",
@@ -48,18 +50,18 @@ describe Facet::IAM::RedisSession do
       session.should_not be_nil
       session.try(&.user_agent).should be_nil
       session.try(&.ip).should be_nil
-    end
 
-    it "reads the delivery mode as cookie when the flag is absent" do
+      # reads the delivery mode as cookie when the flag is absent
+      redis_cleanup
       session_id, _ = Facet::IAM::RedisSession.create(
         account_id: "account_123",
         active_role: "iam.Roles.admin",
       )
       session = Facet::IAM::RedisSession.load(session_id).not_nil!
       session.token_delivery.should eq(Facet::IAM::RedisSession::DELIVERY_COOKIE)
-    end
 
-    it "stores body delivery when the creation asks for it" do
+      # stores body delivery when the creation asks for it
+      redis_cleanup
       session_id, _ = Facet::IAM::RedisSession.create(
         account_id: "account_123",
         active_role: "iam.Roles.admin",
@@ -67,9 +69,9 @@ describe Facet::IAM::RedisSession do
       )
       session = Facet::IAM::RedisSession.load(session_id).not_nil!
       session.token_delivery.should eq(Facet::IAM::RedisSession::DELIVERY_BODY)
-    end
 
-    it "keeps the delivery mode across rotation" do
+      # keeps the delivery mode across rotation
+      redis_cleanup
       session_id, _ = Facet::IAM::RedisSession.create(
         account_id: "account_123",
         active_role: "iam.Roles.admin",
@@ -78,9 +80,9 @@ describe Facet::IAM::RedisSession do
       Facet::IAM::RedisSession.rotate(session_id)
       session = Facet::IAM::RedisSession.load(session_id).not_nil!
       session.token_delivery.should eq(Facet::IAM::RedisSession::DELIVERY_BODY)
-    end
 
-    it "stores the explicit browser kind and leaves the role unpinned" do
+      # stores the explicit browser kind and leaves the role unpinned
+      redis_cleanup
       session_id, _ = Facet::IAM::RedisSession.create(
         account_id: "account_123",
         active_role: "iam.Roles.admin",
@@ -89,9 +91,9 @@ describe Facet::IAM::RedisSession do
       session.kind.should eq(Facet::IAM::RedisSession::KIND_BROWSER)
       session.audience.should be_empty
       session.role_pinned.should be_false
-    end
 
-    it "infers app kind for a legacy row with an app binding" do
+      # infers app kind for a legacy row with an app binding
+      redis_cleanup
       session_id, _ = Facet::IAM::RedisSession.create_app_session(
         account_id: "account_123", active_role: "iam.Roles.admin",
         app: "01FAKEAPP0000000000000", client_id: "cid_app_client")
@@ -101,9 +103,9 @@ describe Facet::IAM::RedisSession do
       session = Facet::IAM::RedisSession.load(session_id).not_nil!
       session.kind.should eq(Facet::IAM::RedisSession::KIND_APP)
       session.role_pinned.should be_true
-    end
 
-    it "keeps a legacy unbound row's kind unknown and pins its role" do
+      # keeps a legacy unbound row's kind unknown and pins its role
+      redis_cleanup
       session_id, _ = Facet::IAM::RedisSession.create(
         account_id: "account_123", active_role: "iam.Roles.admin")
       Facet::Redis.with_client do |r|
@@ -116,7 +118,9 @@ describe Facet::IAM::RedisSession do
   end
 
   describe ".create_app_session and .load" do
-    it "stores the client id on an app session" do
+    it "stores, omits and rotates app session client ids" do
+
+      # stores the client id on an app session
       session_id, refresh_id = Facet::IAM::RedisSession.create_app_session(
         account_id: "account_123",
         active_role: "iam.Roles.admin",
@@ -129,9 +133,9 @@ describe Facet::IAM::RedisSession do
       session.refresh_id.should eq(refresh_id)
       session.kind.should eq(Facet::IAM::RedisSession::KIND_APP)
       session.role_pinned.should be_true
-    end
 
-    it "keeps no client id on a browser session" do
+      # keeps no client id on a browser session
+      redis_cleanup
       session_id, _ = Facet::IAM::RedisSession.create(
         account_id: "account_123",
         active_role: "iam.Roles.admin",
@@ -141,9 +145,9 @@ describe Facet::IAM::RedisSession do
       # The empty string is the record's absent value — the hash carries no
       # `client_id` field at all for a browser session.
       session.client_id.should be_empty
-    end
 
-    it "keeps the client id across rotation" do
+      # keeps the client id across rotation
+      redis_cleanup
       session_id, _ = Facet::IAM::RedisSession.create_app_session(
         account_id: "account_123",
         active_role: "iam.Roles.admin",
@@ -157,7 +161,9 @@ describe Facet::IAM::RedisSession do
   end
 
   describe ".create_mcp_session and .load" do
-    it "stores kind, audience, client binding, and role pinning" do
+    it "stores mcp session kind, audience, client binding and role pinning" do
+
+      # stores kind, audience, client binding, and role pinning
       session_id, refresh_id = Facet::IAM::RedisSession.create_mcp_session(
         account_id: "account_123",
         active_role: "iam.Roles.editor",
@@ -175,7 +181,9 @@ describe Facet::IAM::RedisSession do
   end
 
   describe ".rotate" do
-    it "rotates the refresh_id and stores the previous one" do
+    it "rotates refresh ids, updates roles, refuses pinned changes and stays atomic" do
+
+      # rotates the refresh_id and stores the previous one
       session_id, refresh_id = Facet::IAM::RedisSession.create(
         account_id: "account_123",
         active_role: "iam.Roles.admin",
@@ -187,9 +195,9 @@ describe Facet::IAM::RedisSession do
       session = Facet::IAM::RedisSession.load(session_id)
       session.try(&.refresh_id).should eq(new_refresh)
       session.try(&.prev_refresh_id).should eq(refresh_id)
-    end
 
-    it "updates active_role when provided" do
+      # updates active_role when provided
+      redis_cleanup
       session_id, _ = Facet::IAM::RedisSession.create(
         account_id: "account_123",
         active_role: "iam.Roles.admin",
@@ -197,13 +205,13 @@ describe Facet::IAM::RedisSession do
       Facet::IAM::RedisSession.rotate(session_id, active_role: "iam.Roles.editor")
       session = Facet::IAM::RedisSession.load(session_id)
       session.try(&.active_role).should eq("iam.Roles.editor")
-    end
 
-    it "returns nil for a non-existent session" do
+      # returns nil for a non-existent session
+      redis_cleanup
       Facet::IAM::RedisSession.rotate("nonexistent").should be_nil
-    end
 
-    it "refuses a role change on a pinned session" do
+      # refuses a role change on a pinned session
+      redis_cleanup
       session_id, refresh_id = Facet::IAM::RedisSession.create_mcp_session(
         account_id: "account_123", active_role: "iam.Roles.editor",
         client_id: "cid_mcp_client",
@@ -215,9 +223,9 @@ describe Facet::IAM::RedisSession do
       session = Facet::IAM::RedisSession.load(session_id).not_nil!
       session.active_role.should eq("iam.Roles.editor")
       session.refresh_id.should eq(refresh_id)
-    end
 
-    it "keeps exactly one winner under concurrent rotation (atomicity)" do
+      # keeps exactly one winner under concurrent rotation (atomicity)
+      redis_cleanup
       session_id, refresh_id = Facet::IAM::RedisSession.create(
         account_id: "account_123",
         active_role: "iam.Roles.admin",
@@ -260,16 +268,18 @@ describe Facet::IAM::RedisSession do
   end
 
   describe ".validate_refresh_id" do
-    it "returns :valid when refresh_id matches" do
+    it "validates current, grace and stale refresh ids" do
+
+      # returns :valid when refresh_id matches
       session_id, refresh_id = Facet::IAM::RedisSession.create(
         account_id: "account_123",
         active_role: "iam.Roles.admin",
       )
       session = Facet::IAM::RedisSession.load(session_id).not_nil!
       Facet::IAM::RedisSession.validate_refresh_id(session, refresh_id).should eq(:valid)
-    end
 
-    it "returns :grace when prev_refresh_id matches" do
+      # returns :grace when prev_refresh_id matches
+      redis_cleanup
       session_id, refresh_id = Facet::IAM::RedisSession.create(
         account_id: "account_123",
         active_role: "iam.Roles.admin",
@@ -278,9 +288,9 @@ describe Facet::IAM::RedisSession do
       session = Facet::IAM::RedisSession.load(session_id).not_nil!
       Facet::IAM::RedisSession.validate_refresh_id(session, refresh_id).should eq(:grace)
       Facet::IAM::RedisSession.validate_refresh_id(session, new_refresh).should eq(:valid)
-    end
 
-    it "returns :stale for an unknown refresh_id" do
+      # returns :stale for an unknown refresh_id
+      redis_cleanup
       session_id, _ = Facet::IAM::RedisSession.create(
         account_id: "account_123",
         active_role: "iam.Roles.admin",
@@ -291,7 +301,9 @@ describe Facet::IAM::RedisSession do
   end
 
   describe ".delete" do
-    it "deletes a session and removes it from account_sessions" do
+    it "deletes a session and removes it from account sessions" do
+
+      # deletes a session and removes it from account_sessions
       session_id, _ = Facet::IAM::RedisSession.create(
         account_id: "account_123",
         active_role: "iam.Roles.admin",
@@ -303,6 +315,8 @@ describe Facet::IAM::RedisSession do
 
   describe ".list_account_sessions" do
     it "lists all sessions for an account" do
+
+      # lists all sessions for an account
       sid1, _ = Facet::IAM::RedisSession.create(account_id: "account_123", active_role: "iam.Roles.admin")
       sid2, _ = Facet::IAM::RedisSession.create(account_id: "account_123", active_role: "iam.Roles.editor")
       sid3, _ = Facet::IAM::RedisSession.create(account_id: "account_456", active_role: "iam.Roles.viewer")

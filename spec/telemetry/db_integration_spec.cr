@@ -46,7 +46,7 @@ private def statements : Array(String)
   query_spans.compact_map { |s| attribute(s, "db.statement") }
 end
 
-describe "Telemetry DB integration" do
+describe "Telemetry DB integration", tags: "db" do
   # NOTE: `before_all` cannot be used here — Kemal bakes its own global
   # `before_all` (HTTP filter DSL) into the top-level scope, which shadows the
   # spec hook inside describe blocks. Swap the exporter per example instead.

@@ -79,7 +79,7 @@ private def ia_seed_view(db, parent_qualified : String, kind : String) : Nil
   )
 end
 
-describe "Domain::Portable::Import authorization preflight" do
+describe "Domain::Portable::Import authorization preflight", tags: "db" do
   before_each do
     with_db do |db|
       restore_seeded_baseline(db)

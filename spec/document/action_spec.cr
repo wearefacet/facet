@@ -43,8 +43,17 @@ private def action_tombstone_mutation_count(db : DB::Connection, domain : String
   )
 end
 
-describe Facet::Document::Action do
-  it "executes a named action on a document" do
+private def reset_action_spec_state
+  db_truncate_mutations
+  Facet::Doctype::DefinitionStore.cache.clear
+  Facet::Grants::Registry.mark_stale
+  Fiber.current.auth_context = nil
+end
+
+describe Facet::Document::Action, tags: "db" do
+  it "covers action execution, validation, errors, hooks, arguments, and tombstone guards" do
+    # action results preserve content and mutation oracles
+    # executes a named action on a document
     with_temp_doctype("actbasic") do |db, domain, doctype|
       ensure_domain(db, domain)
       script = <<-LUA
@@ -69,9 +78,66 @@ describe Facet::Document::Action do
       action_res.projection.content["status"].as_s.should eq("published")
       action_res.mutation_id.should_not be_empty
     end
-  end
 
-  it "binds the update lifecycle hook to named actions (B-291)" do
+    # returns the existing projection when the action makes no changes
+    with_temp_doctype("actnop") do |db, domain, doctype|
+      ensure_domain(db, domain)
+      script = <<-LUA
+        local export = {}
+        function export.create(ctx) end
+        function export.noop(ctx, args) end
+        return export
+      LUA
+      fields = %({"title": {"type": "string"}})
+      actions = %({"noop": {"args": {}}})
+      defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": #{fields}, "actions": #{actions}, "script": #{script.to_json}})
+      Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system)
+
+      doc_res = Facet::Document::Create.call(db, domain, doctype, %({"title": "Noop"}), Facet::RBAC::AuthContext.system)
+      doc_id = expect_create_success(doc_res).projection.id
+
+      result = Facet::Document::Action.call(db, domain, doctype, doc_id, "noop", "{}", Facet::RBAC::AuthContext.system)
+      result.should be_a(Facet::Document::Action::Result)
+      action_res = result.as(Facet::Document::Action::Result)
+      action_res.projection.content["title"].as_s.should eq("Noop")
+    end
+
+    # re-evaluates computed fields after action execution
+    with_temp_doctype("actcomp") do |db, domain, doctype|
+      ensure_domain(db, domain)
+      script = <<-LUA
+        local export = {}
+        function export.create(ctx) end
+        function export.rename(ctx, args)
+          ctx.root.name = args.new_name
+        end
+        function export.compute_slug(ctx)
+          if ctx.root.name then
+            return ctx.root.name:lower():gsub("%s+", "-")
+          end
+          return nil
+        end
+        return export
+      LUA
+      fields = %({
+        "name": {"type": "string"},
+        "slug": {"type": "data", "compute": "slug", "compute_when": ["name"]}
+      })
+      actions = %({"rename": {"args": {"new_name": {"type": "string", "required": true}}}})
+      defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": #{fields}, "actions": #{actions}, "script": #{script.to_json}})
+      Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system)
+
+      doc_res = Facet::Document::Create.call(db, domain, doctype, %({"name": "Original"}), Facet::RBAC::AuthContext.system)
+      doc_id = expect_create_success(doc_res).projection.id
+
+      result = Facet::Document::Action.call(db, domain, doctype, doc_id, "rename", %({"new_name": "My Document"}), Facet::RBAC::AuthContext.system)
+      result.should be_a(Facet::Document::Action::Result)
+      action_res = result.as(Facet::Document::Action::Result)
+      action_res.projection.content["slug"].as_s.should eq("my-document")
+    end
+
+    # binds the update lifecycle hook to named actions (B-291)
+    reset_action_spec_state
     with_temp_doctype("actguard") do |db, domain, doctype|
       ensure_domain(db, domain)
       script = <<-LUA
@@ -125,9 +191,9 @@ describe Facet::Document::Action do
       ok_res.should be_a(Facet::Document::Action::Result)
       ok_res.as(Facet::Document::Action::Result).projection.content["status"].as_s.should eq("review")
     end
-  end
 
-  it "exposes ctx.action to every hook on the action path and stays absent on PATCH" do
+    # exposes ctx.action to every hook on the action path and stays absent on PATCH
+    reset_action_spec_state
     with_temp_doctype("actctx") do |db, domain, doctype|
       ensure_domain(db, domain)
       script = <<-LUA
@@ -163,9 +229,9 @@ describe Facet::Document::Action do
       patch_proj.content["updated_via"].as_s.should eq("patch")
       patch_proj.content["validate_saw"].as_s.should eq("none")
     end
-  end
 
-  it "exposes ctx.changed to the update hook on the action path only" do
+    # exposes ctx.changed to the update hook on the action path only
+    reset_action_spec_state
     with_temp_doctype("actdiff") do |db, domain, doctype|
       ensure_domain(db, domain)
       script = <<-LUA
@@ -199,9 +265,10 @@ describe Facet::Document::Action do
       patch_res.should be_a(Facet::Document::Update::Result)
       patch_res.as(Facet::Document::Update::Result).projection.content["changed_seen"].as_s.should eq("none")
     end
-  end
 
-  it "maps a Lua runtime error in the action-path update hook to a 422" do
+    # action errors preserve status, message, and detail oracles
+    reset_action_spec_state
+    # maps a Lua runtime error in the action-path update hook to a 422
     with_temp_doctype("actuerr") do |db, domain, doctype|
       ensure_domain(db, domain)
       script = <<-LUA
@@ -229,19 +296,8 @@ describe Facet::Document::Action do
       err.message.should start_with("Script error: ")
       err.message.should contain("no_such_helper")
     end
-  end
 
-  it "returns a non-disclosing 404 for an unknown doctype" do
-    with_db do |db|
-      result = Facet::Document::Action.call(db, "nonexistent", "Unknown", "some-id", "promote", "{}", Facet::RBAC::AuthContext.system)
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(404)
-      err.message.should contain("not found")
-    end
-  end
-
-  it "returns 404 for an unknown action" do
+    # returns 404 for an unknown action
     with_temp_doctype("actunkn") do |db, domain, doctype|
       ensure_domain(db, domain)
       script = <<-LUA
@@ -262,59 +318,8 @@ describe Facet::Document::Action do
       err.status.should eq(404)
       err.message.should contain("Unknown action")
     end
-  end
 
-  it "returns 404 for a non-existent document" do
-    with_temp_doctype("actnf") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      script = <<-LUA
-        local export = {}
-        function export.create(ctx) end
-        function export.promote(ctx, args) end
-        return export
-      LUA
-      fields = %({"title": {"type": "string"}})
-      actions = %({"promote": {"args": {}}})
-      defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": #{fields}, "actions": #{actions}, "script": #{script.to_json}})
-      Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system)
-
-      result = Facet::Document::Action.call(db, domain, doctype, "nonexistent", "promote", "{}", Facet::RBAC::AuthContext.system)
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(404)
-      err.message.should contain("not found")
-    end
-  end
-
-  it "returns 422 when the doctype has no script (B-299)" do
-    with_temp_doctype("actnoscr") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      actions = %({"promote": {"args": {}}})
-      # Authoring now rejects actions without a script; seed the legacy
-      # definition directly through the mutation log to exercise the
-      # runtime guard.
-      defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"title": {"type": "string"}}, "actions": #{actions}})
-      parsed = Facet::Doctype::DoctypeDefinition.from_json(defn)
-      Facet::Mutation::Client.create(
-        db, "core", "DocType",
-        doc_id: "#{domain}.#{doctype}",
-        content: parsed.to_json,
-        actioner_id: "system:test",
-      )
-      Facet::Doctype::DefinitionStore.invalidate("#{domain}.#{doctype}")
-
-      doc_res = Facet::Document::Create.call(db, domain, doctype, %({"title": "Task"}), Facet::RBAC::AuthContext.system)
-      doc_id = expect_create_success(doc_res).projection.id
-
-      result = Facet::Document::Action.call(db, domain, doctype, doc_id, "promote", "{}", Facet::RBAC::AuthContext.system)
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(422)
-      err.message.should contain("No script defined")
-    end
-  end
-
-  it "returns 422 for invalid JSON in action arguments" do
+    # returns 422 for invalid JSON in action arguments
     with_temp_doctype("actjson") do |db, domain, doctype|
       ensure_domain(db, domain)
       script = <<-LUA
@@ -336,9 +341,8 @@ describe Facet::Document::Action do
       err.status.should eq(422)
       err.message.should contain("Invalid JSON")
     end
-  end
 
-  it "returns 422 when required action arguments are missing" do
+    # returns 422 when required action arguments are missing
     with_temp_doctype("actargs") do |db, domain, doctype|
       ensure_domain(db, domain)
       script = <<-LUA
@@ -362,9 +366,8 @@ describe Facet::Document::Action do
       err.message.should contain("Invalid action arguments")
       err.details.not_nil!.any? { |e| e.field == "new_status" && e.code == "required" }.should be_true
     end
-  end
 
-  it "returns 422 when the Lua action calls ctx.error()" do
+    # returns 422 when the Lua action calls ctx.error()
     with_temp_doctype("acterr") do |db, domain, doctype|
       ensure_domain(db, domain)
       script = <<-LUA
@@ -392,9 +395,94 @@ describe Facet::Document::Action do
       err.message.should contain("failed")
       err.details.not_nil!.map(&.message).should contain("cannot archive directly via promote")
     end
-  end
 
-  it "surfaces a refused nested document.create with the guard's native 422 (B-30)" do
+    # answers 422 with the Lua message when an action raises an uncaught Lua error (B-131)
+    with_temp_doctype("actbug") do |db, domain, doctype|
+      ensure_domain(db, domain)
+      script = <<-LUA
+        local export = {}
+        function export.create(ctx) end
+        function export.boom(ctx, args)
+          no_such_helper()
+        end
+        return export
+      LUA
+      actions = %({"boom": {"args": {}}})
+      defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"title": {"type": "string"}}, "actions": #{actions}, "script": #{script.to_json}})
+      Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system)
+
+      doc_id = expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"title": "T"}), Facet::RBAC::AuthContext.system)).projection.id
+
+      result = Facet::Document::Action.call(db, domain, doctype, doc_id, "boom", "{}", Facet::RBAC::AuthContext.system)
+      result.should be_a(Facet::ServiceError)
+      err = result.as(Facet::ServiceError)
+      err.status.should eq(422)
+      err.message.should start_with("Script error: ")
+      err.message.should contain("no_such_helper")
+    end
+
+    # returns a non-disclosing 404 for an unknown doctype
+    reset_action_spec_state
+    with_db do |db|
+      result = Facet::Document::Action.call(db, "nonexistent", "Unknown", "some-id", "promote", "{}", Facet::RBAC::AuthContext.system)
+      result.should be_a(Facet::ServiceError)
+      err = result.as(Facet::ServiceError)
+      err.status.should eq(404)
+      err.message.should contain("not found")
+    end
+
+    # returns 404 for a non-existent document
+    reset_action_spec_state
+    with_temp_doctype("actnf") do |db, domain, doctype|
+      ensure_domain(db, domain)
+      script = <<-LUA
+        local export = {}
+        function export.create(ctx) end
+        function export.promote(ctx, args) end
+        return export
+      LUA
+      fields = %({"title": {"type": "string"}})
+      actions = %({"promote": {"args": {}}})
+      defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": #{fields}, "actions": #{actions}, "script": #{script.to_json}})
+      Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system)
+
+      result = Facet::Document::Action.call(db, domain, doctype, "nonexistent", "promote", "{}", Facet::RBAC::AuthContext.system)
+      result.should be_a(Facet::ServiceError)
+      err = result.as(Facet::ServiceError)
+      err.status.should eq(404)
+      err.message.should contain("not found")
+    end
+
+    # returns 422 when the doctype has no script (B-299)
+    reset_action_spec_state
+    with_temp_doctype("actnoscr") do |db, domain, doctype|
+      ensure_domain(db, domain)
+      actions = %({"promote": {"args": {}}})
+      # Authoring now rejects actions without a script; seed the legacy
+      # definition directly through the mutation log to exercise the
+      # runtime guard.
+      defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"title": {"type": "string"}}, "actions": #{actions}})
+      parsed = Facet::Doctype::DoctypeDefinition.from_json(defn)
+      Facet::Mutation::Client.create(
+        db, "core", "DocType",
+        doc_id: "#{domain}.#{doctype}",
+        content: parsed.to_json,
+        actioner_id: "system:test",
+      )
+      Facet::Doctype::DefinitionStore.invalidate("#{domain}.#{doctype}")
+
+      doc_res = Facet::Document::Create.call(db, domain, doctype, %({"title": "Task"}), Facet::RBAC::AuthContext.system)
+      doc_id = expect_create_success(doc_res).projection.id
+
+      result = Facet::Document::Action.call(db, domain, doctype, doc_id, "promote", "{}", Facet::RBAC::AuthContext.system)
+      result.should be_a(Facet::ServiceError)
+      err = result.as(Facet::ServiceError)
+      err.status.should eq(422)
+      err.message.should contain("No script defined")
+    end
+
+    # surfaces a refused nested document.create with the guard's native 422 (B-30)
+    reset_action_spec_state
     with_temp_doctype("actguard") do |db, domain, doctype|
       ensure_domain(db, domain)
       child_dt = "#{doctype}Kid"
@@ -426,11 +514,10 @@ describe Facet::Document::Action do
         domain, child_dt, as: Int64)
       count.should eq(0)
     end
-  end
 
-  # ── Cross-domain read denial (G4) is a catchable Lua error (B-48) ─────
-
-  it "catches a grant-denied cross-domain document.list with pcall and completes the action (B-48)" do
+    # catches a grant-denied cross-domain document.list with pcall and completes the action (B-48)
+    # ── Cross-domain read denial (G4) is a catchable Lua error (B-48) ─────
+    reset_action_spec_state
     with_temp_doctype("actxlist") do |db, domain, doctype|
       ensure_domain(db, domain)
       ensure_domain(db, "xlistforeign")
@@ -463,9 +550,9 @@ describe Facet::Document::Action do
       # pcall caught the denial (ok == false) and the script continued.
       content["read_path"].as_s.should start_with("denied: Cross-domain read denied")
     end
-  end
 
-  it "surfaces an uncaught grant-denied cross-domain document.list as 422 (B-48)" do
+    # surfaces an uncaught grant-denied cross-domain document.list as 422 (B-48)
+    reset_action_spec_state
     with_temp_doctype("actxlistraw") do |db, domain, doctype|
       ensure_domain(db, domain)
       ensure_domain(db, "xlistforeign")
@@ -495,9 +582,9 @@ describe Facet::Document::Action do
       err.message.should contain("xlistforeign")
       err.message.should contain("Ledger")
     end
-  end
 
-  it "catches a grant-denied cross-domain document.get with pcall and completes the action (B-48)" do
+    # catches a grant-denied cross-domain document.get with pcall and completes the action (B-48)
+    reset_action_spec_state
     with_temp_doctype("actxget") do |db, domain, doctype|
       ensure_domain(db, domain)
       ensure_domain(db, "xlistforeign")
@@ -529,9 +616,9 @@ describe Facet::Document::Action do
       content = result.as(Facet::Document::Action::Result).projection.content
       content["read_path"].as_s.should eq("fallback")
     end
-  end
 
-  it "surfaces an uncaught grant-denied cross-domain document.get as 422 (B-48)" do
+    # surfaces an uncaught grant-denied cross-domain document.get as 422 (B-48)
+    reset_action_spec_state
     with_temp_doctype("actxgetraw") do |db, domain, doctype|
       ensure_domain(db, domain)
       ensure_domain(db, "xlistforeign")
@@ -559,13 +646,12 @@ describe Facet::Document::Action do
       err.status.should eq(422)
       err.message.should contain("Cross-domain read denied")
     end
-  end
 
-  # ── Write doctype-name form (B-386) ──────────────────────────
-
-  # Writes accept the bare doctype, plus a qualified name whose domain is
-  # the script's own domain (stripped). A foreign qualifier is refused fast.
-  it "accepts a qualified own-domain doctype name on every document write (B-386)" do
+    # accepts a qualified own-domain doctype name on every document write (B-386)
+    # ── Write doctype-name form (B-386) ──────────────────────────
+    # Writes accept the bare doctype, plus a qualified name whose domain is
+    # the script's own domain (stripped). A foreign qualifier is refused fast.
+    reset_action_spec_state
     with_temp_doctype("actwq") do |db, domain, doctype|
       ensure_domain(db, domain)
       script = <<-LUA
@@ -588,9 +674,9 @@ describe Facet::Document::Action do
       result = Facet::Document::Action.call(db, domain, doctype, doc_id, "drive", "{}", Facet::RBAC::AuthContext.system)
       result.should be_a(Facet::Document::Action::Result)
     end
-  end
 
-  it "refuses a cross-domain qualified doctype name on document.update with the naming message (B-386)" do
+    # refuses a cross-domain qualified doctype name on document.update with the naming message (B-386)
+    reset_action_spec_state
     with_temp_doctype("actwx") do |db, domain, doctype|
       ensure_domain(db, domain)
       ensure_domain(db, "wxforeign")
@@ -619,9 +705,9 @@ describe Facet::Document::Action do
       err.message.should contain("Document writes take a bare same-domain doctype name")
       err.message.should contain("wxforeign")
     end
-  end
 
-  it "keeps accepting the bare doctype name on every document write (B-386)" do
+    # keeps accepting the bare doctype name on every document write (B-386)
+    reset_action_spec_state
     with_temp_doctype("actwbare") do |db, domain, doctype|
       ensure_domain(db, domain)
       script = <<-LUA
@@ -644,100 +730,15 @@ describe Facet::Document::Action do
       result = Facet::Document::Action.call(db, domain, doctype, doc_id, "drive", "{}", Facet::RBAC::AuthContext.system)
       result.should be_a(Facet::Document::Action::Result)
     end
-  end
 
-  it "answers 422 with the Lua message when an action raises an uncaught Lua error (B-131)" do
-    with_temp_doctype("actbug") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      script = <<-LUA
-        local export = {}
-        function export.create(ctx) end
-        function export.boom(ctx, args)
-          no_such_helper()
-        end
-        return export
-      LUA
-      actions = %({"boom": {"args": {}}})
-      defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"title": {"type": "string"}}, "actions": #{actions}, "script": #{script.to_json}})
-      Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system)
-
-      doc_id = expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"title": "T"}), Facet::RBAC::AuthContext.system)).projection.id
-
-      result = Facet::Document::Action.call(db, domain, doctype, doc_id, "boom", "{}", Facet::RBAC::AuthContext.system)
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(422)
-      err.message.should start_with("Script error: ")
-      err.message.should contain("no_such_helper")
-    end
-  end
-
-  it "returns the existing projection when the action makes no changes" do
-    with_temp_doctype("actnop") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      script = <<-LUA
-        local export = {}
-        function export.create(ctx) end
-        function export.noop(ctx, args) end
-        return export
-      LUA
-      fields = %({"title": {"type": "string"}})
-      actions = %({"noop": {"args": {}}})
-      defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": #{fields}, "actions": #{actions}, "script": #{script.to_json}})
-      Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system)
-
-      doc_res = Facet::Document::Create.call(db, domain, doctype, %({"title": "Noop"}), Facet::RBAC::AuthContext.system)
-      doc_id = expect_create_success(doc_res).projection.id
-
-      result = Facet::Document::Action.call(db, domain, doctype, doc_id, "noop", "{}", Facet::RBAC::AuthContext.system)
-      result.should be_a(Facet::Document::Action::Result)
-      action_res = result.as(Facet::Document::Action::Result)
-      action_res.projection.content["title"].as_s.should eq("Noop")
-    end
-  end
-
-  it "re-evaluates computed fields after action execution" do
-    with_temp_doctype("actcomp") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      script = <<-LUA
-        local export = {}
-        function export.create(ctx) end
-        function export.rename(ctx, args)
-          ctx.root.name = args.new_name
-        end
-        function export.compute_slug(ctx)
-          if ctx.root.name then
-            return ctx.root.name:lower():gsub("%s+", "-")
-          end
-          return nil
-        end
-        return export
-      LUA
-      fields = %({
-        "name": {"type": "string"},
-        "slug": {"type": "data", "compute": "slug", "compute_when": ["name"]}
-      })
-      actions = %({"rename": {"args": {"new_name": {"type": "string", "required": true}}}})
-      defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": #{fields}, "actions": #{actions}, "script": #{script.to_json}})
-      Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system)
-
-      doc_res = Facet::Document::Create.call(db, domain, doctype, %({"name": "Original"}), Facet::RBAC::AuthContext.system)
-      doc_id = expect_create_success(doc_res).projection.id
-
-      result = Facet::Document::Action.call(db, domain, doctype, doc_id, "rename", %({"new_name": "My Document"}), Facet::RBAC::AuthContext.system)
-      result.should be_a(Facet::Document::Action::Result)
-      action_res = result.as(Facet::Document::Action::Result)
-      action_res.projection.content["slug"].as_s.should eq("my-document")
-    end
-  end
-
-  # Verify that an action's update mutation carries a structured `cause`
-  # (kind=action, event=escalated) on the typed provenance columns, and that
-  # any nested `document.*` Lua calls driven by the action inherit the same
-  # cause **plus** `cause_parent` bound to the action's own mutation id and
-  # the original caller's `actioner_id` (rather than `system`). The trace
-  # ties the whole cluster to the action mutation.
-  it "stamps the action's cause on the action mutation and links nested document.* calls via parent + trace" do
+    # stamps the action's cause on the action mutation and links nested document.* calls via parent + trace
+    # Verify that an action's update mutation carries a structured `cause`
+    # (kind=action, event=escalated) on the typed provenance columns, and that
+    # any nested `document.*` Lua calls driven by the action inherit the same
+    # cause **plus** `cause_parent` bound to the action's own mutation id and
+    # the original caller's `actioner_id` (rather than `system`). The trace
+    # ties the whole cluster to the action mutation.
+    reset_action_spec_state
     with_temp_doctype("actorigin") do |db, domain, primary_dt|
       ensure_domain(db, domain)
 
@@ -825,11 +826,11 @@ describe Facet::Document::Action do
       sibling_mut[3].should eq(primary_trace)
       sibling_mut[4].should eq("user-42")
     end
-  end
 
-  # ── Action argument constraints (B-51, B-52) ──────────────────────
-
-  it "rejects an integer action argument outside its declared min/max (B-51)" do
+    # scalar action argument constraints preserve range and boundary oracles
+    # ── Action argument constraints (B-51, B-52) ──────────────────────
+    reset_action_spec_state
+    # rejects an integer action argument outside its declared min/max (B-51)
     with_temp_doctype("actrange") do |db, domain, doctype|
       ensure_domain(db, domain)
       script = <<-LUA
@@ -859,9 +860,8 @@ describe Facet::Document::Action do
       err.status.should eq(422)
       err.details.not_nil!.any? { |e| e.field == "score" && e.code == "out_of_range" && e.message == "must be at least 1" }.should be_true
     end
-  end
 
-  it "accepts an integer action argument at the min/max boundaries (B-51)" do
+    # accepts an integer action argument at the min/max boundaries (B-51)
     with_temp_doctype("actbounds") do |db, domain, doctype|
       ensure_domain(db, domain)
       script = <<-LUA
@@ -886,288 +886,8 @@ describe Facet::Document::Action do
         action_res.projection.content["score"].as_i.should eq(score)
       end
     end
-  end
 
-  it "accepts a collection action argument and validates each element (B-52)" do
-    with_temp_doctype("actcoll") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      script = <<-LUA
-        local export = {}
-        function export.create(ctx) end
-        function export.tag(ctx, args)
-          ctx.root.joined = table.concat(args.tags, ",")
-        end
-        return export
-      LUA
-      fields = %({"title": {"type": "string"}, "joined": {"type": "string"}})
-      actions = %({"tag": {"args": {"tags": {"type": "string", "collection": true}}}})
-      defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": #{fields}, "actions": #{actions}, "script": #{script.to_json}})
-      Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system)
-
-      doc_id = expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"title": "Task"}), Facet::RBAC::AuthContext.system)).projection.id
-
-      result = Facet::Document::Action.call(db, domain, doctype, doc_id, "tag", %({"tags": ["alpha", "beta"]}), Facet::RBAC::AuthContext.system)
-      result.should be_a(Facet::Document::Action::Result)
-      action_res = result.as(Facet::Document::Action::Result)
-      action_res.projection.content["joined"].as_s.should eq("alpha,beta")
-
-      # A bad element fails with the element path, not the arg name.
-      result = Facet::Document::Action.call(db, domain, doctype, doc_id, "tag", %({"tags": ["alpha", 42]}), Facet::RBAC::AuthContext.system)
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(422)
-      err.details.not_nil!.any? { |e| e.field == "tags.1" && e.code == "invalid_type" }.should be_true
-    end
-  end
-
-  it "rejects a scalar submitted for a collection action argument (B-52)" do
-    with_temp_doctype("actcollscalar") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      script = <<-LUA
-        local export = {}
-        function export.create(ctx) end
-        function export.tag(ctx, args) end
-        return export
-      LUA
-      fields = %({"title": {"type": "string"}})
-      actions = %({"tag": {"args": {"tags": {"type": "string", "collection": true}}}})
-      defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": #{fields}, "actions": #{actions}, "script": #{script.to_json}})
-      Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system)
-
-      doc_id = expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"title": "Task"}), Facet::RBAC::AuthContext.system)).projection.id
-
-      result = Facet::Document::Action.call(db, domain, doctype, doc_id, "tag", %({"tags": "alpha"}), Facet::RBAC::AuthContext.system)
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(422)
-      err.details.not_nil!.any? { |e| e.field == "tags" && e.code == "invalid_type" && e.message == "must be an array" }.should be_true
-    end
-  end
-
-  it "checks collection action argument elements against the declared enum (B-52)" do
-    with_temp_doctype("actcollenum") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      script = <<-LUA
-        local export = {}
-        function export.create(ctx) end
-        function export.flag(ctx, args)
-          ctx.root.joined = table.concat(args.flags, ",")
-        end
-        return export
-      LUA
-      fields = %({"title": {"type": "string"}, "joined": {"type": "string"}})
-      actions = %({"flag": {"args": {"flags": {"type": "enum", "values": ["a", "b", "c"], "collection": true}}}})
-      defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": #{fields}, "actions": #{actions}, "script": #{script.to_json}})
-      Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system)
-
-      doc_id = expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"title": "Task"}), Facet::RBAC::AuthContext.system)).projection.id
-
-      result = Facet::Document::Action.call(db, domain, doctype, doc_id, "flag", %({"flags": ["a", "b"]}), Facet::RBAC::AuthContext.system)
-      result.should be_a(Facet::Document::Action::Result)
-      action_res = result.as(Facet::Document::Action::Result)
-      action_res.projection.content["joined"].as_s.should eq("a,b")
-
-      result = Facet::Document::Action.call(db, domain, doctype, doc_id, "flag", %({"flags": ["a", "z"]}), Facet::RBAC::AuthContext.system)
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(422)
-      err.details.not_nil!.any? { |e| e.field == "flags.1" && e.code == "invalid_format" }.should be_true
-    end
-  end
-
-  it "keeps an untyped array action argument working (B-52)" do
-    with_temp_doctype("actarr") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      script = <<-LUA
-        local export = {}
-        function export.create(ctx) end
-        function export.tally(ctx, args)
-          ctx.root.count = #args.items
-        end
-        return export
-      LUA
-      fields = %({"title": {"type": "string"}, "count": {"type": "integer"}})
-      actions = %({"tally": {"args": {"items": {"type": "array"}}}})
-      defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": #{fields}, "actions": #{actions}, "script": #{script.to_json}})
-      Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system)
-
-      doc_id = expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"title": "Task"}), Facet::RBAC::AuthContext.system)).projection.id
-
-      result = Facet::Document::Action.call(db, domain, doctype, doc_id, "tally", %({"items": ["x", "y", "z"]}), Facet::RBAC::AuthContext.system)
-      result.should be_a(Facet::Document::Action::Result)
-      action_res = result.as(Facet::Document::Action::Result)
-      action_res.projection.content["count"].as_i.should eq(3)
-
-      # Elements stay unvalidated — mixed element types pass.
-      result = Facet::Document::Action.call(db, domain, doctype, doc_id, "tally", %({"items": ["x", 1, true]}), Facet::RBAC::AuthContext.system)
-      result.should be_a(Facet::Document::Action::Result)
-      action_res = result.as(Facet::Document::Action::Result)
-      action_res.projection.content["count"].as_i.should eq(3)
-    end
-  end
-
-  it "qualifies bare ids on a scalar reference action argument (B-52)" do
-    with_temp_doctype("actsclareref") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      script = <<-LUA
-        local export = {}
-        function export.create(ctx) end
-        function export.link(ctx, args)
-          ctx.root.seen = args.refs
-        end
-        return export
-      LUA
-      fields = %({"title": {"type": "string"}, "seen": {"type": "string"}})
-      actions = %({"link": {"args": {"refs": {"type": "reference", "doctype": "#{domain}.#{doctype}"}}}})
-      defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": #{fields}, "actions": #{actions}, "script": #{script.to_json}})
-      Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system)
-
-      doc_id = expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"title": "Task"}), Facet::RBAC::AuthContext.system)).projection.id
-
-      result = Facet::Document::Action.call(db, domain, doctype, doc_id, "link", %({"refs": "task-1"}), Facet::RBAC::AuthContext.system)
-      result.should be_a(Facet::Document::Action::Result)
-      action_res = result.as(Facet::Document::Action::Result)
-      action_res.projection.content["seen"].as_s.should eq("#{domain}.#{doctype}.task-1")
-    end
-  end
-
-  it "qualifies bare ids element-wise on a collection reference action argument (B-52)" do
-    with_temp_doctype("actcolref") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      script = <<-LUA
-        local export = {}
-        function export.create(ctx) end
-        function export.link(ctx, args)
-          ctx.root.seen = table.concat(args.refs, "|")
-        end
-        return export
-      LUA
-      fields = %({"title": {"type": "string"}, "seen": {"type": "string"}})
-      actions = %({"link": {"args": {"refs": {"type": "reference", "doctype": "#{domain}.#{doctype}", "collection": true}}}})
-      defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": #{fields}, "actions": #{actions}, "script": #{script.to_json}})
-      Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system)
-
-      doc_id = expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"title": "Task"}), Facet::RBAC::AuthContext.system)).projection.id
-
-      result = Facet::Document::Action.call(db, domain, doctype, doc_id, "link", %({"refs": ["task-1", "task-2"]}), Facet::RBAC::AuthContext.system)
-      result.should be_a(Facet::Document::Action::Result)
-      action_res = result.as(Facet::Document::Action::Result)
-      action_res.projection.content["seen"].as_s.should eq("#{domain}.#{doctype}.task-1|#{domain}.#{doctype}.task-2")
-    end
-  end
-
-  # ── Action argument defaults (B-57) ─────────────────────────
-
-  it "materializes a declared default when the caller omits the arg (B-57)" do
-    with_temp_doctype("actdefault") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      script = <<-LUA
-        local export = {}
-        function export.create(ctx) end
-        function export.flag_probe(ctx, args)
-          if args.flag == nil then
-            ctx.root.flag_type = "nil"
-          elseif args.flag == true then
-            ctx.root.flag_type = "boolean"
-          else
-            ctx.root.flag_type = type(args.flag)
-          end
-          ctx.root.flag = args.flag
-        end
-        return export
-      LUA
-      fields = %({"title": {"type": "string"}, "flag": {"type": "boolean"}, "flag_type": {"type": "string"}})
-      actions = %({"flag_probe": {"args": {"flag": {"type": "boolean", "default": true}}}})
-      defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": #{fields}, "actions": #{actions}, "script": #{script.to_json}})
-      Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system)
-
-      doc_id = expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"title": "Task"}), Facet::RBAC::AuthContext.system)).projection.id
-
-      result = Facet::Document::Action.call(db, domain, doctype, doc_id, "flag_probe", %({}), Facet::RBAC::AuthContext.system)
-      result.should be_a(Facet::Document::Action::Result)
-      action_res = result.as(Facet::Document::Action::Result)
-      action_res.projection.content["flag_type"].as_s.should eq("boolean")
-      action_res.projection.content["flag"].should eq(JSON::Any.new(true))
-    end
-  end
-
-  it "keeps an explicit null arg null instead of applying the default (B-57)" do
-    with_temp_doctype("actdefnull") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      script = <<-LUA
-        local export = {}
-        function export.create(ctx) end
-        function export.flag_probe(ctx, args)
-          ctx.root.flag_type = args.flag == nil and "nil" or type(args.flag)
-        end
-        return export
-      LUA
-      fields = %({"title": {"type": "string"}, "flag_type": {"type": "string"}})
-      actions = %({"flag_probe": {"args": {"flag": {"type": "boolean", "default": true}}}})
-      defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": #{fields}, "actions": #{actions}, "script": #{script.to_json}})
-      Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system)
-
-      doc_id = expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"title": "Task"}), Facet::RBAC::AuthContext.system)).projection.id
-
-      result = Facet::Document::Action.call(db, domain, doctype, doc_id, "flag_probe", %({"flag": null}), Facet::RBAC::AuthContext.system)
-      result.should be_a(Facet::Document::Action::Result)
-      action_res = result.as(Facet::Document::Action::Result)
-      action_res.projection.content["flag_type"].as_s.should eq("nil")
-    end
-  end
-
-  it "rejects a default that does not match the declared arg type (B-57)" do
-    with_temp_doctype("actdefbad") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      script = <<-LUA
-        local export = {}
-        function export.create(ctx) end
-        function export.bump(ctx, args)
-          ctx.root.score = args.score
-        end
-        return export
-      LUA
-      fields = %({"title": {"type": "string"}, "score": {"type": "integer"}})
-      actions = %({"bump": {"args": {"score": {"type": "integer", "default": "abc"}}}})
-      defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": #{fields}, "actions": #{actions}, "script": #{script.to_json}})
-      Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system)
-
-      doc_id = expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"title": "Task"}), Facet::RBAC::AuthContext.system)).projection.id
-
-      result = Facet::Document::Action.call(db, domain, doctype, doc_id, "bump", %({}), Facet::RBAC::AuthContext.system)
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(422)
-      err.details.not_nil!.any? { |e| e.field == "score" }.should be_true
-    end
-  end
-
-  it "satisfies a required arg through its declared default (B-57)" do
-    with_temp_doctype("actdefreq") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      script = <<-LUA
-        local export = {}
-        function export.create(ctx) end
-        function export.bump(ctx, args)
-          ctx.root.score = args.score
-        end
-        return export
-      LUA
-      fields = %({"title": {"type": "string"}, "score": {"type": "integer"}})
-      actions = %({"bump": {"args": {"score": {"type": "integer", "required": true, "default": 3}}}})
-      defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": #{fields}, "actions": #{actions}, "script": #{script.to_json}})
-      Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system)
-
-      doc_id = expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"title": "Task"}), Facet::RBAC::AuthContext.system)).projection.id
-
-      result = Facet::Document::Action.call(db, domain, doctype, doc_id, "bump", %({}), Facet::RBAC::AuthContext.system)
-      result.should be_a(Facet::Document::Action::Result)
-      action_res = result.as(Facet::Document::Action::Result)
-      action_res.projection.content["score"].as_i.should eq(3)
-    end
-  end
-
-  it "enforces declared min/max on a string action argument (B-57)" do
+    # enforces declared min/max on a string action argument (B-57)
     with_temp_doctype("actstrrange") do |db, domain, doctype|
       ensure_domain(db, domain)
       script = <<-LUA
@@ -1200,11 +920,284 @@ describe Facet::Document::Action do
       result = Facet::Document::Action.call(db, domain, doctype, doc_id, "set_code", %({"code": "ab"}), Facet::RBAC::AuthContext.system)
       result.should be_a(Facet::Document::Action::Result)
     end
-  end
 
-  # ── State gate (B-323) ───────────────────────────────────────────
+    # collection action arguments preserve element, shape, enum, and untyped-array oracles
+    reset_action_spec_state
+    # accepts a collection action argument and validates each element (B-52)
+    with_temp_doctype("actcoll") do |db, domain, doctype|
+      ensure_domain(db, domain)
+      script = <<-LUA
+        local export = {}
+        function export.create(ctx) end
+        function export.tag(ctx, args)
+          ctx.root.joined = table.concat(args.tags, ",")
+        end
+        return export
+      LUA
+      fields = %({"title": {"type": "string"}, "joined": {"type": "string"}})
+      actions = %({"tag": {"args": {"tags": {"type": "string", "collection": true}}}})
+      defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": #{fields}, "actions": #{actions}, "script": #{script.to_json}})
+      Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system)
 
-  it "gates a named action on the declared document state (B-323)" do
+      doc_id = expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"title": "Task"}), Facet::RBAC::AuthContext.system)).projection.id
+
+      result = Facet::Document::Action.call(db, domain, doctype, doc_id, "tag", %({"tags": ["alpha", "beta"]}), Facet::RBAC::AuthContext.system)
+      result.should be_a(Facet::Document::Action::Result)
+      action_res = result.as(Facet::Document::Action::Result)
+      action_res.projection.content["joined"].as_s.should eq("alpha,beta")
+
+      # A bad element fails with the element path, not the arg name.
+      result = Facet::Document::Action.call(db, domain, doctype, doc_id, "tag", %({"tags": ["alpha", 42]}), Facet::RBAC::AuthContext.system)
+      result.should be_a(Facet::ServiceError)
+      err = result.as(Facet::ServiceError)
+      err.status.should eq(422)
+      err.details.not_nil!.any? { |e| e.field == "tags.1" && e.code == "invalid_type" }.should be_true
+    end
+
+    # rejects a scalar submitted for a collection action argument (B-52)
+    with_temp_doctype("actcollscalar") do |db, domain, doctype|
+      ensure_domain(db, domain)
+      script = <<-LUA
+        local export = {}
+        function export.create(ctx) end
+        function export.tag(ctx, args) end
+        return export
+      LUA
+      fields = %({"title": {"type": "string"}})
+      actions = %({"tag": {"args": {"tags": {"type": "string", "collection": true}}}})
+      defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": #{fields}, "actions": #{actions}, "script": #{script.to_json}})
+      Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system)
+
+      doc_id = expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"title": "Task"}), Facet::RBAC::AuthContext.system)).projection.id
+
+      result = Facet::Document::Action.call(db, domain, doctype, doc_id, "tag", %({"tags": "alpha"}), Facet::RBAC::AuthContext.system)
+      result.should be_a(Facet::ServiceError)
+      err = result.as(Facet::ServiceError)
+      err.status.should eq(422)
+      err.details.not_nil!.any? { |e| e.field == "tags" && e.code == "invalid_type" && e.message == "must be an array" }.should be_true
+    end
+
+    # checks collection action argument elements against the declared enum (B-52)
+    with_temp_doctype("actcollenum") do |db, domain, doctype|
+      ensure_domain(db, domain)
+      script = <<-LUA
+        local export = {}
+        function export.create(ctx) end
+        function export.flag(ctx, args)
+          ctx.root.joined = table.concat(args.flags, ",")
+        end
+        return export
+      LUA
+      fields = %({"title": {"type": "string"}, "joined": {"type": "string"}})
+      actions = %({"flag": {"args": {"flags": {"type": "enum", "values": ["a", "b", "c"], "collection": true}}}})
+      defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": #{fields}, "actions": #{actions}, "script": #{script.to_json}})
+      Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system)
+
+      doc_id = expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"title": "Task"}), Facet::RBAC::AuthContext.system)).projection.id
+
+      result = Facet::Document::Action.call(db, domain, doctype, doc_id, "flag", %({"flags": ["a", "b"]}), Facet::RBAC::AuthContext.system)
+      result.should be_a(Facet::Document::Action::Result)
+      action_res = result.as(Facet::Document::Action::Result)
+      action_res.projection.content["joined"].as_s.should eq("a,b")
+
+      result = Facet::Document::Action.call(db, domain, doctype, doc_id, "flag", %({"flags": ["a", "z"]}), Facet::RBAC::AuthContext.system)
+      result.should be_a(Facet::ServiceError)
+      err = result.as(Facet::ServiceError)
+      err.status.should eq(422)
+      err.details.not_nil!.any? { |e| e.field == "flags.1" && e.code == "invalid_format" }.should be_true
+    end
+
+    # keeps an untyped array action argument working (B-52)
+    with_temp_doctype("actarr") do |db, domain, doctype|
+      ensure_domain(db, domain)
+      script = <<-LUA
+        local export = {}
+        function export.create(ctx) end
+        function export.tally(ctx, args)
+          ctx.root.count = #args.items
+        end
+        return export
+      LUA
+      fields = %({"title": {"type": "string"}, "count": {"type": "integer"}})
+      actions = %({"tally": {"args": {"items": {"type": "array"}}}})
+      defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": #{fields}, "actions": #{actions}, "script": #{script.to_json}})
+      Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system)
+
+      doc_id = expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"title": "Task"}), Facet::RBAC::AuthContext.system)).projection.id
+
+      result = Facet::Document::Action.call(db, domain, doctype, doc_id, "tally", %({"items": ["x", "y", "z"]}), Facet::RBAC::AuthContext.system)
+      result.should be_a(Facet::Document::Action::Result)
+      action_res = result.as(Facet::Document::Action::Result)
+      action_res.projection.content["count"].as_i.should eq(3)
+
+      # Elements stay unvalidated — mixed element types pass.
+      result = Facet::Document::Action.call(db, domain, doctype, doc_id, "tally", %({"items": ["x", 1, true]}), Facet::RBAC::AuthContext.system)
+      result.should be_a(Facet::Document::Action::Result)
+      action_res = result.as(Facet::Document::Action::Result)
+      action_res.projection.content["count"].as_i.should eq(3)
+    end
+
+    # reference action arguments preserve scalar and collection qualification
+    reset_action_spec_state
+    # qualifies bare ids on a scalar reference action argument (B-52)
+    with_temp_doctype("actsclareref") do |db, domain, doctype|
+      ensure_domain(db, domain)
+      script = <<-LUA
+        local export = {}
+        function export.create(ctx) end
+        function export.link(ctx, args)
+          ctx.root.seen = args.refs
+        end
+        return export
+      LUA
+      fields = %({"title": {"type": "string"}, "seen": {"type": "string"}})
+      actions = %({"link": {"args": {"refs": {"type": "reference", "doctype": "#{domain}.#{doctype}"}}}})
+      defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": #{fields}, "actions": #{actions}, "script": #{script.to_json}})
+      Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system)
+
+      doc_id = expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"title": "Task"}), Facet::RBAC::AuthContext.system)).projection.id
+
+      result = Facet::Document::Action.call(db, domain, doctype, doc_id, "link", %({"refs": "task-1"}), Facet::RBAC::AuthContext.system)
+      result.should be_a(Facet::Document::Action::Result)
+      action_res = result.as(Facet::Document::Action::Result)
+      action_res.projection.content["seen"].as_s.should eq("#{domain}.#{doctype}.task-1")
+    end
+
+    # qualifies bare ids element-wise on a collection reference action argument (B-52)
+    with_temp_doctype("actcolref") do |db, domain, doctype|
+      ensure_domain(db, domain)
+      script = <<-LUA
+        local export = {}
+        function export.create(ctx) end
+        function export.link(ctx, args)
+          ctx.root.seen = table.concat(args.refs, "|")
+        end
+        return export
+      LUA
+      fields = %({"title": {"type": "string"}, "seen": {"type": "string"}})
+      actions = %({"link": {"args": {"refs": {"type": "reference", "doctype": "#{domain}.#{doctype}", "collection": true}}}})
+      defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": #{fields}, "actions": #{actions}, "script": #{script.to_json}})
+      Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system)
+
+      doc_id = expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"title": "Task"}), Facet::RBAC::AuthContext.system)).projection.id
+
+      result = Facet::Document::Action.call(db, domain, doctype, doc_id, "link", %({"refs": ["task-1", "task-2"]}), Facet::RBAC::AuthContext.system)
+      result.should be_a(Facet::Document::Action::Result)
+      action_res = result.as(Facet::Document::Action::Result)
+      action_res.projection.content["seen"].as_s.should eq("#{domain}.#{doctype}.task-1|#{domain}.#{doctype}.task-2")
+    end
+
+    # action argument defaults preserve omitted, null, invalid, and required-default oracles
+    # ── Action argument defaults (B-57) ─────────────────────────
+    reset_action_spec_state
+    # materializes a declared default when the caller omits the arg (B-57)
+    with_temp_doctype("actdefault") do |db, domain, doctype|
+      ensure_domain(db, domain)
+      script = <<-LUA
+        local export = {}
+        function export.create(ctx) end
+        function export.flag_probe(ctx, args)
+          if args.flag == nil then
+            ctx.root.flag_type = "nil"
+          elseif args.flag == true then
+            ctx.root.flag_type = "boolean"
+          else
+            ctx.root.flag_type = type(args.flag)
+          end
+          ctx.root.flag = args.flag
+        end
+        return export
+      LUA
+      fields = %({"title": {"type": "string"}, "flag": {"type": "boolean"}, "flag_type": {"type": "string"}})
+      actions = %({"flag_probe": {"args": {"flag": {"type": "boolean", "default": true}}}})
+      defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": #{fields}, "actions": #{actions}, "script": #{script.to_json}})
+      Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system)
+
+      doc_id = expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"title": "Task"}), Facet::RBAC::AuthContext.system)).projection.id
+
+      result = Facet::Document::Action.call(db, domain, doctype, doc_id, "flag_probe", %({}), Facet::RBAC::AuthContext.system)
+      result.should be_a(Facet::Document::Action::Result)
+      action_res = result.as(Facet::Document::Action::Result)
+      action_res.projection.content["flag_type"].as_s.should eq("boolean")
+      action_res.projection.content["flag"].should eq(JSON::Any.new(true))
+    end
+
+    # keeps an explicit null arg null instead of applying the default (B-57)
+    with_temp_doctype("actdefnull") do |db, domain, doctype|
+      ensure_domain(db, domain)
+      script = <<-LUA
+        local export = {}
+        function export.create(ctx) end
+        function export.flag_probe(ctx, args)
+          ctx.root.flag_type = args.flag == nil and "nil" or type(args.flag)
+        end
+        return export
+      LUA
+      fields = %({"title": {"type": "string"}, "flag_type": {"type": "string"}})
+      actions = %({"flag_probe": {"args": {"flag": {"type": "boolean", "default": true}}}})
+      defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": #{fields}, "actions": #{actions}, "script": #{script.to_json}})
+      Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system)
+
+      doc_id = expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"title": "Task"}), Facet::RBAC::AuthContext.system)).projection.id
+
+      result = Facet::Document::Action.call(db, domain, doctype, doc_id, "flag_probe", %({"flag": null}), Facet::RBAC::AuthContext.system)
+      result.should be_a(Facet::Document::Action::Result)
+      action_res = result.as(Facet::Document::Action::Result)
+      action_res.projection.content["flag_type"].as_s.should eq("nil")
+    end
+
+    # rejects a default that does not match the declared arg type (B-57)
+    with_temp_doctype("actdefbad") do |db, domain, doctype|
+      ensure_domain(db, domain)
+      script = <<-LUA
+        local export = {}
+        function export.create(ctx) end
+        function export.bump(ctx, args)
+          ctx.root.score = args.score
+        end
+        return export
+      LUA
+      fields = %({"title": {"type": "string"}, "score": {"type": "integer"}})
+      actions = %({"bump": {"args": {"score": {"type": "integer", "default": "abc"}}}})
+      defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": #{fields}, "actions": #{actions}, "script": #{script.to_json}})
+      Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system)
+
+      doc_id = expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"title": "Task"}), Facet::RBAC::AuthContext.system)).projection.id
+
+      result = Facet::Document::Action.call(db, domain, doctype, doc_id, "bump", %({}), Facet::RBAC::AuthContext.system)
+      result.should be_a(Facet::ServiceError)
+      err = result.as(Facet::ServiceError)
+      err.status.should eq(422)
+      err.details.not_nil!.any? { |e| e.field == "score" }.should be_true
+    end
+
+    # satisfies a required arg through its declared default (B-57)
+    with_temp_doctype("actdefreq") do |db, domain, doctype|
+      ensure_domain(db, domain)
+      script = <<-LUA
+        local export = {}
+        function export.create(ctx) end
+        function export.bump(ctx, args)
+          ctx.root.score = args.score
+        end
+        return export
+      LUA
+      fields = %({"title": {"type": "string"}, "score": {"type": "integer"}})
+      actions = %({"bump": {"args": {"score": {"type": "integer", "required": true, "default": 3}}}})
+      defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": #{fields}, "actions": #{actions}, "script": #{script.to_json}})
+      Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system)
+
+      doc_id = expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"title": "Task"}), Facet::RBAC::AuthContext.system)).projection.id
+
+      result = Facet::Document::Action.call(db, domain, doctype, doc_id, "bump", %({}), Facet::RBAC::AuthContext.system)
+      result.should be_a(Facet::Document::Action::Result)
+      action_res = result.as(Facet::Document::Action::Result)
+      action_res.projection.content["score"].as_i.should eq(3)
+    end
+
+    # gates a named action on the declared document state (B-323)
+    # ── State gate (B-323) ───────────────────────────────────────────
+    reset_action_spec_state
     with_temp_doctype("actgate") do |db, domain, doctype|
       ensure_domain(db, domain)
       script = <<-LUA
@@ -1241,9 +1234,9 @@ describe Facet::Document::Action do
       ok.should be_a(Facet::Document::Action::Result)
       ok.as(Facet::Document::Action::Result).projection.content["status"].as_s.should eq("approved")
     end
-  end
 
-  it "returns 410 for a scoped owner action on a visible tombstone without writes" do
+    # returns 410 for a scoped owner action on a visible tombstone without writes
+    reset_action_spec_state
     with_temp_doctype("acttombscope") do |db, domain, doctype|
       doc_id = create_action_tombstone(db, domain, doctype, "alice")
       role = rbac_role([
@@ -1261,9 +1254,9 @@ describe Facet::Document::Action do
       after.content.should eq(before.content)
       action_tombstone_mutation_count(db, domain, doctype, doc_id).should eq(before_count)
     end
-  end
 
-  it "keeps an app row-denial audit event when the action rolls back" do
+    # keeps an app row-denial audit event when the action rolls back
+    reset_action_spec_state
     with_temp_doctype("actrowdenyaudit") do |db, domain, doctype|
       Facet::Doctype::Seed.ensure_doctype(db, "iam", "LoginEvent")
       Facet::Doctype::DefinitionStore.cache.clear
@@ -1289,9 +1282,9 @@ describe Facet::Document::Action do
       event.should_not be_nil
       event.not_nil!["details"].as_s.should contain("promote")
     end
-  end
 
-  it "returns 404 for an out-of-scope action on a tombstone without writes" do
+    # returns 404 for an out-of-scope action on a tombstone without writes
+    reset_action_spec_state
     with_temp_doctype("acttombscope") do |db, domain, doctype|
       doc_id = create_action_tombstone(db, domain, doctype, "alice")
       role = rbac_role([
@@ -1309,5 +1302,6 @@ describe Facet::Document::Action do
       after.content.should eq(before.content)
       action_tombstone_mutation_count(db, domain, doctype, doc_id).should eq(before_count)
     end
+
   end
 end

@@ -33,7 +33,7 @@ private def create_person(full_name : String, email : String) : String
   create_doc_id_http("identity", "Person", %({"full_name": "#{full_name}", "email": "#{email}", "date_of_birth": "1990-01-01"}))
 end
 
-describe "HTTP aggregate=count" do
+describe "HTTP aggregate=count", tags: "db" do
   before_each { seed_count_doctype }
 
   it "returns an empty data array with the capped total" do
@@ -111,7 +111,7 @@ describe "HTTP aggregate=count" do
   end
 end
 
-describe "HTTP list pagination count/more" do
+describe "HTTP list pagination count/more", tags: "db" do
   before_each { seed_count_doctype }
 
   it "reports the real count and more=false when the set fits under the cap" do

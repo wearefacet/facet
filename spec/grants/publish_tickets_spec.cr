@@ -124,7 +124,7 @@ end
 
 module Facet
   module Grants
-    describe PublishTickets do
+    describe PublishTickets, tags: "db" do
       it "files a ticket for a direct-path producer (no draft key)" do
         with_db do |db|
           producer = "dirprod-#{unique_suffix}"

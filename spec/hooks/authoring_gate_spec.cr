@@ -23,7 +23,7 @@ end
 # `core.Domain` document, and `Domain::Check` surfaces the same issues as
 # `:hooks` warnings. Mirrors the pattern in `spec/domain/check_spec.cr`.
 module Facet::Domain
-  describe "hook authoring gate" do
+  describe "hook authoring gate", tags: "db" do
     it "rejects a core.Domain PATCH with a syntax-error hook script" do
       with_db do |db|
         seed_core_schemas(db)
@@ -129,7 +129,7 @@ module Facet::Domain
     end
   end
 
-  describe Check do
+  describe Check, tags: "db" do
     it "surfaces hooks issues as :hooks domain warnings" do
       with_db do |db|
         seed_core_schemas(db)

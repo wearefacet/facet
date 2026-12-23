@@ -32,7 +32,8 @@ describe Facet::Document::Links do
   string_type = Facet::Doctype::FieldType.parse("string")
 
   describe ".extract_from_content with reference fields" do
-    it "extracts a single reference value as a canonical URN" do
+    it "extracts, canonicalizes and skips reference field values" do
+      # extracts a single reference value as a canonical URN
       defn = Facet::Doctype::DoctypeDefinition.new(
         domain: "production",
         doctype: "WorkOrder",
@@ -46,9 +47,8 @@ describe Facet::Document::Links do
 
       urns = Facet::Document::Links.extract_from_content(content, defn)
       urns.should eq(["urn:facet:hr.Employee.01J5X2ABC"])
-    end
 
-    it "canonicalizes a bare ULID reference using the field's doctype" do
+      # canonicalizes a bare ULID reference using the field's doctype
       defn = Facet::Doctype::DoctypeDefinition.new(
         domain: "production",
         doctype: "WorkOrder",
@@ -65,9 +65,8 @@ describe Facet::Document::Links do
 
       urns = Facet::Document::Links.extract_from_content(content, defn)
       urns.should eq(["urn:facet:hr.Employee.01J5X2ABC"])
-    end
 
-    it "extracts a collection reference as multiple URNs" do
+      # extracts a collection reference as multiple URNs
       defn = Facet::Doctype::DoctypeDefinition.new(
         domain: "production",
         doctype: "WorkOrder",
@@ -81,9 +80,8 @@ describe Facet::Document::Links do
 
       urns = Facet::Document::Links.extract_from_content(content, defn)
       urns.should eq(["urn:facet:hr.Employee.01AAA", "urn:facet:hr.Employee.01BBB"])
-    end
 
-    it "skips a null reference value" do
+      # skips a null reference value
       defn = Facet::Doctype::DoctypeDefinition.new(
         domain: "production",
         doctype: "WorkOrder",
@@ -101,7 +99,8 @@ describe Facet::Document::Links do
   end
 
   describe ".extract_from_content with longtext fields" do
-    it "extracts URNs from markdown inline links" do
+    it "extracts URNs from markdown links, prose, autolinks and email ids" do
+      # extracts URNs from markdown inline links
       defn = Facet::Doctype::DoctypeDefinition.new(
         domain: "notes",
         doctype: "Note",
@@ -113,9 +112,8 @@ describe Facet::Document::Links do
 
       urns = Facet::Document::Links.extract_from_content(content, defn)
       urns.should eq(["urn:facet:hr.Employee.01AAA", "urn:facet:hr.Employee.01BBB"])
-    end
 
-    it "ignores non-URN URLs in markdown links" do
+      # ignores non-URN URLs in markdown links
       defn = Facet::Doctype::DoctypeDefinition.new(
         domain: "notes",
         doctype: "Note",
@@ -127,99 +125,87 @@ describe Facet::Document::Links do
 
       urns = Facet::Document::Links.extract_from_content(content, defn)
       urns.should eq(["urn:facet:hr.Employee.01AAA"])
-    end
 
-    it "handles longtext with no links" do
+      # handles longtext with no links
       defn = longtext_defn
       content = JSON.parse(%({"body": "Just plain prose, no links here."}))
 
       urns = Facet::Document::Links.extract_from_content(content, defn)
       urns.should be_empty
-    end
 
-    it "still extracts the dotted inline URL form" do
+      # still extracts the dotted inline URL form
       defn = longtext_defn
       content = JSON.parse(%({"body": "See [Alice](hr.Employee.01BBB)."}))
 
       urns = Facet::Document::Links.extract_from_content(content, defn)
       urns.should eq(["urn:facet:hr.Employee.01BBB"])
-    end
 
-    it "extracts a bare URN mention in prose" do
+      # extracts a bare URN mention in prose
       defn = longtext_defn
       content = JSON.parse(%({"body": "Reach out to urn:facet:hr.Employee.01BBB for the details."}))
 
       urns = Facet::Document::Links.extract_from_content(content, defn)
       urns.should eq(["urn:facet:hr.Employee.01BBB"])
-    end
 
-    it "trims a trailing sentence period from a bare URN" do
+      # trims a trailing sentence period from a bare URN
       defn = longtext_defn
       content = JSON.parse(%({"body": "See urn:facet:hr.Employee.01BBB."}))
 
       urns = Facet::Document::Links.extract_from_content(content, defn)
       urns.should eq(["urn:facet:hr.Employee.01BBB"])
-    end
 
-    it "extracts an autolink" do
+      # extracts an autolink
       defn = longtext_defn
       content = JSON.parse(%({"body": "See <urn:facet:hr.Employee.01BBB> for details."}))
 
       urns = Facet::Document::Links.extract_from_content(content, defn)
       urns.should eq(["urn:facet:hr.Employee.01BBB"])
-    end
 
-    it "extracts a reference-style link definition" do
+      # extracts a reference-style link definition
       defn = longtext_defn
       body = "See [Alice] later.\n\n[Alice]: urn:facet:hr.Employee.01BBB"
       content = JSON.parse({body: body}.to_json)
 
       urns = Facet::Document::Links.extract_from_content(content, defn)
       urns.should eq(["urn:facet:hr.Employee.01BBB"])
-    end
 
-    it "extracts the URN when the link label contains a `]`" do
+      # extracts the URN when the link label contains a `]`
       defn = longtext_defn
       content = JSON.parse(%({"body": "[Unit [A]](urn:facet:hr.Employee.01BBB)"}))
 
       urns = Facet::Document::Links.extract_from_content(content, defn)
       urns.should eq(["urn:facet:hr.Employee.01BBB"])
-    end
 
-    it "extracts the URN from a link with a title" do
+      # extracts the URN from a link with a title
       defn = longtext_defn
       body = "[Alice](urn:facet:hr.Employee.01BBB \"team lead\")"
       content = JSON.parse({body: body}.to_json)
 
       urns = Facet::Document::Links.extract_from_content(content, defn)
       urns.should eq(["urn:facet:hr.Employee.01BBB"])
-    end
 
-    it "preserves a state-pinned bare URN as a distinct reference" do
+      # preserves a state-pinned bare URN as a distinct reference
       defn = longtext_defn
       content = JSON.parse(%({"body": "History: urn:facet:hr.Employee.01BBB?state=01ABCDEV0000000000000000"}))
 
       urns = Facet::Document::Links.extract_from_content(content, defn)
       urns.should eq(["urn:facet:hr.Employee.01BBB?state=01ABCDEV0000000000000000"])
-    end
 
-    it "ignores a truncated URN token" do
+      # ignores a truncated URN token
       defn = longtext_defn
       content = JSON.parse(%({"body": "The prefix urn:facet: alone is not a reference."}))
 
       urns = Facet::Document::Links.extract_from_content(content, defn)
       urns.should be_empty
-    end
 
-    it "extracts an email-id account URN from a markdown link, id whole" do
+      # extracts an email-id account URN from a markdown link, id whole
       defn = longtext_defn
       content = JSON.parse(%({"body": "Hey [@Jean](urn:facet:iam.Account.jean@amplitude-solutions.com)"}))
 
       urns = Facet::Document::Links.extract_from_content(content, defn)
       urns.should eq(["urn:facet:iam.Account.jean@amplitude-solutions.com"])
-    end
 
-    it "trims a trailing sentence period from a bare email-id URN" do
+      # trims a trailing sentence period from a bare email-id URN
       defn = longtext_defn
       content = JSON.parse(%({"body": "Ping urn:facet:iam.Account.jean@amplitude-solutions.com."}))
 
@@ -229,7 +215,8 @@ describe Facet::Document::Links do
   end
 
   describe ".extract_from_content with nested schemas" do
-    it "recurses into object properties for reference fields" do
+    it "recurses into objects, arrays and dictionaries for references" do
+      # recurses into object properties for reference fields
       # address is an object with a `region_manager` reference field.
       defn = Facet::Doctype::DoctypeDefinition.new(
         domain: "sales",
@@ -250,9 +237,8 @@ describe Facet::Document::Links do
 
       urns = Facet::Document::Links.extract_from_content(content, defn)
       urns.should eq(["urn:facet:hr.Employee.01AAA"])
-    end
 
-    it "recurses into array of objects" do
+      # recurses into array of objects
       # reviews is an array of objects, each with an `author` reference.
       defn = Facet::Doctype::DoctypeDefinition.new(
         domain: "sales",
@@ -275,9 +261,8 @@ describe Facet::Document::Links do
 
       urns = Facet::Document::Links.extract_from_content(content, defn)
       urns.should eq(["urn:facet:hr.Employee.01AAA", "urn:facet:hr.Employee.01BBB"])
-    end
 
-    it "recurses into dictionary typed values" do
+      # recurses into dictionary typed values
       # reviewers is a dictionary mapping string keys to Employee references.
       defn = Facet::Doctype::DoctypeDefinition.new(
         domain: "sales",
@@ -321,12 +306,12 @@ describe Facet::Document::Links do
   end
 
   describe ".to_guc_value" do
-    it "serializes the URN array as JSON" do
+    it "serializes URN arrays as JSON" do
+      # serializes the URN array as JSON
       urns = ["urn:facet:hr.Employee.01AAA", "urn:facet:hr.Employee.01BBB"]
       Facet::Document::Links.to_guc_value(urns).should eq(%(["urn:facet:hr.Employee.01AAA","urn:facet:hr.Employee.01BBB"]))
-    end
 
-    it "serializes an empty array as []" do
+      # serializes an empty array as []
       Facet::Document::Links.to_guc_value([] of String).should eq("[]")
     end
   end

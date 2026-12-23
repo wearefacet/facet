@@ -32,7 +32,7 @@ private def with_app_hosting(yaml_text : String, &)
   end
 end
 
-describe "automatic app addresses (app_hosting.domains)" do
+describe "automatic app addresses (app_hosting.domains)", tags: "db" do
   before_each do
     with_db { |db| seed_app_doctypes(db) }
     Facet::App::Hosting::HostCache.reset

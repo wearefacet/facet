@@ -45,18 +45,29 @@ private def chain_domain(db) : String
   domain
 end
 
+# Re-establishes the per-example database and cache contract between
+# inlined scenarios.
+private def reset_parent_chain_scenario! : Nil
+  db_truncate_mutations
+  Facet::Doctype::DefinitionStore.cache.clear
+  Facet::Grants::Registry.mark_stale
+  Fiber.current.auth_context = nil
+end
+
 module Facet::RBAC
-  describe "document child parent chain" do
-    it "requires a line on every level — parent-only is a class-level denial" do
+  describe "document child parent chain", tags: "db" do
+    it "enforces parent-chain read/write rules across scopes and bare-domain lines" do
+      # requires a line on every level — parent-only is a class-level denial
       with_db do |db|
         domain = chain_domain(db)
         ctx = AuthContext.authenticated("acc_1", rbac_role([rbac_perm("read", "#{domain}.Order")]))
         ReadEnforcer.read_denied?(domain, "Line", ctx).should be_true
         ReadEnforcer.list_denied?(domain, "Line", ctx).should be_true
       end
-    end
 
-    it "treats a child-only line as row-level: no readable parent means no rows" do
+      reset_parent_chain_scenario!
+
+      # treats a child-only line as row-level: no readable parent means no rows
       with_db do |db|
         domain = chain_domain(db)
         # The flat route's class gate checks the bare child path, so a child
@@ -68,9 +79,10 @@ module Facet::RBAC
         listed = Facet::Document::List.call(db, domain, "Line", auth_context: ctx).as(Facet::Document::List::Result)
         listed.items.should be_empty
       end
-    end
 
-    it "admits a child under a readable parent, and denies one under a non-readable parent" do
+      reset_parent_chain_scenario!
+
+      # admits a child under a readable parent, and denies one under a non-readable parent
       with_db do |db|
         domain = chain_domain(db)
         ctx = AuthContext.authenticated("acc_1", rbac_role([
@@ -80,9 +92,10 @@ module Facet::RBAC
         expect_rbac_authorized(db, domain, "Line", "l_a", ctx)
         expect_rbac_denied(db, domain, "Line", "l_b", ctx)
       end
-    end
 
-    it "narrows the flat child list by the parent chain" do
+      reset_parent_chain_scenario!
+
+      # narrows the flat child list by the parent chain
       with_db do |db|
         domain = chain_domain(db)
         ctx = AuthContext.authenticated("acc_1", rbac_role([
@@ -92,9 +105,10 @@ module Facet::RBAC
         listed = Facet::Document::List.call(db, domain, "Line", auth_context: ctx).as(Facet::Document::List::Result)
         listed.items.map(&.id).sort!.should eq(["l_a"])
       end
-    end
 
-    it "ORs the parent's scoped read lines — either line admits the child" do
+      reset_parent_chain_scenario!
+
+      # ORs the parent's scoped read lines — either line admits the child
       with_db do |db|
         domain = chain_domain(db)
         # Two scoped read lines on the parent — `$mine` (owner acc_1) and
@@ -120,9 +134,10 @@ module Facet::RBAC
         expect_rbac_authorized(db, domain, "Line", "l_a", one)
         expect_rbac_denied(db, domain, "Line", "l_b", one)
       end
-    end
 
-    it "requires the parent chain to be readable for a child write" do
+      reset_parent_chain_scenario!
+
+      # requires the parent chain to be readable for a child write
       with_db do |db|
         domain = chain_domain(db)
         ctx = AuthContext.authenticated("acc_1", rbac_role([
@@ -132,9 +147,10 @@ module Facet::RBAC
         WriteEnforcer.authorize_update(db, domain, "Line", "l_a", ctx).should be_true
         WriteEnforcer.authorize_update(db, domain, "Line", "l_b", ctx).should be_false
       end
-    end
 
-    it "a bare-domain line covers every level of a document path" do
+      reset_parent_chain_scenario!
+
+      # a bare-domain line covers every level of a document path
       with_db do |db|
         domain = chain_domain(db)
         # `read on <domain>` (path []) is the domain-wide scope: it grants

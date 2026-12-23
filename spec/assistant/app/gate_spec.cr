@@ -5,7 +5,7 @@ require "../../spec_helper"
 require "../../support/app_assistant_helper"
 require "../../../src/assistant/app/gate"
 
-describe Facet::Assistant::App::Gate do
+describe Facet::Assistant::App::Gate, tags: "db" do
   before_each do
     with_db do |db|
       seed_app_doctypes(db)

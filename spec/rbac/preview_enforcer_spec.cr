@@ -117,7 +117,7 @@ module Facet::RBAC
   # must live inside the bound draft domain, with a read-only carve-out
   # for the draft's own `core.DocumentView` / `core.CollectionView`
   # children so the live app can render listing tabs and templates.
-  describe PreviewEnforcer do
+  describe PreviewEnforcer, tags: "db" do
     # ── In-scope draft documents ─────────────────────────────────────────
 
     describe ".authorizes? — in-scope draft documents" do

@@ -9,15 +9,15 @@ module Facet::Doctype
   describe ActionDefinition do
     # ── Parsing ──────────────────────────────────────────────────────
 
-    it "parses a minimal action definition" do
+    it "parses minimal and typed action definitions" do
+      # parses a minimal action definition
       json = %({
         "args": {}
       })
       action = ActionDefinition.from_json(json)
       action.args.should be_empty
-    end
 
-    it "parses an action with typed args" do
+      # parses an action with typed args
       json = %({
         "args": {
           "comment": { "type": "string", "required": true },
@@ -32,7 +32,8 @@ module Facet::Doctype
       action.args["started_at"].required.should be_true
     end
 
-    it "parses an action with enum arg" do
+    it "parses action argument types and constraints" do
+      # parses an action with enum arg
       json = %({
         "args": {
           "status": { "type": "enum", "values": ["success", "failure"], "required": true },
@@ -44,9 +45,8 @@ module Facet::Doctype
       arg.type.type_name.should eq("enum")
       arg.values.should eq(["success", "failure"])
       arg.required.should be_true
-    end
 
-    it "parses an action with integer constraint" do
+      # parses an action with integer constraint
       json = %({
         "args": {
           "quantity": { "type": "integer", "min": 1, "max": 100 }
@@ -57,9 +57,8 @@ module Facet::Doctype
       arg.type.type_name.should eq("integer")
       arg.min.should eq(1_i64)
       arg.max.should eq(100_i64)
-    end
 
-    it "parses an action with reference arg" do
+      # parses an action with reference arg
       json = %({
         "args": {
           "assignee": { "type": "reference", "doctype": "hr.Employee" }
@@ -69,9 +68,8 @@ module Facet::Doctype
       arg = action.args["assignee"]
       arg.type.type_name.should eq("reference")
       arg.doctype.should eq("hr.Employee")
-    end
 
-    it "parses an action with collection arg" do
+      # parses an action with collection arg
       json = %({
         "args": {
           "items": { "type": "string", "collection": true }
@@ -81,9 +79,8 @@ module Facet::Doctype
       arg = action.args["items"]
       arg.type.type_name.should eq("string")
       arg.collection.should be_true
-    end
 
-    it "parses an action with default values" do
+      # parses an action with default values
       json = %({
         "args": {
           "priority": { "type": "string", "default": "normal" }
@@ -110,16 +107,16 @@ module Facet::Doctype
 
     # ── State gate ───────────────────────────────────────────────────
 
-    it "parses an action with a state gate" do
+    it "parses single-field and multi-field state gates" do
+      # parses an action with a state gate
       json = %({
         "args": {},
         "states": { "status": ["submitted", "pending"] }
       })
       action = ActionDefinition.from_json(json)
       action.states.should eq({"status" => ["submitted", "pending"]})
-    end
 
-    it "parses an action with a multi-field state gate" do
+      # parses an action with a multi-field state gate
       json = %({
         "args": {},
         "states": { "status": ["open"], "locked": ["no"] }
@@ -128,7 +125,8 @@ module Facet::Doctype
       action.states.not_nil!.size.should eq(2)
     end
 
-    it "rejects a state gate that is not an object" do
+    it "rejects invalid state gate shapes" do
+      # rejects a state gate that is not an object
       json = %({
         "args": {},
         "states": ["open"]
@@ -136,9 +134,8 @@ module Facet::Doctype
       expect_raises(JSON::ParseException, /states must be an object keyed by field name/) do
         ActionDefinition.from_json(json)
       end
-    end
 
-    it "rejects an empty state gate" do
+      # rejects an empty state gate
       json = %({
         "args": {},
         "states": {}
@@ -146,9 +143,8 @@ module Facet::Doctype
       expect_raises(JSON::ParseException, /must name at least one field/) do
         ActionDefinition.from_json(json)
       end
-    end
 
-    it "rejects a state gate value that is not an array" do
+      # rejects a state gate value that is not an array
       json = %({
         "args": {},
         "states": { "status": "open" }
@@ -158,7 +154,8 @@ module Facet::Doctype
       end
     end
 
-    it "rejects a state gate with an empty values array" do
+    it "rejects invalid state gate values and unknown keys" do
+      # rejects a state gate with an empty values array
       json = %({
         "args": {},
         "states": { "status": [] }
@@ -166,9 +163,8 @@ module Facet::Doctype
       expect_raises(JSON::ParseException, /must list at least one value/) do
         ActionDefinition.from_json(json)
       end
-    end
 
-    it "rejects a state gate with a non-string value" do
+      # rejects a state gate with a non-string value
       json = %({
         "args": {},
         "states": { "status": ["open", 3] }
@@ -176,9 +172,8 @@ module Facet::Doctype
       expect_raises(JSON::ParseException, /must contain only non-empty strings/) do
         ActionDefinition.from_json(json)
       end
-    end
 
-    it "rejects an unknown key next to states" do
+      # rejects an unknown key next to states
       json = %({
         "args": {},
         "states": { "status": ["open"] },

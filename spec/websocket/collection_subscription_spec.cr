@@ -137,7 +137,7 @@ end
 
 # ── Specs ────────────────────────────────────────────────────────────────
 
-describe "WebSocket collection subscriptions" do
+describe "WebSocket collection subscriptions", tags: "db" do
   before_each do
     with_db do |db|
       setup_collection_doctype(db)

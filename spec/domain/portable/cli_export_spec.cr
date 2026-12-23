@@ -34,11 +34,15 @@ end
 
 # The child half. Never runs in the normal suite (the env var is absent).
 if child_args = ENV["FACET_CLI_EXPORT_CHILD"]?
-  exit Facet::Domain::Portable::CLI.run_export(Array(String).from_json(child_args))
+  # Child process: the CLI runs before any example, so it needs an explicit
+  # resource context. The parent owns the worker database via DATABASE_URL.
+  SpecResourceContext.suite do
+    exit Facet::Domain::Portable::CLI.run_export(Array(String).from_json(child_args))
+  end
 end
 
 describe Facet::Domain::Portable::CLI do
-  describe ".run_export" do
+  describe ".run_export", tags: "db" do
     it "writes the bundle for a definition-only export in all output forms" do
       dir = File.join(Dir.tempdir, "facet-portable-cli-export-#{Random::Secure.hex(8)}")
       Dir.mkdir_p(dir)

@@ -188,16 +188,15 @@ private def write_spec_eocd_at_distance(path : String, distance : Int32, entries
 end
 
 describe "portable archive resource limits" do
-  it "accepts maximum integer byte limits without probe overflow" do
+  it "enforces archive byte, entry and metadata limits with safe extraction" do
     io = Facet::Domain::Portable::Archive::LimitedIO.new(
       IO::Memory.new("abc"), Int64::MAX, "memory", "entry"
     )
     io.gets_to_end.should eq("abc")
     budget = Facet::Domain::Portable::Archive::ExpansionBudget.new("memory", 1, Int64::MAX)
     budget.copy(IO::Memory.new("abc"), "entry").should eq(3_i64)
-  end
 
-  it "refuses a zip over the shared expanded-byte budget and removes scratch" do
+    # refuses a zip over the shared expanded-byte budget and removes scratch
     with_limit_tempdir do |dir|
       path = File.join(dir, "bundle.zip")
       line = portable_document_line(value: "x" * 1024)
@@ -217,9 +216,8 @@ describe "portable archive resource limits" do
       end
       archive_scratch_paths.should eq(before)
     end
-  end
 
-  it "refuses a tarball over the shared expanded-byte budget before extraction" do
+    # refuses a tarball over the shared expanded-byte budget before extraction
     with_limit_tempdir do |dir|
       root = File.join(dir, "root")
       write_minimal_directory(root)
@@ -237,9 +235,8 @@ describe "portable archive resource limits" do
       end
       archive_scratch_paths.should eq(before)
     end
-  end
 
-  it "refuses zip and tar entry counts above the shared cap" do
+    # refuses zip and tar entry counts above the shared cap
     with_limit_tempdir do |dir|
       zip_path = File.join(dir, "bundle.zip")
       write_zip_entries(zip_path, [
@@ -261,9 +258,8 @@ describe "portable archive resource limits" do
         end
       end
     end
-  end
 
-  it "rejects zip64 count 100 at max 100 when the legacy count is 65,535" do
+    # rejects zip64 count 100 at max 100 when the legacy count is 65,535
     with_limit_tempdir do |dir|
       path = File.join(dir, "zip64.zip")
       write_spec_zip64_end(path, 100_u64)
@@ -274,9 +270,8 @@ describe "portable archive resource limits" do
       end
       Facet::Domain::Portable::Archive::ZipPreflight.check_entry_count(path, UInt16::MAX.to_i32)
     end
-  end
 
-  it "refuses an EOCD signature with an invalid comment layout" do
+    # refuses an EOCD signature with an invalid comment layout
     with_limit_tempdir do |dir|
       path = File.join(dir, "invalid-comment.zip")
       write_spec_eocd(path, 0_u64, comment_size: 1_u64)
@@ -285,9 +280,8 @@ describe "portable archive resource limits" do
         Facet::Domain::Portable::Archive::ZipPreflight.check_entry_count(path, 100)
       end
     end
-  end
 
-  it "refuses an EOCD signature with uncounted trailing data" do
+    # refuses an EOCD signature with uncounted trailing data
     with_limit_tempdir do |dir|
       path = File.join(dir, "trailing-data.zip")
       write_spec_eocd(path, 0_u64)
@@ -297,9 +291,8 @@ describe "portable archive resource limits" do
         Facet::Domain::Portable::Archive::ZipPreflight.check_entry_count(path, 100)
       end
     end
-  end
 
-  it "refuses a truncated EOCD signature" do
+    # refuses a truncated EOCD signature
     with_limit_tempdir do |dir|
       path = File.join(dir, "truncated-eocd.zip")
       File.open(path, "wb", &.write(Bytes[0x50, 0x4b, 0x05, 0x06]))
@@ -308,9 +301,8 @@ describe "portable archive resource limits" do
         Facet::Domain::Portable::Archive::ZipPreflight.check_entry_count(path, 100)
       end
     end
-  end
 
-  it "refuses a fake later EOCD inside a real comment with trailing bytes" do
+    # refuses a fake later EOCD inside a real comment with trailing bytes
     with_limit_tempdir do |dir|
       path = File.join(dir, "later-eocd-comment.zip")
       comment = Bytes.new(30, 0_u8)
@@ -323,9 +315,8 @@ describe "portable archive resource limits" do
         Facet::Domain::Portable::Archive::ZipPreflight.check_entry_count(path, 100)
       end
     end
-  end
 
-  it "matches the stdlib 65 * 1024 search window" do
+    # matches the stdlib 65 * 1024 search window
     with_limit_tempdir do |dir|
       {
         {65_536, /entry count exceeds/},
@@ -344,9 +335,8 @@ describe "portable archive resource limits" do
       write_spec_eocd_at_distance(outside_path, 66_561, 100_u64)
       Facet::Domain::Portable::Archive::ZipPreflight.check_entry_count(outside_path, 99)
     end
-  end
 
-  it "accepts exact classic and zip64 preflight boundaries" do
+    # accepts exact classic and zip64 preflight boundaries
     with_limit_tempdir do |dir|
       classic_path = File.join(dir, "classic.zip")
       write_zip_entries(classic_path, [{"one.yml", "one"}, {"two.yml", "two"}])
@@ -357,9 +347,8 @@ describe "portable archive resource limits" do
       write_spec_zip64_end(zip64_path, UInt16::MAX.to_u64)
       Facet::Domain::Portable::Archive::ZipPreflight.check_entry_count(zip64_path, UInt16::MAX.to_i32)
     end
-  end
 
-  it "accepts a zip exactly at its entry and expanded-byte limits" do
+    # accepts a zip exactly at its entry and expanded-byte limits
     with_limit_tempdir do |dir|
       path = File.join(dir, "bundle.zip")
       line = portable_document_line
@@ -386,9 +375,8 @@ describe "portable archive resource limits" do
         end
       end
     end
-  end
 
-  it "accepts a tarball exactly at its entry and expanded-byte limits" do
+    # accepts a tarball exactly at its entry and expanded-byte limits
     with_limit_tempdir do |dir|
       root = File.join(dir, "root")
       write_minimal_directory(root)
@@ -414,9 +402,8 @@ describe "portable archive resource limits" do
       end
       archive_scratch_paths.should eq(before)
     end
-  end
 
-  it "keeps zip path traversal refusals before extraction" do
+    # keeps zip path traversal refusals before extraction
     with_limit_tempdir do |dir|
       path = File.join(dir, "unsafe.zip")
       write_zip_entries(path, [{"../escape.yml", "bad"}])
@@ -427,9 +414,8 @@ describe "portable archive resource limits" do
       File.exists?(File.join(dir, "escape.yml")).should be_false
       archive_scratch_paths.should eq(before)
     end
-  end
 
-  it "keeps tar path traversal refusals before extraction" do
+    # keeps tar path traversal refusals before extraction
     with_limit_tempdir do |dir|
       path = File.join(dir, "unsafe.tar.gz")
       write_spec_tar(path, [{"../escape.yml", "bad", '0'.ord.to_u8}])
@@ -438,9 +424,8 @@ describe "portable archive resource limits" do
       end
       File.exists?(File.join(dir, "escape.yml")).should be_false
     end
-  end
 
-  it "reads GNU long-name tar entries" do
+    # reads GNU long-name tar entries
     with_limit_tempdir do |dir|
       wrapper = "a" * 120
       container = File.join(dir, "container")
@@ -456,9 +441,8 @@ describe "portable archive resource limits" do
         loaded.close
       end
     end
-  end
 
-  it "reads safe internal tar links" do
+    # reads safe internal tar links
     with_limit_tempdir do |dir|
       root = File.join(dir, "root")
       write_minimal_directory(root)
@@ -474,9 +458,8 @@ describe "portable archive resource limits" do
         loaded.close
       end
     end
-  end
 
-  it "refuses a tar link that escapes the extraction root" do
+    # refuses a tar link that escapes the extraction root
     with_limit_tempdir do |dir|
       root = File.join(dir, "root")
       write_minimal_directory(root)
@@ -488,9 +471,8 @@ describe "portable archive resource limits" do
         Facet::Domain::Portable::Archive.read(path)
       end
     end
-  end
 
-  it "refuses oversized YAML metadata with its path and line" do
+    # refuses oversized YAML metadata with its path and line
     with_limit_tempdir do |root|
       write_minimal_directory(root)
       domain = File.join(root, "domain.yml")
@@ -504,9 +486,8 @@ describe "portable archive resource limits" do
         ex.message.to_s.should contain("#{limit}-byte limit")
       end
     end
-  end
 
-  it "refuses oversized legacy JSON metadata with its path and line" do
+    # refuses oversized legacy JSON metadata with its path and line
     with_limit_tempdir do |root|
       write_minimal_directory(root, 1)
       domain = File.join(root, "domain.json")
@@ -520,9 +501,8 @@ describe "portable archive resource limits" do
         ex.message.to_s.should contain("#{limit}-byte limit")
       end
     end
-  end
 
-  it "refuses an over-limit JSONL line before it yields a document" do
+    # refuses an over-limit JSONL line before it yields a document
     with_limit_tempdir do |root|
       write_minimal_directory(root)
       line = portable_document_line(value: "x" * 128)
@@ -542,9 +522,8 @@ describe "portable archive resource limits" do
         loaded.close
       end
     end
-  end
 
-  it "accepts a JSONL line exactly at the document-entry limit" do
+    # accepts a JSONL line exactly at the document-entry limit
     with_limit_tempdir do |root|
       write_minimal_directory(root)
       line = portable_document_line
@@ -558,9 +537,8 @@ describe "portable archive resource limits" do
         loaded.close
       end
     end
-  end
 
-  it "names the second JSONL line when that entry is over the limit" do
+    # names the second JSONL line when that entry is over the limit
     with_limit_tempdir do |root|
       write_minimal_directory(root)
       first = portable_document_line("doc1", "ok")
@@ -577,9 +555,8 @@ describe "portable archive resource limits" do
         loaded.close
       end
     end
-  end
 
-  it "applies the document-entry cap to per-file YAML and legacy JSON" do
+    # applies the document-entry cap to per-file YAML and legacy JSON
     with_limit_tempdir do |dir|
       yaml_root = File.join(dir, "yaml")
       write_minimal_directory(yaml_root)
@@ -605,9 +582,8 @@ describe "portable archive resource limits" do
         end
       end
     end
-  end
 
-  it "coordinates the zip archive budget with the independent document-entry cap" do
+    # coordinates the zip archive budget with the independent document-entry cap
     with_limit_tempdir do |dir|
       path = File.join(dir, "bundle.zip")
       line = portable_document_line(value: "x" * 128)

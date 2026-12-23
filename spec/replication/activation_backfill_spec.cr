@@ -67,8 +67,9 @@ def activation_backfill_rows(db, domain : String, doc_type : String) : Array(Str
     domain, doc_type, as: String)
 end
 
-describe "Replication::ActivationBackfill" do
-  it "queues one backfill job for a consumer doctype replicating from the producer" do
+describe "Replication::ActivationBackfill", tags: "db" do
+  it "queues backfills once and skips non-replicating consumers" do
+    # queues one backfill job for a consumer doctype replicating from the producer
     suffix = unique_suffix
     producer = "abp#{suffix}"
     consumer = "abc#{suffix}"
@@ -84,9 +85,12 @@ describe "Replication::ActivationBackfill" do
       rows = activation_backfill_rows(db, consumer, note)
       rows.should eq(["pending"])
     end
-  end
 
-  it "skips a consumer doctype with no replicate field toward the producer" do
+    # skips a consumer doctype with no replicate field toward the producer
+    db_truncate_mutations
+    Facet::Doctype::DefinitionStore.cache.clear
+    Facet::Grants::Registry.mark_stale
+    Fiber.current.auth_context = nil
     suffix = unique_suffix
     producer = "abp#{suffix}"
     consumer = "abc#{suffix}"
@@ -108,9 +112,12 @@ describe "Replication::ActivationBackfill" do
       Facet::Replication::ActivationBackfill.enqueue(db, producer, consumer, "acc-1").should be_empty
       activation_backfill_rows(db, consumer, "Plain#{suffix.capitalize}").should be_empty
     end
-  end
 
-  it "does not queue a second job while one is pending" do
+    # does not queue a second job while one is pending
+    db_truncate_mutations
+    Facet::Doctype::DefinitionStore.cache.clear
+    Facet::Grants::Registry.mark_stale
+    Fiber.current.auth_context = nil
     suffix = unique_suffix
     producer = "abp#{suffix}"
     consumer = "abc#{suffix}"

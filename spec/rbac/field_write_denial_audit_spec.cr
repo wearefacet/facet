@@ -78,7 +78,7 @@ private def fwd_create_document(db, domain, doctype) : String
     .as(Facet::Document::Create::Result).projection.id
 end
 
-describe "F03-N2 — refused action field write audit" do
+describe "F03-N2 — refused action field write audit", tags: "db" do
   it "writes a field_write_denied LoginEvent for a browser-session refusal" do
     with_temp_doctype("fwdact") do |db, domain, doctype|
       fwd_seed_login_event(db)

@@ -4,7 +4,22 @@
 require "../spec_helper"
 require "../../src/iam"
 
-describe Facet::IAM::SeedCLI do
+private def reset_seed_cli_state
+  db_truncate_mutations
+  Facet::Doctype::DefinitionStore.cache.clear
+  Facet::Grants::Registry.mark_stale
+  Fiber.current.auth_context = nil
+  with_db do |db|
+    %w[core.DocType core.Domain iam.Account].each do |dir|
+      domain, doctype = dir.split(".", 2)
+      Facet::Doctype::Seed.ensure_doctype(db, domain, doctype)
+    end
+    ensure_seed_roles_with_dependencies(db)
+    Facet::Doctype::DefinitionStore.cache.clear
+  end
+end
+
+describe Facet::IAM::SeedCLI, tags: "db" do
   before_each do
     # The global per-test TRUNCATE wipes the seeded core doctypes. The CLI
     # reads the `iam.Account` definition for the email check, so re-ensure
@@ -21,7 +36,8 @@ describe Facet::IAM::SeedCLI do
   end
 
   describe ".seed_admin" do
-    it "creates the first admin from a valid email argument" do
+    it "seeds admins and refuses invalid arguments or missing definitions" do
+      # creates the first admin from a valid email argument
       with_db do |db|
         code = 0
         silence_stdout do
@@ -35,9 +51,9 @@ describe Facet::IAM::SeedCLI do
         )
         content["status"].as_s.should eq("active")
       end
-    end
 
-    it "lowercases the email to the stored form" do
+      # lowercases the email to the stored form
+      reset_seed_cli_state
       with_db do |db|
         code = 0
         silence_stdout do
@@ -54,9 +70,9 @@ describe Facet::IAM::SeedCLI do
         )
         content["email"].as_s.should eq("mixed@example.com")
       end
-    end
 
-    it "refuses an unknown flag and creates nothing" do
+      # refuses an unknown flag and creates nothing
+      reset_seed_cli_state
       with_db do |db|
         code = 0
         silence_stdout do
@@ -70,9 +86,9 @@ describe Facet::IAM::SeedCLI do
         )
         count.should eq(0)
       end
-    end
 
-    it "refuses a second positional argument" do
+      # refuses a second positional argument
+      reset_seed_cli_state
       with_db do |db|
         code = 0
         silence_stdout do
@@ -86,9 +102,9 @@ describe Facet::IAM::SeedCLI do
         )
         count.should eq(0)
       end
-    end
 
-    it "refuses an email the iam.Account pattern rejects and creates nothing" do
+      # refuses an email the iam.Account pattern rejects and creates nothing
+      reset_seed_cli_state
       with_db do |db|
         code = 0
         silence_stdout do
@@ -102,9 +118,9 @@ describe Facet::IAM::SeedCLI do
         )
         count.should eq(0)
       end
-    end
 
-    it "refuses a missing email" do
+      # refuses a missing email
+      reset_seed_cli_state
       previous = ENV["SEED_ADMIN_EMAIL"]?
       ENV.delete("SEED_ADMIN_EMAIL")
       code = 0
@@ -116,9 +132,9 @@ describe Facet::IAM::SeedCLI do
         ENV["SEED_ADMIN_EMAIL"] = previous if previous
       end
       code.should eq(1)
-    end
 
-    it "refuses when the iam.Account definition is absent (fail closed)" do
+      # refuses when the iam.Account definition is absent (fail closed)
+      reset_seed_cli_state
       with_db do |db|
         db.exec("DELETE FROM projections WHERE domain = 'core' AND doc_type = 'DocType' AND id = 'iam.Account'")
         Facet::Doctype::DefinitionStore.cache.clear

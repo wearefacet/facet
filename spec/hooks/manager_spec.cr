@@ -10,7 +10,7 @@ require "../../src/mutation/client"
 require "../../src/rbac"
 
 module Facet::Hooks
-  describe Manager do
+  describe Manager, tags: ["db", "redis"] do
     # ── Singleton accessor ────────────────────────────────────────────
 
     it ".instance / .instance= installs a process-wide singleton" do

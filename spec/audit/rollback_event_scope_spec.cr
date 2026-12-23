@@ -13,7 +13,7 @@ require "../../src/rbac"
 # its connection scope. When the cluster commits on a second connection while
 # an outer transaction is active, a rollback of the outer transaction must
 # keep the committed cluster's events.
-describe "Audit::Rollback cluster event scope" do
+describe "Audit::Rollback cluster event scope", tags: "db" do
   before_each do
     Facet::Event::Publisher.discard
     Fiber.current.event_scope_stack = nil

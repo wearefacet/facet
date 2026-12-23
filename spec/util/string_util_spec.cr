@@ -6,15 +6,15 @@ require "../../src/util/string_util"
 
 describe Facet::Util::StringUtil do
   describe ".truncate" do
-    it "returns the input unchanged when its length is at most max" do
+    it "truncates by length, ellipsis, minimum max and codepoints" do
+      # returns the input unchanged when its length is at most max
       described = Facet::Util::StringUtil
 
       described.truncate("short", 10).should eq("short")
       described.truncate("exact", 5).should eq("exact")
       described.truncate("", 5).should eq("")
-    end
 
-    it "appends the ellipsis and total length equals max when input is longer" do
+      # appends the ellipsis and total length equals max when input is longer
       described = Facet::Util::StringUtil
 
       result = described.truncate("a" * 100, 10)
@@ -24,25 +24,22 @@ describe Facet::Util::StringUtil do
       result = described.truncate("Hello, world!", 8)
       result.size.should eq(8)
       result.should eq("Hello...")
-    end
 
-    it "supports a custom ellipsis" do
+      # supports a custom ellipsis
       described = Facet::Util::StringUtil
 
       result = described.truncate("a" * 100, 10, ellipsis: "…")
       result.size.should eq(10)
       result.should eq(("a" * 9) + "…")
-    end
 
-    it "clamps to ellipsis truncated to max when max is smaller than the ellipsis" do
+      # clamps to ellipsis truncated to max when max is smaller than the ellipsis
       described = Facet::Util::StringUtil
 
       described.truncate("abcdef", 2).should eq("..")
       described.truncate("abcdef", 1).should eq(".")
       described.truncate("abcdef", 0).should eq("")
-    end
 
-    it "is codepoint-aware, not byte-aware" do
+      # is codepoint-aware, not byte-aware
       described = Facet::Util::StringUtil
 
       # "é" is two bytes in UTF-8 but one codepoint.
@@ -54,19 +51,17 @@ describe Facet::Util::StringUtil do
   end
 
   describe ".humanize" do
-    it "capitalizes words separated by underscores" do
+    it "capitalizes underscore, hyphen, single-word and empty strings" do
+      # capitalizes words separated by underscores
       Facet::Util::StringUtil.humanize("in_progress").should eq("In Progress")
-    end
 
-    it "capitalizes words separated by hyphens" do
+      # capitalizes words separated by hyphens
       Facet::Util::StringUtil.humanize("on-hold").should eq("On Hold")
-    end
 
-    it "handles a single word" do
+      # handles a single word
       Facet::Util::StringUtil.humanize("done").should eq("Done")
-    end
 
-    it "handles empty string" do
+      # handles empty string
       Facet::Util::StringUtil.humanize("").should eq("")
     end
   end

@@ -125,7 +125,7 @@ private def scoped_fixture(db, domain, doctype, owner_labels : Array({String, St
   {context: caller_with_role(db, "exp_owner_a", "exp_scope_role"), ids: ids}
 end
 
-describe Facet::Document::Export do
+describe Facet::Document::Export, tags: "db" do
   # Money filter values validate against the currency registry, which loads
   # from Config. `before_each` is used (not `before_all`) per the spec-helper
   # rule that `before_all` is broken in this project.

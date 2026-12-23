@@ -76,7 +76,7 @@ private def routes_create_leave(db, domain : String, doctype : String) : String
   expect_create_success(result).projection.id
 end
 
-describe "Notifications HTTP routes" do
+describe "Notifications HTTP routes", tags: "db" do
   before_each do
     # The global per-example truncate covers `mutations` / `projections`
     # and their cascade children; `notifications` is not in the truncate

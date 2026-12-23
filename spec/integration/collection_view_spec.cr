@@ -171,7 +171,8 @@ describe "core.CollectionView" do
   # 1. Schema parsing and validation
   # ──────────────────────────────────────────────────────────────────────────
   describe "schema" do
-    it "parses core.CollectionView" do
+    it "parses the definition, fields, scopes and parent child link" do
+      # parses core.CollectionView
       defn = cv_defn
       defn.doctype.should eq("CollectionView")
       defn.domain.should eq("core")
@@ -179,17 +180,15 @@ describe "core.CollectionView" do
       defn.aggregate_root.should be_false
       defn.member_of.should eq("DocType")
       Facet::Doctype::Validation.validate(defn).should be_empty
-    end
 
-    it "has expected fields: name, surface, config, owner_id" do
+      # has expected fields: name, surface, config, owner_id
       fields = cv_defn.fields
       fields.has_key?("name").should be_true
       fields.has_key?("surface").should be_true
       fields.has_key?("config").should be_true
       fields.has_key?("owner_id").should be_true
-    end
 
-    it "surface is an enum with table, calendar, kanban, and grid" do
+      # surface is an enum with table, calendar, kanban, and grid
       field = cv_defn.fields["surface"]
       field.type.not_nil!.type_name.should eq("enum")
       field.values.not_nil!.map(&.key).should contain("table")
@@ -197,29 +196,25 @@ describe "core.CollectionView" do
       field.values.not_nil!.map(&.key).should contain("kanban")
       field.values.not_nil!.map(&.key).should contain("grid")
       field.values.not_nil!.size.should eq(4)
-    end
 
-    it "name is a required string" do
+      # name is a required string
       field = cv_defn.fields["name"]
       field.type.not_nil!.type_name.should eq("string")
       field.required.should be_true
-    end
 
-    it "owner_id is a reference to iam.Account" do
+      # owner_id is a reference to iam.Account
       field = cv_defn.fields["owner_id"]
       field.type.not_nil!.type_name.should eq("reference")
       field.doctype.should eq("iam.Account")
-    end
 
-    it "declares the mine and general named scopes" do
+      # declares the mine and general named scopes
       scopes = cv_defn.scopes
       scopes.has_key?("mine").should be_true
       scopes["mine"].where["owner_id"].should eq("$self")
       scopes.has_key?("general").should be_true
       scopes["general"].where["owner_id"].should eq("$null")
-    end
 
-    it "core.DocType seed includes children.collection_view → CollectionView" do
+      # core.DocType seed includes children.collection_view → CollectionView
       core_dt_defn = Facet::Doctype::DoctypeDefinition.from_yaml(File.read("data/seeds/core.DocType/definition.yml"))
       core_dt_defn.children.has_key?("collection_view").should be_true
       core_dt_defn.children["collection_view"].doctype.should eq("CollectionView")
@@ -231,63 +226,57 @@ describe "core.CollectionView" do
   # 2. Document-level validation
   # ──────────────────────────────────────────────────────────────────────────
   describe "document validation" do
-    it "accepts a minimal personal CollectionView" do
+    it "accepts valid documents and rejects invalid required and surface values" do
+      # accepts a minimal personal CollectionView
       doc = JSON.parse(%({
         "name": "My Pipeline",
         "surface": "table"
       }))
       Facet::Document::Validation.validate(doc, cv_defn).should be_empty
-    end
 
-    it "accepts a general CollectionView with table config" do
+      # accepts a general CollectionView with table config
       doc = JSON.parse(%({
         "name": "All",
         "surface": "table",
         "config": { "columns": [{ "key": "name" }, { "key": "status" }] }
       }))
       Facet::Document::Validation.validate(doc, cv_defn).should be_empty
-    end
 
-    it "accepts a calendar CollectionView with calendar config" do
+      # accepts a calendar CollectionView with calendar config
       doc = JSON.parse(%({
         "name": "Timeline",
         "surface": "calendar",
         "config": { "calendar": { "discriminator": "expected_close_date", "week_start": "monday" } }
       }))
       Facet::Document::Validation.validate(doc, cv_defn).should be_empty
-    end
 
-    it "accepts a kanban CollectionView with kanban config" do
+      # accepts a kanban CollectionView with kanban config
       doc = JSON.parse(%({
         "name": "Pipeline",
         "surface": "kanban",
         "config": { "kanban": { "mode": "values", "group_by": "status", "page_size": 25 } }
       }))
       Facet::Document::Validation.validate(doc, cv_defn).should be_empty
-    end
 
-    it "accepts a grid CollectionView with columns and grid settings" do
+      # accepts a grid CollectionView with columns and grid settings
       doc = JSON.parse(%({
         "name": "Sheet",
         "surface": "grid",
         "config": { "columns": [{ "key": "name" }], "grid": { "frozen": 1 } }
       }))
       Facet::Document::Validation.validate(doc, cv_defn).should be_empty
-    end
 
-    it "rejects missing name" do
+      # rejects missing name
       doc = JSON.parse(%({"surface": "table"}))
       errs = Facet::Document::Validation.validate(doc, cv_defn)
       errs.any? { |e| e.field == "name" && e.code == "required" }.should be_true
-    end
 
-    it "rejects missing surface" do
+      # rejects missing surface
       doc = JSON.parse(%({"name": "All"}))
       errs = Facet::Document::Validation.validate(doc, cv_defn)
       errs.any? { |e| e.field == "surface" && e.code == "required" }.should be_true
-    end
 
-    it "rejects an unknown surface" do
+      # rejects an unknown surface
       doc = JSON.parse(%({"name": "All", "surface": "matrix"}))
       errs = Facet::Document::Validation.validate(doc, cv_defn)
       errs.any? { |e| e.field == "surface" && e.message.includes?("matrix") }.should be_true
@@ -301,12 +290,14 @@ describe "core.CollectionView" do
   # so the child routing automatically resolves POST/GET/PATCH/DELETE
   # on /Api/core/DocType/:id/collection_view.
   # ─────────────────────────────────────────────────────────────────────────────────
-  describe "HTTP child CRUD" do
+  describe "HTTP child CRUD", tags: "db" do
     before_each do
       Fiber.current.auth_context = Facet::RBAC::AuthContext.system
     end
 
-    it "creates a view via child route (system bypass → general view)" do
+    it "creates, lists, reads, updates and deletes child views" do
+      # creates a view via child route (system bypass → general view)
+      Fiber.current.auth_context = Facet::RBAC::AuthContext.system
       doctype_id = cv_create_test_doctype_id
       result = create_collection_view_via_http(doctype_id, "All", "table", %({"columns": [{"key": "name"}]}))
       assert_http_status(result[:resp], 201)
@@ -315,9 +306,9 @@ describe "core.CollectionView" do
       data["name"].as_s.should eq("All")
       data["surface"].as_s.should eq("table")
       data["config"]["columns"].as_a.size.should eq(1)
-    end
 
-    it "lists views for a doctype" do
+      # lists views for a doctype
+      Fiber.current.auth_context = Facet::RBAC::AuthContext.system
       doctype_id = cv_create_test_doctype_id
 
       # `cv_create_test_doctype_id` now seeds one general "All Records"
@@ -333,9 +324,9 @@ describe "core.CollectionView" do
       body = JSON.parse(response.body)
       created = body["data"].as_a.reject { |v| v["data"]["name"].as_s == "All Records" }
       created.size.should eq(2)
-    end
 
-    it "reads a specific view" do
+      # reads a specific view
+      Fiber.current.auth_context = Facet::RBAC::AuthContext.system
       doctype_id = cv_create_test_doctype_id
       result = create_collection_view_via_http(doctype_id, "All", "table", %({"columns": [{"key": "name"}]}))
       view_id = result[:data]["meta"]["id"].as_s
@@ -344,9 +335,9 @@ describe "core.CollectionView" do
       assert_http_status(response, 200)
       body = JSON.parse(response.body)
       body["data"]["name"].as_s.should eq("All")
-    end
 
-    it "creates and reads back a kanban view" do
+      # creates and reads back a kanban view
+      Fiber.current.auth_context = Facet::RBAC::AuthContext.system
       doctype_id = cv_create_test_doctype_id
       result = create_collection_view_via_http(doctype_id, "Pipeline", "kanban", %({"kanban": {"mode": "values", "group_by": "status", "page_size": 25, "filters": {}, "sort": ["-updated_at"]}}))
       assert_http_status(result[:resp], 201)
@@ -363,9 +354,9 @@ describe "core.CollectionView" do
       body["data"]["surface"].as_s.should eq("kanban")
       body["data"]["config"]["kanban"]["mode"].as_s.should eq("values")
       body["data"]["config"]["kanban"]["group_by"].as_s.should eq("status")
-    end
 
-    it "updates a view's config" do
+      # updates a view's config
+      Fiber.current.auth_context = Facet::RBAC::AuthContext.system
       doctype_id = cv_create_test_doctype_id
       result = create_collection_view_via_http(doctype_id, "All")
       view_id = result[:data]["meta"]["id"].as_s
@@ -373,9 +364,9 @@ describe "core.CollectionView" do
       patch_body = %({"config": {"columns": [{"key": "name"}, {"key": "status"}]}})
       response = call_api(HTTP::Request.new("PATCH", "/Api/core/DocType/#{doctype_id}/collection_view/#{view_id}", headers: HTTP::Headers{"Content-Type" => "application/json"}, body: patch_body))
       assert_http_status(response, 200)
-    end
 
-    it "rejects updating owner_id (immutable general vs personal)" do
+      # rejects updating owner_id (immutable general vs personal)
+      Fiber.current.auth_context = Facet::RBAC::AuthContext.system
       doctype_id = cv_create_test_doctype_id
       cv_ensure_account("account_a")
       # Create the view as an unrestricted-permission caller (general view, owner_id nil).
@@ -392,29 +383,29 @@ describe "core.CollectionView" do
       assert_http_status(response, 422)
       details = JSON.parse(response.body)["details"]?.try(&.as_a) || [] of JSON::Any
       details.any? { |d| d["message"].as_s.downcase.includes?("owner_id") }.should be_true
-    end
 
-    it "deletes a view" do
+      # deletes a view
+      Fiber.current.auth_context = Facet::RBAC::AuthContext.system
       doctype_id = cv_create_test_doctype_id
       result = create_collection_view_via_http(doctype_id, "All")
       view_id = result[:data]["meta"]["id"].as_s
 
       response = call_api(HTTP::Request.new("DELETE", "/Api/core/DocType/#{doctype_id}/collection_view/#{view_id}"))
       assert_http_status(response, 204)
-    end
 
-    it "returns a helpful 400 when POST targets a specific child id (the doubled-segment bug)" do
+      # returns a helpful 400 when POST targets a specific child id (the doubled-segment bug)
+      Fiber.current.auth_context = Facet::RBAC::AuthContext.system
       doctype_id = cv_create_test_doctype_id
       # A POST to `<parent>/collection_view/<id>` (even segment count) targets
       # a specific existing child document, not a collection — POST has no
       # meaning there. The error message must point the caller at the correct
       # child-collection URL rather than the opaque `cannot POST to doc`.
-      body = %({"name": "All", "surface": "table"})
+      request_body = %({"name": "All", "surface": "table"})
       response = call_api(HTTP::Request.new(
         "POST",
         "/Api/core/DocType/#{doctype_id}/collection_view/collection_view",
         headers: HTTP::Headers{"Content-Type" => "application/json"},
-        body: body
+        body: request_body
       ))
       assert_http_status(response, 400)
       json = JSON.parse(response.body)
@@ -437,7 +428,7 @@ describe "core.CollectionView" do
   # These tests construct roles with scoped create permissions and inject them
   # via Fiber.current.auth_context so the HTTP layer enforces them.
   # ──────────────────────────────────────────────────────────────────────────
-  describe "RBAC and ownership" do
+  describe "RBAC and ownership", tags: "db" do
     # Deterministic start state: every example in this block pins its own
     # principal below, but the reset keeps the block independent of whatever
     # fiber-local identity a previous example (or file) left behind.
@@ -445,7 +436,9 @@ describe "core.CollectionView" do
       Fiber.current.auth_context = Facet::RBAC::AuthContext.system
     end
 
-    it "forces owner_id to the actor when create permission is scoped $mine" do
+    it "enforces owner_id and scope on create, list, update and delete" do
+      # forces owner_id to the actor when create permission is scoped $mine
+      Fiber.current.auth_context = Facet::RBAC::AuthContext.system
       doctype_id = cv_create_test_doctype_id
       Fiber.current.auth_context = cv_auth_with(
         [cv_doctype_read_perm, cv_create_perm("$mine"), cv_read_perm],
@@ -456,9 +449,9 @@ describe "core.CollectionView" do
       assert_http_status(result[:resp], 201)
       data = result[:data]["data"]
       data["owner_id"].as_s.should eq("iam.Account.account_alice")
-    end
 
-    it "forces owner_id to the actor when the create permission uses the bare child path" do
+      # forces owner_id to the actor when the create permission uses the bare child path
+      Fiber.current.auth_context = Facet::RBAC::AuthContext.system
       doctype_id = cv_create_test_doctype_id
       Fiber.current.auth_context = cv_auth_with(
         [cv_doctype_read_perm, cv_create_perm_bare("$mine"), cv_read_perm],
@@ -469,9 +462,9 @@ describe "core.CollectionView" do
       assert_http_status(result[:resp], 201)
       data = result[:data]["data"]
       data["owner_id"].as_s.should eq("iam.Account.account_alice")
-    end
 
-    it "rejects a $mine caller trying to set owner_id to another account" do
+      # rejects a $mine caller trying to set owner_id to another account
+      Fiber.current.auth_context = Facet::RBAC::AuthContext.system
       doctype_id = cv_create_test_doctype_id
       cv_ensure_account("account_bob")
       Fiber.current.auth_context = cv_auth_with(
@@ -484,9 +477,9 @@ describe "core.CollectionView" do
       assert_http_status(resp, 422)
       details = JSON.parse(resp.body)["details"]?.try(&.as_a) || [] of JSON::Any
       details.any? { |d| d["message"].as_s.downcase.includes?("owner") }.should be_true
-    end
 
-    it "leaves owner_id null when create permission is unrestricted (general view)" do
+      # leaves owner_id null when create permission is unrestricted (general view)
+      Fiber.current.auth_context = Facet::RBAC::AuthContext.system
       doctype_id = cv_create_test_doctype_id
       Fiber.current.auth_context = cv_auth_with(
         [cv_doctype_read_perm, cv_create_perm(nil), cv_read_perm],
@@ -497,12 +490,11 @@ describe "core.CollectionView" do
       assert_http_status(result[:resp], 201)
       data = result[:data]["data"]
       data["owner_id"]?.try(&.as_s?).should be_nil
-    end
 
-    it "lists general views AND own personal views via combined $general + $mine read scope" do
+      # lists general views AND own personal views via combined $general + $mine read scope
+      Fiber.current.auth_context = Facet::RBAC::AuthContext.system
       doctype_id = cv_create_test_doctype_id
       # System creates one general view.
-      Fiber.current.auth_context = Facet::RBAC::AuthContext.system
       create_collection_view_via_http(doctype_id, "Shared All")
 
       # Alice (scoped $mine create) creates one personal view.
@@ -521,11 +513,10 @@ describe "core.CollectionView" do
       names = items.reject { |v| v["data"]["name"].as_s == "All Records" }
         .map(&.["data"]["name"].as_s).sort!
       names.should eq(["Personal", "Shared All"])
-    end
 
-    it "hides other users' personal views via the combined read scope" do
-      doctype_id = cv_create_test_doctype_id
+      # hides other users' personal views via the combined read scope
       Fiber.current.auth_context = Facet::RBAC::AuthContext.system
+      doctype_id = cv_create_test_doctype_id
       create_collection_view_via_http(doctype_id, "Shared All")
 
       alice = cv_auth_with(
@@ -553,11 +544,10 @@ describe "core.CollectionView" do
         .reject { |v| v["data"]["name"].as_s == "All Records" }
         .map(&.["data"]["name"].as_s).sort!
       names.should eq(["Alice Personal", "Shared All"])
-    end
 
-    it "lets a $mine-scoped user update and delete only their own personal view" do
-      doctype_id = cv_create_test_doctype_id
+      # lets a $mine-scoped user update and delete only their own personal view
       Fiber.current.auth_context = Facet::RBAC::AuthContext.system
+      doctype_id = cv_create_test_doctype_id
       create_collection_view_via_http(doctype_id, "Shared All")
 
       alice = cv_auth_with(
@@ -605,12 +595,14 @@ describe "core.CollectionView" do
   # `core.DocType.CollectionView` itself (F04-03). Writes keep requiring
   # their own grant.
   # ──────────────────────────────────────────────────────────────────────────
-  describe "definition-plane children of a readable doctype" do
+  describe "definition-plane children of a readable doctype", tags: "db" do
     before_each do
       Fiber.current.auth_context = Facet::RBAC::AuthContext.system
     end
 
-    it "lists collection_view children for a caller holding only a read on the doctype" do
+    it "reads children with a doctype read grant and refuses writes or strangers" do
+      # lists collection_view children for a caller holding only a read on the doctype
+      Fiber.current.auth_context = Facet::RBAC::AuthContext.system
       doctype_id = cv_create_test_doctype_id
       create_collection_view_via_http(doctype_id, "All")
 
@@ -622,9 +614,9 @@ describe "core.CollectionView" do
       resp = call_api(HTTP::Request.new("GET", "/Api/core/DocType/#{doctype_id}/collection_view?items=500"))
       assert_http_status(resp, 200)
       JSON.parse(resp.body)["data"].as_a.map(&.["data"]["name"].as_s).should contain("All")
-    end
 
-    it "reads one collection_view child for a caller holding only a read on the doctype" do
+      # reads one collection_view child for a caller holding only a read on the doctype
+      Fiber.current.auth_context = Facet::RBAC::AuthContext.system
       doctype_id = cv_create_test_doctype_id
       view_id = create_collection_view_via_http(doctype_id, "All")[:data]["meta"]["id"].as_s
 
@@ -636,9 +628,9 @@ describe "core.CollectionView" do
       resp = call_api(HTTP::Request.new("GET", "/Api/core/DocType/#{doctype_id}/collection_view/#{view_id}"))
       assert_http_status(resp, 200)
       JSON.parse(resp.body)["data"]["name"].as_s.should eq("All")
-    end
 
-    it "still refuses create on collection_view without a create grant" do
+      # still refuses create on collection_view without a create grant
+      Fiber.current.auth_context = Facet::RBAC::AuthContext.system
       doctype_id = cv_create_test_doctype_id
 
       Fiber.current.auth_context = cv_auth_with(
@@ -649,9 +641,9 @@ describe "core.CollectionView" do
       body = %({"name": "Sneaky", "surface": "table"})
       resp = call_api(HTTP::Request.new("POST", "/Api/core/DocType/#{doctype_id}/collection_view", headers: HTTP::Headers{"Content-Type" => "application/json"}, body: body))
       assert_http_status(resp, 403)
-    end
 
-    it "keeps the non-disclosing answer for a caller with no grant on the doctype" do
+      # keeps the non-disclosing answer for a caller with no grant on the doctype
+      Fiber.current.auth_context = Facet::RBAC::AuthContext.system
       doctype_id = cv_create_test_doctype_id
 
       Fiber.current.auth_context = cv_auth_with(

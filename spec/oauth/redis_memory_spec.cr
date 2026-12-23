@@ -42,7 +42,7 @@ private def mb_persist(redis : ::Redis::Client, key : String) : Nil
   nil
 end
 
-describe "OAuth Redis memory bounds" do
+describe "OAuth Redis memory bounds", tags: "redis" do
   before_each { cleanup_mb_oauth_redis }
   after_each { cleanup_mb_oauth_redis }
 
@@ -123,7 +123,7 @@ describe "OAuth Redis memory bounds" do
     keys.should be_empty
   end
 
-  it "answers expired_token for an unknown device code without creating a hash" do
+  it "answers expired_token for an unknown device code without creating a hash", tags: "db" do
     device_code = "unknown-device-code"
     with_db do |db|
       error = expect_raises(Facet::OAuth::Token::Error) do

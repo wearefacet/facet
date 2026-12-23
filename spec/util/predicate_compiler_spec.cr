@@ -93,145 +93,124 @@ describe Facet::Util::PredicateCompiler do
   describe "scalar emitters (absorbed FilterSet)" do
     definition = scalar_definition
 
-    it "compiles __gt with an integer value through the bigint cast" do
+    it "compiles scalar emitter cases" do
+      # compiles __gt with an integer value through the bigint cast
       clauses, params = PC.compile_user_filters(definition, {"amount__gt" => jv(25_i64)})
       clauses.should eq(["(content->>'amount')::bigint > $1::bigint"])
       params.should eq([25_i64])
-    end
 
-    it "compiles __gte with an integer value" do
+      # compiles __gte with an integer value
       clauses, params = PC.compile_user_filters(definition, {"amount__gte" => jv(18_i64)})
       clauses.should eq(["(content->>'amount')::bigint >= $1::bigint"])
       params.should eq([18_i64])
-    end
 
-    it "compiles __lt with an integer value" do
+      # compiles __lt with an integer value
       clauses, params = PC.compile_user_filters(definition, {"amount__lt" => jv(65_i64)})
       clauses.should eq(["(content->>'amount')::bigint < $1::bigint"])
       params.should eq([65_i64])
-    end
 
-    it "compiles __lte with an integer value" do
+      # compiles __lte with an integer value
       clauses, params = PC.compile_user_filters(definition, {"amount__lte" => jv(100_i64)})
       clauses.should eq(["(content->>'amount')::bigint <= $1::bigint"])
       params.should eq([100_i64])
-    end
 
-    it "compiles __gt with a float value through the numeric cast" do
+      # compiles __gt with a float value through the numeric cast
       clauses, params = PC.compile_user_filters(definition, {"amount__gt" => jv(9.99_f64)})
       clauses.should eq(["(content->>'amount')::numeric > $1::numeric"])
       params.should eq([9.99_f64])
-    end
 
-    it "compiles a boolean value through the boolean cast" do
+      # compiles a boolean value through the boolean cast
       clauses, params = PC.compile_user_filters(definition, {"amount__gte" => jv(true)})
       clauses.should eq(["(content->>'amount')::boolean >= $1::boolean"])
       params.should eq([true])
-    end
 
-    it "compiles a string value as a bare text comparison" do
+      # compiles a string value as a bare text comparison
       clauses, params = PC.compile_user_filters(definition, {"amount__gt" => jv("Alice")})
       clauses.should eq(["content->>'amount' > $1"])
       params.should eq(["Alice"])
-    end
 
-    it "compiles __between with integer bounds" do
+      # compiles __between with integer bounds
       clauses, params = PC.compile_user_filters(definition, {"amount__between" => jarr([jv(18_i64), jv(65_i64)])})
       clauses.should eq(["(content->>'amount')::bigint BETWEEN $1::bigint AND $2::bigint"])
       params.should eq([18_i64, 65_i64])
-    end
 
-    it "compiles __between with string bounds and respects the offset" do
+      # compiles __between with string bounds and respects the offset
       clauses, params = PC.compile_user_filters(definition,
         {"due_at__between" => jarr([jv("2026-01-01"), jv("2026-12-31")])}, offset: 3)
       clauses.should eq(["content->>'due_at' BETWEEN $4 AND $5"])
       params.should eq(["2026-01-01", "2026-12-31"])
-    end
 
-    it "degrades a malformed between value to FALSE (non-array)" do
+      # degrades a malformed between value to FALSE (non-array)
       clauses, params = PC.compile_user_filters(definition, {"amount__between" => jv("oops")})
       clauses.should eq(["FALSE"])
       params.should eq([] of ::DB::Any)
-    end
 
-    it "degrades a malformed between value to FALSE (wrong length)" do
+      # degrades a malformed between value to FALSE (wrong length)
       clauses, params = PC.compile_user_filters(definition, {"amount__between" => jarr([jv(1_i64)])})
       clauses.should eq(["FALSE"])
       params.should eq([] of ::DB::Any)
-    end
 
-    it "compiles __in with one bind per entry and respects the offset" do
+      # compiles __in with one bind per entry and respects the offset
       clauses, params = PC.compile_user_filters(definition,
         {"status__in" => jarr([jv("open"), jv("won")])}, offset: 2)
       clauses.should eq(["content->>'status' = ANY(ARRAY[$3, $4])"])
       params.should eq(["open", "won"])
-    end
 
-    it "binds __in entries through bind_scalar with insertion order kept" do
+      # binds __in entries through bind_scalar with insertion order kept
       clauses, params = PC.compile_user_filters(definition,
         {"status__in" => jarr([jv("open"), jv(2_i64), jv(true)])})
       clauses.should eq(["content->>'status' = ANY(ARRAY[$1, $2, $3])"])
       params.should eq(["open", 2_i64, true])
-    end
 
-    it "degrades __in to FALSE for a non-array value" do
+      # degrades __in to FALSE for a non-array value
       clauses, params = PC.compile_user_filters(definition, {"status__in" => jv("open")})
       clauses.should eq(["FALSE"])
       params.should eq([] of ::DB::Any)
-    end
 
-    it "degrades __in to FALSE for an empty array" do
+      # degrades __in to FALSE for an empty array
       clauses, params = PC.compile_user_filters(definition, {"status__in" => jarr([] of JSON::Any)})
       clauses.should eq(["FALSE"])
       params.should eq([] of ::DB::Any)
-    end
 
-    it "degrades __in to FALSE over the value bound" do
+      # degrades __in to FALSE over the value bound
       over = Array.new(Facet::Util::FilterSet::MAX_IN_VALUES + 1) { |i| jv("v#{i}") }
       clauses, params = PC.compile_user_filters(definition, {"status__in" => JSON::Any.new(over)})
       clauses.should eq(["FALSE"])
       params.should eq([] of ::DB::Any)
-    end
 
-    it "compiles __eq" do
+      # compiles __eq
       clauses, params = PC.compile_user_filters(definition, {"status__eq" => jv("archived")})
       clauses.should eq(["content->>'status' = $1"])
       params.should eq(["archived"])
-    end
 
-    it "compiles __ne" do
+      # compiles __ne
       clauses, params = PC.compile_user_filters(definition, {"status__ne" => jv("archived")})
       clauses.should eq(["content->>'status' IS DISTINCT FROM $1"])
       params.should eq(["archived"])
-    end
 
-    it "compiles __match as an escaped ILIKE pattern" do
+      # compiles __match as an escaped ILIKE pattern
       clauses, params = PC.compile_user_filters(definition, {"name__match" => jv("smith")})
       clauses.should eq(["content->>'name' ILIKE '%' || $1 || '%' ESCAPE '\\'"])
       params.should eq(["smith"])
-    end
 
-    it "escapes LIKE special characters in the bound __match value" do
+      # escapes LIKE special characters in the bound __match value
       # The pattern emitter owns the escape: the bind escapes the raw value
       # exactly once, so `%` and `_` match literally, never as wildcards.
       clauses, params = PC.compile_user_filters(definition, {"name__match" => jv("%_")})
       clauses.should eq(["content->>'name' ILIKE '%' || $1 || '%' ESCAPE '\\'"])
       params.should eq(["\\%\\_"])
-    end
 
-    it "compiles __starts_with as an escaped prefix ILIKE pattern" do
+      # compiles __starts_with as an escaped prefix ILIKE pattern
       clauses, params = PC.compile_user_filters(definition, {"name__starts_with" => jv("Al")})
       clauses.should eq(["content->>'name' ILIKE $1 || '%' ESCAPE '\\'"])
       params.should eq(["Al"])
-    end
 
-    it "compiles a bare filter key as equality" do
+      # compiles a bare filter key as equality
       clauses, params = PC.compile_user_filters(definition, {"status" => jv("active")})
       clauses.should eq(["content->>'status' = $1"])
       params.should eq(["active"])
-    end
 
-    it "AND-combines multiple filters with sequential placeholders" do
+      # AND-combines multiple filters with sequential placeholders
       clauses, params = PC.compile_user_filters(definition, {
         "status__eq"  => jv("active"),
         "amount__gte" => jv(18_i64),
@@ -243,9 +222,8 @@ describe Facet::Util::PredicateCompiler do
         "content->>'name' ILIKE '%' || $3 || '%' ESCAPE '\\'",
       ])
       params.should eq(["active", 18_i64, "a"])
-    end
 
-    it "shifts placeholder numbering by the offset" do
+      # shifts placeholder numbering by the offset
       clauses, params = PC.compile_user_filters(definition, {
         "status__eq"  => jv("active"),
         "amount__gte" => jv(18_i64),
@@ -257,9 +235,8 @@ describe Facet::Util::PredicateCompiler do
         "content->>'name' ILIKE '%' || $8 || '%' ESCAPE '\\'",
       ])
       params.should eq(["active", 18_i64, "a"])
-    end
 
-    it "binds user values as parameters, never inline" do
+      # binds user values as parameters, never inline
       clauses, params = PC.compile_user_filters(definition, {"name__eq" => jv("O'Brien")})
       clauses.should eq(["content->>'name' = $1"])
       params.should eq(["O'Brien"])
@@ -278,47 +255,42 @@ describe Facet::Util::PredicateCompiler do
     end
 
     describe "forms values" do
-      it "compiles eq with a single form" do
+      it "compiles scalar forms, sets and chunking" do
+        # compiles eq with a single form
         clauses, params = PC.compile_predicates([rp("f", Op::Eq, PC::ResolvedValue.single("v"))], definition)
         clauses.should eq(["content->>'f' = $1"])
         params.should eq(["v"])
-      end
 
-      it "OR-combines the dual forms of one logical value under eq" do
+        # OR-combines the dual forms of one logical value under eq
         value = PC::ResolvedValue.forms([[PC::Form.new("bare"), PC::Form.new("crm.T.bare")]])
         clauses, params = PC.compile_predicates([rp("f", Op::Eq, value)], definition)
         clauses.should eq(["(content->>'f' = $1 OR content->>'f' = $2)"])
         params.should eq(["bare", "crm.T.bare"])
-      end
 
-      it "compiles ne with a single form" do
+        # compiles ne with a single form
         clauses, params = PC.compile_predicates([rp("f", Op::Ne, PC::ResolvedValue.single("v"))], definition)
         clauses.should eq(["content->>'f' IS DISTINCT FROM $1"])
         params.should eq(["v"])
-      end
 
-      it "AND-combines the dual forms of one logical value under ne" do
+        # AND-combines the dual forms of one logical value under ne
         value = PC::ResolvedValue.forms([[PC::Form.new("bare"), PC::Form.new("crm.T.bare")]])
         clauses, params = PC.compile_predicates([rp("f", Op::Ne, value)], definition)
         clauses.should eq(["(content->>'f' IS DISTINCT FROM $1 AND content->>'f' IS DISTINCT FROM $2)"])
         params.should eq(["bare", "crm.T.bare"])
-      end
 
-      it "compiles eq against a set as chunked membership" do
+        # compiles eq against a set as chunked membership
         value = PC::ResolvedValue.forms([[PC::Form.new("a")], [PC::Form.new("b")]])
         clauses, params = PC.compile_predicates([rp("f", Op::Eq, value)], definition)
         clauses.should eq(["content->>'f' = ANY(ARRAY[$1, $2])"])
         params.should eq(["a", "b"])
-      end
 
-      it "compiles ne against a set as negated membership, never IS DISTINCT FROM" do
+        # compiles ne against a set as negated membership, never IS DISTINCT FROM
         value = PC::ResolvedValue.forms([[PC::Form.new("a")], [PC::Form.new("b")]])
         clauses, params = PC.compile_predicates([rp("f", Op::Ne, value)], definition)
         clauses.should eq(["NOT (content->>'f' = ANY(ARRAY[$1, $2]))"])
         params.should eq(["a", "b"])
-      end
 
-      it "splits a 1001-value set into two OR-combined groups" do
+        # splits a 1001-value set into two OR-combined groups
         values = Array.new(1001) { |i| [PC::Form.new("v#{i}")] }
         clauses, params = PC.compile_predicates([rp("f", Op::Eq, PC::ResolvedValue.forms(values))], definition)
         clauses.should eq([
@@ -328,9 +300,8 @@ describe Facet::Util::PredicateCompiler do
         params.size.should eq(1001)
         params.first.should eq("v0")
         params.last.should eq("v1000")
-      end
 
-      it "splits a 2001-value set into three OR-combined groups" do
+        # splits a 2001-value set into three OR-combined groups
         values = Array.new(2001) { |i| [PC::Form.new("v#{i}")] }
         clauses, params = PC.compile_predicates([rp("f", Op::Eq, PC::ResolvedValue.forms(values))], definition)
         clauses.should eq([
@@ -339,9 +310,8 @@ describe Facet::Util::PredicateCompiler do
           "content->>'f' = ANY(ARRAY[$2001]))",
         ])
         params.size.should eq(2001)
-      end
 
-      it "AND-combines the negated groups of a negated 1001-value set" do
+        # AND-combines the negated groups of a negated 1001-value set
         values = Array.new(1001) { |i| [PC::Form.new("v#{i}")] }
         clauses, params = PC.compile_predicates([rp("f", Op::Ne, PC::ResolvedValue.forms(values))], definition)
         clauses.should eq([
@@ -353,7 +323,8 @@ describe Facet::Util::PredicateCompiler do
     end
 
     describe "pattern operators" do
-      it "OR-combines per-value ILIKE fragments for a multi-value match" do
+      it "compiles match and starts_with fragments and escapes" do
+        # OR-combines per-value ILIKE fragments for a multi-value match
         value = PC::ResolvedValue.forms([[PC::Form.new("al%")], [PC::Form.new("bo_")]])
         clauses, params = PC.compile_predicates([rp("f", Op::Match, value)], definition)
         clauses.should eq([
@@ -361,9 +332,8 @@ describe Facet::Util::PredicateCompiler do
           "content->>'f' ILIKE '%' || $2 || '%' ESCAPE '\\')",
         ])
         params.should eq(["al\\%", "bo\\_"])
-      end
 
-      it "wraps a multi-value starts_with as a prefix pattern per value" do
+        # wraps a multi-value starts_with as a prefix pattern per value
         value = PC::ResolvedValue.forms([[PC::Form.new("al")], [PC::Form.new("bo")]])
         clauses, params = PC.compile_predicates([rp("f", Op::StartsWith, value)], definition)
         clauses.should eq([
@@ -371,9 +341,8 @@ describe Facet::Util::PredicateCompiler do
           "content->>'f' ILIKE $2 || '%' ESCAPE '\\')",
         ])
         params.should eq(["al", "bo"])
-      end
 
-      it "escapes LIKE special characters in the pattern bind" do
+        # escapes LIKE special characters in the pattern bind
         clauses, params = PC.compile_predicates([rp("f", Op::Match, PC::ResolvedValue.single("50%"))], definition)
         clauses.should eq(["content->>'f' ILIKE '%' || $1 || '%' ESCAPE '\\'"])
         params.should eq(["50\\%"])
@@ -381,19 +350,18 @@ describe Facet::Util::PredicateCompiler do
     end
 
     describe "null value kind" do
-      it "reads eq as IS NULL" do
+      it "compiles eq, ne and match against a null value" do
+        # reads eq as IS NULL
         clauses, params = PC.compile_predicates([rp("f", Op::Eq, PC::ResolvedValue.null)], definition)
         clauses.should eq(["content->>'f' IS NULL"])
         params.should eq([] of ::DB::Any)
-      end
 
-      it "reads ne as IS NOT NULL" do
+        # reads ne as IS NOT NULL
         clauses, params = PC.compile_predicates([rp("f", Op::Ne, PC::ResolvedValue.null)], definition)
         clauses.should eq(["content->>'f' IS NOT NULL"])
         params.should eq([] of ::DB::Any)
-      end
 
-      it "fails closed under match" do
+        # fails closed under match
         clauses, params = PC.compile_predicates([rp("f", Op::Match, PC::ResolvedValue.null)], definition)
         clauses.should eq(["FALSE"])
         params.should eq([] of ::DB::Any)
@@ -411,7 +379,8 @@ describe Facet::Util::PredicateCompiler do
     end
 
     describe "nil-definition contract" do
-      it "compiles eq, ne and the pattern operators without a definition" do
+      it "compiles operators without a definition and degrades in" do
+        # compiles eq, ne and the pattern operators without a definition
         clauses, params = PC.compile_predicates([rp("f", Op::Eq, PC::ResolvedValue.single("v"))], nil)
         clauses.should eq(["content->>'f' = $1"])
         params.should eq(["v"])
@@ -425,16 +394,14 @@ describe Facet::Util::PredicateCompiler do
         clauses, params = PC.compile_predicates([rp("f", Op::StartsWith, PC::ResolvedValue.single("v"))], nil)
         clauses.should eq(["content->>'f' ILIKE $1 || '%' ESCAPE '\\'"])
         params.should eq(["v"])
-      end
 
-      it "degrades in to FALSE without a definition" do
+        # degrades in to FALSE without a definition
         value = PC::ResolvedValue.forms([[PC::Form.new("a")], [PC::Form.new("b")]])
         clauses, params = PC.compile_predicates([rp("f", Op::In, value)], nil)
         clauses.should eq(["FALSE"])
         params.should eq([] of ::DB::Any)
-      end
 
-      it "serves in against a definition with chunked membership" do
+        # serves in against a definition with chunked membership
         value = PC::ResolvedValue.forms([[PC::Form.new("a")], [PC::Form.new("b")]])
         clauses, params = PC.compile_predicates([rp("f", Op::In, value)], definition)
         clauses.should eq(["content->>'f' = ANY(ARRAY[$1, $2])"])
@@ -443,63 +410,56 @@ describe Facet::Util::PredicateCompiler do
     end
 
     describe "numeric forms routing (marked data values on integer fields)" do
-      it "binds a marked eq against jsonb_as_numeric with the numeric cast" do
+      it "routes marked numeric forms and fails closed on non-numeric binds" do
+        # binds a marked eq against jsonb_as_numeric with the numeric cast
         value = PC::ResolvedValue.forms([[PC::Form.new("100.0")]])
         clauses, params = PC.compile_predicates([numeric_rp("level", Op::Eq, value)], definition)
         clauses.should eq(["jsonb_as_numeric(content->'level') = $1::numeric"])
         params.should eq(["100.0"])
-      end
 
-      it "binds a marked single ne as a numeric IS DISTINCT FROM (the user path shape)" do
+        # binds a marked single ne as a numeric IS DISTINCT FROM (the user path shape)
         value = PC::ResolvedValue.forms([[PC::Form.new("100.0")]])
         clauses, params = PC.compile_predicates([numeric_rp("level", Op::Ne, value)], definition)
         clauses.should eq(["jsonb_as_numeric(content->'level') IS DISTINCT FROM $1::numeric"])
         params.should eq(["100.0"])
-      end
 
-      it "binds a marked set eq as numeric chunked membership" do
+        # binds a marked set eq as numeric chunked membership
         value = PC::ResolvedValue.forms([[PC::Form.new("100.0")], [PC::Form.new("200")]])
         clauses, params = PC.compile_predicates([numeric_rp("level", Op::Eq, value)], definition)
         clauses.should eq(["jsonb_as_numeric(content->'level') = ANY(ARRAY[$1::numeric, $2::numeric])"])
         params.should eq(["100.0", "200"])
-      end
 
-      it "keeps a marked set ne as negated numeric membership, never IS DISTINCT FROM" do
+        # keeps a marked set ne as negated numeric membership, never IS DISTINCT FROM
         value = PC::ResolvedValue.forms([[PC::Form.new("100.0")], [PC::Form.new("200")]])
         clauses, params = PC.compile_predicates([numeric_rp("level", Op::Ne, value)], definition)
         clauses.should eq(["NOT (jsonb_as_numeric(content->'level') = ANY(ARRAY[$1::numeric, $2::numeric]))"])
         params.should eq(["100.0", "200"])
-      end
 
-      it "routes a marked in as numeric membership" do
+        # routes a marked in as numeric membership
         value = PC::ResolvedValue.forms([[PC::Form.new("100.0")], [PC::Form.new("200")]])
         clauses, params = PC.compile_predicates([numeric_rp("level", Op::In, value)], definition)
         clauses.should eq(["jsonb_as_numeric(content->'level') = ANY(ARRAY[$1::numeric, $2::numeric])"])
         params.should eq(["100.0", "200"])
-      end
 
-      it "keeps an unmarked predicate on the scalar text path" do
+        # keeps an unmarked predicate on the scalar text path
         value = PC::ResolvedValue.forms([[PC::Form.new("100.0")]])
         clauses, params = PC.compile_predicates([rp("level", Op::Eq, value)], definition)
         clauses.should eq(["content->>'level' = $1"])
         params.should eq(["100.0"])
-      end
 
-      it "keeps a marked predicate on the text path when the field does not route numeric" do
+        # keeps a marked predicate on the text path when the field does not route numeric
         value = PC::ResolvedValue.forms([[PC::Form.new("x")]])
         clauses, params = PC.compile_predicates([numeric_rp("f", Op::Eq, value)], definition)
         clauses.should eq(["content->>'f' = $1"])
         params.should eq(["x"])
-      end
 
-      it "fails closed when a marked bind is not a numeric literal" do
+        # fails closed when a marked bind is not a numeric literal
         value = PC::ResolvedValue.forms([[PC::Form.new("abc")]])
         clauses, params = PC.compile_predicates([numeric_rp("level", Op::Eq, value)], definition)
         clauses.should eq(["FALSE"])
         params.should be_empty
-      end
 
-      it "fails closed when any entry of a marked set is not numeric" do
+        # fails closed when any entry of a marked set is not numeric
         value = PC::ResolvedValue.forms([[PC::Form.new("100")], [PC::Form.new("oops")]])
         clauses, params = PC.compile_predicates([numeric_rp("level", Op::In, value)], definition)
         clauses.should eq(["FALSE"])
@@ -508,13 +468,13 @@ describe Facet::Util::PredicateCompiler do
     end
 
     describe "reserved fields" do
-      it "reads the id field from the row id column" do
+      it "reads id and parent_id from their reserved columns" do
+        # reads the id field from the row id column
         clauses, params = PC.compile_predicates([rp("id", Op::Eq, PC::ResolvedValue.single("abc"))], definition)
         clauses.should eq(["id = $1"])
         params.should eq(["abc"])
-      end
 
-      it "reads the parent_id field from the meta column" do
+        # reads the parent_id field from the meta column
         clauses, params = PC.compile_predicates([rp("parent_id", Op::Eq, PC::ResolvedValue.single("p1"))], definition)
         clauses.should eq(["meta->>'parent_id' = $1"])
         params.should eq(["p1"])
@@ -522,41 +482,37 @@ describe Facet::Util::PredicateCompiler do
     end
 
     describe "raw ordering values" do
-      it "compiles gt on a text field as a text comparison" do
+      it "compiles ordering, money currency and between modes" do
+        # compiles gt on a text field as a text comparison
         clauses, params = PC.compile_predicates([rp("name", Op::Gt, PC::ResolvedValue.raw(jv("b")))], definition)
         clauses.should eq(["content->>'name' > $1"])
         params.should eq(["b"])
-      end
 
-      it "routes gt on a money field through the numeric money LHS" do
+        # routes gt on a money field through the numeric money LHS
         clauses, params = PC.compile_predicates([rp("price", Op::Gt, PC::ResolvedValue.raw(jv("5.5")))], definition)
         clauses.should eq(["facet_money_value_as_numeric(content->'price') > $1::numeric"])
         params.should eq(["5.5"])
-      end
 
-      it "adds the currency predicate for a currency-prefixed money value" do
+        # adds the currency predicate for a currency-prefixed money value
         clauses, params = PC.compile_predicates([rp("price", Op::Gt, PC::ResolvedValue.raw(jv("USD 5.5")))], definition)
         clauses.should eq([
           "facet_money_value_as_numeric(content->'price') > $1::numeric AND " +
           "content#>>'{price,currency}' = $2",
         ])
         params.should eq(["5.5", "USD"])
-      end
 
-      it "degrades gt to FALSE without a definition" do
+        # degrades gt to FALSE without a definition
         clauses, params = PC.compile_predicates([rp("price", Op::Gt, PC::ResolvedValue.raw(jv("5.50")))], nil)
         clauses.should eq(["FALSE"])
         params.should eq([] of ::DB::Any)
-      end
 
-      it "refuses text between in trusted mode" do
+        # refuses text between in trusted mode
         value = PC::ResolvedValue.raw(jarr([jv("a"), jv("b")]))
         clauses, params = PC.compile_predicates([rp("name", Op::Between, value)], definition)
         clauses.should eq(["FALSE"])
         params.should eq([] of ::DB::Any)
-      end
 
-      it "serves text between in strict mode" do
+        # serves text between in strict mode
         value = PC::ResolvedValue.raw(jarr([jv("a"), jv("b")]))
         clauses, params = PC.compile_predicates([rp("name", Op::Between, value)], definition, strict: true)
         clauses.should eq(["content->>'name' BETWEEN $1 AND $2"])
@@ -565,13 +521,13 @@ describe Facet::Util::PredicateCompiler do
     end
 
     describe "money value errors" do
-      it "degrades an unregistered ticker to FALSE in trusted mode" do
+      it "degrades an unregistered ticker in trusted mode and raises in strict mode" do
+        # degrades an unregistered ticker to FALSE in trusted mode
         clauses, params = PC.compile_predicates([rp("price", Op::Eq, PC::ResolvedValue.raw(jv("XYZ 1.0")))], definition)
         clauses.should eq(["FALSE"])
         params.should eq([] of ::DB::Any)
-      end
 
-      it "raises MoneyFilterError in strict mode" do
+        # raises MoneyFilterError in strict mode
         expect_raises(Facet::Util::FilterClauses::MoneyFilterError) do
           PC.compile_predicates([rp("price", Op::Eq, PC::ResolvedValue.raw(jv("XYZ 1.0")))], definition, strict: true)
         end
@@ -579,28 +535,26 @@ describe Facet::Util::PredicateCompiler do
     end
 
     describe "container emission" do
-      it "binds all-of containment as one jsonb array for single-form values" do
+      it "compiles containment, element tests and null handling on containers" do
+        # binds all-of containment as one jsonb array for single-form values
         value = PC::ResolvedValue.forms([[PC::Form.new("a")], [PC::Form.new("b")]])
         clauses, params = PC.compile_predicates([rp("tags", Op::Contains, value)], definition)
         clauses.should eq(["content->'tags' @> $1::jsonb"])
         params.should eq(["[\"a\",\"b\"]"])
-      end
 
-      it "binds a single-value containment as a one-element jsonb array" do
+        # binds a single-value containment as a one-element jsonb array
         value = PC::ResolvedValue.forms([[PC::Form.new("a")]])
         clauses, params = PC.compile_predicates([rp("tags", Op::Contains, value)], definition)
         clauses.should eq(["content->'tags' @> $1::jsonb"])
         params.should eq(["[\"a\"]"])
-      end
 
-      it "compiles eq on a container as OR-combined element tests" do
+        # compiles eq on a container as OR-combined element tests
         value = PC::ResolvedValue.forms([[PC::Form.new("a")], [PC::Form.new("b")]])
         clauses, params = PC.compile_predicates([rp("tags", Op::Eq, value)], definition)
         clauses.should eq(["(content->'tags' ? $1 OR content->'tags' ? $2)"])
         params.should eq(["a", "b"])
-      end
 
-      it "splits a dual-form collection-reference value into per-form containment groups" do
+        # splits a dual-form collection-reference value into per-form containment groups
         # Contains is the all-of operator: a value with several stored forms
         # (bare + qualified ids) becomes one @> per form, OR-combined within
         # the value and AND-combined across values.
@@ -614,9 +568,8 @@ describe Facet::Util::PredicateCompiler do
           "(content->'machines' @> $3::jsonb OR content->'machines' @> $4::jsonb))",
         ])
         params.should eq(["[\"m1\"]", "[\"crm.Machine.m1\"]", "[\"m2\"]", "[\"crm.Machine.m2\"]"])
-      end
 
-      it "compiles eq on a container with a dual-form set as element tests" do
+        # compiles eq on a container with a dual-form set as element tests
         # Eq is the any-membership operator: the forms flatten and each one
         # becomes a `?` element test, OR-combined.
         value = PC::ResolvedValue.forms([
@@ -629,17 +582,15 @@ describe Facet::Util::PredicateCompiler do
           "content->'machines' ? $3 OR content->'machines' ? $4)",
         ])
         params.should eq(["m1", "crm.Machine.m1", "m2", "crm.Machine.m2"])
-      end
 
-      it "reads null eq on a container as a text-extract IS NULL" do
+        # reads null eq on a container as a text-extract IS NULL
         clauses, params = PC.compile_predicates([rp("tags", Op::Eq, PC::ResolvedValue.null)], definition)
         # Text extraction matches both an absent field and an explicit JSON
         # null (`content->'tags'` would return JSON null, not SQL NULL).
         clauses.should eq(["content->>'tags' IS NULL"])
         params.should eq([] of ::DB::Any)
-      end
 
-      it "fails closed for null ne and for ne on a container" do
+        # fails closed for null ne and for ne on a container
         clauses, params = PC.compile_predicates([rp("tags", Op::Ne, PC::ResolvedValue.null)], definition)
         clauses.should eq(["FALSE"])
         params.should eq([] of ::DB::Any)
@@ -657,103 +608,89 @@ describe Facet::Util::PredicateCompiler do
   describe "user path containers and references" do
     definition = unit_definition
 
-    it "resolves tags__contains to one jsonb containment bind" do
+    it "resolves container and reference filters" do
+      # resolves tags__contains to one jsonb containment bind
       clauses, params = PC.compile_user_filters(definition, {"tags__contains" => jv("foo")})
       clauses.should eq(["content->'tags' @> $1::jsonb"])
       params.should eq(["[\"foo\"]"])
-    end
 
-    it "resolves tags__eq over an array as one all-of bind" do
+      # resolves tags__eq over an array as one all-of bind
       clauses, params = PC.compile_user_filters(definition, {"tags__eq" => jarr([jv("a"), jv("b")])})
       clauses.should eq(["content->'tags' @> $1::jsonb"])
       params.should eq(["[\"a\",\"b\"]"])
-    end
 
-    it "resolves tags__overlaps as OR-combined element tests" do
+      # resolves tags__overlaps as OR-combined element tests
       clauses, params = PC.compile_user_filters(definition, {"tags__overlaps" => jarr([jv("a"), jv("b")])})
       clauses.should eq(["(content->'tags' ? $1 OR content->'tags' ? $2)"])
       params.should eq(["a", "b"])
-    end
 
-    it "resolves a single scalar overlaps as one element test" do
+      # resolves a single scalar overlaps as one element test
       clauses, params = PC.compile_user_filters(definition, {"tags__overlaps" => jv("a")})
       clauses.should eq(["content->'tags' ? $1"])
       params.should eq(["a"])
-    end
 
-    it "fails closed when an overlaps entry is not a string" do
+      # fails closed when an overlaps entry is not a string
       clauses, params = PC.compile_user_filters(definition, {"tags__overlaps" => jarr([jv("a"), jv(5_i64)])})
       clauses.should eq(["FALSE"])
       params.should eq([] of ::DB::Any)
-    end
 
-    it "binds a numeric containment value as a one-element number array" do
+      # binds a numeric containment value as a one-element number array
       clauses, params = PC.compile_user_filters(definition, {"tags__eq" => jv(5_i64)})
       clauses.should eq(["content->'tags' @> $1::jsonb"])
       params.should eq(["[5]"])
-    end
 
-    it "expands a single-reference eq to its bare and qualified forms" do
+      # expands a single-reference eq to its bare and qualified forms
       clauses, params = PC.compile_user_filters(definition, {"company__eq" => jv("abc")})
       clauses.should eq(["(content->>'company' = $1 OR content->>'company' = $2)"])
       params.should eq(["abc", "crm.Company.abc"])
-    end
 
-    it "expands a single-reference ne to both forms" do
+      # expands a single-reference ne to both forms
       clauses, params = PC.compile_user_filters(definition, {"company__ne" => jv("abc")})
       clauses.should eq([
         "(content->>'company' IS DISTINCT FROM $1 AND " +
         "content->>'company' IS DISTINCT FROM $2)",
       ])
       params.should eq(["abc", "crm.Company.abc"])
-    end
 
-    it "flattens and dedupes a reference in across entries" do
+      # flattens and dedupes a reference in across entries
       clauses, params = PC.compile_user_filters(definition,
         {"company__in" => jarr([jv("abc"), jv("crm.Company.def")])})
       clauses.should eq(["content->>'company' = ANY(ARRAY[$1, $2, $3, $4])"])
       params.should eq(["abc", "crm.Company.abc", "def", "crm.Company.def"])
-    end
 
-    it "dedupes repeated reference spellings in in" do
+      # dedupes repeated reference spellings in in
       clauses, params = PC.compile_user_filters(definition,
         {"company__in" => jarr([jv("abc"), jv("crm.Company.abc")])})
       clauses.should eq(["content->>'company' = ANY(ARRAY[$1, $2])"])
       params.should eq(["abc", "crm.Company.abc"])
-    end
 
-    it "degrades an over-cap reference in to FALSE" do
+      # degrades an over-cap reference in to FALSE
       over = Array.new(Facet::Util::FilterSet::MAX_IN_VALUES + 1) { |i| jv("abc#{i}") }
       clauses, params = PC.compile_user_filters(definition, {"company__in" => JSON::Any.new(over)})
       clauses.should eq(["FALSE"])
       params.should eq([] of ::DB::Any)
-    end
 
-    it "degrades an empty reference in to FALSE" do
+      # degrades an empty reference in to FALSE
       clauses, params = PC.compile_user_filters(definition, {"company__in" => jarr([] of JSON::Any)})
       clauses.should eq(["FALSE"])
       params.should eq([] of ::DB::Any)
-    end
 
-    it "expands a collection-reference eq to dual-form containment" do
+      # expands a collection-reference eq to dual-form containment
       clauses, params = PC.compile_user_filters(definition, {"machines__eq" => jv("m1")})
       clauses.should eq(["(content->'machines' @> $1::jsonb OR content->'machines' @> $2::jsonb)"])
       params.should eq(["[\"m1\"]", "[\"crm.Machine.m1\"]"])
-    end
 
-    it "expands a collection-reference in to element tests over both forms" do
+      # expands a collection-reference in to element tests over both forms
       clauses, params = PC.compile_user_filters(definition, {"machines__in" => jarr([jv("m1")])})
       clauses.should eq(["(content->'machines' ? $1 OR content->'machines' ? $2)"])
       params.should eq(["m1", "crm.Machine.m1"])
-    end
 
-    it "fails closed for a collection-reference ne" do
+      # fails closed for a collection-reference ne
       clauses, params = PC.compile_user_filters(definition, {"machines__ne" => jv("m1")})
       clauses.should eq(["FALSE"])
       params.should eq([] of ::DB::Any)
-    end
 
-    it "fails closed for a reference eq with a non-string value" do
+      # fails closed for a reference eq with a non-string value
       clauses, params = PC.compile_user_filters(definition, {"company__eq" => jv(5_i64)})
       clauses.should eq(["FALSE"])
       params.should eq([] of ::DB::Any)
@@ -765,31 +702,28 @@ describe Facet::Util::PredicateCompiler do
   describe "field identifier guard" do
     definition = unit_definition
 
-    it "raises ArgumentError for a field name with a single quote" do
+    it "guards unsafe field names and interpolates safe ones" do
+      # raises ArgumentError for a field name with a single quote
       expect_raises(ArgumentError, /PredicateCompiler field/) do
         PC.compile_predicates([rp("x' UNION SELECT 1 --", Op::Eq, PC::ResolvedValue.single("v"))], definition)
       end
-    end
 
-    it "raises ArgumentError for a field name with a space" do
+      # raises ArgumentError for a field name with a space
       expect_raises(ArgumentError, /PredicateCompiler field/) do
         PC.compile_predicates([rp("bad field", Op::Eq, PC::ResolvedValue.single("v"))], definition)
       end
-    end
 
-    it "raises ArgumentError for a field name with a semicolon" do
+      # raises ArgumentError for a field name with a semicolon
       expect_raises(ArgumentError, /PredicateCompiler field/) do
         PC.compile_predicates([rp("field; DROP TABLE", Op::Eq, PC::ResolvedValue.single("v"))], definition)
       end
-    end
 
-    it "raises ArgumentError for a raw-ordering predicate with an unsafe field name" do
+      # raises ArgumentError for a raw-ordering predicate with an unsafe field name
       expect_raises(ArgumentError, /PredicateCompiler field/) do
         PC.compile_predicates([rp("field; DROP TABLE", Op::Gt, PC::ResolvedValue.raw(jv("x")))], definition)
       end
-    end
 
-    it "raises ArgumentError for a container field name that is not a SQL-safe identifier" do
+      # raises ArgumentError for a container field name that is not a SQL-safe identifier
       fields = {
         "bad;field" => PredicateFieldDef.new(type: Facet::Doctype::ArrayType.new, filters: [Facet::Doctype::FilterCapability::Membership]),
       } of String => PredicateFieldDef
@@ -798,9 +732,8 @@ describe Facet::Util::PredicateCompiler do
       expect_raises(ArgumentError, /PredicateCompiler field/) do
         PC.compile_predicates([rp("bad;field", Op::Eq, value)], bad_definition)
       end
-    end
 
-    it "interpolates snake_case and camelCase field names" do
+      # interpolates snake_case and camelCase field names
       clauses, params = PC.compile_predicates([rp("my_field", Op::Eq, PC::ResolvedValue.single("x"))], definition)
       clauses.should eq(["content->>'my_field' = $1"])
       params.should eq(["x"])
@@ -816,7 +749,8 @@ describe Facet::Util::PredicateCompiler do
   describe "resource caps" do
     definition = unit_definition
 
-    it "raises too_many_filters from compile_user_filters above MAX_FILTERS" do
+    it "enforces filter and bind caps and degrades over-cap containers" do
+      # raises too_many_filters from compile_user_filters above MAX_FILTERS
       filters = {} of String => JSON::Any
       (Facet::Util::FilterSet::MAX_FILTERS + 1).times do |i|
         filters["f#{i}__eq"] = jv("v")
@@ -826,9 +760,8 @@ describe Facet::Util::PredicateCompiler do
         PC.compile_user_filters(definition, filters)
       end
       ex.reason.should eq("too_many_filters")
-    end
 
-    it "raises too_many_filter_binds above MAX_FILTER_BINDS" do
+      # raises too_many_filter_binds above MAX_FILTER_BINDS
       fields = {} of String => PredicateFieldDef
       11.times do |i|
         fields["f#{i}"] = PredicateFieldDef.new(
@@ -847,16 +780,14 @@ describe Facet::Util::PredicateCompiler do
         PC.compile_user_filters(bind_def, filters)
       end
       ex.reason.should eq("too_many_filter_binds")
-    end
 
-    it "degrades a container filter above MAX_CONTAINER_VALUES to FALSE" do
+      # degrades a container filter above MAX_CONTAINER_VALUES to FALSE
       over = Array.new(Facet::Util::FilterSet::MAX_CONTAINER_VALUES + 1) { |i| jv("t#{i}") }
       clauses, params = PC.compile_user_filters(definition, {"tags__overlaps" => jarr(over)})
       clauses.should eq(["FALSE"])
       params.should eq([] of ::DB::Any)
-    end
 
-    it "degrades an over-form container predicate to FALSE" do
+      # degrades an over-form container predicate to FALSE
       value = PC::ResolvedValue.forms(
         Array.new(Facet::Util::FilterSet::MAX_CONTAINER_VALUES) do
           [PC::Form.new("a"), PC::Form.new("b"), PC::Form.new("c")]
@@ -865,18 +796,16 @@ describe Facet::Util::PredicateCompiler do
       clauses, params = PC.compile_predicates([rp("machines", Op::Contains, value)], definition)
       clauses.should eq(["FALSE"])
       params.should eq([] of ::DB::Any)
-    end
 
-    it "degrades an over-value container predicate to FALSE" do
+      # degrades an over-value container predicate to FALSE
       value = PC::ResolvedValue.forms(
         Array.new(Facet::Util::FilterSet::MAX_CONTAINER_VALUES + 1) { |i| [PC::Form.new("v#{i}")] }
       )
       clauses, params = PC.compile_predicates([rp("tags", Op::Eq, value)], definition)
       clauses.should eq(["FALSE"])
       params.should eq([] of ::DB::Any)
-    end
 
-    it "degrades compile_predicates above MAX_TRUSTED_BINDS to FALSE" do
+      # degrades compile_predicates above MAX_TRUSTED_BINDS to FALSE
       predicates = Array.new(11) do |i|
         value = PC::ResolvedValue.forms(
           Array.new(1000) { |j| [PC::Form.new("v#{i}_#{j}")] }

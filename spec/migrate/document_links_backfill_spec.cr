@@ -59,7 +59,7 @@ private def doclinks_index_exists?(url : String, index_name : String) : Bool
   end
 end
 
-describe "0014_document_links backfill" do
+describe "0014_document_links backfill", tags: "db" do
   it "seeds document_links from the live projections.links rows" do
     original_url = ENV.fetch("DATABASE_URL")
     doclinks_drop_scratch

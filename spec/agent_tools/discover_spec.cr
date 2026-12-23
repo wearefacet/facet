@@ -17,37 +17,32 @@ require "../support/agent_tools_helper"
 # - `get_schema` returns fields, actions with typed args, children, scopes;
 #   unknown doctype → NotFound.
 # - Missing/invalid arguments → InvalidParams with the argument named.
-describe "AgentTools::Discover" do
+describe "AgentTools::Discover", tags: "db" do
   before_each do
     with_db do |db|
       seed_iam_doctypes(db)
     end
   end
 
-  it "lists live domains" do
+  it "lists live domains and doctypes, and rejects unknown or malformed requests" do
     with_db do |db|
+      # lists live domains
       ensure_domain(db, "crm")
       ctx = build_context(db)
 
       result = call_tool(ctx, "list_domains", "{}")
       names = result.as_h["domains"].as_a.map(&.as_h["name"].as_s)
       names.should contain("crm")
-    end
-  end
 
-  it "excludes draft domains from list_domains" do
-    with_db do |db|
+      # excludes draft domains from list_domains
       Facet::Mutation::Client.create(db, "core", "Domain", doc_id: "_draft_x", content: %({"draft": true}), actioner_id: "system")
       ctx = build_context(db)
 
       result = call_tool(ctx, "list_domains", "{}")
       names = result.as_h["domains"].as_a.map(&.as_h["name"].as_s)
       names.should_not contain("_draft_x")
-    end
-  end
 
-  it "lists doctypes of a domain" do
-    with_db do |db|
+      # lists doctypes of a domain
       create_doctype_from_data("crm.facet-domain/doctypes/crm.Deal.yml")
       ctx = build_context(db)
 
@@ -59,30 +54,23 @@ describe "AgentTools::Discover" do
       # The bare `doctype` is what the sibling tools take — never the
       # qualified `crm.Deal` id, which would double the prefix.
       rows.map(&.as_h["doctype"].as_s).should_not contain("crm.Deal")
-    end
-  end
 
-  it "raises NotFound for an unknown domain in list_doctypes" do
-    with_db do |db|
-      ctx = build_context(db)
+      # raises NotFound for an unknown domain in list_doctypes
       ex = expect_raises(Facet::AgentTools::NotFound, /Unknown domain/) do
         call_tool(ctx, "list_doctypes", %({"domain": "nope"}))
       end
       ex.data.not_nil!.as_h["reason"].as_s.should eq("not_found")
-    end
-  end
 
-  it "raises InvalidParams naming the missing argument" do
-    with_db do |db|
-      ctx = build_context(db)
+      # raises InvalidParams naming the missing argument
       expect_raises(Facet::AgentTools::InvalidParams, /'domain'/) do
         call_tool(ctx, "list_doctypes", "{}")
       end
     end
   end
 
-  it "returns the full schema with fields and actions" do
+  it "describes doctype schemas, actions and child membership, and rejects unknown doctypes" do
     with_db do |db|
+      # returns the full schema with fields and actions
       create_doctype_from_data("hr.facet-domain/doctypes/hr.Employee.yml")
       ctx = build_context(db)
 
@@ -91,26 +79,16 @@ describe "AgentTools::Discover" do
       schema["domain"].as_s.should eq("hr")
       schema["doctype"].as_s.should eq("Employee")
       schema["fields"].as_h.should_not be_empty
-    end
-  end
 
-  it "exposes named actions with typed args in get_schema" do
-    with_db do |db|
-      create_doctype_from_data("hr.facet-domain/doctypes/hr.Employee.yml")
-      ctx = build_context(db)
-
-      result = call_tool(ctx, "get_schema", %({"domain": "hr", "doctype": "Employee"}))
-      actions = result.as_h["actions"].as_h
+      # exposes named actions with typed args in get_schema
+      actions = schema["actions"].as_h
       actions.should_not be_empty
       # Every action exposes its `args` map (possibly empty).
       actions.each_value do |action|
         action.as_h.has_key?("args").should be_true
       end
-    end
-  end
 
-  it "exposes member_of on the child side and omits it on the parent side" do
-    with_db do |db|
+      # exposes member_of on the child side and omits it on the parent side
       domain, parent, child = build_parent_child_doctypes(db, "mcpread")
       ctx = build_context(db)
 
@@ -119,12 +97,8 @@ describe "AgentTools::Discover" do
 
       parent_schema = call_tool(ctx, "get_schema", %({"domain": "#{domain}", "doctype": "#{parent}"})).as_h
       parent_schema.has_key?("member_of").should be_false
-    end
-  end
 
-  it "raises NotFound for an unknown doctype in get_schema" do
-    with_db do |db|
-      ctx = build_context(db)
+      # raises NotFound for an unknown doctype in get_schema
       expect_raises(Facet::AgentTools::NotFound, /Unknown doctype/) do
         call_tool(ctx, "get_schema", %({"domain": "hr", "doctype": "Ghost"}))
       end

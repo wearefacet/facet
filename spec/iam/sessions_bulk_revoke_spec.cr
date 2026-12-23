@@ -19,7 +19,19 @@ HTTPTest.init
 # — a "sign out everywhere else". The current session must survive so the
 # requester stays signed in and sees the result. Each revoked session writes
 # its own `session_revoked` LoginEvent, mirroring the single-session route.
-describe "DELETE /Api/iam/sessions — bulk revoke (B-140)" do
+private def sessions_bulk_revoke_reset_scenario : Nil
+  with_db do |db|
+    db.exec(SeededBaseline::TRUNCATE_SQL)
+  end
+  Facet::Doctype::DefinitionStore.cache.clear
+  Facet::Grants::Registry.mark_stale
+  Fiber.current.auth_context = nil
+  Facet::MetricsCollectors.reset!
+  redis_cleanup
+  with_db { |db| seed_iam_doctypes(db) }
+end
+
+describe "DELETE /Api/iam/sessions — bulk revoke (B-140)", tags: ["db", "redis"] do
   around_each do |example|
     redis_cleanup
     Facet::HTTP::AuthHandler.enabled = true
@@ -35,12 +47,13 @@ describe "DELETE /Api/iam/sessions — bulk revoke (B-140)" do
     with_db { |db| seed_iam_doctypes(db) }
   end
 
-  it "requires authentication" do
+  it "requires authentication, revokes every other session and answers an empty revoke for a solo session" do
+    # requires authentication
     resp = call_api(HTTP::Request.new("DELETE", "/Api/iam/sessions"))
     assert_http_status(resp, 401)
-  end
 
-  it "revokes every other session and keeps the calling session alive" do
+    # revokes every other session and keeps the calling session alive
+    sessions_bulk_revoke_reset_scenario
     with_db do |db|
       account_id = create_test_account(db, email: "bulk@example.com", password: "pw-pw-pw")
 
@@ -65,9 +78,9 @@ describe "DELETE /Api/iam/sessions — bulk revoke (B-140)" do
       me = call_api(HTTP::Request.new("GET", "/Api/iam/me", headers: bearer_headers(token)))
       assert_http_status(me, 200)
     end
-  end
 
-  it "answers an empty revoke for an account holding only the calling session" do
+    # answers an empty revoke for an account holding only the calling session
+    sessions_bulk_revoke_reset_scenario
     with_db do |db|
       create_test_account(db, email: "bulk-solo@example.com", password: "pw-pw-pw")
       token = login_token("bulk-solo@example.com", "pw-pw-pw")
@@ -80,7 +93,8 @@ describe "DELETE /Api/iam/sessions — bulk revoke (B-140)" do
     end
   end
 
-  it "writes a session_revoked event per revoked session" do
+  it "writes a session_revoked event per revoked session and requires CSRF for cookie calls" do
+    # writes a session_revoked event per revoked session
     with_db do |db|
       account_id = create_test_account(db, email: "bulk-audit@example.com", password: "pw-pw-pw")
       other_a, _ = Facet::IAM::RedisSession.create(account_id: account_id, active_role: "admin")
@@ -101,9 +115,9 @@ describe "DELETE /Api/iam/sessions — bulk revoke (B-140)" do
       details.should contain(other_a)
       details.should contain(other_b)
     end
-  end
 
-  it "requires the CSRF header for cookie-authenticated calls" do
+    # requires the CSRF header for cookie-authenticated calls
+    sessions_bulk_revoke_reset_scenario
     with_db do |db|
       create_test_account(db, email: "bulk-csrf@example.com", password: "pw-pw-pw")
       token = login_token("bulk-csrf@example.com", "pw-pw-pw")

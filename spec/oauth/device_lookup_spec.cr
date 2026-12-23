@@ -88,7 +88,7 @@ private def device_deny(session : String, user_code : String) : HTTP::Client::Re
     headers: headers, body: %({"user_code": #{user_code.to_json}})))
 end
 
-describe "OAuth — device lookup" do
+describe "OAuth — device lookup", tags: ["db", "redis"] do
   around_each do |example|
     redis_cleanup
     cleanup_device_redis

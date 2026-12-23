@@ -6,10 +6,7 @@ require "json"
 require "yaml"
 require "../../src/jobs"
 
-# Minimal config YAML that passes `Config.from_yaml_node` (the `event`
-# section and the artifact keys, including `artifact.storage`, are
-# fail-loud). `jobs_section` is spliced in verbatim so each example
-# shapes the `jobs:` block.
+# Minimal valid config YAML. `jobs_section` adds the `jobs:` block.
 private def parse_config(jobs_section : String) : Facet::Config
   Facet::Config.from_yaml_node(YAML.parse(<<-YAML
     host: "localhost:3000"
@@ -34,16 +31,14 @@ private def job_row(db : DB::Connection, id : String)
   end
 end
 
-# Builds a manager and installs it as the singleton, so `after_each`
-# stops every loop fiber this example started.
+# Installs the manager singleton for `after_each` cleanup.
 private def new_manager(config : Facet::Config::JobsConfig) : Facet::Jobs::Manager
   manager = Facet::Jobs::Manager.new(config)
   Facet::Jobs::Manager.instance = manager
   manager
 end
 
-# A do-nothing handler for `register_handler` assertions. Never executed —
-# the specs only inspect the dispatch-table wiring.
+# Dispatch-table probe; `execute` never runs.
 private class ProbeHandler < Facet::Jobs::Handler
   def execute(job : Facet::Jobs::Job) : Facet::Jobs::Handler::Result
     Result.new(status: Kind::Succeeded)
@@ -52,18 +47,14 @@ end
 
 module Facet
   module Jobs
+    # DB examples clean `background_jobs` inline; global truncation omits it.
     describe Manager do
       before_each do
-        # `background_jobs` is not in the global truncation list; each spec
-        # cleans up its own rows.
-        with_db(&.exec("DELETE FROM background_jobs"))
         Manager.reset!
       end
 
       after_each do
-        # Never leak a running loop fiber into the next example. `stop`
-        # nils the manager's worker, so capture the worker first; then
-        # wait for the loop fiber to exit instead of settling blindly.
+        # Stop and await the worker before clearing the singleton.
         worker = Manager.instance.try(&.worker)
         Manager.instance.try(&.stop)
         if worker
@@ -73,7 +64,8 @@ module Facet
       end
 
       describe "config parsing" do
-        it "parses every jobs: key" do
+        it "parses jobs keys and applies absent and empty defaults" do
+          # Case: parses every jobs: key
           config = parse_config(<<-YAML
             jobs:
               poll_interval_s: 1.5
@@ -91,9 +83,7 @@ module Facet
           jobs.sweep_interval_s.should eq 10.0
           jobs.retention_days.should eq 7
           jobs.enabled.should be_false
-        end
-
-        it "applies defaults when the jobs: section is absent" do
+          # Case: applies defaults when the jobs: section is absent
           config = parse_config("")
           jobs = config.jobs
           jobs.poll_interval_s.should eq 5.0
@@ -101,11 +91,8 @@ module Facet
           jobs.batch.should eq 32
           jobs.sweep_interval_s.should eq 30.0
           jobs.retention_days.should eq 30
-          # Workers run by default: a missing section does not disable them.
           jobs.enabled.should be_true
-        end
-
-        it "applies defaults when the jobs: section is empty" do
+          # Case: applies defaults when the jobs: section is empty
           config = parse_config("jobs: {}")
           jobs = config.jobs
           jobs.poll_interval_s.should eq 5.0
@@ -121,50 +108,64 @@ module Facet
         it "installs and clears the singleton" do
           manager = new_manager(Config::JobsConfig.new(enabled: false))
           Manager.instance.should eq manager
-
           Manager.reset!
           Manager.instance.should be_nil
         end
       end
 
-      describe "#start / #stop" do
-        it "does not start the worker when disabled" do
+      describe "#start / #stop when disabled" do
+        it "does not start or stop a worker when disabled" do
+          # Case: does not start the worker when disabled
           manager = new_manager(Config::JobsConfig.new(enabled: false))
           manager.start
           manager.worker.should be_nil
+          # Case: stop is safe without start and when disabled
+          Manager.reset!
+          manager = new_manager(Config::JobsConfig.new(enabled: false))
+          manager.stop
+          manager.worker.should be_nil
         end
+      end
 
-        it "starts the worker when enabled" do
+      describe "#start / #stop when enabled", tags: ["db", "redis"] do
+        it "starts, keeps start idempotent, stops and restarts the worker" do
+          # starts the worker when enabled and keeps start idempotent
+          # Case: starts the worker when enabled
+          with_db(&.exec("DELETE FROM background_jobs"))
           manager = new_manager(Config::JobsConfig.new(enabled: true, poll_interval_s: 0.05))
           manager.start
           worker = manager.worker
           worker.should_not be_nil
           worker.not_nil!.running?.should be_true
-        end
-
-        it "start is idempotent" do
+          manager.stop
+          wait_for { worker.not_nil!.loop_fiber.try(&.dead?) == true }
+          Manager.reset!
+          # Case: start is idempotent
+          with_db(&.exec("DELETE FROM background_jobs"))
           manager = new_manager(Config::JobsConfig.new(enabled: true))
           manager.start
           worker = manager.worker
           manager.start
           manager.worker.should eq worker
-        end
 
-        it "stop makes the worker stop running" do
+          # stops and restarts the worker
+          worker = Manager.instance.try(&.worker)
+          Manager.instance.try(&.stop)
+          if worker
+            wait_for { worker.loop_fiber.try(&.dead?) == true }
+          end
+          Manager.reset!
+          # Case: stop makes the worker stop running
+          with_db(&.exec("DELETE FROM background_jobs"))
           manager = new_manager(Config::JobsConfig.new(enabled: true))
           manager.start
           worker = manager.worker.not_nil!
           manager.stop
           worker.running?.should be_false
-        end
-
-        it "stop is safe without start and when disabled" do
-          manager = new_manager(Config::JobsConfig.new(enabled: false))
-          manager.stop
-          manager.worker.should be_nil
-        end
-
-        it "restarts after a stop" do
+          wait_for { worker.loop_fiber.try(&.dead?) == true }
+          Manager.reset!
+          # Case: restarts after a stop
+          with_db(&.exec("DELETE FROM background_jobs"))
           manager = new_manager(Config::JobsConfig.new(enabled: true))
           manager.start
           manager.stop
@@ -175,8 +176,10 @@ module Facet
         end
       end
 
-      describe "#register_handler" do
-        it "fills the dispatch table before start and the started worker carries it" do
+      describe "#register_handler", tags: ["db", "redis"] do
+        it "fills the dispatch table before start and rejects late registration" do
+          # fills the dispatch table before start and the started worker carries it
+          with_db(&.exec("DELETE FROM background_jobs"))
           manager = new_manager(Config::JobsConfig.new(enabled: true, poll_interval_s: 60.0))
           manager.handler_for("probe").should be_nil
 
@@ -187,9 +190,15 @@ module Facet
           manager.worker.should_not be_nil
           manager.worker.not_nil!.handlers["probe"]?.should eq ProbeHandler
           manager.stop
-        end
 
-        it "raises when called after start" do
+          # raises when called after start
+          worker = Manager.instance.try(&.worker)
+          Manager.instance.try(&.stop)
+          if worker
+            wait_for { worker.loop_fiber.try(&.dead?) == true }
+          end
+          Manager.reset!
+          with_db(&.exec("DELETE FROM background_jobs"))
           manager = new_manager(Config::JobsConfig.new(enabled: true, poll_interval_s: 60.0))
           manager.start
 
@@ -199,8 +208,9 @@ module Facet
         end
       end
 
-      describe "#enqueue" do
+      describe "#enqueue in enqueue-only mode", tags: "db" do
         it "lands the row when the manager is disabled (enqueue-only mode)" do
+          with_db(&.exec("DELETE FROM background_jobs"))
           manager = new_manager(Config::JobsConfig.new(enabled: false))
           manager.start
 
@@ -210,13 +220,15 @@ module Facet
           row.not_nil![:status].should eq "pending"
           row.not_nil![:attempts].should eq 0
         end
+      end
 
+      describe "#enqueue with a running worker", tags: ["db", "redis"] do
         it "delegates to the running worker when enabled" do
+          with_db(&.exec("DELETE FROM background_jobs"))
           manager = new_manager(Config::JobsConfig.new(enabled: true, poll_interval_s: 0.05))
           manager.start
 
-          # A future run_after keeps the row out of the worker's claim
-          # window, so the row is provably untouched by the loop.
+          # Future `run_after` keeps the row outside the claim window.
           id = manager.enqueue("test", JSON.parse(%({"n": 1})), run_after: Time.utc + 1.hour)
           row = with_db { |db| job_row(db, id) }
           row.should_not be_nil

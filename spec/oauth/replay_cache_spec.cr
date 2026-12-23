@@ -12,7 +12,7 @@ require "../../src/oauth/replay_cache"
 # `max(future, past) + 30`. These specs do not vary the config (that would
 # couple this spec to the dpop_spec's tolerance tests); they only assert the
 # mark-and-reject contract.
-describe Facet::OAuth::ReplayCache do
+describe Facet::OAuth::ReplayCache, tags: "redis" do
   jkt = "thumbprint_a"
   jti = "jti_#{Random::Secure.hex(8)}"
 

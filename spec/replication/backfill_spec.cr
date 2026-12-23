@@ -108,7 +108,7 @@ def desync_replica(db, consumer_domain : String, consumer_doctype : String, cons
   end
 end
 
-describe "Replication::Backfill" do
+describe "Replication::Backfill", tags: "db" do
   it "repairs a stale replica from the current source value" do
     suffix = unique_suffix
     source_domain = "bf#{suffix}"

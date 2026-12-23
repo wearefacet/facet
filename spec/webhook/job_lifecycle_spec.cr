@@ -51,7 +51,7 @@ def job_lifecycle_delivery_payload(db) : JSON::Any
 end
 
 module Facet
-  describe "Webhook job lifecycle events (import/export)" do
+  describe "Webhook job lifecycle events (import/export)", tags: "db" do
     before_each do
       with_db(&.exec("DELETE FROM background_jobs"))
       Facet::Jobs::Manager.instance = Facet::Jobs::Manager.new

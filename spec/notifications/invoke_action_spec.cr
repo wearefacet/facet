@@ -49,7 +49,16 @@ private def auth_context(db, account_id : String, role_id : String) : Facet::RBA
   Facet::RBAC::AuthContext.authenticated(account_id, active_role)
 end
 
-describe Facet::Notification::InvokeAction do
+# Re-establishes the group `before_each` contract between inlined scenarios.
+private def reset_invoke_action_scenario! : Nil
+  db_truncate_mutations
+  Facet::Doctype::DefinitionStore.cache.clear
+  Facet::Grants::Registry.mark_stale
+  Fiber.current.auth_context = nil
+  with_db(&.exec("TRUNCATE notifications"))
+end
+
+describe Facet::Notification::InvokeAction, tags: "db" do
   before_each do
     # The global per-example truncate covers `mutations` / `projections`
     # and their cascade children; `notifications` is not in the truncate
@@ -58,7 +67,8 @@ describe Facet::Notification::InvokeAction do
   end
 
   describe ".invoke_action" do
-    it "dispatches the action, returns the result envelope, and marks the notification read" do
+    it "dispatches actions and enforces ownership, unknown keys, RBAC, one-shot and blanks" do
+      # dispatches the action, returns the result envelope, and marks the notification read
       with_temp_doctype("nvokhp") do |db, domain, doctype|
         ensure_domain(db, domain)
         register_action_doctype(db, domain, doctype)
@@ -83,9 +93,10 @@ describe Facet::Notification::InvokeAction do
         # Decision 10: a successful action always marks the notification read.
         Facet::Notification::List.unread_count(db, account_id).should eq(0)
       end
-    end
 
-    it "raises NotFound for an unknown id" do
+      reset_invoke_action_scenario!
+
+      # raises NotFound for an unknown id
       with_db do |db|
         account_id = create_test_account(db, email: "unknown-#{unique_suffix}@example.com")
         auth = auth_context(db, account_id, "iam.Roles.admin")
@@ -96,9 +107,10 @@ describe Facet::Notification::InvokeAction do
           )
         end
       end
-    end
 
-    it "raises NotFound when the notification is owned by another account" do
+      reset_invoke_action_scenario!
+
+      # raises NotFound when the notification is owned by another account
       with_temp_doctype("nvokow") do |db, domain, doctype|
         ensure_domain(db, domain)
         register_action_doctype(db, domain, doctype)
@@ -121,9 +133,10 @@ describe Facet::Notification::InvokeAction do
           db, owner, notification.id, "approve", owner_auth,
         ).read_at.should_not be_nil
       end
-    end
 
-    it "raises UnknownAction when the key is absent from actions" do
+      reset_invoke_action_scenario!
+
+      # raises UnknownAction when the key is absent from actions
       with_temp_doctype("nvokua") do |db, domain, doctype|
         ensure_domain(db, domain)
         register_action_doctype(db, domain, doctype)
@@ -139,9 +152,10 @@ describe Facet::Notification::InvokeAction do
         end
         ex.status.should eq(422)
       end
-    end
 
-    it "raises UnknownAction for the reserved __read dismiss key" do
+      reset_invoke_action_scenario!
+
+      # raises UnknownAction for the reserved __read dismiss key
       with_temp_doctype("nvokrd") do |db, domain, doctype|
         ensure_domain(db, domain)
         register_action_doctype(db, domain, doctype)
@@ -158,9 +172,10 @@ describe Facet::Notification::InvokeAction do
         ex.status.should eq(422)
         Facet::Notification::List.unread_count(db, account_id).should eq(1)
       end
-    end
 
-    it "raises RBAC::NotAuthorized when the recipient's role lacks the action permission" do
+      reset_invoke_action_scenario!
+
+      # raises RBAC::NotAuthorized when the recipient's role lacks the action permission
       with_temp_doctype("nvokrb") do |db, domain, doctype|
         ensure_domain(db, domain)
         register_action_doctype(db, domain, doctype)
@@ -184,9 +199,10 @@ describe Facet::Notification::InvokeAction do
         # A denied action is not a dismissal.
         Facet::Notification::List.unread_count(db, account_id).should eq(1)
       end
-    end
 
-    it "consumes every action after the first successful one (AlreadyActioned, 409)" do
+      reset_invoke_action_scenario!
+
+      # consumes every action after the first successful one (AlreadyActioned, 409)
       with_temp_doctype("nvokrp") do |db, domain, doctype|
         ensure_domain(db, domain)
         register_action_doctype(db, domain, doctype)
@@ -223,9 +239,10 @@ describe Facet::Notification::InvokeAction do
         items[0].actioned_at.should eq(first.actioned_at)
         items[0].read_at.should eq(first.read_at)
       end
-    end
 
-    it "raises ArgumentError on a blank account_id, id, or action key" do
+      reset_invoke_action_scenario!
+
+      # raises ArgumentError on a blank account_id, id, or action key
       with_db do |db|
         account_id = create_test_account(db, email: "blank-#{unique_suffix}@example.com")
         auth = auth_context(db, account_id, "iam.Roles.admin")

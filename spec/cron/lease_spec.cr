@@ -5,7 +5,7 @@ require "../spec_helper"
 require "../../src/cron"
 
 module Facet
-  describe Cron::Lease do
+  describe Cron::Lease, tags: "redis" do
     # Real Redis (`config.test.yml` → `redis://localhost:6379/1`): the
     # acquire is a plain `SET NX EX`, so the spec asserts the win / loss
     # lifecycle of the exact proc the scheduler wiring uses, plus that the

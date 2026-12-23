@@ -58,7 +58,8 @@ end
 
 describe Facet::CLI do
   describe ".parse_options" do
-    it "refuses an unknown option with one line and the usage block, exit 1" do
+    it "refuses invalid options and returns positionals on a healthy parse" do
+      # refuses an unknown option with one line and the usage block, exit 1
       code, _stdout, stderr = run_parse_child("unknown")
       code.should eq(1)
       stderr.should contain("Error: unknown or incomplete option '--nope'.")
@@ -67,20 +68,18 @@ describe Facet::CLI do
       # stack frame line here.
       stderr.should_not contain("InvalidOption")
       stderr.should_not contain("from ")
-    end
 
-    it "refuses an option missing its value the same way" do
-      code, _stdout, stderr = run_parse_child("missing_value")
-      code.should eq(1)
-      stderr.should contain("Error: unknown or incomplete option '--workers'.")
-      stderr.should contain("Usage: facet demo [options]")
-      stderr.should_not contain("MissingOption")
-    end
+      # refuses an option missing its value the same way
+      code2, _stdout2, stderr2 = run_parse_child("missing_value")
+      code2.should eq(1)
+      stderr2.should contain("Error: unknown or incomplete option '--workers'.")
+      stderr2.should contain("Usage: facet demo [options]")
+      stderr2.should_not contain("MissingOption")
 
-    it "returns the positional arguments on a healthy parse" do
-      code, stdout, _stderr = run_parse_child("positional")
-      code.should eq(0)
-      stdout.should contain("positional=crm.Company")
+      # returns the positional arguments on a healthy parse
+      code3, stdout3, _stderr3 = run_parse_child("positional")
+      code3.should eq(0)
+      stdout3.should contain("positional=crm.Company")
     end
   end
 end

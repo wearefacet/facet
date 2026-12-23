@@ -15,25 +15,20 @@ module Facet::RBAC
   describe "Permission#implied_by?" do
     # ── action ───────────────────────────────────────────────────────────
 
-    it "implies an exact action match" do
+    it "checks action implication cases" do
+      # implies an exact action match
       new_line = implication_perm(%({"action": "update", "on": "crm.Project"}))
       holder = implication_perm(%({"action": "update", "on": "crm.Project"}))
       new_line.implied_by?(holder).should be_true
-    end
-
-    it "implies any action through the holder wildcard action" do
+      # implies any action through the holder wildcard action
       new_line = implication_perm(%({"action": "promote", "on": "crm.Project"}))
       holder = implication_perm(%({"action": "*", "on": "crm.Project"}))
       new_line.implied_by?(holder).should be_true
-    end
-
-    it "refuses a wildcard action not covered by a concrete holder action" do
+      # refuses a wildcard action not covered by a concrete holder action
       new_line = implication_perm(%({"action": "*", "on": "crm.Project"}))
       holder = implication_perm(%({"action": "update", "on": "crm.Project"}))
       new_line.implied_by?(holder).should be_false
-    end
-
-    it "refuses a named action the holder does not carry" do
+      # refuses a named action the holder does not carry
       new_line = implication_perm(%({"action": "promote", "on": "crm.Project"}))
       holder = implication_perm(%({"action": "archive", "on": "crm.Project"}))
       new_line.implied_by?(holder).should be_false
@@ -41,49 +36,36 @@ module Facet::RBAC
 
     # ── reach ────────────────────────────────────────────────────────────
 
-    it "implies an exact path" do
+    it "checks reach implication cases" do
+      # implies an exact path
       new_line = implication_perm(%({"action": "read", "on": "crm.Project"}))
       holder = implication_perm(%({"action": "read", "on": "crm.Project"}))
       new_line.implied_by?(holder).should be_true
-    end
-
-    it "implies a child path under a parent holder path" do
+      # implies a child path under a parent holder path
       new_line = implication_perm(%({"action": "read", "on": "crm.Project.Comment"}))
       holder = implication_perm(%({"action": "read", "on": "crm.Project"}))
       new_line.implied_by?(holder).should be_true
-    end
-
-    it "refuses a parent path under a child holder path" do
+      # refuses a parent path under a child holder path
       new_line = implication_perm(%({"action": "read", "on": "crm.Project"}))
       holder = implication_perm(%({"action": "read", "on": "crm.Project.Comment"}))
       new_line.implied_by?(holder).should be_false
-    end
-
-    it "refuses a sibling path" do
+      # refuses a sibling path
       new_line = implication_perm(%({"action": "read", "on": "crm.Task"}))
       holder = implication_perm(%({"action": "read", "on": "crm.Project"}))
       new_line.implied_by?(holder).should be_false
-    end
-
-    it "refuses a different domain" do
+      # refuses a different domain
       new_line = implication_perm(%({"action": "read", "on": "hr.Employee"}))
       holder = implication_perm(%({"action": "read", "on": "crm.Project"}))
       new_line.implied_by?(holder).should be_false
-    end
-
-    it "implies any domain through the wildcard holder domain" do
+      # implies any domain through the wildcard holder domain
       new_line = implication_perm(%({"action": "read", "on": "hr.Employee"}))
       holder = implication_perm(%({"action": "read", "on": "*.*"}))
       new_line.implied_by?(holder).should be_true
-    end
-
-    it "refuses the wildcard reach not carried by the holder" do
+      # refuses the wildcard reach not carried by the holder
       new_line = implication_perm(%({"action": "read", "on": "*.*"}))
       holder = implication_perm(%({"action": "read", "on": "crm.Project"}))
       new_line.implied_by?(holder).should be_false
-    end
-
-    it "implies the wildcard reach through the wildcard holder reach" do
+      # implies the wildcard reach through the wildcard holder reach
       new_line = implication_perm(%({"action": "read", "on": "*.*"}))
       holder = implication_perm(%({"action": "read", "on": "*.*"}))
       new_line.implied_by?(holder).should be_true

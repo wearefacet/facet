@@ -81,15 +81,15 @@ end
 
 module Facet::Doctype
   describe "seeded document views" do
-    it "carries parent_doctype, kind, and a template on every row" do
+    it "carries complete fields, matches the kind matrix and validates unique templates" do
+      # carries parent_doctype, kind, and a template on every row
       seeded_views.each do |view|
         view.parent.should_not be_empty, "#{view.id}: missing parent_doctype"
         view.kind.should_not be_empty, "#{view.id}: missing kind"
         view.template.should_not be_nil, "#{view.id}: missing template"
       end
-    end
 
-    it "matches the plan's kind matrix exactly" do
+      # matches the plan's kind matrix exactly
       views = seeded_views
       SEEDED_VIEW_MATRIX.each do |parent, expected|
         kinds = views.select(&.parent.==(parent)).map(&.kind).sort!
@@ -98,17 +98,15 @@ module Facet::Doctype
       # Every row belongs to a matrix doctype — no orphan templates.
       orphans = views.reject { |v| SEEDED_VIEW_MATRIX.has_key?(v.parent) }
       orphans.should be_empty, "views for doctypes outside the matrix: #{orphans.map(&.id)}"
-    end
 
-    it "has no duplicate id and no duplicate (parent, kind) pair" do
+      # has no duplicate id and no duplicate (parent, kind) pair
       views = seeded_views
       ids = views.map(&.id)
       ids.size.should eq(ids.uniq.size), "duplicate view ids in the seed file"
       pairs = views.map { |v| "#{v.parent}/#{v.kind}" }
       pairs.size.should eq(pairs.uniq.size), "duplicate parent/kind pair in the seed file"
-    end
 
-    it "validates every template against its doctype definition" do
+      # validates every template against its doctype definition
       seeded_views.each do |view|
         defn = definition_for(view.parent)
         issues = ViewTemplateValidator.validate(view.template, defn)
@@ -118,7 +116,7 @@ module Facet::Doctype
       end
     end
 
-    it "persists the children through the seed pipeline" do
+    it "persists the children through the seed pipeline", tags: "db" do
       with_db do |db|
         Seed.seed(db)
         SEEDED_VIEW_MATRIX.each do |parent, expected|

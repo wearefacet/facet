@@ -116,7 +116,7 @@ def with_rl_ip(request : HTTP::Request) : HTTP::Request
   request
 end
 
-describe "OAuth — refresh + revocation flow (Phase 5)" do
+describe "OAuth — refresh + revocation flow (Phase 5)", tags: ["db", "redis"] do
   around_each do |example|
     redis_cleanup
     Facet::HTTP::AuthHandler.enabled = true

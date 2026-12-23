@@ -45,6 +45,7 @@ end
 describe Facet::HTTP::JsonErrorHandler do
   describe "method-not-allowed body (B-175)" do
     it "names the allowed methods in the 405 body" do
+      # names the allowed methods in the 405 body
       ex = Kemal::Exceptions::MethodNotAllowed.new(
         HTTP::Server::Context.new(HTTP::Request.new("PUT", "/Api/core/DocumentView/view-1"), HTTP::Server::Response.new(IO::Memory.new)),
         ["GET", "HEAD", "PATCH", "DELETE"]
@@ -58,9 +59,8 @@ describe Facet::HTTP::JsonErrorHandler do
       parsed["error"].as_s.should contain("Method not allowed")
       parsed["error"].as_s.should contain("PATCH")
       parsed["error"].as_s.should eq("Method not allowed. Allowed: GET, HEAD, PATCH, DELETE")
-    end
 
-    it "keeps the bare body when the router reports no allowed methods" do
+      # keeps the bare body when the router reports no allowed methods
       ex = Kemal::Exceptions::MethodNotAllowed.new(
         HTTP::Server::Context.new(HTTP::Request.new("PUT", "/Api/core/DocumentView/view-1"), HTTP::Server::Response.new(IO::Memory.new)),
         [] of String
@@ -74,7 +74,7 @@ describe Facet::HTTP::JsonErrorHandler do
     end
   end
 
-  describe "PUT on a DocumentView route (end to end, B-175)" do
+  describe "PUT on a DocumentView route (end to end, B-175)", tags: "db" do
     it "answers 405 naming PATCH, and PATCH stays the working door" do
       with_db do |db|
         restore_seeded_baseline(db)

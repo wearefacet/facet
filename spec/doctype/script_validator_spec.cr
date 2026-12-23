@@ -15,13 +15,13 @@ end
 
 module Facet::Doctype
   describe ScriptValidator do
-    it "passes when script has no actions defined" do
+    it "validates action exports, computed fields, and action arg reads" do
+      # passes when script has no actions defined
       defn = DoctypeDefinition.new(doctype: "Noop", domain: "test")
       errors = ScriptValidator.validate("local export = {}; return export", defn)
       errors.should be_empty
-    end
 
-    it "passes when script exports all required action functions" do
+      # passes when script exports all required action functions
       defn = DoctypeDefinition.new(
         doctype: "Employee",
         domain: "hr",
@@ -38,9 +38,8 @@ module Facet::Doctype
       LUA
       errors = ScriptValidator.validate(script, defn)
       errors.should be_empty
-    end
 
-    it "reports error when an action function is missing from the export" do
+      # reports error when an action function is missing from the export
       defn = DoctypeDefinition.new(
         doctype: "Employee",
         domain: "hr",
@@ -57,31 +56,27 @@ module Facet::Doctype
       errors = ScriptValidator.validate(script, defn)
       errors.size.should eq(1)
       errors[0].message.should contain("terminate")
-    end
 
-    it "reports error when the script does not return a table" do
+      # reports error when the script does not return a table
       defn = DoctypeDefinition.new(doctype: "Noop", domain: "test")
       errors = ScriptValidator.validate("return 42", defn)
       errors.size.should eq(1)
       errors[0].message.should contain("must return a Lua table")
-    end
 
-    it "reports syntax errors" do
+      # reports syntax errors
       defn = DoctypeDefinition.new(doctype: "Noop", domain: "test")
       errors = ScriptValidator.validate("this is not lua", defn)
       errors.size.should eq(1)
       errors[0].message.should contain("syntax")
-    end
 
-    it "labels a runtime failure as a script error, not a syntax error" do
+      # labels a runtime failure as a script error, not a syntax error
       defn = DoctypeDefinition.new(doctype: "Noop", domain: "test")
       errors = ScriptValidator.validate("function export.promote(ctx) end", defn)
       errors.size.should eq(1)
       errors[0].message.should contain("Script error:")
       errors[0].message.should_not contain("syntax")
-    end
 
-    it "looks up the action function by the action name in the export table" do
+      # looks up the action function by the action name in the export table
       defn = DoctypeDefinition.new(
         doctype: "Order",
         domain: "shop",
@@ -96,9 +91,8 @@ module Facet::Doctype
       LUA
       errors = ScriptValidator.validate(script, defn)
       errors.should be_empty
-    end
 
-    it "reports error if an export key is not a function" do
+      # reports error if an export key is not a function
       defn = DoctypeDefinition.new(
         doctype: "Order",
         domain: "shop",
@@ -113,11 +107,10 @@ module Facet::Doctype
       errors = ScriptValidator.validate(script, defn)
       errors.size.should eq(1)
       errors[0].message.should contain("must be a function")
-    end
 
-    # ── Computed fields ──────────────────────────────────────────────────
+      # ── Computed fields ──────────────────────────────────────────────────
 
-    it "passes when script exports all compute functions" do
+      # passes when script exports all compute functions
       defn = DoctypeDefinition.new(
         doctype: "Invoice",
         domain: "billing",
@@ -136,9 +129,8 @@ module Facet::Doctype
       LUA
       errors = ScriptValidator.validate(script, defn)
       errors.should be_empty
-    end
 
-    it "reports error when a compute function is missing from the export" do
+      # reports error when a compute function is missing from the export
       defn = DoctypeDefinition.new(
         doctype: "Invoice",
         domain: "billing",
@@ -156,9 +148,8 @@ module Facet::Doctype
       errors.size.should eq(1)
       errors[0].message.should contain("discount")
       errors[0].message.should contain("compute_discount")
-    end
 
-    it "reports error when a compute export is not a function" do
+      # reports error when a compute export is not a function
       defn = DoctypeDefinition.new(
         doctype: "Invoice",
         domain: "billing",
@@ -174,9 +165,8 @@ module Facet::Doctype
       errors.size.should eq(1)
       errors[0].message.should contain("compute_total")
       errors[0].message.should contain("must be a function")
-    end
 
-    it "reports error when a data field has no compute value" do
+      # reports error when a data field has no compute value
       defn = DoctypeDefinition.new(
         doctype: "Invoice",
         domain: "billing",
@@ -191,11 +181,10 @@ module Facet::Doctype
       errors = ScriptValidator.validate(script, defn)
       errors.size.should eq(1)
       errors[0].message.should contain("missing a 'compute' value")
-    end
 
-    # ── Action arg lint (B-117) ────────────────────────────────────
+      # ── Action arg lint (B-117) ────────────────────────────────────
 
-    it "reports an undeclared args read with the arg name (B-117)" do
+      # reports an undeclared args read with the arg name (B-117)
       defn = DoctypeDefinition.new(
         doctype: "Order",
         domain: "shop",
@@ -214,9 +203,8 @@ module Facet::Doctype
       errors.size.should eq(1)
       errors[0].message.should contain("ship")
       errors[0].message.should contain("tracking_id")
-    end
 
-    it "passes when every args read is declared (B-117)" do
+      # passes when every args read is declared (B-117)
       defn = DoctypeDefinition.new(
         doctype: "Order",
         domain: "shop",
@@ -234,9 +222,8 @@ module Facet::Doctype
       LUA
       errors = ScriptValidator.validate(script, defn)
       errors.should be_empty
-    end
 
-    it "passes a dynamic args read — the documented lint limit (B-117)" do
+      # passes a dynamic args read — the documented lint limit (B-117)
       defn = DoctypeDefinition.new(
         doctype: "Order",
         domain: "shop",

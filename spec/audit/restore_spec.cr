@@ -63,7 +63,7 @@ private def restore_role(db, role_id : String, permissions_json : String) : Face
   Facet::RBAC::AuthContext.authenticated(role_id, role)
 end
 
-describe Facet::Audit::Restore do
+describe Facet::Audit::Restore, tags: "db" do
   describe ".resolve_target" do
     it "returns the mutation immediately before the delete (prior history)" do
       with_db do |db|

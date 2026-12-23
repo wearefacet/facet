@@ -193,7 +193,7 @@ private def parity_assert_twin(
 end
 
 module Facet::RBAC
-  describe "Predicate compilation parity (user filter vs scope where)" do
+  describe "Predicate compilation parity (user filter vs scope where)", tags: "db" do
     # ── User-twin cases ────────────────────────────────────────────────
 
     it "matches eq and ne on a string identically on both surfaces" do

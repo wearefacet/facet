@@ -105,7 +105,7 @@ def operator_headers(db) : HTTP::Headers
   with_xrw(bearer_headers(token))
 end
 
-describe "App::ApiKeys" do
+describe "App::ApiKeys", tags: "db" do
   # The per-example TRUNCATE wipes projections, so the doctype definitions
   # the fixtures write through must be re-registered before each example.
   before_each do
@@ -372,7 +372,7 @@ describe "App::ApiKeys" do
   end
 end
 
-describe "App API-key routes" do
+describe "App API-key routes", tags: ["db", "redis"] do
   # Login + the AuthHandler JWT path need a live handler and Redis sessions.
   around_each do |example|
     redis_cleanup
@@ -689,7 +689,7 @@ private def session_token(db) : String
   JSON.parse(resp.body)["token"].as_s
 end
 
-describe "App-key mutation attribution over HTTP" do
+describe "App-key mutation attribution over HTTP", tags: ["db", "redis"] do
   # The flat create / action routes run through the full Kemal chain, so the
   # AuthHandler JWT/api-key path must be live for these examples.
   around_each do |example|

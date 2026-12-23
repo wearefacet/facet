@@ -132,7 +132,7 @@ private def cluster_lock_expect_locked(db : DB::Connection, domain : String, row
   end
 end
 
-describe "Audit::Rollback cluster locking" do
+describe "Audit::Rollback cluster locking", tags: "db" do
   it "uses one root-first order for concurrent clusters with shared ancestors" do
     with_temp_doctype("clusterlock") do |db, domain, _root|
       ensure_domain(db, domain)

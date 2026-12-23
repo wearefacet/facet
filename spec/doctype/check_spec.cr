@@ -81,7 +81,7 @@ def persist_collection_view_for_check(
 end
 
 module Facet::Doctype
-  describe Check do
+  describe Check, tags: "db" do
     describe ".call" do
       it "returns no non-view issues for a doctype with no broken references or replicate fields" do
         with_db do |db|

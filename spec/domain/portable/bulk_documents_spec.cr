@@ -17,7 +17,7 @@ require "../../../src/mutation/client"
 # multi-row chunk must leave nothing behind — the probe replays the chunk
 # inside one transaction that rolls back — and the failure must name the
 # row that failed.
-describe Facet::Domain::Portable::BulkDocuments do
+describe Facet::Domain::Portable::BulkDocuments, tags: "db" do
   it "commits nothing from a failed multi-row chunk and names the failing row" do
     path = File.join(Dir.tempdir, "facet-portable-bulk-spec-#{Random::Secure.hex(8)}")
     bundle : Facet::Domain::Portable::Archive::Bundle? = nil

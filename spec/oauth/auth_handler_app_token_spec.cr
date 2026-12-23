@@ -74,7 +74,7 @@ end
 # 5. Layer-1 enforcement: a document read inside theGranted grant succeeds;
 #    outside it produces 403/404 (per `app_enforcement_spec.cr`'s contract).
 
-describe "AuthHandler — app token (typ: app)" do
+describe "AuthHandler — app token (typ: app)", tags: ["db", "redis"] do
   around_each do |example|
     redis_cleanup
     Facet::HTTP::AuthHandler.enabled = true
@@ -373,7 +373,7 @@ end
 # `auth_context_from_token` with the subprotocol scheme. That transport is
 # pinned to `typ: "app"`: static keys never ride a handshake header, and the
 # browser SDK has no use for the browser-session/preview token kinds.
-describe "AuthHandler — WebSocket subprotocol transport" do
+describe "AuthHandler — WebSocket subprotocol transport", tags: ["db", "redis"] do
   around_each do |example|
     redis_cleanup
     Facet::HTTP::AuthHandler.enabled = true

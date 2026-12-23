@@ -14,7 +14,7 @@ require "../../src/oauth/code_store"
 # The store is Redis-backed. Specs use `with_redis` and the `oauth_code:` prefix
 # is restored to clean state by `redis_cleanup`.
 
-describe "OAuth::CodeStore" do
+describe "OAuth::CodeStore", tags: "redis" do
   before_each { redis_cleanup }
   after_each { redis_cleanup }
 

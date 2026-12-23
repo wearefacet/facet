@@ -263,7 +263,7 @@ private def with_hooked_export_worker(
   end
 end
 
-describe Facet::ImportExport::Routes do
+describe Facet::ImportExport::Routes, tags: "db" do
   before_each do
     Facet::Config.reset!
     Facet::Config.instance

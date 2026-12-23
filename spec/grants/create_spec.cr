@@ -100,8 +100,9 @@ HTTPTest.init
 
 module Facet
   module Grants
-    describe "core.DomainGrant create pipeline" do
-      it "creates a grant without `active` and stores the default (B-349)" do
+    describe "core.DomainGrant create pipeline", tags: "db" do
+      it "enforces the read-only active flag, activates via route, and queues only replicating backfills" do
+        # creates a grant without `active` and stores the default (B-349)
         with_db do |db|
           spec_seed_grant_doctype(db)
           producer = "b349prod#{unique_suffix}"
@@ -119,9 +120,8 @@ module Facet
           grant.should_not be_nil
           grant.not_nil!.as_h["active"].as_bool.should be_false
         end
-      end
 
-      it "rejects an explicit `active` key on create (B-349)" do
+        # rejects an explicit `active` key on create (B-349)
         with_db do |db|
           spec_seed_grant_doctype(db)
           producer = "b349prod#{unique_suffix}"
@@ -135,9 +135,8 @@ module Facet
           err.status.should eq(422)
           err.details.not_nil!.any? { |e| e.field == "active" && e.code == "read_only" }.should be_true
         end
-      end
 
-      it "still refuses an explicit `active` write on a plain update (B-349)" do
+        # still refuses an explicit `active` write on a plain update (B-349)
         with_db do |db|
           spec_seed_grant_doctype(db)
           producer = "b349prod#{unique_suffix}"
@@ -158,9 +157,8 @@ module Facet
           err.status.should eq(422)
           err.details.not_nil!.any? { |e| e.field == "active" && e.code == "read_only" }.should be_true
         end
-      end
 
-      it "activates the grant through the dedicated route" do
+        # activates the grant through the dedicated route
         with_db do |db|
           spec_seed_grant_doctype(db)
           producer = "b349prod#{unique_suffix}"
@@ -180,9 +178,8 @@ module Facet
           grant.should_not be_nil
           grant.not_nil!.as_h["active"].as_bool.should be_true
         end
-      end
 
-      it "queues the activation backfill only for the consumer doctypes that replicate from the producer" do
+        # queues the activation backfill only for the consumer doctypes that replicate from the producer
         with_db do |db|
           spec_seed_grant_doctype(db)
           producer = "b349prod#{unique_suffix}"

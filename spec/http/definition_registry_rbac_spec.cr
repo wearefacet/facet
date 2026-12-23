@@ -47,7 +47,7 @@ end
 # domain list the domains it holds grants inside, and a single definition
 # read answers 200 for a granted target and a non-disclosing 404 otherwise.
 # The row API itself is unaffected.
-describe "HTTP structural metadata visibility" do
+describe "HTTP structural metadata visibility", tags: "db" do
   before_each do
     with_db do |db|
       %w[iam.Account iam.LoginEvent].each do |dir|

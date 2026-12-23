@@ -14,7 +14,7 @@ require "json"
 
 HTTPTest.init
 
-describe "App Assistant Routes" do
+describe "App Assistant Routes", tags: "db" do
   before_each do
     with_db do |db|
       seed_app_doctypes(db)
@@ -23,7 +23,8 @@ describe "App Assistant Routes" do
   end
 
   describe "POST /Api/assistant/app/conversations" do
-    it "creates an app conversation for an app-scoped caller with the assistant enabled" do
+    it "creates app conversations with server-derived context, tool list, and prompt blocks" do
+      # creates an app conversation for an app-scoped caller with the assistant enabled
       with_db do |db|
         role_id = "appas_rt_#{unique_suffix}"
         account_id = appas_create_role_and_account(db, role_id, true)
@@ -71,9 +72,8 @@ describe "App Assistant Routes" do
         data.has_key?("model").should be_false
         data.has_key?("config").should be_false
       end
-    end
 
-    it "bakes the app instructions block after the language directive" do
+      # bakes the app instructions block after the language directive
       with_db do |db|
         role_id = "appas_prompt_#{unique_suffix}"
         account_id = appas_create_role_and_account(db, role_id, true)
@@ -99,9 +99,8 @@ describe "App Assistant Routes" do
         app_idx.should be_a(Int32)
         app_idx.not_nil!.should be > language_idx.not_nil!
       end
-    end
 
-    it "stores no app instructions block when the field is empty" do
+      # stores no app instructions block when the field is empty
       with_db do |db|
         role_id = "appas_noprompt_#{unique_suffix}"
         account_id = appas_create_role_and_account(db, role_id, true)
@@ -121,7 +120,8 @@ describe "App Assistant Routes" do
       end
     end
 
-    it "rejects the unauthenticated (denied) principal with 401" do
+    it "rejects unauthenticated, CSRF, non-app, disabled, unauthorized, malformed, and forged requests" do
+      # rejects the unauthenticated (denied) principal with 401
       response = call_api_as(
         HTTP::Request.new("POST", "/Api/assistant/app/conversations",
           headers: HTTP::Headers{"Content-Type" => "application/json", "X-Requested-With" => "XMLHttpRequest"},
@@ -131,123 +131,118 @@ describe "App Assistant Routes" do
 
       assert_http_status(response, 401)
       JSON.parse(response.body)["error"].as_s.should contain("Authentication")
-    end
 
-    it "rejects a request without the CSRF header" do
-      response = call_api_raw(
+      # rejects a request without the CSRF header
+      csrf_response = call_api_raw(
         HTTP::Request.new("POST", "/Api/assistant/app/conversations",
           headers: HTTP::Headers{"Content-Type" => "application/json"},
           body: "{}"),
       )
 
-      assert_http_status(response, 403)
-      JSON.parse(response.body)["error"].as_s.should contain("CSRF")
-    end
+      assert_http_status(csrf_response, 403)
+      JSON.parse(csrf_response.body)["error"].as_s.should contain("CSRF")
 
-    it "rejects a main-app session caller without an app token with 403" do
+      # rejects a main-app session caller without an app token with 403
       with_db do |db|
         role_id = "appas_sess_#{unique_suffix}"
         account_id = appas_create_role_and_account(db, role_id, true)
         appas_create_app(db, "appas-sess-#{unique_suffix}", true)
         ctx = appas_session_context(db, account_id, role_id)
 
-        response = call_api_as(
+        session_response = call_api_as(
           HTTP::Request.new("POST", "/Api/assistant/app/conversations",
             headers: HTTP::Headers{"Content-Type" => "application/json", "X-Requested-With" => "XMLHttpRequest"},
             body: "{}"),
           ctx,
         )
 
-        assert_http_status(response, 403)
-        JSON.parse(response.body)["error"].as_s.should contain("app assistant")
+        assert_http_status(session_response, 403)
+        JSON.parse(session_response.body)["error"].as_s.should contain("app assistant")
 
         rows = db.query_one("SELECT COUNT(*) FROM agent_conversations", as: Int64)
         rows.should eq(0)
       end
-    end
 
-    it "rejects a disabled app with 403 and writes no row" do
+      # rejects a disabled app with 403 and writes no row
       with_db do |db|
         role_id = "appas_dis_#{unique_suffix}"
         account_id = appas_create_role_and_account(db, role_id, true)
         app = appas_create_app(db, "appas-dis-#{unique_suffix}", false)
         ctx = appas_app_scoped_context(db, account_id, role_id, app.id)
 
-        response = call_api_as(
+        disabled_response = call_api_as(
           HTTP::Request.new("POST", "/Api/assistant/app/conversations",
             headers: HTTP::Headers{"Content-Type" => "application/json", "X-Requested-With" => "XMLHttpRequest"},
             body: "{}"),
           ctx,
         )
 
-        assert_http_status(response, 403)
-        JSON.parse(response.body)["error"].as_s.should contain("app assistant")
+        assert_http_status(disabled_response, 403)
+        JSON.parse(disabled_response.body)["error"].as_s.should contain("app assistant")
 
         rows = db.query_one("SELECT COUNT(*) FROM agent_conversations", as: Int64)
         rows.should eq(0)
       end
-    end
 
-    it "rejects a role without assistant_access with 403" do
+      # rejects a role without assistant_access with 403
       with_db do |db|
         role_id = "appas_noflag_#{unique_suffix}"
         account_id = appas_create_role_and_account(db, role_id, false)
         app = appas_create_app(db, "appas-noflag-#{unique_suffix}", true)
         ctx = appas_app_scoped_context(db, account_id, role_id, app.id)
 
-        response = call_api_as(
+        noflag_response = call_api_as(
           HTTP::Request.new("POST", "/Api/assistant/app/conversations",
             headers: HTTP::Headers{"Content-Type" => "application/json", "X-Requested-With" => "XMLHttpRequest"},
             body: "{}"),
           ctx,
         )
 
-        assert_http_status(response, 403)
-        JSON.parse(response.body)["error"].as_s.should contain("app assistant")
+        assert_http_status(noflag_response, 403)
+        JSON.parse(noflag_response.body)["error"].as_s.should contain("app assistant")
       end
-    end
 
-    it "rejects a malformed JSON body" do
+      # rejects a malformed JSON body
       with_db do |db|
         role_id = "appas_bad_#{unique_suffix}"
         account_id = appas_create_role_and_account(db, role_id, true)
         app = appas_create_app(db, "appas-bad-#{unique_suffix}", true)
         ctx = appas_app_scoped_context(db, account_id, role_id, app.id)
 
-        response = call_api_as(
+        bad_response = call_api_as(
           HTTP::Request.new("POST", "/Api/assistant/app/conversations",
             headers: HTTP::Headers{"Content-Type" => "application/json", "X-Requested-With" => "XMLHttpRequest"},
             body: "not json"),
           ctx,
         )
 
-        assert_http_status(response, 422)
-        JSON.parse(response.body)["error"].as_s.should contain("Invalid JSON")
+        assert_http_status(bad_response, 422)
+        JSON.parse(bad_response.body)["error"].as_s.should contain("Invalid JSON")
       end
-    end
 
-    it "rejects a forged app kind on the generic create route with 422" do
+      # rejects a forged app kind on the generic create route with 422
       with_db do |db|
         role_id = "appas_forge_#{unique_suffix}"
         account_id = appas_create_role_and_account(db, role_id, true)
         ctx = appas_session_context(db, account_id, role_id)
 
-        response = call_api_as(
+        forged_response = call_api_as(
           HTTP::Request.new("POST", "/Api/assistant/conversations",
             headers: HTTP::Headers{"Content-Type" => "application/json", "X-Requested-With" => "XMLHttpRequest"},
             body: %({"context": {"kind": "app", "created_by": "someone-else", "app_id": "forged"}})),
           ctx,
         )
 
-        assert_http_status(response, 422)
-        JSON.parse(response.body)["error"].as_s
+        assert_http_status(forged_response, 422)
+        JSON.parse(forged_response.body)["error"].as_s
           .should contain(Facet::Assistant::App::Routes::CREATE_ROUTE)
       end
     end
   end
 
   describe "app conversation read surfaces" do
-    it "lets the owner get, list with the app filters, and read turns" do
+    it "lets the owner read and list, denies other callers, and gates archive on ownership" do
+      # lets the owner get, list with the app filters, and read turns
       with_db do |db|
         role_id = "appas_own_#{unique_suffix}"
         account_id = appas_create_role_and_account(db, role_id, true)
@@ -283,9 +278,8 @@ describe "App Assistant Routes" do
         rows.first["id"].as_s.should eq(conv_a)
         rows.first["context"]["app_id"].as_s.should eq(app_a.id)
       end
-    end
 
-    it "denies another caller's get, turns, and list of an app conversation" do
+      # denies another caller's get, turns, and list of an app conversation
       with_db do |db|
         owner_role = "appas_ghost_#{unique_suffix}"
         other_role = "appas_intr_#{unique_suffix}"
@@ -308,9 +302,8 @@ describe "App Assistant Routes" do
         assert_http_status(list_response, 200)
         JSON.parse(list_response.body)["data"].as_a.size.should eq(0)
       end
-    end
 
-    it "gates the archive PATCH on ownership" do
+      # gates the archive PATCH on ownership
       with_db do |db|
         owner_role = "appas_arch_#{unique_suffix}"
         other_role = "appas_arch2_#{unique_suffix}"
@@ -342,8 +335,9 @@ describe "App Assistant Routes" do
     end
   end
 
-  describe "app stream gate" do
-    it "denies a disabled app on the next message with a clean 403" do
+  describe "app stream gate", tags: "redis" do
+    it "denies a disabled app, a different-app token, and over-budget calls" do
+      # denies a disabled app on the next message with a clean 403
       with_db do |db|
         role_id = "appas_flip_#{unique_suffix}"
         account_id = appas_create_role_and_account(db, role_id, true)
@@ -379,9 +373,8 @@ describe "App Assistant Routes" do
         denied.headers["Content-Type"]?.to_s.should contain("json")
         JSON.parse(denied.body)["error"].as_s.should contain("app assistant")
       end
-    end
 
-    it "denies a caller whose token names a different app" do
+      # denies a caller whose token names a different app
       with_db do |db|
         role_id = "appas_swap_#{unique_suffix}"
         account_id = appas_create_role_and_account(db, role_id, true)
@@ -402,9 +395,8 @@ describe "App Assistant Routes" do
         response.headers["Content-Type"]?.to_s.should contain("json")
         JSON.parse(response.body)["error"].as_s.should contain("app assistant")
       end
-    end
 
-    it "answers 429 when the usage limit is reached" do
+      # answers 429 when the usage limit is reached
       with_db do |db|
         role_id = "appas_budget_#{unique_suffix}"
         account_id = appas_create_role_and_account(db, role_id, true, budget: 0_i64)
@@ -426,8 +418,9 @@ describe "App Assistant Routes" do
     end
   end
 
-  describe "scripted app stream" do
-    it "runs create_document on a granted doctype and attributes the mutation to the app" do
+  describe "scripted app stream", tags: "redis" do
+    it "runs granted create_document with app attribution and denies a doctype outside the grant" do
+      # runs create_document on a granted doctype and attributes the mutation to the app
       server = nil
       begin
         with_db do |db|
@@ -489,9 +482,8 @@ describe "App Assistant Routes" do
       ensure
         server.try(&.close)
       end
-    end
 
-    it "denies a doctype outside the app grant with the same denial a REST call gets" do
+      # denies a doctype outside the app grant with the same denial a REST call gets
       server = nil
       begin
         with_db do |db|

@@ -133,8 +133,15 @@ IMPORT_INVARIANTS_TAGGED_CONSUMER_CARRYING = %({
   }
 })
 
-describe "Domain::Portable import replication invariant gate (B-164)" do
-  it "refuses a fresh import whose consumer replicates from a secret source (422, all-or-nothing)" do
+private def import_invariants_reset : Nil
+  db_truncate_mutations
+  Facet::Doctype::DefinitionStore.cache.clear
+  Facet::Grants::Registry.mark_stale
+  Fiber.current.auth_context = nil
+end
+
+describe "Domain::Portable import replication invariant gate (B-164)", tags: "db" do
+  it "refuses fresh and merge imports whose consumer replicates from a secret source" do
     with_db do |db|
       import_invariants_reseed_core(db)
 
@@ -163,9 +170,9 @@ describe "Domain::Portable import replication invariant gate (B-164)" do
         as: Int64
       ).should eq(0)
     end
-  end
 
-  it "refuses a merge import that adds a replicate-from-secret field (422)" do
+    # refuses a merge import that adds a replicate-from-secret field (422)
+    import_invariants_reset
     with_db do |db|
       import_invariants_reseed_core(db)
 
@@ -196,7 +203,7 @@ describe "Domain::Portable import replication invariant gate (B-164)" do
     end
   end
 
-  it "refuses a bundle whose consumer's via target is unqualified (422, all-or-nothing)" do
+  it "refuses an unqualified via target and imports a clean replicate edge" do
     with_db do |db|
       import_invariants_reseed_core(db)
 
@@ -235,9 +242,9 @@ describe "Domain::Portable import replication invariant gate (B-164)" do
         as: Int64
       ).should eq(0)
     end
-  end
 
-  it "still imports a clean bundle with a legitimate replicate edge" do
+    # still imports a clean bundle with a legitimate replicate edge
+    import_invariants_reset
     with_db do |db|
       import_invariants_reseed_core(db)
 
@@ -260,7 +267,7 @@ describe "Domain::Portable import replication invariant gate (B-164)" do
     end
   end
 
-  it "refuses an import whose consumer replicates a tagged source into an untagged replica (422, all-or-nothing)" do
+  it "refuses an untagged tagged-source replica and imports one carrying the source tags" do
     with_db do |db|
       import_invariants_reseed_core(db)
 
@@ -288,9 +295,9 @@ describe "Domain::Portable import replication invariant gate (B-164)" do
         as: Int64
       ).should eq(0)
     end
-  end
 
-  it "still imports a bundle whose replica carries the source field's tags" do
+    # still imports a bundle whose replica carries the source field's tags
+    import_invariants_reset
     with_db do |db|
       import_invariants_reseed_core(db)
 

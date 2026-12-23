@@ -8,7 +8,7 @@ require "../../src/doctype"
 require "../../src/document"
 require "../../src/rbac"
 
-describe Facet::Document::Create do
+describe Facet::Document::Create, tags: "db" do
   describe "body id guard" do
     it "rejects a body id on a non-Domain create" do
       with_temp_doctype("bidplain") do |db, domain, doctype|
@@ -99,7 +99,7 @@ describe Facet::Document::Create do
   end
 end
 
-describe Facet::Document::Update do
+describe Facet::Document::Update, tags: "db" do
   describe "server-owned keys guard" do
     it "rejects a patch carrying each server-owned key and leaves the document unchanged" do
       with_temp_doctype("bidupd") do |db, domain, doctype|

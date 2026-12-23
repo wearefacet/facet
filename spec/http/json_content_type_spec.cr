@@ -34,7 +34,7 @@ private def json_ct?(resp : HTTP::Client::Response) : Bool
   resp.headers["Content-Type"]?.try(&.starts_with?("application/json")) == true
 end
 
-describe "JSON content type on successful document responses (NS-05)" do
+describe "JSON content type on successful document responses (NS-05)", tags: "db" do
   before_each do
     with_db { |db| json_ct_create_doctype(db) }
   end

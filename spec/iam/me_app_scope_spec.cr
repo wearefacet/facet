@@ -27,7 +27,23 @@ HTTPTest.init
 # (`Assistant::App::Gate.allowed?`): for an app-scoped caller, `access` is
 # the AND of the role's `assistant_access` and the app's own
 # `assistant_enabled` flag.
-describe "GET /Api/iam/me — app-scoped manifest" do
+private def me_app_scope_reset_scenario : Nil
+  with_db do |db|
+    db.exec(SeededBaseline::TRUNCATE_SQL)
+  end
+  Facet::Doctype::DefinitionStore.cache.clear
+  Facet::Grants::Registry.mark_stale
+  Fiber.current.auth_context = nil
+  Facet::OAuth::OriginCache.reset
+  Facet::MetricsCollectors.reset!
+  redis_cleanup
+  with_db do |db|
+    seed_app_doctypes(db)
+    seed_iam_doctypes(db)
+  end
+end
+
+describe "GET /Api/iam/me — app-scoped manifest", tags: ["db", "redis"] do
   around_each do |example|
     redis_cleanup
     Facet::HTTP::AuthHandler.enabled = true
@@ -48,7 +64,8 @@ describe "GET /Api/iam/me — app-scoped manifest" do
     end
   end
 
-  it "serves the effective scope to an app token: only the granted doctypes, no wildcard fallback" do
+  it "serves effective scopes to app tokens, folds carve-outs and keeps the session role manifest" do
+    # serves the effective scope to an app token: only the granted doctypes, no wildcard fallback
     with_db do |db|
       # A wildcard role (admin-shaped) — everything the app can reach comes
       # from the grant alone.
@@ -68,9 +85,9 @@ describe "GET /Api/iam/me — app-scoped manifest" do
       perms["crm.Contact"].as_a.map(&.as_s).should eq(["read"])
       body["channel"].as_s.should eq("api")
     end
-  end
 
-  it "unions concrete grants over the role's doctypes" do
+    # unions concrete grants over the role's doctypes
+    me_app_scope_reset_scenario
     with_db do |db|
       role_id = create_test_role(db, "app_crm_reader", [
         oauth_perm("read", "crm.Contact"),
@@ -90,9 +107,9 @@ describe "GET /Api/iam/me — app-scoped manifest" do
       perms.keys.should eq(["crm.Contact"])
       perms["crm.Contact"].as_a.map(&.as_s).should eq(["read"])
     end
-  end
 
-  it "drops a carved doctype and folds descendant carve-outs under except.action" do
+    # drops a carved doctype and folds descendant carve-outs under except.action
+    me_app_scope_reset_scenario
     with_db do |db|
       # The role reads everything except two doctypes. The Contact grant is
       # served (the carve-outs miss it, and the fold rides the except key);
@@ -120,9 +137,9 @@ describe "GET /Api/iam/me — app-scoped manifest" do
       perms["crm.Contact.except.read"].as_a.map(&.as_s).sort!.should eq(["crm.Hidden", "crm.Secret"])
       perms.has_key?("crm.Secret").should be_false
     end
-  end
 
-  it "keeps the scope aliases in the scopes map for a scoped role line" do
+    # keeps the scope aliases in the scopes map for a scoped role line
+    me_app_scope_reset_scenario
     with_db do |db|
       role_id = create_test_role(db, "app_scoped_reader", [
         {"action" => "read", "on" => "crm.Contact", "scope" => ["$own"]},
@@ -139,9 +156,9 @@ describe "GET /Api/iam/me — app-scoped manifest" do
       scopes = body["scopes"].as_h
       scopes["crm.Contact"]["read"].as_a.map(&.as_s).should eq(["own"])
     end
-  end
 
-  it "ANDs the app assistant_enabled flag into assistant.access for an app token" do
+    # ANDs the app assistant_enabled flag into assistant.access for an app token
+    me_app_scope_reset_scenario
     with_db do |db|
       role_id = create_test_role(db, "app_assistant_reader", [oauth_perm("read", "crm.Contact")])
       app_id, _client_id = create_test_app(db, "me-assistant-app",
@@ -162,9 +179,9 @@ describe "GET /Api/iam/me — app-scoped manifest" do
       assert_http_status(resp, 200)
       JSON.parse(resp.body)["assistant"]["access"].raw.should be_truthy
     end
-  end
 
-  it "keeps the full role manifest for a session caller" do
+    # keeps the full role manifest for a session caller
+    me_app_scope_reset_scenario
     with_db do |db|
       role_id = create_test_role(db, "session_wildcard_reader", [oauth_perm("read", "*.*")])
       # An app exists, but the session caller does not use it.

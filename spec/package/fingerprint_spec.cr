@@ -97,7 +97,7 @@ module Facet
           .should eq(Domain::Portable::Import.fingerprint(canonical))
       end
 
-      it "reports no drift after a clean draft round-trip on a packaged domain" do
+      it "reports no drift after a clean draft round-trip on a packaged domain", tags: "db" do
         with_db do |db|
           pkg_fp_reseed(db)
           Install.call(db, pkg_fp_envelope("1.0.0")).should be_a(Install::Result)

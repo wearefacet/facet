@@ -171,7 +171,7 @@ private def notification_rows(db : DB::Connection, account_id : String, kind : S
   )
 end
 
-describe Facet::Document::ExportJob do
+describe Facet::Document::ExportJob, tags: "db" do
   before_each do
     Facet::Config.reset!
     Facet::Config.instance

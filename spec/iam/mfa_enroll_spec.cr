@@ -17,7 +17,7 @@ HTTPTest.init
 # all-null settings document) the backend is unchanged: login emits tokens
 # directly.
 
-describe Facet::IAM::Enroll do
+describe Facet::IAM::Enroll, tags: ["db", "redis"] do
   before_each do
     redis_cleanup
   end
@@ -237,7 +237,7 @@ end
 # The mfa_enroll_required payload comes back from `login_response` (which
 # logs in through the HTTP route under `always`).
 
-describe "POST /Api/iam/mfa/enroll/verify route" do
+describe "POST /Api/iam/mfa/enroll/verify route", tags: ["db", "redis"] do
   around_each do |example|
     redis_cleanup
     Facet::HTTP::AuthHandler.enabled = true

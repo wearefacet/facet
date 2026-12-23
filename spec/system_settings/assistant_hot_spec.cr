@@ -108,7 +108,7 @@ private def open_turn(db, conversation_id : String, content : String) : String
   result.as(Facet::Assistant::Turn::Result::Created).record.id
 end
 
-describe "Assistant hot settings" do
+describe "Assistant hot settings", tags: ["db", "redis"] do
   redis_url = ENV.fetch("EVENT_REDIS_URL", "redis://localhost:6379/9")
 
   before_each do

@@ -468,7 +468,7 @@ end
 
 module Facet
   module Package
-    describe Routes do
+    describe Routes, tags: "db" do
       before_each do
         Facet::Config.reset!
         Facet::Config.instance

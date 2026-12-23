@@ -74,7 +74,7 @@ def app_rbac_body
   })
 end
 
-describe "app.App registration (Phase 1)" do
+describe "app.App registration (Phase 1)", tags: "db" do
   # Re-register the meta `core.DocType`/`core.Domain` rows and the `app`
   # domain row + `app.App` doctype definition. The global per-example
   # TRUNCATE wipes projections, so the seeded doctype definitions are gone
@@ -522,7 +522,7 @@ def create_host_app(db, host : String?)
   Facet::Document::Create.call(db, "app", "App", body, Facet::RBAC::AuthContext.system)
 end
 
-describe "app.App host field (deployment serving)" do
+describe "app.App host field (deployment serving)", tags: "db" do
   before_each do
     with_db { |db| seed_app_doctypes(db) }
   end
@@ -613,7 +613,7 @@ describe "app.App host field (deployment serving)" do
   end
 end
 
-describe "app.App allowed_origins (CORS origin gate)" do
+describe "app.App allowed_origins (CORS origin gate)", tags: "db" do
   before_each do
     with_db { |db| seed_app_doctypes(db) }
   end
@@ -799,7 +799,7 @@ describe "app.App allowed_origins (CORS origin gate)" do
   end
 end
 
-describe "app.App RBAC (standard create/update/delete/read model)" do
+describe "app.App RBAC (standard create/update/delete/read model)", tags: "db" do
   before_each do
     with_db { |db| seed_app_doctypes(db) }
   end
@@ -885,7 +885,7 @@ describe "app.App RBAC (standard create/update/delete/read model)" do
   end
 end
 
-describe "app.App assistant fields (chat package)" do
+describe "app.App assistant fields (chat package)", tags: "db" do
   before_each do
     with_db { |db| seed_app_doctypes(db) }
   end

@@ -45,8 +45,16 @@ def long_body(lines : Int32) : String
   end
 end
 
-describe "Mutation longtext patch" do
-  it "emits a patch set-entry for a small edit in a long longtext" do
+private def reset_longtext_patch_state
+  db_truncate_mutations
+  Facet::Doctype::DefinitionStore.cache.clear
+  Facet::Grants::Registry.mark_stale
+  Fiber.current.auth_context = nil
+end
+
+describe "Mutation longtext patch", tags: "db" do
+  it "patches, falls back, rolls back, normalizes and rejects stale longtext updates" do
+    # emits a patch set-entry for a small edit in a long longtext
     body = long_body(60)
     with_longtext_doc(body) do |db, doctype, doc_id, _|
       edited = body.gsub("this is paragraph 30", "this is paragraph 30 (revised)")
@@ -68,9 +76,9 @@ describe "Mutation longtext patch" do
       content = Facet::Mutation::Client.fetch_content(db, TXTPATCH_DOMAIN, doctype, doc_id)
       content["body"].as_s.should eq(edited)
     end
-  end
 
-  it "falls back to a plain value when the longtext change is small enough" do
+    # falls back to a plain value when the longtext change is small enough
+    reset_longtext_patch_state
     short_body = "hello"
     with_longtext_doc(short_body) do |db, doctype, doc_id, _|
       patch = %({"body": "world"})
@@ -88,9 +96,9 @@ describe "Mutation longtext patch" do
       content = Facet::Mutation::Client.fetch_content(db, TXTPATCH_DOMAIN, doctype, doc_id)
       content["body"].as_s.should eq("world")
     end
-  end
 
-  it "rolls back a patched longtext update via Audit::Rollback" do
+    # rolls back a patched longtext update via Audit::Rollback
+    reset_longtext_patch_state
     body = long_body(80)
     with_longtext_doc(body) do |db, doctype, doc_id, _|
       edited = body.gsub("this is paragraph 40", "this is paragraph 40 (revised)")
@@ -111,9 +119,9 @@ describe "Mutation longtext patch" do
       result = rb.as(Facet::Audit::Rollback::Result)
       result.projection.content["body"].as_s.should eq(body)
     end
-  end
 
-  it "normalizes \\r\\n to \\n on create and update of longtext" do
+    # normalizes \r\n to \n on create and update of longtext
+    reset_longtext_patch_state
     body_with_crlf = "first line\r\nsecond line\r\nthird line"
     with_longtext_doc(body_with_crlf) do |db, doctype, doc_id, _|
       # Create normalization
@@ -128,9 +136,9 @@ describe "Mutation longtext patch" do
       content = Facet::Mutation::Client.fetch_content(db, TXTPATCH_DOMAIN, doctype, doc_id)
       content["body"].as_s.should eq("first line\nsecond line (edited)\nthird line")
     end
-  end
 
-  it "raises (rolls back the mutation) when a patch context line is stale" do
+    # raises (rolls back the mutation) when a patch context line is stale
+    reset_longtext_patch_state
     body = long_body(50)
     with_longtext_doc(body) do |db, doctype, doc_id, _|
       # Compute a patch against the current body, then break the body before
@@ -140,8 +148,8 @@ describe "Mutation longtext patch" do
         JSON.parse(%({"body": #{body.inspect}})),
         JSON.parse(%({"body": #{edited.inspect}}))
       )
-      set_entry = diff.set.first
-      set_entry.patch.should_not be_nil
+      patch_entry = diff.set.first
+      patch_entry.patch.should_not be_nil
 
       # Tamper with the projection content so the patch's context lines
       # no longer match.

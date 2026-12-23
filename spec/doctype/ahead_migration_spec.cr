@@ -18,7 +18,7 @@ require "../../src/rbac"
 # builders live in `spec/support/migration_fixtures.cr`.
 
 module Facet::Doctype
-  describe AheadMigration do
+  describe AheadMigration, tags: "db" do
     it "migrates every v1 document to the current version" do
       with_temp_doctype("aheadok") do |db, domain, dt|
         ids = seed_v1_documents(db, domain, dt, 3)

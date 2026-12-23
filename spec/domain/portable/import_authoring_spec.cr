@@ -185,7 +185,7 @@ AUTHORING_TEMPLATE_MISSING_ON = %({
   "visible_tags": {"*.*": ["default"]}
 })
 
-describe "Domain::Portable import authoring gate (B-277)" do
+describe "Domain::Portable import authoring gate (B-277)", tags: "db" do
   it "refuses an iam.Roles row whose permission is missing 'on' (422, names the row)" do
     with_db do |db|
       authoring_reseed_core(db)

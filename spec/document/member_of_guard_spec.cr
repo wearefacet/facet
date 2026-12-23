@@ -9,7 +9,7 @@ require "../../src/document"
 require "../../src/rbac"
 
 describe Facet::Document::Create do
-  describe "member_of flat-create guard" do
+  describe "member_of flat-create guard", tags: "db" do
     it "refuses a member_of child created without parent linkage" do
       with_temp_doctype("mogbasic") do |db, domain, doctype|
         ensure_domain(db, domain)

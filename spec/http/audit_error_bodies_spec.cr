@@ -65,20 +65,29 @@ private def assert_audit_error_body(resp : HTTP::Client::Response) : JSON::Any
   body
 end
 
-describe "Audit error response bodies (B-146)" do
+private def audit_err_setup : Nil
+  with_db do |db|
+    audit_err_create_doctype(db, "Ticket")
+  end
+end
+
+describe "Audit error response bodies (B-146)", tags: "db" do
   before_each do
-    with_db do |db|
-      audit_err_create_doctype(db, "Ticket")
-    end
+    audit_err_setup
   end
 
-  it "POST /Api/Audit/:mutation_id/rollback with an unknown ULID returns 404 with a JSON error body" do
+  it "returns JSON error bodies for audit 404s and keeps the restore 409 body" do
+    # POST /Api/Audit/:mutation_id/rollback with an unknown ULID returns 404 with a JSON error body
     resp = call_api(HTTP::Request.new("POST", "/Api/Audit/#{AUDIT_ERR_UNKNOWN_ULID}/rollback"))
     assert_http_status(resp, 404)
     assert_audit_error_body(resp)
-  end
 
-  it "POST document rollback with an unknown mutation_id returns 404 with a JSON error body" do
+    # POST document rollback with an unknown mutation_id returns 404 with a JSON error body
+    db_truncate_mutations
+    Facet::Doctype::DefinitionStore.cache.clear
+    Facet::Grants::Registry.mark_stale
+    Fiber.current.auth_context = nil
+    audit_err_setup
     doc_id = create_doc_id_http("auditerr", "Ticket", %({"name": "live", "department": "eng"}))
 
     request = HTTP::Request.new(
@@ -90,9 +99,13 @@ describe "Audit error response bodies (B-146)" do
     resp = call_api(request)
     assert_http_status(resp, 404)
     assert_audit_error_body(resp)
-  end
 
-  it "denied scoped document history read returns 404 with a JSON error body" do
+    # denied scoped document history read returns 404 with a JSON error body
+    db_truncate_mutations
+    Facet::Doctype::DefinitionStore.cache.clear
+    Facet::Grants::Registry.mark_stale
+    Fiber.current.auth_context = nil
+    audit_err_setup
     doc_id = create_doc_id_http("auditerr", "Ticket", %({"name": "mkt doc", "department": "mkt"}))
 
     auth = nil
@@ -107,9 +120,13 @@ describe "Audit error response bodies (B-146)" do
     resp = call_api_as(request, auth)
     assert_http_status(resp, 404)
     assert_audit_error_body(resp)
-  end
 
-  it "POST restore on a live document keeps its 409 body (guard)" do
+    # POST restore on a live document keeps its 409 body (guard)
+    db_truncate_mutations
+    Facet::Doctype::DefinitionStore.cache.clear
+    Facet::Grants::Registry.mark_stale
+    Fiber.current.auth_context = nil
+    audit_err_setup
     doc_id = create_doc_id_http("auditerr", "Ticket", %({"name": "live", "department": "eng"}))
 
     resp = call_api(HTTP::Request.new("POST", "/Api/auditerr/Ticket/#{doc_id}/restore"))

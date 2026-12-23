@@ -23,7 +23,8 @@ require "../support/http_helper"
 HTTPTest.init
 
 describe "global CSRF handler" do
-  it "answers 403 with the shared CSRF body for a cookie-session POST without the header" do
+  it "gates ambient cookie requests and exempts header, bearer, GET and empty-key cases" do
+    # answers 403 with the shared CSRF body for a cookie-session POST without the header
     request = HTTP::Request.new(
       "POST", "/CsrfSpec/Probe",
       HTTP::Headers{
@@ -36,9 +37,8 @@ describe "global CSRF handler" do
 
     assert_http_status(resp, 403)
     JSON.parse(resp.body)["error"].as_s.should eq("CSRF: Missing X-Requested-With header")
-  end
 
-  it "lets the same POST through with the header" do
+    # lets the same POST through with the header
     request = HTTP::Request.new(
       "POST", "/CsrfSpec/Probe",
       HTTP::Headers{
@@ -52,9 +52,8 @@ describe "global CSRF handler" do
 
     resp.status_code.should_not eq(403)
     resp.body.should_not contain("CSRF:")
-  end
 
-  it "does not gate a bearer-only POST without the header (non-ambient exemption)" do
+    # does not gate a bearer-only POST without the header (non-ambient exemption)
     request = HTTP::Request.new(
       "POST", "/CsrfSpec/Probe",
       HTTP::Headers{
@@ -67,9 +66,8 @@ describe "global CSRF handler" do
 
     resp.status_code.should_not eq(403)
     resp.body.should_not contain("CSRF:")
-  end
 
-  it "does not gate a GET that carries the cookie and no header" do
+    # does not gate a GET that carries the cookie and no header
     request = HTTP::Request.new(
       "GET", "/CsrfSpec/Probe",
       HTTP::Headers{"Cookie" => "auth_token=spec-session-token"},
@@ -78,9 +76,8 @@ describe "global CSRF handler" do
 
     resp.status_code.should_not eq(403)
     resp.body.should_not contain("CSRF:")
-  end
 
-  it "answers 403 for an empty X-Requested-With value" do
+    # answers 403 for an empty X-Requested-With value
     request = HTTP::Request.new(
       "POST", "/CsrfSpec/Probe",
       HTTP::Headers{
@@ -94,9 +91,8 @@ describe "global CSRF handler" do
 
     assert_http_status(resp, 403)
     JSON.parse(resp.body)["error"].as_s.should eq("CSRF: Missing X-Requested-With header")
-  end
 
-  it "keeps the cookie session gated beside a Bearer credential" do
+    # keeps the cookie session gated beside a Bearer credential
     request = HTTP::Request.new(
       "POST", "/CsrfSpec/Probe",
       HTTP::Headers{
@@ -110,9 +106,8 @@ describe "global CSRF handler" do
 
     assert_http_status(resp, 403)
     JSON.parse(resp.body)["error"].as_s.should eq("CSRF: Missing X-Requested-With header")
-  end
 
-  it "ships with no path exemptions" do
+    # ships with no path exemptions
     Facet::HTTP::CsrfHandler::EXEMPT_PATHS.should be_empty
   end
 end

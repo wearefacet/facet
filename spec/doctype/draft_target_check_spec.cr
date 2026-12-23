@@ -80,7 +80,7 @@ private def expect_draft_gate_update_ok(result : Facet::Doctype::Update::Result 
   end
 end
 
-describe "Doctype::Create draft-target gate (B-287)" do
+describe "Doctype::Create draft-target gate (B-287)", tags: "db" do
   it "rejects a live-domain doctype whose cross-domain reference targets a draft domain" do
     with_temp_doctype do |db, domain, dt|
       ensure_domain(db, domain)
@@ -213,7 +213,7 @@ describe "Doctype::Create draft-target gate (B-287)" do
   end
 end
 
-describe "Doctype::Update draft-target gate (B-287)" do
+describe "Doctype::Update draft-target gate (B-287)", tags: "db" do
   it "rejects an update that adds a cross-domain reference to a draft domain" do
     with_temp_doctype do |db, domain, dt|
       ensure_domain(db, domain)

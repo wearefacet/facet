@@ -91,7 +91,37 @@ private def assistant_test_request : HTTP::Request
   )
 end
 
-describe Facet::SystemSettings::AssistantTest do
+# Restores the pre-example state between inlined scenarios of a merged example.
+private def assistant_reset_scenario : Nil
+  with_db do |db|
+    db.exec(SeededBaseline::TRUNCATE_SQL)
+    Facet::Doctype::DefinitionStore.cache.clear
+    Facet::Grants::Registry.mark_stale
+    Fiber.current.auth_context = nil
+    Facet::Doctype::Seed.ensure_doctype(db, "core", "SystemSettings")
+  end
+  Facet::SystemSettings.reset_cache!
+end
+
+# Restores the HTTP-route before_each state between inlined scenarios.
+private def assistant_http_reset_scenario : Nil
+  with_db do |db|
+    db.exec(SeededBaseline::TRUNCATE_SQL)
+    Facet::Doctype::DefinitionStore.cache.clear
+    Facet::Grants::Registry.mark_stale
+    Fiber.current.auth_context = nil
+    %w[core.DocType core.Domain core.SystemSettings].each do |dir|
+      domain, doctype = dir.split(".", 2)
+      Facet::Doctype::Seed.ensure_doctype(db, domain, doctype)
+    end
+    ensure_seed_roles_with_dependencies(db)
+    Facet::Doctype::DefinitionStore.cache.clear
+    seed_test_roles(db)
+  end
+  Facet::SystemSettings.reset_cache!
+end
+
+describe Facet::SystemSettings::AssistantTest, tags: "db" do
   before_each do
     Facet::SystemSettings.reset_cache!
     with_db do |db|
@@ -103,100 +133,101 @@ describe Facet::SystemSettings::AssistantTest do
     Facet::SystemSettings.reset_cache!
   end
 
-  it "dials the saved endpoint, key, and model and reports the reply" do
+  it "dials the saved endpoint, validates the key and maps provider and transport failures" do
+    # dials the saved endpoint, key, and model and reports the reply
     with_db do |db|
       pin_assistant_key(db, "sk-spec-key")
       pin_assistant(db, %({"assistant": {"api_endpoint": "https://provider.example/v1", "model": "probe-model"}}))
 
       requests = [] of {String, String?, String}
-      probe = ->(endpoint : String, key : String?, model : String) {
+      probe1 = ->(endpoint : String, key : String?, model : String) {
         requests << {endpoint, key, model}
         {200, %({"choices":[{"message":{"content":"pong"}}]})}
       }
 
-      result = Facet::SystemSettings::AssistantTest.call(db, probe)
+      result1 = Facet::SystemSettings::AssistantTest.call(db, probe1)
 
-      result = result.as(Facet::SystemSettings::AssistantTest::Result)
-      result.model.should eq("probe-model")
-      result.endpoint.should eq("https://provider.example/v1")
-      result.reply.should eq("pong")
+      parsed1 = result1.as(Facet::SystemSettings::AssistantTest::Result)
+      parsed1.model.should eq("probe-model")
+      parsed1.endpoint.should eq("https://provider.example/v1")
+      parsed1.reply.should eq("pong")
 
       requests.size.should eq(1)
       requests.first[0].should eq("https://provider.example/v1")
       requests.first[1].should eq("sk-spec-key")
       requests.first[2].should eq("probe-model")
     end
-  end
 
-  it "answers 422 with the api_key field when no key resolves" do
+    # answers 422 with the api_key field when no key resolves
+    assistant_reset_scenario
     with_db do |db|
       # config.test.yml leaves assistant.api_key unset and nothing is pinned.
-      result = Facet::SystemSettings::AssistantTest.call(db, ->(_e : String, _k : String?, _m : String) { {200, "{}"} })
+      result2 = Facet::SystemSettings::AssistantTest.call(db, ->(_e : String, _k : String?, _m : String) { {200, "{}"} })
 
-      error = result.as(Facet::ServiceError)
+      error = result2.as(Facet::ServiceError)
       error.status.should eq(422)
       error.details.not_nil!.any? { |d| d.field == "assistant.api_key" }.should be_true
     end
-  end
 
-  it "answers 502 carrying the provider message when the status is an error" do
+    # answers 502 carrying the provider message when the status is an error
+    assistant_reset_scenario
     with_db do |db|
       pin_assistant_key(db, "sk-spec-key")
 
-      probe = ->(_e : String, _k : String?, _m : String) {
+      probe3 = ->(_e : String, _k : String?, _m : String) {
         {401, %({"error": {"message": "invalid_api_key"}})}
       }
 
-      result = Facet::SystemSettings::AssistantTest.call(db, probe)
+      result3 = Facet::SystemSettings::AssistantTest.call(db, probe3)
 
-      error = result.as(Facet::ServiceError)
+      error = result3.as(Facet::ServiceError)
       error.status.should eq(502)
       error.message.should contain("HTTP 401")
       error.message.should contain("invalid_api_key")
     end
-  end
 
-  it "answers 502 carrying the transport message when the dial raises" do
+    # answers 502 carrying the transport message when the dial raises
+    assistant_reset_scenario
     with_db do |db|
       pin_assistant_key(db, "sk-spec-key")
 
-      probe = ->(_e : String, _k : String?, _m : String) {
+      probe4 = ->(_e : String, _k : String?, _m : String) {
         raise "connection refused"
       }
 
-      result = Facet::SystemSettings::AssistantTest.call(db, probe)
+      result4 = Facet::SystemSettings::AssistantTest.call(db, probe4)
 
-      error = result.as(Facet::ServiceError)
+      error = result4.as(Facet::ServiceError)
       error.status.should eq(502)
       error.message.should contain("connection refused")
     end
-  end
 
-  it "keeps the reply nil when the body shape carries no content" do
+    # keeps the reply nil when the body shape carries no content
+    assistant_reset_scenario
     with_db do |db|
       pin_assistant_key(db, "sk-spec-key")
 
-      probe = ->(_e : String, _k : String?, _m : String) {
+      probe5 = ->(_e : String, _k : String?, _m : String) {
         {200, %({"choices":[]})}
       }
 
-      result = Facet::SystemSettings::AssistantTest.call(db, probe)
+      result5 = Facet::SystemSettings::AssistantTest.call(db, probe5)
 
-      result = result.as(Facet::SystemSettings::AssistantTest::Result)
-      result.reply.should be_nil
+      parsed5 = result5.as(Facet::SystemSettings::AssistantTest::Result)
+      parsed5.reply.should be_nil
     end
-  end
 
-  it "builds the chat-completions path from the endpoint" do
+    # builds the chat-completions path from the endpoint
+    assistant_reset_scenario
     server = ProbeMockLLM.new(200, %({"choices":[{"message":{"content":"pong"}}]}))
     begin
       with_db do |db|
         pin_assistant_key(db, "sk-spec-key")
         pin_assistant(db, %({"assistant": {"api_endpoint": "http://localhost:#{server.port}/v1"}}))
 
-        result = Facet::SystemSettings::AssistantTest.call(db)
+        result6 = Facet::SystemSettings::AssistantTest.call(db)
 
-        result.as(Facet::SystemSettings::AssistantTest::Result).reply.should eq("pong")
+        result6.as(Facet::SystemSettings::AssistantTest::Result).reply.should eq("pong")
         server.path.should eq("/v1/chat/completions")
         server.auth_header.should eq("Bearer sk-spec-key")
         server.model.should eq("gpt-4o")
@@ -207,7 +238,7 @@ describe Facet::SystemSettings::AssistantTest do
   end
 end
 
-describe "POST /Api/SystemSettings/assistant/test" do
+describe "POST /Api/SystemSettings/assistant/test", tags: "db" do
   before_each do
     Facet::SystemSettings.reset_cache!
     with_db do |db|
@@ -225,14 +256,15 @@ describe "POST /Api/SystemSettings/assistant/test" do
     Facet::SystemSettings.reset_cache!
   end
 
-  it "answers 403 for editor and viewer (the settings write gate)" do
+  it "enforces the write gate, reports the unconfigured posture and CSRF, and answers 200 for a healthy provider" do
+    # answers 403 for editor and viewer (the settings write gate)
     with_db do |db|
       assert_http_status(call_api_as(assistant_test_request, role_context(db, "iam.Roles.editor")), 403)
       assert_http_status(call_api_as(assistant_test_request, role_context(db, "iam.Roles.viewer")), 403)
     end
-  end
 
-  it "answers 422 when no API key resolves (the unconfigured posture)" do
+    # answers 422 when no API key resolves (the unconfigured posture)
+    assistant_http_reset_scenario
     with_db do |db|
       admin = role_context(db, "iam.Roles.admin")
 
@@ -242,9 +274,9 @@ describe "POST /Api/SystemSettings/assistant/test" do
       details = JSON.parse(response.body)["details"].as_a
       details.any? { |d| d["field"].as_s == "assistant.api_key" }.should be_true
     end
-  end
 
-  it "answers 200 with the model and reply when the provider is healthy" do
+    # answers 200 with the model and reply when the provider is healthy
+    assistant_http_reset_scenario
     server = ProbeMockLLM.new(200, %({"choices":[{"message":{"content":"pong"}}]}))
     begin
       with_db do |db|
@@ -263,9 +295,9 @@ describe "POST /Api/SystemSettings/assistant/test" do
     ensure
       server.close
     end
-  end
 
-  it "answers 403 without the CSRF header" do
+    # answers 403 without the CSRF header
+    assistant_http_reset_scenario
     with_db do |db|
       admin = role_context(db, "iam.Roles.admin")
 

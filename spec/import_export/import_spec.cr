@@ -87,7 +87,7 @@ private def create_leftover_unique_index(db : DB::Connection, domain : String, d
   )
 end
 
-describe Facet::Document::Import do
+describe Facet::Document::Import, tags: "db" do
   before_each do
     # Money decode validates tickers against the in-memory currency registry,
     # which `register_seed_currencies` fills from the core.Currency seeds.

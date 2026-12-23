@@ -136,7 +136,7 @@ end
 # ── Specs ────────────────────────────────────────────────────────────────
 
 module Facet
-  describe Secrets::Adoption do
+  describe Secrets::Adoption, tags: "db" do
     before_each do
       with_db do |db|
         adoption_create_vault_doctype(db)

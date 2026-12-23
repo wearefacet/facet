@@ -9,8 +9,9 @@ require "../support/http_helpers"
 
 HTTPTest.init
 
-describe "GET /Api/core/Domain/:id/check" do
-  it "returns 200 with an empty per-doctype list and a :no_doctypes warning for an empty draft" do
+describe "GET /Api/core/Domain/:id/check", tags: "db" do
+  it "returns 200 with a :no_doctypes warning for an empty draft and 404 for an unknown domain" do
+    # returns 200 with an empty per-doctype list and a :no_doctypes warning for an empty draft
     draft = create_draft_via_api
 
     resp = call_api(HTTP::Request.new("GET", "/Api/core/Domain/#{draft}/check"))
@@ -24,9 +25,8 @@ describe "GET /Api/core/Domain/:id/check" do
 
     # issue_count is the sum of domain_issues + per-doctype warning issues.
     body["data"]["issue_count"].as_i.should eq(1)
-  end
 
-  it "returns 404 for an unknown domain" do
+    # returns 404 for an unknown domain
     resp = call_api(HTTP::Request.new("GET", "/Api/core/Domain/does_not_exist/check"))
     assert_http_status(resp, 404)
     body = JSON.parse(resp.body)

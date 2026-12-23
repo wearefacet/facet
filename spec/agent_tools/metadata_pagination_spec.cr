@@ -9,7 +9,7 @@ require "../../src/agent_tools"
 require "../support/doctype_helper"
 require "../support/agent_tools_helper"
 
-describe "AgentTools metadata pagination" do
+describe "AgentTools metadata pagination", tags: "db" do
   before_each do
     with_db do |db|
       seed_iam_doctypes(db)

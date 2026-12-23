@@ -83,7 +83,7 @@ describe "request log registration" do
   end
 end
 
-describe "HTTP Server endpoints" do
+describe "HTTP Server endpoints", tags: "db" do
   before_each do
     seed_test_doctypes
   end
@@ -91,18 +91,16 @@ describe "HTTP Server endpoints" do
   # ── LIST ──────────────────────────────────────────────────────────────
 
   describe "GET /Api/:domain/:doctype (list)" do
-    it "returns an empty list for a doctype with no documents" do
+    it "returns an empty list and lists documents after creation" do
+      # Case: returns an empty list for a doctype with no documents
       resp = list_documents_http("identity", "Person")
       assert_http_status(resp, 200)
       body = JSON.parse(resp.body)
       body["data"].as_a.size.should eq(0)
       body["meta"]["count"].as_i.should eq(0)
-    end
-
-    it "lists documents after creation" do
+      # Case: lists documents after creation
       create_document_http("identity", "Person", %({"full_name": "ListA", "email": "lista@test.com", "date_of_birth": "1990-01-01"}))
       create_document_http("identity", "Person", %({"full_name": "ListB", "email": "listb@test.com", "date_of_birth": "1990-01-01"}))
-
       resp = list_documents_http("identity", "Person")
       assert_http_status(resp, 200)
       body = JSON.parse(resp.body)
@@ -114,58 +112,44 @@ describe "HTTP Server endpoints" do
   # ── PATCH ─────────────────────────────────────────────────────────────
 
   describe "PATCH /Api/:domain/:doctype/:id (update)" do
-    it "partially updates a document" do
+    it "patches documents and rejects invalid requests" do
+      # Case: partially updates a document
       doc_id = create_doc_id_http("identity", "Person", %({"full_name": "PatchTest", "email": "patch@test.com", "date_of_birth": "1990-01-01"}))
-
       resp = patch_document_http("identity", "Person", doc_id, %({"full_name": "Patched"}))
       assert_http_status(resp, 200)
       body = JSON.parse(resp.body)
       body["data"]["full_name"].as_s.should eq("Patched")
-    end
-
-    it "returns 404 for non-existent document" do
+      # Case: returns 404 for non-existent document
       resp = patch_document_http("identity", "Person", "nonexistent", %({"full_name": "Nope"}))
       assert_http_status(resp, 404)
-    end
-
-    it "returns 422 for invalid body" do
+      # Case: returns 422 for invalid body
       doc_id = create_doc_id_http("identity", "Person", %({"full_name": "ValidPatch", "email": "validpatch@test.com", "date_of_birth": "1990-01-01"}))
-
       resp = patch_document_http("identity", "Person", doc_id, "not json")
       assert_http_status(resp, 422)
     end
 
-    it "returns 200 with same mid when patching with identical values (no-op)" do
+    it "keeps the same mid for identical and empty patches" do
+      # Case: returns 200 with same mid when patching with identical values (no-op)
       doc_id = create_doc_id_http("identity", "Person", %({"full_name": "SameName", "email": "same@test.com", "date_of_birth": "1990-01-01"}))
-
-      # Capture the mid from the create response
       get_resp = get_document_http("identity", "Person", doc_id)
       assert_http_status(get_resp, 200)
       original_mid = JSON.parse(get_resp.body)["meta"]["mid"].as_s
-
-      # PATCH with the exact same full_name
       resp = patch_document_http("identity", "Person", doc_id, %({"full_name": "SameName"}))
       assert_http_status(resp, 200)
       body = JSON.parse(resp.body)
-
-      # The mid should be unchanged — no new mutation was created
+      # The mid stays unchanged; no new mutation is created.
       body["meta"]["mid"].as_s.should eq(original_mid)
       body["data"]["full_name"].as_s.should eq("SameName")
-    end
-
-    it "returns 200 with same mid when patching with empty object {}" do
+      # Case: returns 200 with same mid when patching with empty object {}
       doc_id = create_doc_id_http("identity", "Person", %({"full_name": "EmptyBody", "email": "empty@test.com", "date_of_birth": "1990-01-01"}))
-
       get_resp = get_document_http("identity", "Person", doc_id)
       assert_http_status(get_resp, 200)
-      original_mid = JSON.parse(get_resp.body)["meta"]["mid"].as_s
-
-      # PATCH with empty object
+      empty_original_mid = JSON.parse(get_resp.body)["meta"]["mid"].as_s
       resp = patch_document_http("identity", "Person", doc_id, %({}))
       assert_http_status(resp, 200)
       body = JSON.parse(resp.body)
-
-      body["meta"]["mid"].as_s.should eq(original_mid)
+      # The mid stays unchanged; no new mutation is created.
+      body["meta"]["mid"].as_s.should eq(empty_original_mid)
       body["data"]["full_name"].as_s.should eq("EmptyBody")
     end
   end
@@ -173,14 +157,12 @@ describe "HTTP Server endpoints" do
   # ── DELETE ────────────────────────────────────────────────────────────
 
   describe "DELETE /Api/:domain/:doctype/:id (delete)" do
-    it "soft-deletes a document" do
+    it "soft-deletes a document and returns 404 for a missing document" do
+      # Case: soft-deletes a document
       doc_id = create_doc_id_http("identity", "Person", %({"full_name": "DeleteTest", "email": "delete@test.com", "date_of_birth": "1990-01-01"}))
-
       resp = delete_document_http("identity", "Person", doc_id)
       assert_http_status(resp, 204)
-    end
-
-    it "returns 404 for non-existent document" do
+      # Case: returns 404 for non-existent document
       resp = delete_document_http("identity", "Person", "nonexistent")
       assert_http_status(resp, 404)
     end
@@ -228,17 +210,15 @@ describe "HTTP Server endpoints" do
   # path, and the qualified form itself for seed bundles — the routes must
   # resolve both shapes to the same row.
   describe "document routes with a fully qualified reference-token id" do
-    it "reads a document addressed by its reference token" do
+    it "reads documents addressed by reference tokens" do
+      # Case: reads a document addressed by its reference token
       doc_id = create_doc_id_http("identity", "Person", %({"full_name": "Token Read", "email": "token-read@test.com", "date_of_birth": "1990-01-01", "kind": "internal"}))
-
       resp = get_document_http("identity", "Person", "identity.Person.#{doc_id}")
       assert_http_status(resp, 200)
       body = JSON.parse(resp.body)
       body["data"]["full_name"].as_s.should eq("Token Read")
       body["meta"]["id"].as_s.should eq(doc_id)
-    end
-
-    it "reads a qualified-shaped row id exactly (seed bundle shape)" do
+      # Case: reads a qualified-shaped row id exactly (seed bundle shape)
       with_db do |db|
         result = Facet::Document::Create.call(
           db, "identity", "Person",
@@ -248,37 +228,30 @@ describe "HTTP Server endpoints" do
         )
         expect_create_success(result)
       end
-
       resp = get_document_http("identity", "Person", "identity.Person.1")
       assert_http_status(resp, 200)
       JSON.parse(resp.body)["meta"]["id"].as_s.should eq("identity.Person.1")
+      # Case: returns 404 for a reference token with no matching row
+      missing = Facet::Util::ScriptHelpers.ulid
+      resp = get_document_http("identity", "Person", "identity.Person.#{missing}")
+      assert_http_status(resp, 404)
     end
 
-    it "patches a document addressed by its reference token" do
+    it "writes documents addressed by reference tokens" do
+      # Case: patches a document addressed by its reference token
       doc_id = create_doc_id_http("identity", "Person", %({"full_name": "Token Patch", "email": "token-patch@test.com", "date_of_birth": "1990-01-01", "kind": "internal"}))
-
       resp = patch_document_http("identity", "Person", "identity.Person.#{doc_id}", %({"full_name": "Token Patched"}))
       assert_http_status(resp, 200)
       JSON.parse(resp.body)["data"]["full_name"].as_s.should eq("Token Patched")
-    end
-
-    it "deletes a document addressed by its reference token" do
+      # Case: deletes a document addressed by its reference token
       doc_id = create_doc_id_http("identity", "Person", %({"full_name": "Token Delete", "email": "token-delete@test.com", "date_of_birth": "1990-01-01", "kind": "internal"}))
-
       resp = delete_document_http("identity", "Person", "identity.Person.#{doc_id}")
       assert_http_status(resp, 204)
-
-      # The tombstone still resolves through the token — the read surfaces
+      # The tombstone still resolves through the token. The read surfaces
       # its 410 lifecycle error, not a token-shape 404.
       token_resp = get_document_http("identity", "Person", "identity.Person.#{doc_id}")
       assert_http_status(token_resp, 410)
       token_resp.headers["X-Document-Deleted"]?.should eq("true")
-    end
-
-    it "returns 404 for a reference token with no matching row" do
-      missing = Facet::Util::ScriptHelpers.ulid
-      resp = get_document_http("identity", "Person", "identity.Person.#{missing}")
-      assert_http_status(resp, 404)
     end
   end
 
@@ -322,27 +295,21 @@ describe "HTTP Server endpoints" do
       body["error"].as_s.should contain("Sidecar doctypes cannot be created through the flat route")
     end
 
-    it "reads a sidecar record through the flat GET route" do
+    it "reads, updates, and soft-deletes sidecar records" do
+      # Case: reads a sidecar record through the flat GET route
       comment_id = seed_sidecar_comment("core", "iam.Account.01OWNERID", "read me")
-
       resp = get_document_http("core", "Comment", comment_id)
       assert_http_status(resp, 200)
       body = JSON.parse(resp.body)
       body["data"]["body"].as_s.should eq("read me")
-    end
-
-    it "updates a sidecar record through the flat PATCH route" do
+      # Case: updates a sidecar record through the flat PATCH route
       comment_id = seed_sidecar_comment("core", "iam.Account.01OWNERID", "before")
-
       resp = patch_document_http("core", "Comment", comment_id, %({"body": "after"}))
       assert_http_status(resp, 200)
       body = JSON.parse(resp.body)
       body["data"]["body"].as_s.should eq("after")
-    end
-
-    it "soft-deletes a sidecar record through the flat DELETE route" do
+      # Case: soft-deletes a sidecar record through the flat DELETE route
       comment_id = seed_sidecar_comment("core", "iam.Account.01OWNERID", "gone soon")
-
       resp = delete_document_http("core", "Comment", comment_id)
       assert_http_status(resp, 204)
     end
@@ -375,7 +342,7 @@ def seed_authored_comment(author : String, body : String) : String
   doc_id
 end
 
-describe "sidecar author-scoped RBAC" do
+describe "sidecar author-scoped RBAC", tags: "db" do
   before_each do
     seed_test_doctypes
     seed_test_roles(with_db { |db| db })

@@ -145,42 +145,60 @@ private def doc_id_role_ctx(db, account_id : String) : Facet::RBAC::AuthContext
   Facet::RBAC::AuthContext.authenticated(account_id, role)
 end
 
+private def doc_id_reset_scenario : Nil
+  with_db do |db|
+    db.exec("TRUNCATE #{SeededBaseline::TABLES.join(", ")} RESTART IDENTITY CASCADE")
+  end
+  Facet::Doctype::DefinitionStore.cache.clear
+  Facet::Grants::Registry.mark_stale
+  Fiber.current.auth_context = nil
+end
+
 module Facet::RBAC
   describe "ScopePredicateSql $doc_id field expression" do
-    it "compiles the token to the row id column" do
-      ScopePredicateSql.field_expr("$doc_id", "test").should eq("id")
-    end
+    it "compiles $doc_id to the row id and keeps content fields on content extraction" do
 
-    it "keeps content fields on the content extraction" do
+      # compiles the token to the row id column
+      ScopePredicateSql.field_expr("$doc_id", "test").should eq("id")
+
+      # keeps content fields on the content extraction
       ScopePredicateSql.field_expr("domain", "test").should eq("content->>'domain'")
     end
   end
 
-  describe "$doc_id in named scopes (single-row gate)" do
+  describe "$doc_id in named scopes (single-row gate)", tags: "db" do
     before_each do
       with_db do |db|
         create_doc_id_fixture(db)
       end
     end
 
-    it "matches when the row id is in the resolved context set" do
+    it "matches $doc_id context sets for single rows, outsiders and draft chains" do
+
+      # matches when the row id is in the resolved context set
       with_db do |db|
         ctx = doc_id_role_ctx(db, "acc_1")
         WriteEnforcer.authorize_update(db, "core", "Domain", "live1", ctx)
           .should be_true
       end
-    end
 
-    it "does not match a row outside the context set" do
+      # does not match a row outside the context set
+      doc_id_reset_scenario
+      with_db do |db|
+        create_doc_id_fixture(db)
+      end
       with_db do |db|
         Facet::Mutation::Client.create(db, "core", "Domain", doc_id: "other", content: %({}), actioner_id: "system")
         ctx = doc_id_role_ctx(db, "acc_1")
         WriteEnforcer.authorize_update(db, "core", "Domain", "other", ctx)
           .should be_false
       end
-    end
 
-    it "resolves the draft subset through the chained context set" do
+      # resolves the draft subset through the chained context set
+      doc_id_reset_scenario
+      with_db do |db|
+        create_doc_id_fixture(db)
+      end
       with_db do |db|
         # The draft-scoped scope (delete) matches the draft, not the live
         # domain — the `draft: "true"` filter lives inside the
@@ -199,14 +217,16 @@ module Facet::RBAC
     end
   end
 
-  describe "$doc_id in named scopes (SQL list path)" do
+  describe "$doc_id in named scopes (SQL list path)", tags: "db" do
     before_each do
       with_db do |db|
         create_doc_id_fixture(db)
       end
     end
 
-    it "compiles the token against projections.id for scoped lists" do
+    it "compiles $doc_id against projections.id for lists and fails closed without grants" do
+
+      # compiles the token against projections.id for scoped lists
       with_db do |db|
         ctx = doc_id_role_ctx(db, "acc_1")
         clauses, _params = ReadEnforcer.list_where_clauses(db, "core", "Domain", ctx)
@@ -227,9 +247,12 @@ module Facet::RBAC
         listed.as(Facet::Document::List::Result).items.map(&.id).sort!
           .should eq(["_draft1", "live1"])
       end
-    end
 
-    it "returns the fail-closed empty clause for a caller with no grants" do
+      # returns the fail-closed empty clause for a caller with no grants
+      doc_id_reset_scenario
+      with_db do |db|
+        create_doc_id_fixture(db)
+      end
       with_db do |db|
         role = ActiveRole.new(
           role_id: "outsider",
@@ -246,8 +269,10 @@ module Facet::RBAC
     end
   end
 
-  describe "$doc_id qualified identity forms" do
-    it "matches a bare row id through a qualified context-set reference" do
+  describe "$doc_id qualified identity forms", tags: "db" do
+    it "matches bare, qualified, dotted and excluded $doc_id forms and fails closed on empty sets" do
+
+      # matches a bare row id through a qualified context-set reference
       with_db do |db|
         domain = qdid_create_fixture(db)
         ctx = qdid_ctx(domain, "acc_1", "mine")
@@ -266,9 +291,9 @@ module Facet::RBAC
         expect_rbac_authorized(db, domain, "Client", "client_bare", ctx)
         expect_rbac_authorized(db, domain, "Client", "#{domain}.Client.imported1_id", ctx)
       end
-    end
 
-    it "keeps a qualified row id matching its exact value" do
+      # keeps a qualified row id matching its exact value
+      doc_id_reset_scenario
       with_db do |db|
         domain = qdid_create_fixture(db)
         ctx = qdid_ctx(domain, "acc_1", "mine")
@@ -276,9 +301,9 @@ module Facet::RBAC
         expect_rbac_authorized(db, domain, "Client", "#{domain}.Client.imported1_id", ctx)
         expect_rbac_denied(db, domain, "Client", "client_other", ctx)
       end
-    end
 
-    it "keeps a core.DocType-style dotted id matching a literal" do
+      # keeps a core.DocType-style dotted id matching a literal
+      doc_id_reset_scenario
       with_db do |db|
         domain = qdid_create_fixture(db)
         ctx = qdid_ctx(domain, "acc_1", "crm_deal")
@@ -294,9 +319,9 @@ module Facet::RBAC
         listed.as(Facet::Document::List::Result).items.map(&.id).should eq(["crm.Deal"])
         expect_rbac_authorized(db, domain, "Client", "crm.Deal", ctx)
       end
-    end
 
-    it "excludes both forms under ne with a qualified literal" do
+      # excludes both forms under ne with a qualified literal
+      doc_id_reset_scenario
       with_db do |db|
         domain = qdid_create_fixture(db)
         ctx = qdid_ctx(domain, "acc_1", "not_client_bare")
@@ -304,9 +329,9 @@ module Facet::RBAC
         expect_rbac_denied(db, domain, "Client", "client_bare", ctx)
         expect_rbac_authorized(db, domain, "Client", "#{domain}.Client.imported1_id", ctx)
       end
-    end
 
-    it "fails closed when the context set resolves empty" do
+      # fails closed when the context set resolves empty
+      doc_id_reset_scenario
       with_db do |db|
         domain = qdid_create_fixture(db)
         ctx = qdid_ctx(domain, "acc_nobody", "mine")
@@ -325,14 +350,16 @@ module Facet::RBAC
     end
   end
 
-  describe "$doc_id in context-set select" do
+  describe "$doc_id in context-set select", tags: "db" do
     before_each do
       with_db do |db|
         create_doc_id_fixture(db)
       end
     end
 
-    it "projects the row id into the resolved set" do
+    it "projects the row id into the resolved context set" do
+
+      # projects the row id into the resolved set
       with_db do |db|
         # A doctype inside a granted domain — editor_doctypes selects the
         # qualified row ids of the granted domains' doctypes.
@@ -356,7 +383,9 @@ module Facet::RBAC
   end
 
   describe "authoring-time validation" do
-    it "accepts $doc_id with eq in named scopes" do
+    it "validates $doc_id eq/ne scopes and rejects unsupported operators", tags: "db" do
+
+      # accepts $doc_id with eq in named scopes
       with_db do |db|
         create_doc_id_fixture(db)
         fetched = Doctype::DefinitionStore.fetch(db, "core.Domain")
@@ -369,9 +398,9 @@ module Facet::RBAC
         Validator.validate_named_scopes(definition, domain_sets, errors)
         errors.should be_empty
       end
-    end
 
-    it "rejects $doc_id with operators other than eq/ne" do
+      # rejects $doc_id with operators other than eq/ne
+      doc_id_reset_scenario
       with_db do |db|
         create_doc_id_fixture(db)
         fetched = Doctype::DefinitionStore.fetch(db, "core.Domain")
@@ -396,7 +425,9 @@ module Facet::RBAC
       end
     end
 
-    it "rejects $doc_id in context-set where maps with other operators" do
+    it "validates $doc_id context-set where and select forms" do
+
+      # rejects $doc_id in context-set where maps with other operators
       parsed = JSON.parse(
         %({"context_sets": {"bad": {"from": "Domain", "select": "$doc_id", "where": {"$doc_id__match": "_"}}}}),
       )
@@ -408,9 +439,8 @@ module Facet::RBAC
       # is not a bare token); rejection — not the message layer — is the
       # contract here.
       errors.first.message.should contain("$doc_id__match")
-    end
 
-    it "accepts $doc_id in context-set select and where" do
+      # accepts $doc_id in context-set select and where
       parsed = JSON.parse(
         %({"context_sets": {"ok": {"from": "Domain", "select": "$doc_id", "where": {"$doc_id": "$other"}}}}),
       )

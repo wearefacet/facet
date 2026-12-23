@@ -5,7 +5,7 @@ require "../spec_helper"
 require "../../src/settings"
 require "../support/iam_helper"
 
-describe Facet::Settings::Service do
+describe Facet::Settings::Service, tags: "db" do
   describe ".get" do
     it "returns registered defaults when no row exists" do
       with_db do |db|

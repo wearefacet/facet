@@ -39,7 +39,7 @@ private def create_oidc_provider(
     Facet::RBAC::AuthContext.system)
 end
 
-describe "iam.OIDCProvider auto_provision / domains coupling" do
+describe "iam.OIDCProvider auto_provision / domains coupling", tags: "db" do
   before_each do
     with_db do |db|
       ensure_oidc_provider_doctypes(db)

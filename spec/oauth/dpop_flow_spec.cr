@@ -147,7 +147,20 @@ private def dpop_full_flow(email = "dpop@example.com", password = "dpop-password
   end
 end
 
-describe "OAuth — DPoP flow (Phase 7)" do
+private def dpop_reset : Nil
+  redis_cleanup
+  Facet::OAuth::OriginCache.reset
+  db_truncate_mutations
+  Facet::Doctype::DefinitionStore.cache.clear
+  Facet::Grants::Registry.mark_stale
+  Fiber.current.auth_context = nil
+  with_db do |db|
+    seed_app_doctypes(db)
+    seed_iam_doctypes(db)
+  end
+end
+
+describe "OAuth — DPoP flow (Phase 7)", tags: ["db", "redis"] do
   around_each do |example|
     redis_cleanup
     Facet::HTTP::AuthHandler.enabled = true
@@ -168,12 +181,13 @@ describe "OAuth — DPoP flow (Phase 7)" do
     end
   end
 
-  it "issues a DPoP-bound token when a proof is presented at the token endpoint" do
+  it "issues, rotates and rejects DPoP-bound and unbound tokens across the flow" do
+    # issues a DPoP-bound token when a proof is presented at the token endpoint
     ctx = dpop_full_flow
     ctx[:access_token].should_not be_empty
-  end
 
-  it "rejects a stolen-proof replay at the API surface" do
+    # rejects a stolen-proof replay at the API surface
+    dpop_reset
     ctx = dpop_full_flow(email: "replay-api@example.com", password: "replay-api-pw")
     # Build a proof for /Api/iam/me and submit it on the first request — it
     # verifies and marks the (jkt, jti) in the replay cache. A second request
@@ -189,9 +203,9 @@ describe "OAuth — DPoP flow (Phase 7)" do
     assert_http_status(resp1, 200)
     resp2 = call_api(HTTP::Request.new("GET", "/Api/iam/me", headers: h))
     assert_http_status(resp2, 401)
-  end
 
-  it "rejects refresh of a bound session without a DPoP proof" do
+    # rejects refresh of a bound session without a DPoP proof
+    dpop_reset
     ctx = dpop_full_flow(email: "no-proof@example.com", password: "no-proof-pw")
     backdate_refresh_issued_at(ctx[:refresh_token])
     refresh_body = URI::Params.encode({
@@ -205,9 +219,9 @@ describe "OAuth — DPoP flow (Phase 7)" do
     assert_http_status(resp, 401)
     error_json = JSON.parse(resp.body)
     error_json["error"].as_s.should eq("invalid_grant")
-  end
 
-  it "rejects refresh with a DPoP proof signed by a different key pair" do
+    # rejects refresh with a DPoP proof signed by a different key pair
+    dpop_reset
     ctx = dpop_full_flow(email: "wrong-key@example.com", password: "wrong-key-pw")
     other_pair = dpop_key_pair
     wrong_proof = sign_dpop_proof(other_pair, htm: "POST", htu: token_htu)
@@ -223,9 +237,9 @@ describe "OAuth — DPoP flow (Phase 7)" do
         "DPoP"         => wrong_proof,
       }, body: refresh_body))
     assert_http_status(resp, 401)
-  end
 
-  it "rotates a DPoP-bound refresh token when a matching proof is presented" do
+    # rotates a DPoP-bound refresh token when a matching proof is presented
+    dpop_reset
     ctx = dpop_full_flow(email: "rotate-dpop@example.com", password: "rotate-dpop-pw")
     proof = sign_dpop_proof(ctx[:key_pair], htm: "POST", htu: token_htu)
     backdate_refresh_issued_at(ctx[:refresh_token])
@@ -268,9 +282,9 @@ describe "OAuth — DPoP flow (Phase 7)" do
         "DPoP"         => proof2,
       }, body: body2))
     assert_http_status(resp3, 200)
-  end
 
-  it "rejects a Bearer-presented bound access token at the API surface" do
+    # rejects a Bearer-presented bound access token at the API surface
+    dpop_reset
     ctx = dpop_full_flow(email: "bearer-rejected@example.com", password: "bearer-rejected-pw")
     # Build a valid proof (we want to confirm the failure is the scheme, not
     # a missing or malformed proof).
@@ -283,9 +297,9 @@ describe "OAuth — DPoP flow (Phase 7)" do
     }
     resp = call_api(HTTP::Request.new("GET", "/Api/iam/me", headers: h))
     assert_http_status(resp, 401)
-  end
 
-  it "rejects an htu mismatch (proof signed against an internal URL)" do
+    # rejects an htu mismatch (proof signed against an internal URL)
+    dpop_reset
     ctx = dpop_full_flow(email: "htu-mismatch@example.com", password: "htu-mismatch-pw")
     # Sign the proof against `http://localhost:3000/...` — the server
     # reconstructs `https://localhost:3000/...` from `Config.host`, so the
@@ -299,27 +313,27 @@ describe "OAuth — DPoP flow (Phase 7)" do
     }
     resp = call_api(HTTP::Request.new("GET", "/Api/iam/me", headers: h))
     assert_http_status(resp, 401)
-  end
 
-  it "accepts a non-bound access token (bearer fallback)" do
+    # accepts a non-bound access token (bearer fallback)
+    dpop_reset
     # Issue a token WITHOUT a DPoP proof — the token has no `cnf`, refresh
     # does not require a proof, and the access token stays a plain bearer.
     grant = [oauth_grant("crm.Contact", [oauth_action("read", required: true)])]
     perm = [oauth_perm("read", "crm.Contact")]
-    ctx = oauth_full_token_flow(grants: grant, role_perms: perm,
+    plain_ctx = oauth_full_token_flow(grants: grant, role_perms: perm,
       email: "bearer-fallback@example.com", password: "bearer-fallback-pw")
 
     # Access token has no `cnf` — bearer fallback.
-    decoded = Facet::IAM::JWT.decode(ctx[:access_token], Facet::IAM::TokenEmitter.keys)
+    decoded = Facet::IAM::JWT.decode(plain_ctx[:access_token], Facet::IAM::TokenEmitter.keys)
     decoded.payload["cnf"]?.should be_nil
 
     # Refresh works without a DPoP header — bearer refresh. Backdate the
     # refresh floor first — the token was issued just now.
-    backdate_refresh_issued_at(ctx[:refresh_token])
+    backdate_refresh_issued_at(plain_ctx[:refresh_token])
     refresh_body = URI::Params.encode({
       "grant_type"    => "refresh_token",
-      "refresh_token" => ctx[:refresh_token],
-      "client_id"     => ctx[:client_id],
+      "refresh_token" => plain_ctx[:refresh_token],
+      "client_id"     => plain_ctx[:client_id],
     })
     resp = call_api(HTTP::Request.new("POST", "/OAuth/token",
       headers: HTTP::Headers{"Content-Type" => "application/x-www-form-urlencoded"},
@@ -327,30 +341,30 @@ describe "OAuth — DPoP flow (Phase 7)" do
     assert_http_status(resp, 200)
     body_json = JSON.parse(resp.body)
     body_json["token_type"].as_s.should eq("Bearer")
-  end
 
-  it "rejects the DPoP scheme on an unbound access token (B-338)" do
+    # rejects the DPoP scheme on an unbound access token (B-338)
+    dpop_reset
     # Issue a token WITHOUT a DPoP proof — no `cnf`, so the token is a plain
     # bearer and the server signaled `token_type: Bearer`.
     grant = [oauth_grant("crm.Contact", [oauth_action("read", required: true)])]
     perm = [oauth_perm("read", "crm.Contact")]
-    ctx = oauth_full_token_flow(grants: grant, role_perms: perm,
+    plain_ctx = oauth_full_token_flow(grants: grant, role_perms: perm,
       email: "dpop-scheme-unbound@example.com", password: "dpop-scheme-unbound-pw")
 
     # The same token under its real `Bearer` scheme authenticates normally.
-    h = HTTP::Headers{"Authorization" => "Bearer #{ctx[:access_token]}"}
+    h = HTTP::Headers{"Authorization" => "Bearer #{plain_ctx[:access_token]}"}
     resp = call_api(HTTP::Request.new("GET", "/Api/iam/me", headers: h))
     assert_http_status(resp, 200)
 
     # Under the `DPoP` scheme it is a scheme mismatch — the strict gate
     # answers 401 and challenges with the Bearer scheme the client holds.
-    h = HTTP::Headers{"Authorization" => "DPoP #{ctx[:access_token]}"}
+    h = HTTP::Headers{"Authorization" => "DPoP #{plain_ctx[:access_token]}"}
     resp = call_api(HTTP::Request.new("GET", "/Api/iam/me", headers: h))
     assert_http_status(resp, 401)
     resp.headers["WWW-Authenticate"].should eq("Bearer")
-  end
 
-  it "rejects a stolen-proof replay at the token endpoint" do
+    # rejects a stolen-proof replay at the token endpoint
+    dpop_reset
     ctx = dpop_full_flow(email: "replay-token@example.com", password: "replay-token-pw")
     # Refresh once with a fresh `jti` — succeeds. Backdate the floor first.
     proof = sign_dpop_proof(ctx[:key_pair], htm: "POST", htu: token_htu)

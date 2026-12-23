@@ -85,7 +85,7 @@ def create_webhook_as(db, ctx : ::Facet::RBAC::AuthContext, doc_id : String) : N
 end
 
 module Facet
-  describe "core.Webhook ownership scope ($mine)" do
+  describe "core.Webhook ownership scope ($mine)", tags: "db" do
     before_each do
       with_db do |db|
         %w[core.DocType core.Domain iam.Account].each do |dir|

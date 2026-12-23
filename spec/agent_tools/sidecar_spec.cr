@@ -34,7 +34,7 @@ require "../support/agent_tools_helper"
 #   discover which segments a host declares.
 # - Visibility: `create_sidecar` needs a write grant; `list_sidecars` a
 #   read grant.
-describe "AgentTools::Sidecar" do
+describe "AgentTools::Sidecar", tags: "db" do
   before_each do
     with_db do |db|
       seed_iam_doctypes(db)

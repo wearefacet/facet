@@ -77,7 +77,7 @@ describe "Facet telemetry exporter defaults" do
 end
 
 describe OpenTelemetry::BatchExporter do
-  it "bounds pending traces, counts drops, and does not block the producer" do
+  it "bounds pending traces, counts drops, and uses max_size as threshold" do
     exporter = ExporterSpecBlocking.new
     sink = ExporterSpecLogSink.new
     log = Log.for("spec.facet_telemetry_batch_exporter")
@@ -120,12 +120,11 @@ describe OpenTelemetry::BatchExporter do
       exporter.release.send(nil)
       Log.builder.unbind("spec.facet_telemetry_batch_exporter", :warn, sink)
     end
-  end
 
-  it "uses max_size only as the batch threshold" do
-    exporter = ExporterSpecCapture.new
+    # uses max_size only as the batch threshold
+    capture = ExporterSpecCapture.new
     batch = OpenTelemetry::BatchExporter.new(
-      exporter,
+      capture,
       duration: 20.milliseconds,
       max_size: 2,
       pending_capacity: 8,
@@ -134,7 +133,7 @@ describe OpenTelemetry::BatchExporter do
     batch.trace([telemetry_exporter_trace, telemetry_exporter_trace, telemetry_exporter_trace])
     sleep 300.milliseconds
 
-    exporter.batches.map(&.size).should eq([2, 1])
+    capture.batches.map(&.size).should eq([2, 1])
     batch.dropped_count.should eq(0)
     batch.max_size.should eq(2)
     batch.pending_capacity.should eq(8)
@@ -142,7 +141,7 @@ describe OpenTelemetry::BatchExporter do
 end
 
 describe OpenTelemetry::HTTPExporter do
-  it "applies connect, read, and write timeout settings to each client" do
+  it "applies timeouts and restarts the drain after read/write timeouts" do
     exporter = OpenTelemetry::HTTPExporter.new(
       endpoint: URI.parse("http://127.0.0.1:1"),
       connect_timeout: 11.milliseconds,
@@ -153,9 +152,8 @@ describe OpenTelemetry::HTTPExporter do
     exporter.connect_timeout.should eq(11.milliseconds)
     exporter.read_timeout.should eq(12.milliseconds)
     exporter.write_timeout.should eq(13.milliseconds)
-  end
 
-  it "restarts the drain after a slow HTTP read times out" do
+    # restarts the drain after a slow HTTP read times out
     requests = Channel(Nil).new
     server = HTTP::Server.new do |context|
       context.request.body.try(&.gets_to_end)
@@ -188,26 +186,25 @@ describe OpenTelemetry::HTTPExporter do
     ensure
       server.close
     end
-  end
 
-  it "restarts the drain after a slow HTTP write times out" do
-    requests = Channel(Nil).new
-    server = TCPServer.new("127.0.0.1", 0)
+    # restarts the drain after a slow HTTP write times out
+    requests2 = Channel(Nil).new
+    tcp_server = TCPServer.new("127.0.0.1", 0)
     first_socket = nil.as(TCPSocket?)
     second_socket = nil.as(TCPSocket?)
     spawn do
-      first = server.accept
+      first = tcp_server.accept
       first_socket = first
       # Keep the first peer open but do not read its large request.
-      second = server.accept
+      second = tcp_server.accept
       second_socket = second
       second.gets
-      requests.send(nil)
+      requests2.send(nil)
       second << "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
     rescue IO::Error
     end
     exporter = OpenTelemetry::HTTPExporter.new(
-      endpoint: URI.parse("http://127.0.0.1:#{server.local_address.port}"),
+      endpoint: URI.parse("http://127.0.0.1:#{tcp_server.local_address.port}"),
       connect_timeout: 100.milliseconds,
       read_timeout: 5.seconds,
       write_timeout: 20.milliseconds,
@@ -217,12 +214,12 @@ describe OpenTelemetry::HTTPExporter do
       exporter.trace([large_telemetry_exporter_trace])
       exporter.trace([telemetry_exporter_trace])
       select
-      when requests.receive
+      when requests2.receive
       when timeout(2.seconds)
         fail "HTTP drain did not restart after the write timeout"
       end
     ensure
-      server.close
+      tcp_server.close
       first_socket.try(&.close)
       second_socket.try(&.close)
     end

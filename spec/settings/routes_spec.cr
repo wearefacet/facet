@@ -19,7 +19,7 @@ private def auth_cookie_header(account_id : String, role : String = "iam.Roles.a
   HTTP::Headers{"Cookie" => "auth_token=#{token}"}
 end
 
-describe "Settings HTTP Integration" do
+describe "Settings HTTP Integration", tags: "db" do
   describe "GET /Api/settings" do
     it "returns 401 without authentication" do
       request = HTTP::Request.new("GET", "/Api/settings")

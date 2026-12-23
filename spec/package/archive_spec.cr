@@ -285,7 +285,8 @@ module Facet
   module Package
     describe Archive do
       describe ".read_directory" do
-        it "reads every section of a package source tree" do
+        it "reads package source trees and rejects invalid entries" do
+          # reads every section of a package source tree
           Package.with_pkg_tempdir do |root|
             Package.write_package_source(root)
 
@@ -303,9 +304,8 @@ module Facet
             envelope.seed["crm.Widget"].first.id.should eq("stage1")
             envelope.readme.should be_nil
           end
-        end
 
-        it "reads README.md when present" do
+          # reads README.md when present
           Package.with_pkg_tempdir do |root|
             Package.write_package_source(root)
             File.write(File.join(root, "README.md"), "# CRM for B2B\n")
@@ -313,9 +313,8 @@ module Facet
             envelope = Archive.read_directory(root, verify_checksums: false)
             envelope.readme.should eq("# CRM for B2B\n")
           end
-        end
 
-        it "refuses a stray file under domains/" do
+          # refuses a stray file under domains/
           Package.with_pkg_tempdir do |root|
             Package.write_package_source(root)
             File.write(File.join(root, "domains", "notes.txt"), "x")
@@ -324,9 +323,8 @@ module Facet
               Archive.read_directory(root, verify_checksums: false)
             end
           end
-        end
 
-        it "refuses a broken domain bundle and names the file" do
+          # refuses a broken domain bundle and names the file
           Package.with_pkg_tempdir do |root|
             Package.write_package_source(root)
             File.write(File.join(root, "domains", "crm.facet-domain", "bundle.yml"), "format_version: 9\n")
@@ -335,9 +333,8 @@ module Facet
               Archive.read_directory(root, verify_checksums: false)
             end
           end
-        end
 
-        it "refuses an app directory without app.yml" do
+          # refuses an app directory without app.yml
           Package.with_pkg_tempdir do |root|
             Package.write_package_source(root)
             Dir.mkdir_p(File.join(root, "apps", "broken"))
@@ -346,9 +343,8 @@ module Facet
               Archive.read_directory(root, verify_checksums: false)
             end
           end
-        end
 
-        it "names the file when a section entry has a YAML error" do
+          # names the file when a section entry has a YAML error
           Package.with_pkg_tempdir do |root|
             Package.write_package_source(root)
             File.write(File.join(root, "roles", "sales.yml"), "label: [unclosed\n")
@@ -357,18 +353,16 @@ module Facet
               Archive.read_directory(root, verify_checksums: false)
             end
           end
-        end
 
-        it "honours verify_checksums: true on a built tree" do
+          # honours verify_checksums: true on a built tree
           Package.with_pkg_tempdir do |root|
             Package.write_package_source(root)
             Checksums.write(root)
 
             Archive.read_directory(root, verify_checksums: true) # must not raise
           end
-        end
 
-        it "reads dist dotfiles that CHECKSUMS covers" do
+          # reads dist dotfiles that CHECKSUMS covers
           Package.with_pkg_tempdir do |root|
             Package.write_package_source(root)
             dot = File.join(root, "apps", "pipeline-board", "dist", ".well-known")
@@ -379,9 +373,8 @@ module Facet
             envelope = Archive.read_directory(root, verify_checksums: true)
             envelope.apps.first.dist.keys.should eq([".well-known/apple-app-site-association", "index.html"])
           end
-        end
 
-        it "refuses a built tree whose checksums no longer match" do
+          # refuses a built tree whose checksums no longer match
           Package.with_pkg_tempdir do |root|
             Package.write_package_source(root)
             Checksums.write(root)
@@ -391,11 +384,13 @@ module Facet
               Archive.read_directory(root, verify_checksums: true)
             end
           end
+
         end
       end
 
       describe ".read" do
-        it "round-trips a built .facet-pkg zip" do
+        it "reads, verifies and rejects built .facet-pkg archives" do
+          # round-trips a built .facet-pkg zip
           Package.with_pkg_tempdir do |root|
             Package.write_package_source(root)
             pkg = Package.build_package(root)
@@ -408,9 +403,8 @@ module Facet
               envelope.seed["crm.Widget"].size.should eq(1)
             end
           end
-        end
 
-        it "carries dist dotfiles through the built zip round trip" do
+          # carries dist dotfiles through the built zip round trip
           Package.with_pkg_tempdir do |root|
             Package.write_package_source(root)
             dot = File.join(root, "apps", "pipeline-board", "dist", ".well-known")
@@ -425,9 +419,8 @@ module Facet
               content.read.should eq("{}\n".to_slice)
             end
           end
-        end
 
-        it "refuses a zip whose unpacked size exceeds the cap" do
+          # refuses a zip whose unpacked size exceeds the cap
           Package.with_pkg_tempdir do |root|
             Package.with_package_cap(1024) do
               pkg = File.join(root, "bomb.facet-pkg")
@@ -442,9 +435,8 @@ module Facet
               end
             end
           end
-        end
 
-        it "refuses a zip whose files each fit the cap but whose total passes it" do
+          # refuses a zip whose files each fit the cap but whose total passes it
           Package.with_pkg_tempdir do |root|
             Package.with_package_cap(1024) do
               pkg = File.join(root, "sliced.facet-pkg")
@@ -461,9 +453,8 @@ module Facet
               end
             end
           end
-        end
 
-        it "extracts a zip whose total unpacked size sits just under the cap" do
+          # extracts a zip whose total unpacked size sits just under the cap
           Package.with_pkg_tempdir do |root|
             Package.write_package_source(root)
             pkg = Package.build_package(root)
@@ -482,9 +473,8 @@ module Facet
               end
             end
           end
-        end
 
-        it "refuses a zip over the entry cap before extraction" do
+          # refuses a zip over the entry cap before extraction
           Package.with_pkg_tempdir do |root|
             Package.with_package_cap(1024, max_entries: 2) do
               pkg = File.join(root, "many.facet-pkg")
@@ -501,9 +491,8 @@ module Facet
               Dir.glob(File.join(Dir.tempdir, "facet-package-extract*")).sort.should eq(before)
             end
           end
-        end
 
-        it "refuses an over-limit end-record count before central-directory allocation" do
+          # refuses an over-limit end-record count before central-directory allocation
           Package.with_pkg_tempdir do |root|
             Package.with_package_cap(1024, max_entries: 2) do
               pkg = File.join(root, "over-limit-end-record.facet-pkg")
@@ -519,9 +508,8 @@ module Facet
               Dir.glob(File.join(Dir.tempdir, "facet-package-extract*")).sort.should eq(before)
             end
           end
-        end
 
-        it "enforces the entry cap with a valid over-cap entry" do
+          # enforces the entry cap with a valid over-cap entry
           Package.with_pkg_tempdir do |root|
             Package.with_package_cap(1024, max_entries: 2) do
               pkg = File.join(root, "incremental-cap.facet-pkg")
@@ -538,9 +526,8 @@ module Facet
               Dir.glob(File.join(Dir.tempdir, "facet-package-extract*")).sort.should eq(before)
             end
           end
-        end
 
-        it "accepts a zip exactly at its entry cap" do
+          # accepts a zip exactly at its entry cap
           Package.with_pkg_tempdir do |root|
             Package.write_package_source(root)
             pkg = Package.build_package(root)
@@ -552,9 +539,8 @@ module Facet
               end
             end
           end
-        end
 
-        it "refuses a corrupted end record during preflight and removes extraction scratch" do
+          # refuses a corrupted end record during preflight and removes extraction scratch
           Package.with_pkg_tempdir do |root|
             Package.with_package_cap(1_048_576) do
               Package.write_package_source(root)
@@ -568,9 +554,8 @@ module Facet
               Dir.glob(File.join(Dir.tempdir, "facet-package-extract*")).sort.should eq(before)
             end
           end
-        end
 
-        it "maps a central local offset OverflowError and removes extraction scratch" do
+          # maps a central local offset OverflowError and removes extraction scratch
           Package.with_pkg_tempdir do |root|
             Package.with_package_cap(1_048_576) do
               Package.write_package_source(root)
@@ -584,9 +569,8 @@ module Facet
               Dir.glob(File.join(Dir.tempdir, "facet-package-extract*")).sort.should eq(before)
             end
           end
-        end
 
-        it "extracts non-empty STORED entries with bit 3 and data descriptors" do
+          # extracts non-empty STORED entries with bit 3 and data descriptors
           Package.with_pkg_tempdir do |root|
             Package.write_package_source(root)
             stage = File.join(root, "stored-stage")
@@ -605,9 +589,8 @@ module Facet
               envelope.seed["crm.Widget"].first.id.should eq("stage1")
             end
           end
-        end
 
-        it "rejects an over-cap entry without decompressing a directory payload" do
+          # rejects an over-cap entry without decompressing a directory payload
           Package.with_pkg_tempdir do |root|
             Package.with_package_cap(1024, max_entries: 1) do
               pkg = File.join(root, "directory-payload.facet-pkg")
@@ -620,9 +603,8 @@ module Facet
               Dir.glob(File.join(Dir.tempdir, "facet-package-extract*")).sort.should eq(before)
             end
           end
-        end
 
-        it "translates an invalid compression method and removes extraction scratch" do
+          # translates an invalid compression method and removes extraction scratch
           Package.with_pkg_tempdir do |root|
             Package.with_package_cap(1024) do
               pkg = File.join(root, "invalid-method.facet-pkg")
@@ -635,9 +617,8 @@ module Facet
               Dir.glob(File.join(Dir.tempdir, "facet-package-extract*")).sort.should eq(before)
             end
           end
-        end
 
-        it "translates damaged deflated bytes and removes extraction scratch" do
+          # translates damaged deflated bytes and removes extraction scratch
           Package.with_pkg_tempdir do |root|
             Package.with_package_cap(1024) do
               pkg = File.join(root, "damaged-deflate.facet-pkg")
@@ -650,9 +631,8 @@ module Facet
               Dir.glob(File.join(Dir.tempdir, "facet-package-extract*")).sort.should eq(before)
             end
           end
-        end
 
-        it "refuses metadata over the per-file cap" do
+          # refuses metadata over the per-file cap
           Package.with_pkg_tempdir do |root|
             Package.write_package_source(root)
             manifest_path = File.join(root, "package.yml")
@@ -665,9 +645,8 @@ module Facet
               end
             end
           end
-        end
 
-        it "caps read_file sidecars" do
+          # caps read_file sidecars
           Package.with_pkg_tempdir do |root|
             Package.write_package_source(root)
             seed = File.join(root, "seed", "crm.Widget")
@@ -681,9 +660,8 @@ module Facet
               end
             end
           end
-        end
 
-        it "keeps valid read_file sidecars through a zip round trip" do
+          # keeps valid read_file sidecars through a zip round trip
           Package.with_pkg_tempdir do |root|
             Package.write_package_source(root)
             seed = File.join(root, "seed", "crm.Widget")
@@ -697,9 +675,8 @@ module Facet
               row.entry.content["label"].as_s.should eq("New\n")
             end
           end
-        end
 
-        it "iterates dist paths and seed rows and cleans the extraction" do
+          # iterates dist paths and seed rows and cleans the extraction
           Package.with_pkg_tempdir do |root|
             Package.write_package_source(root)
             dist = File.join(root, "apps", "pipeline-board", "dist")
@@ -727,9 +704,8 @@ module Facet
             end
             File.exists?(dist_path).should be_false
           end
-        end
 
-        it "refuses a zip with a path-traversal entry name" do
+          # refuses a zip with a path-traversal entry name
           Package.with_pkg_tempdir do |root|
             pkg = File.join(root, "evil.facet-pkg")
             Compress::Zip::Writer.open(pkg) do |zip|
@@ -740,9 +716,8 @@ module Facet
               Archive.read(pkg)
             end
           end
-        end
 
-        it "refuses a zip without package.yml" do
+          # refuses a zip without package.yml
           Package.with_pkg_tempdir do |root|
             pkg = File.join(root, "empty.facet-pkg")
             Compress::Zip::Writer.open(pkg) do |zip|
@@ -753,12 +728,12 @@ module Facet
               Archive.read(pkg)
             end
           end
-        end
 
-        it "refuses a missing path" do
+          # refuses a missing path
           expect_raises(Package::Error, /does not exist/) do
             Archive.read("/nonexistent/pkg.facet-pkg")
           end
+
         end
       end
 
@@ -782,16 +757,16 @@ module Facet
       end
 
       describe ".validate" do
-        it "accepts a consistent package" do
+        it "validates package consistency, reporting every structural problem" do
+          # accepts a consistent package
           Package.with_pkg_tempdir do |root|
             Package.write_package_source(root)
             envelope = Archive.read_directory(root, verify_checksums: false)
 
             Archive.validate(envelope).should be_empty
           end
-        end
 
-        it "reports a provides domain with no bundle directory" do
+          # reports a provides domain with no bundle directory
           Package.with_pkg_tempdir do |root|
             Package.write_package_source(root)
             FileUtils.rm_r(File.join(root, "domains", "crm.facet-domain"))
@@ -800,9 +775,8 @@ module Facet
             problems = Archive.validate(envelope)
             problems.join("\n").should contain("domains/crm.facet-domain is missing")
           end
-        end
 
-        it "reports an unbundled domain directory" do
+          # reports an unbundled domain directory
           Package.with_pkg_tempdir do |root|
             Package.write_package_source(root)
             Package.write_domain_bundle(root, "extra")
@@ -811,9 +785,8 @@ module Facet
             problems = Archive.validate(envelope)
             problems.join("\n").should contain("domains/extra.facet-domain is present but not listed")
           end
-        end
 
-        it "reports a bundle whose source_domain disagrees with its slot" do
+          # reports a bundle whose source_domain disagrees with its slot
           Package.with_pkg_tempdir do |root|
             Package.write_package_source(root)
             bundle_dir = File.join(root, "domains", "crm.facet-domain")
@@ -824,9 +797,8 @@ module Facet
             problems = Archive.validate(envelope)
             problems.join("\n").should contain("bundle source_domain is 'other'")
           end
-        end
 
-        it "reports a role template file missing from provides" do
+          # reports a role template file missing from provides
           Package.with_pkg_tempdir do |root|
             Package.write_package_source(root)
             content = File.read(File.join(root, "package.yml"))
@@ -836,9 +808,8 @@ module Facet
             problems = Archive.validate(envelope)
             problems.join("\n").should contain("role_templates/crm_sales.yml is present but not listed")
           end
-        end
 
-        it "reports a suggested role referencing an unprovided template" do
+          # reports a suggested role referencing an unprovided template
           Package.with_pkg_tempdir do |root|
             Package.write_package_source(root)
             File.write(File.join(root, "roles", "sales.yml"),
@@ -848,9 +819,8 @@ module Facet
             problems = Archive.validate(envelope)
             problems.join("\n").should contain("references 'missing_template', which the package does not provide")
           end
-        end
 
-        it "reports a suggested role with a missing level" do
+          # reports a suggested role with a missing level
           Package.with_pkg_tempdir do |root|
             Package.write_package_source(root)
             File.write(File.join(root, "roles", "sales.yml"), "label: Sales\ntemplate_refs: [crm_sales]\n")
@@ -859,9 +829,8 @@ module Facet
             problems = Archive.validate(envelope)
             problems.join("\n").should contain("roles/sales.yml: level must be an integer")
           end
-        end
 
-        it "reports an app without a dist build" do
+          # reports an app without a dist build
           Package.with_pkg_tempdir do |root|
             Package.write_package_source(root)
             File.delete(File.join(root, "apps", "pipeline-board", "dist", "index.html"))
@@ -871,9 +840,8 @@ module Facet
             problems = Archive.validate(envelope)
             problems.join("\n").should contain("apps/pipeline-board/dist")
           end
-        end
 
-        it "reports a doctype file whose definition disagrees with its file name" do
+          # reports a doctype file whose definition disagrees with its file name
           Package.with_pkg_tempdir do |root|
             Package.write_package_source(root)
             File.write(File.join(root, "domains", "crm.facet-domain", "doctypes", "crm.Item.yml"),
@@ -883,9 +851,8 @@ module Facet
             problems = Archive.validate(envelope)
             problems.join("\n").should contain("doctypes/crm.Item: the definition declares doctype 'crm.Task'")
           end
-        end
 
-        it "reports a doctype file whose definition declares a foreign domain" do
+          # reports a doctype file whose definition declares a foreign domain
           Package.with_pkg_tempdir do |root|
             Package.write_package_source(root)
             File.write(File.join(root, "domains", "crm.facet-domain", "doctypes", "crm.Widget.yml"),
@@ -895,9 +862,8 @@ module Facet
             problems = Archive.validate(envelope)
             problems.join("\n").should contain("declares domain 'elsewhere'")
           end
-        end
 
-        it "reports an app grant to an undeclared doctype of a provided domain" do
+          # reports an app grant to an undeclared doctype of a provided domain
           Package.with_pkg_tempdir do |root|
             Package.write_package_source(root)
             File.write(File.join(root, "apps", "pipeline-board", "app.yml"),
@@ -907,9 +873,8 @@ module Facet
             problems = Archive.validate(envelope)
             problems.join("\n").should contain("grants target 'crm.Nosuch', but the 'crm' bundle does not declare this doctype")
           end
-        end
 
-        it "reports an app grant to a domain the package neither provides nor requires" do
+          # reports an app grant to a domain the package neither provides nor requires
           Package.with_pkg_tempdir do |root|
             Package.write_package_source(root)
             File.write(File.join(root, "apps", "pipeline-board", "app.yml"),
@@ -919,9 +884,8 @@ module Facet
             problems = Archive.validate(envelope)
             problems.join("\n").should contain("grants target 'ops.Setting', which the package does not provide or require")
           end
-        end
 
-        it "accepts an app grant to a declared doctype and to a required domain" do
+          # accepts an app grant to a declared doctype and to a required domain
           Package.with_pkg_tempdir do |root|
             Package.write_package_source(root)
             File.write(File.join(root, "apps", "pipeline-board", "app.yml"),
@@ -936,9 +900,8 @@ module Facet
             problems = Archive.validate(envelope)
             problems.select(&.starts_with?("apps/")).should be_empty
           end
-        end
 
-        it "reports seed rows for a domain the package does not provide" do
+          # reports seed rows for a domain the package does not provide
           Package.with_pkg_tempdir do |root|
             Package.write_package_source(root)
             Dir.mkdir_p(File.join(root, "seed", "iam.Setting"))
@@ -948,9 +911,8 @@ module Facet
             problems = Archive.validate(envelope)
             problems.join("\n").should contain("seeds domain 'iam', which the package does not provide")
           end
-        end
 
-        it "reports several problems at once" do
+          # reports several problems at once
           Package.with_pkg_tempdir do |root|
             Package.write_package_source(root)
             FileUtils.rm_r(File.join(root, "domains", "crm.facet-domain"))
@@ -960,9 +922,8 @@ module Facet
             problems = Archive.validate(envelope)
             problems.size.should be >= 2
           end
-        end
 
-        it "accepts a doctype file that agrees with its definition" do
+          # accepts a doctype file that agrees with its definition
           Package.with_pkg_tempdir do |root|
             Package.write_package_source(root)
             File.write(File.join(root, "domains", "crm.facet-domain", "doctypes", "crm.Item.yml"),
@@ -972,6 +933,7 @@ module Facet
             problems = Archive.validate(envelope)
             problems.select(&.starts_with?("domains/")).should be_empty
           end
+
         end
       end
     end

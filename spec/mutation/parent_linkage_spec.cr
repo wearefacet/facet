@@ -93,8 +93,16 @@ end
 # (`db/migrations/0001_document_store.sql`): `arguments->'meta'->>'parent_id'`
 # first, else a PK probe of the projection's `meta`.
 
-describe "mutations.parent_doc_id stamping" do
-  it "stamps a child create (nested-route staging) and leaves a root create NULL" do
+private def parent_linkage_reset_between : Nil
+  db_truncate_mutations
+  Facet::Doctype::DefinitionStore.cache.clear
+  Facet::Grants::Registry.mark_stale
+  Fiber.current.auth_context = nil
+end
+
+describe "mutations.parent_doc_id stamping", tags: "db" do
+  it "stamps child mutations across creates, updates, deletes, snapshots, and copies" do
+    # stamps a child create (nested-route staging) and leaves a root create NULL
     with_temp_doctype("plcreate") do |db, domain, parent_dt|
       ensure_domain(db, domain)
       child_dt = "#{parent_dt}Child"
@@ -110,9 +118,8 @@ describe "mutations.parent_doc_id stamping" do
       child_link.action.should eq("create")
       child_link.parent_doc_id.should eq(parent.projection.id)
     end
-  end
-
-  it "stamps compound-create children — plain and recursive compound" do
+    # stamps compound-create children — plain and recursive compound
+    parent_linkage_reset_between
     with_temp_doctype("plcomp") do |db, domain, parent_dt|
       ensure_domain(db, domain)
       part_dt = "#{parent_dt}Part"
@@ -154,9 +161,8 @@ describe "mutations.parent_doc_id stamping" do
       sub = compound.children["subparts"][0]
       ParentLinkage.mutation_link(db, sub.mut_id).parent_doc_id.should eq(compound.id)
     end
-  end
-
-  it "stamps update and delete rows of a child via the projections fallback" do
+    # stamps update and delete rows of a child via the projections fallback
+    parent_linkage_reset_between
     with_temp_doctype("plwrited") do |db, domain, parent_dt|
       ensure_domain(db, domain)
       child_dt = "#{parent_dt}Child"
@@ -177,9 +183,8 @@ describe "mutations.parent_doc_id stamping" do
       del_link.action.should eq("delete")
       del_link.parent_doc_id.should eq(parent_id)
     end
-  end
-
-  it "stamps cascade child deletes inside the parent's causal cluster" do
+    # stamps cascade child deletes inside the parent's causal cluster
+    parent_linkage_reset_between
     with_temp_doctype("plcasc") do |db, domain, parent_dt|
       ensure_domain(db, domain)
       child_dt = "#{parent_dt}Child"
@@ -211,9 +216,8 @@ describe "mutations.parent_doc_id stamping" do
         domain, child_dt, as: String)
       cascaded_doc_ids.sort.should eq(child_ids.sort)
     end
-  end
-
-  it "stamps a rollback snapshot of a child via the projections fallback" do
+    # stamps a rollback snapshot of a child via the projections fallback
+    parent_linkage_reset_between
     with_temp_doctype("plroll") do |db, domain, parent_dt|
       ensure_domain(db, domain)
       child_dt = "#{parent_dt}Child"
@@ -236,9 +240,8 @@ describe "mutations.parent_doc_id stamping" do
       # comes from the pre-rollback projection row's meta.
       link.parent_doc_id.should eq(parent_id)
     end
-  end
-
-  it "stamps the periodic snapshot row (raw-SQL pattern)" do
+    # stamps the periodic snapshot row (raw-SQL pattern)
+    parent_linkage_reset_between
     with_temp_doctype("plpsnap") do |db, domain, _dt|
       ensure_domain(db, domain)
       doc_type = "PLSnapChild"
@@ -266,9 +269,8 @@ describe "mutations.parent_doc_id stamping" do
       snap_parent.should eq(parent_id)
       ParentLinkage.mutation_link(db, snap_id).parent_doc_id.should eq(parent_id)
     end
-  end
-
-  it "leaves a Lua document.create row NULL (no parent meta at write time)" do
+    # leaves a Lua document.create row NULL (no parent meta at write time)
+    parent_linkage_reset_between
     with_temp_doctype("pllua") do |db, domain, doctype|
       ensure_domain(db, domain)
       child_dt = "#{doctype}Task"
@@ -302,9 +304,8 @@ describe "mutations.parent_doc_id stamping" do
       # the Lua-created row is a root, not a member of the spawner's feed.
       link.parent_doc_id.should be_nil
     end
-  end
-
-  it "drops the stale parent linkage on a copied child and rewrites with new_parent_id" do
+    # drops the stale parent linkage on a copied child and rewrites with new_parent_id
+    parent_linkage_reset_between
     with_temp_doctype("plcopy") do |db, domain, parent_dt|
       ensure_domain(db, domain)
       child_dt = "#{parent_dt}Part"
@@ -327,9 +328,8 @@ describe "mutations.parent_doc_id stamping" do
       copy2_link = ParentLinkage.mutation_link(db, ParentLinkage.create_mutation_id(db, domain, child_dt, copy2_id.as(String)))
       copy2_link.parent_doc_id.should eq(other_parent_id)
     end
-  end
-
-  it "stamps rows written directly through Mutation::Client.create (system writers)" do
+    # stamps rows written directly through Mutation::Client.create (system writers)
+    parent_linkage_reset_between
     with_temp_doctype("plsys") do |db, domain, parent_dt|
       ensure_domain(db, domain)
       child_dt = "#{parent_dt}Child"

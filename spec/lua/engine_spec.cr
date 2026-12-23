@@ -45,84 +45,40 @@ module Facet::Lua
 
     # ── Basic execution ────────────────────────────────────────────
 
-    it "evaluates an arithmetic expression" do
+    it "returns basic execution values" do
       Engine.open do |engine|
-        result = engine.run("return 1 + 2")
-        result.should eq 3.0
-      end
-    end
-
-    it "returns a string" do
-      Engine.open do |engine|
-        result = engine.run("return 'hello world'")
-        result.should eq "hello world"
-      end
-    end
-
-    it "returns a boolean" do
-      Engine.open do |engine|
+        # evaluates an arithmetic expression
+        engine.run("return 1 + 2").should eq 3.0
+        # returns a string
+        engine.run("return 'hello world'").should eq "hello world"
+        # returns a boolean
         engine.run("return true").should be_true
         engine.run("return false").should be_false
+        # returns nil
+        engine.run("return nil").should be_nil
+        # returns no value as nil
+        engine.run("x = 42").should be_nil
+        # returns the first value on multiple returns
+        engine.run("return 1, 2, 3").should eq 1_i64
       end
     end
 
-    it "returns nil" do
+    # ── Tables and nested tables ──────────────────────────────────
+
+    it "returns Lua table values" do
       Engine.open do |engine|
-        result = engine.run("return nil")
-        result.should be_nil
-      end
-    end
-
-    it "returns no value as nil" do
-      Engine.open do |engine|
-        result = engine.run("x = 42")
-        result.should be_nil
-      end
-    end
-
-    # ── Tables ────────────────────────────────────────────────────
-
-    it "returns an array when Lua returns a 1-indexed list" do
-      Engine.open do |engine|
-        result = engine.run("return { 'a', 'b', 'c' }")
-        result.should eq ["a", "b", "c"]
-      end
-    end
-
-    it "returns a hash when Lua returns a key-value table" do
-      Engine.open do |engine|
-        result = engine.run("return { name = 'Alice', age = 30 }")
-        result.should eq({"name" => "Alice", "age" => 30.0})
-      end
-    end
-
-    it "returns an empty hash for an empty table" do
-      Engine.open do |engine|
-        result = engine.run("return {}")
-        result.should eq({} of String => Engine::Value)
-      end
-    end
-
-    it "returns a hash for a table with mixed key types" do
-      Engine.open do |engine|
-        result = engine.run("return { [10] = 'ten', name = 'bob' }")
-        result.should eq({"10" => "ten", "name" => "bob"})
-      end
-    end
-
-    # ── Nested tables ─────────────────────────────────────────────
-
-    it "handles nested arrays" do
-      Engine.open do |engine|
-        result = engine.run("return { { 1, 2 }, { 3, 4 } }")
-        result.should eq [[1.0, 2.0], [3.0, 4.0]]
-      end
-    end
-
-    it "handles nested hashes" do
-      Engine.open do |engine|
-        result = engine.run("return { person = { name = 'Alice', age = 30 } }")
-        result.should eq({"person" => {"name" => "Alice", "age" => 30.0}})
+        # returns an array when Lua returns a 1-indexed list
+        engine.run("return { 'a', 'b', 'c' }").should eq(["a", "b", "c"] of Engine::Value)
+        # returns a hash when Lua returns a key-value table
+        engine.run("return { name = 'Alice', age = 30 }").should eq({"name" => "Alice", "age" => 30.0} of String => Engine::Value)
+        # returns an empty hash for an empty table
+        engine.run("return {}").should eq(Hash(String, Engine::Value).new)
+        # returns a hash for a table with mixed key types
+        engine.run("return { [10] = 'ten', name = 'bob' }").should eq({"10" => "ten", "name" => "bob"} of String => Engine::Value)
+        # handles nested arrays
+        engine.run("return { { 1, 2 }, { 3, 4 } }").should eq([[1.0, 2.0] of Engine::Value, [3.0, 4.0] of Engine::Value] of Engine::Value)
+        # handles nested hashes
+        engine.run("return { person = { name = 'Alice', age = 30 } }").should eq({"person" => {"name" => "Alice", "age" => 30.0} of String => Engine::Value} of String => Engine::Value)
       end
     end
 
@@ -381,15 +337,14 @@ module Facet::Lua
 
     # ── Error handling ────────────────────────────────────────────
 
-    it "raises Error on syntax error" do
+    it "raises Engine::Error for invalid chunks" do
+      # raises Error on syntax error
       Engine.open do |engine|
         expect_raises(Engine::Error, /syntax/i) do
           engine.run("this is not valid lua")
         end
       end
-    end
-
-    it "raises Error on runtime error" do
+      # raises Error on runtime error
       Engine.open do |engine|
         expect_raises(Engine::Error) do
           engine.run("error('boom')")
@@ -431,132 +386,70 @@ module Facet::Lua
 
     # ── Sandboxing: safe libraries are available ─────────────────
 
-    it "can use string library" do
+    it "loads safe standard libraries" do
       Engine.open do |engine|
-        result = engine.run("return string.upper('hello')")
-        result.should eq "HELLO"
-      end
-    end
-
-    it "can use math library" do
-      Engine.open do |engine|
-        result = engine.run("return math.sqrt(9)")
-        result.should eq 3.0
-      end
-    end
-
-    it "can use table library" do
-      Engine.open do |engine|
-        result = engine.run("return table.concat({ 'a', 'b' }, ',')")
-        result.should eq "a,b"
-      end
-    end
-
-    it "can use utf8 library" do
-      Engine.open do |engine|
-        # ASCII is not enough to prove the utf8 library actually loaded --
-        # `utf8.len` on ASCII returns the byte count, same as `string.len`.
-        # Use a multi-byte string so the result distinguishes a working
-        # `utf8` library (codepoint count) from a no-op stub or a missing
-        # library (which would surface as `nil` from the missing global).
-        result = engine.run("return utf8.len('café')")
+        # can use string library
+        engine.run("return string.upper('hello')").should eq "HELLO"
+        # can use math library
+        engine.run("return math.sqrt(9)").should eq 3.0
+        # can use table library
+        engine.run("return table.concat({ 'a', 'b' }, ',')").should eq "a,b"
+        # can use utf8 library
+        # ASCII is not enough to prove the utf8 library actually loaded: on
+        # ASCII, `utf8.len` returns the byte count, same as `string.len`.
         # 'café' is 4 codepoints but 5 bytes (é is 2 bytes in UTF-8).
-        result.should eq 4
+        engine.run("return utf8.len('café')").should eq 4_i64
       end
     end
 
     # ── Sandboxing: dangerous libraries are blocked ──────────────
 
-    it "blocks os library" do
+    it "blocks dangerous libraries" do
       Engine.open do |engine|
-        result = engine.run("return os")
-        result.should be_nil
-      end
-    end
-
-    it "blocks io library" do
-      Engine.open do |engine|
-        result = engine.run("return io")
-        result.should be_nil
-      end
-    end
-
-    it "blocks debug library" do
-      Engine.open do |engine|
-        result = engine.run("return debug")
-        result.should be_nil
-      end
-    end
-
-    it "blocks package library" do
-      Engine.open do |engine|
-        result = engine.run("return package")
-        result.should be_nil
-      end
-    end
-
-    it "blocks coroutine library" do
-      Engine.open do |engine|
-        result = engine.run("return coroutine")
-        result.should be_nil
+        # blocks os library
+        engine.run("return os").should be_nil
+        # blocks io library
+        engine.run("return io").should be_nil
+        # blocks debug library
+        engine.run("return debug").should be_nil
+        # blocks package library
+        engine.run("return package").should be_nil
+        # blocks coroutine library
+        engine.run("return coroutine").should be_nil
       end
     end
 
     # ── Sandboxing: dangerous globals stripped from base ─────────
 
-    it "strips dofile" do
+    it "strips dangerous base globals" do
       Engine.open do |engine|
+        # strips dofile
         engine.get_global("dofile").should be_nil
-      end
-    end
-
-    it "strips loadfile" do
-      Engine.open do |engine|
+        # strips loadfile
         engine.get_global("loadfile").should be_nil
-      end
-    end
-
-    it "strips load" do
-      Engine.open do |engine|
+        # strips load
         engine.get_global("load").should be_nil
-      end
-    end
-
-    it "strips collectgarbage" do
-      Engine.open do |engine|
+        # strips collectgarbage
         engine.get_global("collectgarbage").should be_nil
-      end
-    end
-
-    it "strips rawget" do
-      Engine.open do |engine|
+        # strips rawget
         engine.get_global("rawget").should be_nil
-      end
-    end
-
-    it "strips rawset" do
-      Engine.open do |engine|
+        # strips rawset
         engine.get_global("rawset").should be_nil
-      end
-    end
-
-    it "strips rawequal" do
-      Engine.open do |engine|
+        # strips rawequal
         engine.get_global("rawequal").should be_nil
       end
     end
 
     # ── Sandboxing: instruction limit prevents infinite loops ────
 
-    it "aborts infinite loop via instruction limit" do
+    it "enforces the default instruction limit" do
+      # aborts infinite loop via instruction limit
       Engine.open do |engine|
         expect_raises(Engine::Error, /instruction limit/) do
           engine.run("while true do end")
         end
       end
-    end
-
-    it "aborts tight loop via instruction limit" do
+      # aborts tight loop via instruction limit
       Engine.open do |engine|
         expect_raises(Engine::Error, /instruction limit/) do
           engine.run("for i = 1, 1e9 do end")
@@ -573,10 +466,13 @@ module Facet::Lua
         memory_limit_mb: 10_i64,
         time_limit_s: 5.0,
       )
-      expect_raises(Engine::Error, /memory/i) do
-        engine.run("string.rep('x', 2^30)")
+      begin
+        expect_raises(Engine::Error, /memory/i) do
+          engine.run("string.rep('x', 2^30)")
+        end
+      ensure
+        engine.close
       end
-      engine.close
     end
 
     it "allows moderate string.rep within memory limit" do
@@ -593,14 +489,17 @@ module Facet::Lua
         memory_limit_mb: 10_i64,
         time_limit_s: 5.0,
       )
-      expect_raises(Engine::Error, /memory/i) do
-        engine.run(%q(
-          local t = {}
-          for i = 1, 10 do t[i] = string.rep("x", 10 * 1024 * 1024) end
-          return t
-        ))
+      begin
+        expect_raises(Engine::Error, /memory/i) do
+          engine.run(%q(
+            local t = {}
+            for i = 1, 10 do t[i] = string.rep("x", 10 * 1024 * 1024) end
+            return t
+          ))
+        end
+      ensure
+        engine.close
       end
-      engine.close
     end
 
     # ── Sandboxing: time limit prevents excessive CPU ─────────────
@@ -713,17 +612,6 @@ module Facet::Lua
           for w in string.gmatch('a,b,c', '[^,]+') do table.insert(parts, w) end
           return table.concat(parts, ',')
         LUA
-      end
-    end
-
-    # ── Multiple returns ──────────────────────────────────────────
-
-    it "returns the first value on multiple returns" do
-      Engine.open do |engine|
-        # Standard Lua semantics: when adjusting to one value, the first
-        # return value is used.
-        result = engine.run("return 1, 2, 3")
-        result.should eq 1
       end
     end
 

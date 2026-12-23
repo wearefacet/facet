@@ -94,7 +94,7 @@ def create_draft_domain_row(db : DB::Connection, name : String) : Nil
   )
 end
 
-describe "AuthHandler — preview token (typ: preview)" do
+describe "AuthHandler — preview token (typ: preview)", tags: "db" do
   around_each do |example|
     Facet::HTTP::AuthHandler.enabled = true
     begin

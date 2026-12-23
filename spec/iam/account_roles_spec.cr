@@ -11,7 +11,7 @@ require "json"
 # reference array at the write boundary (create and update). A duplicate role
 # id would crash the frontend's keyed `{#each}` on the assignments page, so
 # this invariant is enforced server-side.
-describe "iam.Account roles dedup" do
+describe "iam.Account roles dedup", tags: "db" do
   before_each do
     # The per-test TRUNCATE wipes the seeded doctypes; re-ensure the
     # `iam.Account` definition (with its script) and the `iam` domain

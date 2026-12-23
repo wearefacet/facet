@@ -113,7 +113,7 @@ end
 
 # ── Transport pair ────────────────────────────────────────────────────────
 
-describe "Search endpoint — transport pair" do
+describe "Search endpoint — transport pair", tags: "db" do
   it "searches one domain from the query string" do
     domain = "d#{unique_suffix}"
     doctype = "T#{unique_suffix}"
@@ -281,7 +281,7 @@ end
 
 # ── B-115 — template-less doctypes match the staged fallback corpus ──────
 
-describe "Search endpoint — template-less doctypes" do
+describe "Search endpoint — template-less doctypes", tags: "db" do
   it "matches a template-less doctype through its staged folded display_name (B-115)" do
     domain = "d#{unique_suffix}"
     doctype = "T#{unique_suffix}"
@@ -327,7 +327,7 @@ end
 
 # ── RBAC — grants and scope fragments ─────────────────────────────────────
 
-describe "Search endpoint — RBAC branches" do
+describe "Search endpoint — RBAC branches", tags: "db" do
   it "gives a doctype without a read grant no branch" do
     domain = "d#{unique_suffix}"
     granted = "G#{unique_suffix}"
@@ -410,7 +410,7 @@ end
 
 # ── Child → root combination ──────────────────────────────────────────────
 
-describe "Search endpoint — child to root" do
+describe "Search endpoint — child to root", tags: "db" do
   it "anchors a one-level child hit at its root" do
     domain = "d#{unique_suffix}"
     root_dt = "R#{unique_suffix}"
@@ -711,7 +711,7 @@ end
 
 # ── Caps and rank order ───────────────────────────────────────────────────
 
-describe "Search endpoint — doctype batch boundaries" do
+describe "Search endpoint — doctype batch boundaries", tags: "db" do
   after_each do
     Facet::Search::Query.doctype_batch_size = Facet::RBAC::ReadEnforcer::DOCTYPE_BATCH_SIZE
   end
@@ -764,7 +764,7 @@ describe "Search endpoint — doctype batch boundaries" do
   end
 end
 
-describe "Search endpoint — caps and rank order" do
+describe "Search endpoint — caps and rank order", tags: "db" do
   it "pages six hits in one doctype five at a time" do
     domain = "d#{unique_suffix}"
     doctype = "T#{unique_suffix}"

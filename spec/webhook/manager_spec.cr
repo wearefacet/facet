@@ -11,8 +11,20 @@ require "../../src/doctype/seed"
 require "../../src/mutation/client"
 require "../../src/jobs"
 
+private def webhook_manager_spec_reset : Nil
+  db_truncate_mutations
+  Facet::Doctype::DefinitionStore.cache.clear
+  Facet::Grants::Registry.mark_stale
+  Fiber.current.auth_context = nil
+  redis_cleanup
+  with_db(&.exec("DELETE FROM background_jobs"))
+  Facet::Jobs::Manager.instance.try(&.stop)
+  Facet::Jobs::Manager.reset!
+  Facet::Webhook::Manager.reset!
+end
+
 module Facet
-  describe Webhook::Manager do
+  describe Webhook::Manager, tags: ["db", "redis"] do
     before_each do
       # `background_jobs` is not in the global truncation list.
       with_db(&.exec("DELETE FROM background_jobs"))
@@ -28,7 +40,7 @@ module Facet
 
     # ── Singleton accessor ────────────────────────────────────────────
 
-    it ".instance / .instance= / .reset! mirror Hooks::Manager" do
+    it "covers singleton accessors, lifecycle, registry staleness, subscriptions, live delivery, dispatcher registration, and empty start" do
       prev = Webhook::Manager.instance
       begin
         Webhook::Manager.instance.should be_nil
@@ -46,9 +58,9 @@ module Facet
       ensure
         Webhook::Manager.instance = prev
       end
-    end
 
-    it "mark_registry_stale is safe when no manager is installed" do
+      # mark_registry_stale is safe when no manager is installed
+      webhook_manager_spec_reset
       prev = Webhook::Manager.instance
       begin
         Webhook::Manager.reset!
@@ -59,11 +71,11 @@ module Facet
       ensure
         Webhook::Manager.instance = prev
       end
-    end
 
     # ── Lifecycle: start / stop are idempotent, single transition ─────
 
-    it "start and stop are idempotent, single transition" do
+      # start and stop are idempotent, single transition
+      webhook_manager_spec_reset
       mgr = Webhook::Manager.new(
         config: Facet::Config.instance,
         service_id: "test-lifecycle",
@@ -90,9 +102,9 @@ module Facet
       mgr.started?.should be_false
     ensure
       mgr.try(&.stop)
-    end
 
-    it "mark_registry_stale delegates to the registry" do
+      # mark_registry_stale delegates to the registry
+      webhook_manager_spec_reset
       mgr = Webhook::Manager.new(
         config: Facet::Config.instance,
         service_id: "test-stale",
@@ -103,9 +115,9 @@ module Facet
 
       mgr.mark_registry_stale
       mgr.registry.stale?.should be_true
-    end
 
-    it "registry read rebuilds when the staleness bound expires (fanout lost)" do
+      # registry read rebuilds when the staleness bound expires (fanout lost)
+      webhook_manager_spec_reset
       with_db do |db|
         restore_seeded_baseline(db)
         seed_webhook_source(db)
@@ -137,11 +149,11 @@ module Facet
           end
         end
       end
-    end
 
     # ── Subscription registration + channel provider on core ──────────
 
-    it "registers every source stream under the owning domain core and installs the channel provider" do
+      # registers every source stream under the owning domain core and installs the channel provider
+      webhook_manager_spec_reset
       with_db do |db|
         restore_seeded_baseline(db)
         seed_webhook_source(db)
@@ -172,9 +184,9 @@ module Facet
           mgr.stop
         end
       end
-    end
 
-    it "channel_provider reflects new source channels after a registry rebuild" do
+      # channel_provider reflects new source channels after a registry rebuild
+      webhook_manager_spec_reset
       with_db do |db|
         restore_seeded_baseline(db)
         seed_webhook_source(db)
@@ -211,11 +223,11 @@ module Facet
           mgr.stop
         end
       end
-    end
 
     # ── B-54: live delivery without a restart ─────────────────────────
 
-    it "creates the core stream subscriber at boot even with zero webhooks" do
+      # creates the core stream subscriber at boot even with zero webhooks
+      webhook_manager_spec_reset
       with_db do |db|
         restore_seeded_baseline(db)
 
@@ -245,9 +257,9 @@ module Facet
           mgr.stop
         end
       end
-    end
 
-    it "arms live delivery for a webhook created after boot: provider grows and the add callback registers the dispatch subscription" do
+      # arms live delivery for a webhook created after boot: provider grows and the add callback registers the dispatch subscription
+      webhook_manager_spec_reset
       with_db do |db|
         restore_seeded_baseline(db)
         seed_webhook_source(db)
@@ -287,9 +299,9 @@ module Facet
           mgr.stop
         end
       end
-    end
 
-    it "boot with webhooks: the core subscriber carries the initial channel and registrations are not doubled" do
+      # boot with webhooks: the core subscriber carries the initial channel and registrations are not doubled
+      webhook_manager_spec_reset
       with_db do |db|
         restore_seeded_baseline(db)
         seed_webhook_source(db)
@@ -306,9 +318,9 @@ module Facet
         begin
           mgr.start(db)
 
-          core = stub.stub_subscribers["core"]?
-          core.should_not be_nil
-          core.not_nil!.channels.should eq(["FACET:RESOURCE:sales:Invoice"])
+          boot_core = stub.stub_subscribers["core"]?
+          boot_core.should_not be_nil
+          boot_core.not_nil!.channels.should eq(["FACET:RESOURCE:sales:Invoice"])
 
           # One dispatch registration per source channel — the pre-start
           # registration and the ensure-path re-registration de-duplicate.
@@ -323,11 +335,11 @@ module Facet
           mgr.stop
         end
       end
-    end
 
     # ── Dispatcher registration into Jobs::Manager ─────────────────────
 
-    it "registers the webhook_delivery handler before Jobs::Manager.start, and the started worker carries it" do
+      # registers the webhook_delivery handler before Jobs::Manager.start, and the started worker carries it
+      webhook_manager_spec_reset
       with_db do |db|
         restore_seeded_baseline(db)
 
@@ -351,11 +363,11 @@ module Facet
           jobs.stop
         end
       end
-    end
 
     # ── Empty registry: start with no webhooks is a valid no-op ────────
 
-    it "starts cleanly with an empty registry (no subscriptions, provider returns an empty set)" do
+      # starts cleanly with an empty registry (no subscriptions, provider returns an empty set)
+      webhook_manager_spec_reset
       with_db do |db|
         restore_seeded_baseline(db)
 

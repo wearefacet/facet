@@ -234,7 +234,7 @@ end
 
 # ── Specs ───────────────────────────────────────────────────────────────────
 
-describe "Workspace Assistant Routes" do
+describe "Workspace Assistant Routes", tags: "db" do
   before_each do
     with_db { |db| seed_iam_doctypes(db) }
   end
@@ -490,7 +490,7 @@ describe "Workspace Assistant Routes" do
     end
   end
 
-  describe "workspace stream gate" do
+  describe "workspace stream gate", tags: "redis" do
     it "denies a non-holder owner with 403 before SSE headers, and a role flip applies on the next stream" do
       with_db do |db|
         role_id = "ws_flip_#{unique_suffix}"
@@ -528,7 +528,7 @@ describe "Workspace Assistant Routes" do
     end
   end
 
-  describe "scripted workspace stream" do
+  describe "scripted workspace stream", tags: "redis" do
     it "runs list_documents through the workspace registrar and forwards navigate arguments" do
       server = nil
       begin

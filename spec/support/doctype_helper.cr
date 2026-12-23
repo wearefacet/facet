@@ -25,6 +25,28 @@ def data_path(relative_path : String) : String
   File.join(__DIR__, "..", "..", "data", "fixtures", relative_path)
 end
 
+# Persists a doctype definition under the given draft domain by writing
+# directly to core.DocType — bypasses Doctype::Create's domain-name regex
+# (which rejects the `_` prefix) the same way Domain::Copy does.
+#
+# `extra` is an optional raw JSON fragment merged into the definition root
+# (e.g. `%("children": {...})` or `%("member_of": "Parent")`).
+def create_doctype_in_domain(db, domain, doctype, fields = nil, extra = nil)
+  content = if fields
+              %({"doctype": "#{doctype}", "domain": "#{domain}", "schema_version": 1, "search": "{{ display_name }}", "fields": #{fields}#{extra ? ", " + extra : ""}})
+            else
+              %({"doctype": "#{doctype}", "domain": "#{domain}", "schema_version": 1, "search": "{{ display_name }}", "fields": {}#{extra ? ", " + extra : ""}})
+            end
+  doc_id = "#{domain}.#{doctype}"
+  mut = Facet::Mutation::Client.create(
+    db, "core", "DocType",
+    doc_id: doc_id,
+    content: content,
+    actioner_id: "system:test",
+  )
+  {mut, doc_id}
+end
+
 # Parses a doctype definition from a bundle entry file.
 #
 # `relative_path` accepts the legacy per-doctype form

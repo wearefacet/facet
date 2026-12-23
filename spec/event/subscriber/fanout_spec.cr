@@ -39,7 +39,7 @@ private def numsub_gt_zero?(redis_url : String, channel : String) : Bool
   end
 end
 
-describe Facet::Event::Subscriber::Fanout do
+describe Facet::Event::Subscriber::Fanout, tags: "redis" do
   redis_url = ENV["EVENT_REDIS_URL"]
   service_id = "fanout-test-#{Random.new.hex(4)}"
   sentinel = "fanout:_keepalive:#{service_id}"

@@ -50,7 +50,7 @@ end
 
 # ── Specs ────────────────────────────────────────────────────────────────
 
-describe Facet::Secrets do
+describe Facet::Secrets, tags: "db" do
   before_each do
     with_db do |db|
       ensure_domain(db, SECRET_STORE_DOMAIN)

@@ -25,33 +25,29 @@ describe "OAuth::Device — user code helpers" do
     code.each_char do |c|
       Facet::OAuth::Device::USER_CODE_ALPHABET.includes?(c).should be_true
     end
-  end
 
-  it "generates distinct codes across calls" do
+    # generates distinct codes across calls
     codes = Set(String).new
     20.times { codes << Facet::OAuth::Device.generate_user_code }
     codes.size.should be > 1
-  end
 
-  it "formats the display form as XXXX-XXXX" do
+    # formats the display form as XXXX-XXXX
     Facet::OAuth::Device.format_user_code("BCDFGHJK").should eq("BCDF-GHJK")
     Facet::OAuth::Device.format_user_code("KMXW").should eq("KMXW")
-  end
 
-  it "normalizes case, dashes, and spaces away" do
+    # normalizes case, dashes, and spaces away
     Facet::OAuth::Device.normalize_user_code("bcdf-ghjk").should eq("BCDFGHJK")
     Facet::OAuth::Device.normalize_user_code("BCDF ghjk").should eq("BCDFGHJK")
     Facet::OAuth::Device.normalize_user_code("BCDF-GHJK").should eq("BCDFGHJK")
     Facet::OAuth::Device.normalize_user_code(nil).should eq("")
-  end
 
-  it "admits only the allowed slug" do
+    # admits only the allowed slug
     Facet::OAuth::Device.allowed_slug?("facet-cli").should be_true
     Facet::OAuth::Device.allowed_slug?("test-app").should be_false
   end
 end
 
-describe "OAuth::DeviceStore" do
+describe "OAuth::DeviceStore", tags: "redis" do
   before_each { cleanup_device_redis }
   after_each { cleanup_device_redis }
 
@@ -65,9 +61,9 @@ describe "OAuth::DeviceStore" do
       Facet::OAuth::Device.normalize_user_code(issued.user_code)))
     issued.expires_in.should eq(Facet::OAuth::Device::DEVICE_CODE_TTL_S)
     issued.interval.should eq(Facet::OAuth::Device::POLL_INTERVAL_S)
-  end
 
-  it "stores only the SHA-256 of the device code, with the TTL on both keys" do
+    # stores only the SHA-256 of the device code, with the TTL on both keys
+    cleanup_device_redis
     issued = Facet::OAuth::DeviceStore.issue(
       client_id: "client_ABC", app_id: "app_01", requester_ip: nil, requester_ua: nil,
     )
@@ -91,9 +87,9 @@ describe "OAuth::DeviceStore" do
       # The index maps the user code to the device record's key suffix.
       r.get(code_key).should eq(sha)
     end
-  end
 
-  it "round-trips the record fields through find_by_device_code" do
+    # round-trips the record fields through find_by_device_code
+    cleanup_device_redis
     issued = Facet::OAuth::DeviceStore.issue(
       client_id: "client_ABC", app_id: "app_01",
       requester_ip: "10.0.0.9", requester_ua: "facet-cli/1.0",
@@ -112,9 +108,9 @@ describe "OAuth::DeviceStore" do
     r.account_id.should be_nil
     r.role_id.should be_nil
     r.last_poll_at.should be_nil
-  end
 
-  it "resolves the record through the user-code index" do
+    # resolves the record through the user-code index
+    cleanup_device_redis
     issued = issue_device
     display = issued.user_code # "XXXX-XXXX"
 
@@ -127,14 +123,14 @@ describe "OAuth::DeviceStore" do
 
     # An index value that was never issued misses.
     Facet::OAuth::DeviceStore.find_by_user_code("ZZZZZZZZ").should be_nil
-  end
 
-  it "returns nil for an unknown user code and an unknown device code" do
+    # returns nil for an unknown user code and an unknown device code
+    cleanup_device_redis
     Facet::OAuth::DeviceStore.find_by_user_code("ZZZZZZZZ").should be_nil
     Facet::OAuth::DeviceStore.find_by_device_code("no_such_device_code").should be_nil
-  end
 
-  it "approves a pending record and binds the account and role" do
+    # approves a pending record and binds the account and role
+    cleanup_device_redis
     issued = issue_device
     normalized = Facet::OAuth::Device.normalize_user_code(issued.user_code)
 
@@ -147,18 +143,18 @@ describe "OAuth::DeviceStore" do
     r.status.should eq("approved")
     r.account_id.should eq("account_001")
     r.role_id.should eq("iam.Roles.reader")
-  end
 
-  it "rejects a second approve and an approve after deny (one decision)" do
+    # rejects a second approve and an approve after deny (one decision)
+    cleanup_device_redis
     issued = issue_device
     normalized = Facet::OAuth::Device.normalize_user_code(issued.user_code)
 
     Facet::OAuth::DeviceStore.approve(normalized, "account_001", "iam.Roles.reader").should be_true
     Facet::OAuth::DeviceStore.approve(normalized, "account_002", "iam.Roles.reader").should be_false
     Facet::OAuth::DeviceStore.deny(normalized).should be_false
-  end
 
-  it "denies a pending record; approve after deny fails; second deny fails" do
+    # denies a pending record; approve after deny fails; second deny fails
+    cleanup_device_redis
     issued = issue_device
     normalized = Facet::OAuth::Device.normalize_user_code(issued.user_code)
 
@@ -169,14 +165,14 @@ describe "OAuth::DeviceStore" do
 
     Facet::OAuth::DeviceStore.deny(normalized).should be_false
     Facet::OAuth::DeviceStore.approve(normalized, "account_001", "iam.Roles.reader").should be_false
-  end
 
-  it "fails approve and deny for an unknown code" do
+    # fails approve and deny for an unknown code
+    cleanup_device_redis
     Facet::OAuth::DeviceStore.approve("ZZZZZZZZ", "account_001", "iam.Roles.reader").should be_false
     Facet::OAuth::DeviceStore.deny("ZZZZZZZZ").should be_false
-  end
 
-  it "redeems an approved record once and deletes both keys" do
+    # redeems an approved record once and deletes both keys
+    cleanup_device_redis
     issued = issue_device
     normalized = Facet::OAuth::Device.normalize_user_code(issued.user_code)
     sha = Facet::OAuth::DeviceStore.device_code_hash(issued.device_code)
@@ -197,9 +193,9 @@ describe "OAuth::DeviceStore" do
       redis.get("#{Facet::OAuth::DeviceStore::USER_CODE_PREFIX}#{normalized}").should be_nil
       redis.ttl("#{Facet::OAuth::DeviceStore::KEY_PREFIX}#{sha}").as(Int64).should eq(-2)
     end
-  end
 
-  it "refuses to redeem a pending or denied record" do
+    # refuses to redeem a pending or denied record
+    cleanup_device_redis
     issued = issue_device
     normalized = Facet::OAuth::Device.normalize_user_code(issued.user_code)
 
@@ -209,18 +205,18 @@ describe "OAuth::DeviceStore" do
     Facet::OAuth::DeviceStore.deny(normalized).should be_true
     Facet::OAuth::DeviceStore.redeem(issued.device_code).should be_nil
     Facet::OAuth::DeviceStore.find_by_device_code(issued.device_code).should_not be_nil
-  end
 
-  it "stamps last_poll_at on record_poll" do
+    # stamps last_poll_at on record_poll
+    cleanup_device_redis
     issued = issue_device
     Facet::OAuth::DeviceStore.record_poll(issued.device_code)
 
     record = Facet::OAuth::DeviceStore.find_by_device_code(issued.device_code)
     record.should_not be_nil
     record.not_nil!.last_poll_at.should_not be_nil
-  end
 
-  it "raises the stored interval by 5 on every slow_down" do
+    # raises the stored interval by 5 on every slow_down
+    cleanup_device_redis
     issued = issue_device
     Facet::OAuth::DeviceStore.slow_down(issued.device_code)
     record = Facet::OAuth::DeviceStore.find_by_device_code(issued.device_code)
@@ -229,9 +225,9 @@ describe "OAuth::DeviceStore" do
     Facet::OAuth::DeviceStore.slow_down(issued.device_code)
     record = Facet::OAuth::DeviceStore.find_by_device_code(issued.device_code)
     record.not_nil!.interval.should eq(Facet::OAuth::Device::POLL_INTERVAL_S + 10)
-  end
 
-  it "issues distinct device codes and user codes" do
+    # issues distinct device codes and user codes
+    cleanup_device_redis
     a = issue_device
     b = issue_device
     a.device_code.should_not eq(b.device_code)

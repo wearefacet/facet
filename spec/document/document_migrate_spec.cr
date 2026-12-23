@@ -61,7 +61,7 @@ def create_test_document(db, domain, dt)
 end
 
 module Facet::Document
-  describe Migrate do
+  describe Migrate, tags: "db" do
     describe ".call" do
       it "returns the same projection when schema_version is already current" do
         with_temp_doctype("migtest") do |db, domain, dt|
@@ -404,7 +404,7 @@ module Facet::Document
 
   # ── Document::Read integration ──────────────────────────────────────
 
-  describe Read do
+  describe Read, tags: "db" do
     it "reads a document (no migration needed)" do
       with_temp_doctype("readtest") do |db, domain, dt|
         script = <<-LUA

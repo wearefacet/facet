@@ -21,7 +21,7 @@ require "../../src/doctype/seed"
 require "../../src/event/subscriber/system_settings_cache"
 require "../../src/event/manager"
 
-describe "SystemSettings save fans out and marks the cache stale" do
+describe "SystemSettings save fans out and marks the cache stale", tags: ["db", "redis"] do
   redis_url = ENV["EVENT_REDIS_URL"]
 
   before_each do

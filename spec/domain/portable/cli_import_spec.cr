@@ -42,11 +42,15 @@ end
 # `run_import` aborts on the malformed shard; the `exit` covers the
 # unexpected success path so the child never falls through to the examples.
 if child_bundle = ENV["FACET_CLI_IMPORT_CHILD"]?
-  exit Facet::Domain::Portable::CLI.run_import([child_bundle, "--into", "clidst"])
+  # Child process: the CLI runs before any example, so it needs an explicit
+  # resource context. The parent owns the worker database via DATABASE_URL.
+  SpecResourceContext.suite do
+    exit Facet::Domain::Portable::CLI.run_import([child_bundle, "--into", "clidst"])
+  end
 end
 
 describe Facet::Domain::Portable::CLI do
-  describe ".run_import" do
+  describe ".run_import", tags: "db" do
     it "reports a malformed document shard as one line, never a backtrace" do
       dir = File.join(Dir.tempdir, "facet-portable-cli-#{Random::Secure.hex(8)}")
       Dir.mkdir_p(dir)

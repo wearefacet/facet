@@ -66,7 +66,8 @@ describe Facet::IAM::OIDC::Discovery do
     reset_oidc_cache_spec
   end
 
-  it "caches both entry types and performs one explicit forced refresh" do
+  it "uses and participates in the TTL and invalidation sweep cache" do
+    # caches both entry types and performs one explicit forced refresh
     calls = Hash(String, Int32).new(0)
     install_oidc_cache_spec_fetcher(calls)
     issuer = "https://a.example.test"
@@ -78,9 +79,8 @@ describe Facet::IAM::OIDC::Discovery do
 
     Facet::IAM::OIDC::Discovery.keys(issuer, "#{issuer}/jwks", refresh: true)
     oidc_cache_spec_count(calls, "#{issuer}/jwks").should eq(2)
-  end
-
-  it "evicts the least recently used endpoint issuer at the cap" do
+    # evicts the least recently used endpoint issuer at the cap
+    reset_oidc_cache_spec
     calls = Hash(String, Int32).new(0)
     install_oidc_cache_spec_fetcher(calls)
     Facet::IAM::OIDC::Discovery.configure(max_issuers: 2)
@@ -98,9 +98,8 @@ describe Facet::IAM::OIDC::Discovery do
     oidc_cache_spec_count(calls, "#{a}/.well-known/openid-configuration").should eq(1)
     oidc_cache_spec_count(calls, "#{b}/.well-known/openid-configuration").should eq(2)
     oidc_cache_spec_count(calls, "#{c}/.well-known/openid-configuration").should eq(1)
-  end
-
-  it "evicts the least recently used JWKS issuer at the cap" do
+    # evicts the least recently used JWKS issuer at the cap
+    reset_oidc_cache_spec
     calls = Hash(String, Int32).new(0)
     install_oidc_cache_spec_fetcher(calls)
     Facet::IAM::OIDC::Discovery.configure(max_issuers: 2)
@@ -118,9 +117,8 @@ describe Facet::IAM::OIDC::Discovery do
     oidc_cache_spec_count(calls, "#{a}/jwks").should eq(1)
     oidc_cache_spec_count(calls, "#{b}/jwks").should eq(2)
     oidc_cache_spec_count(calls, "#{c}/jwks").should eq(1)
-  end
-
-  it "sweeps untouched endpoint and JWKS entries after expiry" do
+    # sweeps untouched endpoint and JWKS entries after expiry
+    reset_oidc_cache_spec
     calls = Hash(String, Int32).new(0)
     install_oidc_cache_spec_fetcher(calls)
     now = Time.instant
@@ -136,9 +134,8 @@ describe Facet::IAM::OIDC::Discovery do
     warm_oidc_cache_spec(issuer)
     oidc_cache_spec_count(calls, "#{issuer}/.well-known/openid-configuration").should eq(2)
     oidc_cache_spec_count(calls, "#{issuer}/jwks").should eq(2)
-  end
-
-  it "invalidates one issuer or all issuers in both maps" do
+    # invalidates one issuer or all issuers in both maps
+    reset_oidc_cache_spec
     calls = Hash(String, Int32).new(0)
     install_oidc_cache_spec_fetcher(calls)
     a = "https://a.example.test"
@@ -161,19 +158,17 @@ describe Facet::IAM::OIDC::Discovery do
     oidc_cache_spec_count(calls, "#{a}/jwks").should eq(3)
     oidc_cache_spec_count(calls, "#{b}/.well-known/openid-configuration").should eq(2)
     oidc_cache_spec_count(calls, "#{b}/jwks").should eq(2)
-  end
-
-  it "rejects invalid cache bounds" do
+    # rejects invalid cache bounds
+    reset_oidc_cache_spec
     expect_raises(ArgumentError, "max_issuers") do
       Facet::IAM::OIDC::Discovery.configure(max_issuers: 0)
     end
     expect_raises(ArgumentError, "ttl") do
       Facet::IAM::OIDC::Discovery.configure(ttl: Time::Span.zero)
     end
-  end
-
-  it "does not reinsert an in-flight fetch after invalidation" do
-    calls = 0
+    # does not reinsert an in-flight fetch after invalidation
+    reset_oidc_cache_spec
+    call_count = 0
     started = Channel(Nil).new
     release = Channel(Nil).new
     done = Channel(String).new
@@ -183,8 +178,8 @@ describe Facet::IAM::OIDC::Discovery do
       [Socket::IPAddress.new("93.184.216.34", 0)]
     end
     Facet::IAM::OIDC::Fetcher.impl = ->(_method : String, _url : String?, _headers : ::HTTP::Headers, _body : String?) do
-      calls += 1
-      if calls == 1
+      call_count += 1
+      if call_count == 1
         started.send(nil)
         release.receive
       end
@@ -212,6 +207,6 @@ describe Facet::IAM::OIDC::Discovery do
     done.receive.should eq("ok")
 
     Facet::IAM::OIDC::Discovery.endpoints(issuer)
-    calls.should eq(2)
+    call_count.should eq(2)
   end
 end

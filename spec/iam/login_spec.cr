@@ -4,7 +4,7 @@
 require "../spec_helper"
 require "../../src/iam"
 
-describe Facet::IAM::Login do
+describe Facet::IAM::Login, tags: ["db", "redis"] do
   before_each do
     redis_cleanup
   end
@@ -13,8 +13,9 @@ describe Facet::IAM::Login do
     redis_cleanup
   end
 
-  it "logs in with valid credentials (no MFA)" do
+  it "emits tokens, session state, and role manifest for valid credentials" do
     with_db do |db|
+      # Case: logs in with valid credentials (no MFA)
       account_id = create_test_account(db)
 
       result = Facet::IAM::Login.call(
@@ -39,16 +40,27 @@ describe Facet::IAM::Login do
         as: JSON::Any
       )
       events.any? { |e| e["event"]?.try(&.as_s) == "login" }.should be_true
-    end
-  end
 
-  it "logs in with explicit role" do
-    with_db do |db|
-      create_test_account(db)
+      # Case: logs in and creates a Redis session
+      result.should be_a(Facet::IAM::Login::TokensEmitted)
+      session = Facet::IAM::RedisSession.load(token_result.session_id)
+      session.should_not be_nil
+      session.try(&.account_id).should eq(token_result.account_id)
+      session.try(&.active_role).should eq("iam.Roles.admin")
+
+      # Case: includes permission manifest in result
+      result.should be_a(Facet::IAM::Login::TokensEmitted)
+      token_result.permissions.should_not be_nil
+      token_result.permissions.should be_a(Hash(String, Array(String)))
+      token_result.permissions.should eq({"*.*" => ["*"], "iam.Account" => ["mfa_disable"]})
+
+      # Case: logs in with explicit role
+      redis_cleanup
+      create_test_account(db, email: "explicit-role@example.com")
 
       result = Facet::IAM::Login.call(
         db,
-        email: "test@example.com",
+        email: "explicit-role@example.com",
         password: "test-password",
         role: "iam.Roles.editor",
         cookie: false,
@@ -60,8 +72,9 @@ describe Facet::IAM::Login do
     end
   end
 
-  it "rejects invalid credentials with generic error" do
+  it "rejects invalid credentials and non-active accounts with explicit errors" do
     with_db do |db|
+      # Case: rejects invalid credentials with generic error
       create_test_account(db)
 
       result = Facet::IAM::Login.call(
@@ -75,11 +88,9 @@ describe Facet::IAM::Login do
       err = result.as(Facet::ServiceError)
       err.status.should eq(401)
       err.message.should eq("Invalid credentials")
-    end
-  end
 
-  it "rejects unknown email with generic error" do
-    with_db do |db|
+      # Case: rejects unknown email with generic error
+      redis_cleanup
       result = Facet::IAM::Login.call(
         db,
         email: "unknown@example.com",
@@ -91,16 +102,14 @@ describe Facet::IAM::Login do
       err = result.as(Facet::ServiceError)
       err.status.should eq(401)
       err.message.should eq("Invalid credentials")
-    end
-  end
 
-  it "rejects login for suspended account" do
-    with_db do |db|
-      create_test_account(db, status: "suspended")
+      # Case: rejects login for suspended account
+      redis_cleanup
+      create_test_account(db, email: "suspended@example.com", status: "suspended")
 
       result = Facet::IAM::Login.call(
         db,
-        email: "test@example.com",
+        email: "suspended@example.com",
         password: "test-password",
         cookie: false,
       )
@@ -109,16 +118,14 @@ describe Facet::IAM::Login do
       err = result.as(Facet::ServiceError)
       err.status.should eq(403)
       err.message.should eq("Account is suspended")
-    end
-  end
 
-  it "rejects login for disabled account" do
-    with_db do |db|
-      create_test_account(db, status: "disabled")
+      # Case: rejects login for disabled account
+      redis_cleanup
+      create_test_account(db, email: "disabled@example.com", status: "disabled")
 
       result = Facet::IAM::Login.call(
         db,
-        email: "test@example.com",
+        email: "disabled@example.com",
         password: "test-password",
         cookie: false,
       )
@@ -127,11 +134,45 @@ describe Facet::IAM::Login do
       err = result.as(Facet::ServiceError)
       err.status.should eq(403)
       err.message.should eq("Account is disabled")
+
+      # Case: rejects login when the password slot is missing
+      redis_cleanup
+      doc_id = Facet::Util::ScriptHelpers.ulid
+      content = {
+        "email"        => "missing-password@example.com",
+        "name"         => "Test User",
+        "status"       => "active",
+        "roles"        => ["iam.Roles.admin"],
+        "default_role" => "iam.Roles.admin",
+        "mfa_enabled"  => false,
+      }.to_json
+
+      Facet::Mutation::Client.create(
+        db,
+        "iam",
+        "Account",
+        doc_id: doc_id,
+        content: content,
+        actioner_id: "system",
+      )
+
+      result = Facet::IAM::Login.call(
+        db,
+        email: "missing-password@example.com",
+        password: "test-password",
+        cookie: false,
+      )
+
+      result.should be_a(Facet::ServiceError)
+      err = result.as(Facet::ServiceError)
+      err.status.should eq(401)
+      err.message.should eq("Invalid credentials")
     end
   end
 
-  it "allows a pending account to log in with a correct password" do
+  it "allows a pending account to log in and flips it to active" do
     with_db do |db|
+      # Case: allows a pending account to log in with a correct password
       account_id = create_test_account(db, status: "pending")
 
       result = Facet::IAM::Login.call(
@@ -146,21 +187,9 @@ describe Facet::IAM::Login do
       result.should be_a(Facet::IAM::Login::TokensEmitted)
       token_result = result.as(Facet::IAM::Login::TokensEmitted).result
       token_result.account_id.should eq(account_id)
-    end
-  end
 
-  it "flips a pending account to active when tokens are emitted" do
-    with_db do |db|
-      account_id = create_test_account(db, status: "pending")
-
-      result = Facet::IAM::Login.call(
-        db,
-        email: "test@example.com",
-        password: "test-password",
-        cookie: false,
-      )
+      # Case: flips a pending account to active when tokens are emitted
       result.should be_a(Facet::IAM::Login::TokensEmitted)
-
       status = db.query_one(
         "SELECT content->>'status' FROM projections WHERE id = $1",
         account_id, as: String
@@ -169,33 +198,64 @@ describe Facet::IAM::Login do
     end
   end
 
-  it "routes a pending account with must_change_pw into the password bootstrap" do
+  it "returns a consumable password-change token when must_change_pw is true" do
     with_db do |db|
-      account_id = create_test_account(db, status: "pending")
+      # Case: routes a pending account with must_change_pw into the password bootstrap
+      account_id = create_test_account(db, email: "pending-change@example.com", status: "pending")
       Facet::IAM::AccountPatch.call(db, account_id,
         {"must_change_pw" => JSON::Any.new(true)})
 
       result = Facet::IAM::Login.call(
         db,
-        email: "test@example.com",
+        email: "pending-change@example.com",
         password: "test-password",
         cookie: false,
       )
 
       result.should be_a(Facet::IAM::Login::PasswordChangeRequired)
-    end
-  end
 
-  it "logs in a roleless account under the anonymous role (B-120)" do
-    with_db do |db|
-      # The anonymous role is a production seed; the lighter `seed_test_roles`
-      # does not create it, so seed the full role set first.
-      ensure_seed_roles_with_dependencies(db)
-      create_test_account(db, roles: [] of String, default_role: nil)
+      # Case: returns PasswordChangeRequired with a one-shot change_token when must_change_pw is true
+      redis_cleanup
+      account_id = create_test_account(db, email: "active-change@example.com")
+      # Flip the must_change_pw flag on the account document
+      # (create_test_account uses the default).
+      Facet::IAM::AccountPatch.call(db, account_id,
+        {"must_change_pw" => JSON::Any.new(true)})
 
       result = Facet::IAM::Login.call(
         db,
-        email: "test@example.com",
+        email: "active-change@example.com",
+        password: "test-password",
+        cookie: false,
+      )
+
+      result.should be_a(Facet::IAM::Login::PasswordChangeRequired)
+      change = result.as(Facet::IAM::Login::PasswordChangeRequired)
+      change.change_token.should_not be_empty
+
+      # Token should be present in Redis and consumable (multi-attempt — the
+      # user may mistype the new password, so the bootstrap token allows
+      # several attempts before being exhausted).
+      account_id_from_token = Facet::IAM::PwdChangeToken.consume_pwd_change_token(change.change_token)
+      account_id_from_token.should eq(account_id)
+
+      # Subsequent consume should still return the account_id (attempts are not yet exhausted).
+      second_consume = Facet::IAM::PwdChangeToken.consume_pwd_change_token(change.change_token)
+      second_consume.should eq(account_id)
+    end
+  end
+
+  it "handles roleless account role election (B-120)" do
+    with_db do |db|
+      # Case: logs in a roleless account under the anonymous role (B-120)
+      # The anonymous role is a production seed; the lighter `seed_test_roles`
+      # does not create it, so seed the full role set first.
+      ensure_seed_roles_with_dependencies(db)
+      create_test_account(db, email: "roleless-anonymous@example.com", roles: [] of String, default_role: nil)
+
+      result = Facet::IAM::Login.call(
+        db,
+        email: "roleless-anonymous@example.com",
         password: "test-password",
         cookie: false,
       )
@@ -204,17 +264,15 @@ describe Facet::IAM::Login do
       token_result = result.as(Facet::IAM::Login::TokensEmitted).result
       token_result.active_role.should eq(Facet::IAM::ANONYMOUS_ROLE_ID)
       token_result.available_roles.should be_empty
-    end
-  end
 
-  it "rejects a roleless account that explicitly elects a role (B-120)" do
-    with_db do |db|
+      # Case: rejects a roleless account that explicitly elects a role (B-120)
+      redis_cleanup
       ensure_seed_roles_with_dependencies(db)
-      create_test_account(db, roles: [] of String, default_role: nil)
+      create_test_account(db, email: "roleless-explicit@example.com", roles: [] of String, default_role: nil)
 
       result = Facet::IAM::Login.call(
         db,
-        email: "test@example.com",
+        email: "roleless-explicit@example.com",
         password: "test-password",
         role: "iam.Roles.editor",
         cookie: false,
@@ -224,28 +282,6 @@ describe Facet::IAM::Login do
       err = result.as(Facet::ServiceError)
       err.status.should eq(403)
       err.message.should eq("No role assigned")
-    end
-  end
-
-  it "logs in and creates a Redis session" do
-    with_db do |db|
-      create_test_account(db)
-
-      result = Facet::IAM::Login.call(
-        db,
-        email: "test@example.com",
-        password: "test-password",
-        cookie: false,
-      )
-
-      result.should be_a(Facet::IAM::Login::TokensEmitted)
-      token_result = result.as(Facet::IAM::Login::TokensEmitted).result
-
-      # Verify session exists in Redis
-      session = Facet::IAM::RedisSession.load(token_result.session_id)
-      session.should_not be_nil
-      session.try(&.account_id).should eq(token_result.account_id)
-      session.try(&.active_role).should eq("iam.Roles.admin")
     end
   end
 
@@ -284,10 +320,11 @@ describe Facet::IAM::Login do
     end
   end
 
-  it "rejects login after max password attempts" do
+  it "locks out after max password attempts and writes the lockout event" do
     with_db do |db|
       account_id = create_test_account(db)
 
+      # Case: rejects login after max password attempts
       Facet::IAM::Login::MAX_PWD_ATTEMPTS.times do
         result = Facet::IAM::Login.call(
           db,
@@ -310,6 +347,13 @@ describe Facet::IAM::Login do
       err.message.should eq("Too many attempts. Try again later.")
 
       Facet::IAM::LoginThrottle.locked_out?(account_id).should be_true
+
+      # Case: writes lockout event when password threshold is breached
+      events = db.query_all(
+        "SELECT content FROM projections WHERE domain = 'iam' AND doc_type = 'LoginEvent' AND deleted_at IS NULL",
+        as: JSON::Any
+      )
+      events.any? { |e| e["event"]?.try(&.as_s) == "lockout" }.should be_true
     end
   end
 
@@ -337,76 +381,14 @@ describe Facet::IAM::Login do
     end
   end
 
-  it "writes lockout event when password threshold is breached" do
+  it "increments and resets attempt counters around password failure and success" do
     with_db do |db|
-      create_test_account(db)
-
-      Facet::IAM::Login::MAX_PWD_ATTEMPTS.times do
-        Facet::IAM::Login.call(
-          db,
-          email: "test@example.com",
-          password: "wrong-password",
-          cookie: false,
-        )
-      end
-
-      Facet::IAM::Login.call(
-        db,
-        email: "test@example.com",
-        password: "wrong-password",
-        cookie: false,
-      )
-
-      events = db.query_all(
-        "SELECT content FROM projections WHERE domain = 'iam' AND doc_type = 'LoginEvent' AND deleted_at IS NULL",
-        as: JSON::Any
-      )
-      events.any? { |e| e["event"]?.try(&.as_s) == "lockout" }.should be_true
-    end
-  end
-
-  it "rejects login when the password slot is missing" do
-    with_db do |db|
-      doc_id = Facet::Util::ScriptHelpers.ulid
-      content = {
-        "email"        => "test@example.com",
-        "name"         => "Test User",
-        "status"       => "active",
-        "roles"        => ["iam.Roles.admin"],
-        "default_role" => "iam.Roles.admin",
-        "mfa_enabled"  => false,
-      }.to_json
-
-      Facet::Mutation::Client.create(
-        db,
-        "iam",
-        "Account",
-        doc_id: doc_id,
-        content: content,
-        actioner_id: "system",
-      )
+      # Case: increments attempt counters on password failure
+      account_id = create_test_account(db, email: "counter-increment@example.com")
 
       result = Facet::IAM::Login.call(
         db,
-        email: "test@example.com",
-        password: "test-password",
-        cookie: false,
-      )
-
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(401)
-      err.message.should eq("Invalid credentials")
-    end
-  end
-
-  it "increments attempt counters on password failure" do
-    with_db do |db|
-      account_id = create_test_account(db)
-
-      result = Facet::IAM::Login.call(
-        db,
-        email: "test@example.com",
+        email: "counter-increment@example.com",
         password: "wrong-password",
         cookie: false,
         ip: "10.0.0.1",
@@ -416,17 +398,15 @@ describe Facet::IAM::Login do
 
       Facet::IAM::LoginThrottle.get_pwd_attempts(account_id).should eq(1)
       Facet::IAM::LoginThrottle.get_ip_attempts("10.0.0.1").should eq(1)
-    end
-  end
 
-  it "resets attempt counters on successful login" do
-    with_db do |db|
-      account_id = create_test_account(db)
+      # Case: resets attempt counters on successful login
+      redis_cleanup
+      account_id = create_test_account(db, email: "counter-reset@example.com")
 
       3.times do
         Facet::IAM::Login.call(
           db,
-          email: "test@example.com",
+          email: "counter-reset@example.com",
           password: "wrong-password",
           cookie: false,
           ip: "10.0.0.1",
@@ -438,7 +418,7 @@ describe Facet::IAM::Login do
 
       result = Facet::IAM::Login.call(
         db,
-        email: "test@example.com",
+        email: "counter-reset@example.com",
         password: "test-password",
         cookie: false,
         ip: "10.0.0.1",
@@ -648,56 +628,6 @@ describe Facet::IAM::Login do
       session.should_not be_nil
       session.try(&.user_agent).should eq("TestAgent/1.0")
       session.try(&.ip).should eq("10.0.0.1")
-    end
-  end
-
-  it "includes permission manifest in result" do
-    with_db do |db|
-      create_test_account(db)
-
-      result = Facet::IAM::Login.call(
-        db,
-        email: "test@example.com",
-        password: "test-password",
-        cookie: false,
-      )
-
-      result.should be_a(Facet::IAM::Login::TokensEmitted)
-      token_result = result.as(Facet::IAM::Login::TokensEmitted).result
-      token_result.permissions.should_not be_nil
-      token_result.permissions.should be_a(Hash(String, Array(String)))
-      token_result.permissions.should eq({"*.*" => ["*"], "iam.Account" => ["mfa_disable"]})
-    end
-  end
-
-  it "returns PasswordChangeRequired with a one-shot change_token when must_change_pw is true" do
-    with_db do |db|
-      account_id = create_test_account(db)
-      # Flip the must_change_pw flag on the account document
-      # (create_test_account uses the default).
-      Facet::IAM::AccountPatch.call(db, account_id,
-        {"must_change_pw" => JSON::Any.new(true)})
-
-      result = Facet::IAM::Login.call(
-        db,
-        email: "test@example.com",
-        password: "test-password",
-        cookie: false,
-      )
-
-      result.should be_a(Facet::IAM::Login::PasswordChangeRequired)
-      change = result.as(Facet::IAM::Login::PasswordChangeRequired)
-      change.change_token.should_not be_empty
-
-      # Token should be present in Redis and consumable (multi-attempt — the
-      # user may mistype the new password, so the bootstrap token allows
-      # several attempts before being exhausted).
-      account_id_from_token = Facet::IAM::PwdChangeToken.consume_pwd_change_token(change.change_token)
-      account_id_from_token.should eq(account_id)
-
-      # Subsequent consume should still return the account_id (attempts are not yet exhausted).
-      second_consume = Facet::IAM::PwdChangeToken.consume_pwd_change_token(change.change_token)
-      second_consume.should eq(account_id)
     end
   end
 

@@ -32,7 +32,7 @@ require "../support/oauth_helper"
 # `perm`, `make_authorize_params`, `s256_challenge`) live in
 # `spec/support/oauth_helper.cr`.
 
-describe "OAuth::Token" do
+describe "OAuth::Token", tags: ["db", "redis"] do
   before_each { redis_cleanup }
   after_each { redis_cleanup }
   before_each do
@@ -42,49 +42,15 @@ describe "OAuth::Token" do
     end
   end
 
-  it "issues an app JWT on the happy path" do
+  it "issues an app JWT and stores request metadata on its session" do
     with_db do |db|
       _, client_id = create_test_app(db, "test-app",
         grants: [oauth_grant("crm.Contact", [oauth_action("read", required: true)])])
       create_test_role(db, "reader", [oauth_perm("read", "crm.Contact")])
       account_id = create_test_account(db, roles: ["iam.Roles.reader"], default_role: "iam.Roles.reader")
 
-      verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
-      challenge = s256_challenge(verifier)
-      params = make_authorize_params(client_id, "https://app.example.com/cb",
-        code_challenge: challenge, state: "st")
-      issued_code = Facet::OAuth::Authorize.issue_code(db, account_id, params, "iam.Roles.reader")
-
-      result = Facet::OAuth::Token.call(
-        db,
-        grant_type: "authorization_code",
-        code: issued_code.code,
-        redirect_uri: "https://app.example.com/cb",
-        code_verifier: verifier,
-        client_id: client_id,
-      )
-
-      result.token_type.should eq("Bearer")
-      result.expires_in.should be > 0
-      result.access_token.should_not be_empty
-
-      # JWT claims carry the user, the elected role, the app, and `typ: "app"`.
-      decoded = Facet::IAM::JWT.decode(result.access_token, Facet::IAM::TokenEmitter.keys)
-      decoded.payload["sub"].as_s.should eq(account_id)
-      decoded.payload["role"].as_s.should eq("iam.Roles.reader")
-      decoded.payload["typ"].as_s.should eq("app")
-      decoded.payload["app"]?.should_not be_nil
-      decoded.payload["sid"]?.should_not be_nil
-    end
-  end
-
-  it "stores ip and user_agent on the issued app session" do
-    with_db do |db|
-      _, client_id = create_test_app(db, "test-app",
-        grants: [oauth_grant("crm.Contact", [oauth_action("read", required: true)])])
-      create_test_role(db, "reader", [oauth_perm("read", "crm.Contact")])
-      account_id = create_test_account(db, roles: ["iam.Roles.reader"], default_role: "iam.Roles.reader")
-
+      # Origin: issues an app JWT on the happy path
+      # Origin: stores ip and user_agent on the issued app session
       verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
       challenge = s256_challenge(verifier)
       params = make_authorize_params(client_id, "https://app.example.com/cb",
@@ -102,7 +68,18 @@ describe "OAuth::Token" do
         user_agent: "Mozilla/5.0 (X11; Linux x86_64) TestBrowser/1.0",
       )
 
+      result.token_type.should eq("Bearer")
+      result.expires_in.should be > 0
+      result.access_token.should_not be_empty
+
+      # JWT claims carry the user, the elected role, the app, and `typ: "app"`.
       decoded = Facet::IAM::JWT.decode(result.access_token, Facet::IAM::TokenEmitter.keys)
+      decoded.payload["sub"].as_s.should eq(account_id)
+      decoded.payload["role"].as_s.should eq("iam.Roles.reader")
+      decoded.payload["typ"].as_s.should eq("app")
+      decoded.payload["app"]?.should_not be_nil
+      decoded.payload["sid"]?.should_not be_nil
+
       sid = decoded.payload["sid"].as_s
       session = Facet::IAM::RedisSession.load(sid)
       session.should_not be_nil
@@ -111,8 +88,9 @@ describe "OAuth::Token" do
     end
   end
 
-  it "answers 400 invalid_request — not a 500 — when a required parameter is missing (B-24)" do
+  it "answers invalid_request for missing parameters and unsupported_grant_type for an unsupported grant" do
     with_db do |db|
+      # Origin: answers 400 invalid_request — not a 500 — when a required parameter is missing (B-24)
       # Every required parameter of the authorization_code grant, one at a
       # time. The raise escapes as the module's own `Token::Error` (400),
       # never the base `EndpointError` that used to bypass the route's
@@ -142,6 +120,15 @@ describe "OAuth::Token" do
         Facet::OAuth::Token.call(db, grant_type: "authorization_code", code: "x", redirect_uri: "x", code_verifier: nil, client_id: "x")
       end
       ex5.status.should eq(400)
+
+      # Origin: rejects unsupported grant_type
+      redis_cleanup
+      ex_unsupported = expect_raises(Facet::OAuth::Token::Error) do
+        Facet::OAuth::Token.call(db,
+          grant_type: "refresh_token", code: "c", redirect_uri: "u",
+          code_verifier: "v", client_id: "cid")
+      end
+      ex_unsupported.error_code.should eq("unsupported_grant_type")
     end
   end
 
@@ -158,98 +145,85 @@ describe "OAuth::Token" do
         code_challenge: challenge, state: nil)
       issued = Facet::OAuth::Authorize.issue_code(db, account_id, params, "iam.Roles.reader")
 
-      call_args = ->(ver : String) {
-        Facet::OAuth::Token.call(db,
-          grant_type: "authorization_code", code: issued.code,
-          redirect_uri: "https://app.example.com/cb",
-          code_verifier: ver, client_id: client_id)
-      }
       # First redemption succeeds; the code is consumed atomically.
-      call_args.call(verifier).access_token.should_not be_empty
+      first_result = Facet::OAuth::Token.call(db,
+        grant_type: "authorization_code", code: issued.code,
+        redirect_uri: "https://app.example.com/cb",
+        code_verifier: verifier, client_id: client_id)
+      first_result.access_token.should_not be_empty
 
       # Second redemption must fail — the code no longer exists in the store.
-      ex = expect_raises(Facet::OAuth::Token::Error) { call_args.call(verifier) }
-      ex.error_code.should eq("invalid_grant")
-    end
-  end
-
-  it "rejects wrong verifier with invalid_grant" do
-    with_db do |db|
-      _, client_id = create_test_app(db, "test-app",
-        grants: [oauth_grant("crm.Contact", [oauth_action("read", required: true)])])
-      create_test_role(db, "reader", [oauth_perm("read", "crm.Contact")])
-      account_id = create_test_account(db, roles: ["iam.Roles.reader"], default_role: "iam.Roles.reader")
-
-      verifier = "verifier_correct"
-      challenge = s256_challenge(verifier)
-      params = make_authorize_params(client_id, "https://app.example.com/cb",
-        code_challenge: challenge, state: nil)
-      issued = Facet::OAuth::Authorize.issue_code(db, account_id, params, "iam.Roles.reader")
-
       ex = expect_raises(Facet::OAuth::Token::Error) do
         Facet::OAuth::Token.call(db,
           grant_type: "authorization_code", code: issued.code,
           redirect_uri: "https://app.example.com/cb",
-          code_verifier: "verifier_wrong", client_id: client_id)
-      end
-      ex.error_code.should eq("invalid_grant")
-    end
-  end
-
-  it "rejects a redirect_uri mismatch at token with invalid_grant" do
-    with_db do |db|
-      _, client_id = create_test_app(db, "test-app",
-        grants: [oauth_grant("crm.Contact", [oauth_action("read", required: true)])])
-      create_test_role(db, "reader", [oauth_perm("read", "crm.Contact")])
-      account_id = create_test_account(db, roles: ["iam.Roles.reader"], default_role: "iam.Roles.reader")
-
-      verifier = "verifier_redirect"
-      challenge = s256_challenge(verifier)
-      params = make_authorize_params(client_id, "https://app.example.com/cb",
-        code_challenge: challenge, state: nil)
-      issued = Facet::OAuth::Authorize.issue_code(db, account_id, params, "iam.Roles.reader")
-
-      ex = expect_raises(Facet::OAuth::Token::Error) do
-        Facet::OAuth::Token.call(db,
-          grant_type: "authorization_code", code: issued.code,
-          redirect_uri: "https://attacker.example.com/cb",
           code_verifier: verifier, client_id: client_id)
       end
       ex.error_code.should eq("invalid_grant")
     end
   end
 
-  it "rejects a client_id mismatch at token with invalid_grant" do
+  it "rejects PKCE, redirect_uri, and client_id mismatches with invalid_grant" do
     with_db do |db|
-      _, client_id = create_test_app(db, "test-app",
+      # Origin: rejects wrong verifier with invalid_grant
+      redis_cleanup
+      _, wrong_client_id = create_test_app(db, "test-app",
         grants: [oauth_grant("crm.Contact", [oauth_action("read", required: true)])])
-      create_test_role(db, "reader", [oauth_perm("read", "crm.Contact")])
-      account_id = create_test_account(db, roles: ["iam.Roles.reader"], default_role: "iam.Roles.reader")
+      create_test_role(db, "wrong_reader", [oauth_perm("read", "crm.Contact")])
+      wrong_account_id = create_test_account(db, email: "wrong-verifier@example.com",
+        roles: ["iam.Roles.wrong_reader"], default_role: "iam.Roles.wrong_reader")
+      wrong_verifier = "verifier_correct"
+      wrong_params = make_authorize_params(wrong_client_id, "https://app.example.com/cb",
+        code_challenge: s256_challenge(wrong_verifier), state: nil)
+      wrong_issued = Facet::OAuth::Authorize.issue_code(db, wrong_account_id, wrong_params, "iam.Roles.wrong_reader")
 
-      verifier = "verifier_client"
-      challenge = s256_challenge(verifier)
-      params = make_authorize_params(client_id, "https://app.example.com/cb",
-        code_challenge: challenge, state: nil)
-      issued = Facet::OAuth::Authorize.issue_code(db, account_id, params, "iam.Roles.reader")
-
-      ex = expect_raises(Facet::OAuth::Token::Error) do
+      wrong_ex = expect_raises(Facet::OAuth::Token::Error) do
         Facet::OAuth::Token.call(db,
-          grant_type: "authorization_code", code: issued.code,
+          grant_type: "authorization_code", code: wrong_issued.code,
           redirect_uri: "https://app.example.com/cb",
-          code_verifier: verifier, client_id: "client_someone_else")
+          code_verifier: "verifier_wrong", client_id: wrong_client_id)
       end
-      ex.error_code.should eq("invalid_grant")
-    end
-  end
+      wrong_ex.error_code.should eq("invalid_grant")
 
-  it "rejects unsupported grant_type" do
-    with_db do |db|
-      ex = expect_raises(Facet::OAuth::Token::Error) do
+      # Origin: rejects a redirect_uri mismatch at token with invalid_grant
+      redis_cleanup
+      _, redirect_client_id = create_test_app(db, "test-app",
+        grants: [oauth_grant("crm.Contact", [oauth_action("read", required: true)])])
+      create_test_role(db, "redirect_reader", [oauth_perm("read", "crm.Contact")])
+      redirect_account_id = create_test_account(db, email: "redirect-mismatch@example.com",
+        roles: ["iam.Roles.redirect_reader"], default_role: "iam.Roles.redirect_reader")
+      redirect_verifier = "verifier_redirect"
+      redirect_params = make_authorize_params(redirect_client_id, "https://app.example.com/cb",
+        code_challenge: s256_challenge(redirect_verifier), state: nil)
+      redirect_issued = Facet::OAuth::Authorize.issue_code(db, redirect_account_id, redirect_params, "iam.Roles.redirect_reader")
+
+      redirect_ex = expect_raises(Facet::OAuth::Token::Error) do
         Facet::OAuth::Token.call(db,
-          grant_type: "refresh_token", code: "c", redirect_uri: "u",
-          code_verifier: "v", client_id: "cid")
+          grant_type: "authorization_code", code: redirect_issued.code,
+          redirect_uri: "https://attacker.example.com/cb",
+          code_verifier: redirect_verifier, client_id: redirect_client_id)
       end
-      ex.error_code.should eq("unsupported_grant_type")
+      redirect_ex.error_code.should eq("invalid_grant")
+
+      # Origin: rejects a client_id mismatch at token with invalid_grant
+      redis_cleanup
+      _, client_case_client_id = create_test_app(db, "test-app",
+        grants: [oauth_grant("crm.Contact", [oauth_action("read", required: true)])])
+      create_test_role(db, "client_reader", [oauth_perm("read", "crm.Contact")])
+      client_account_id = create_test_account(db, email: "client-mismatch@example.com",
+        roles: ["iam.Roles.client_reader"], default_role: "iam.Roles.client_reader")
+      client_verifier = "verifier_client"
+      client_params = make_authorize_params(client_case_client_id, "https://app.example.com/cb",
+        code_challenge: s256_challenge(client_verifier), state: nil)
+      client_issued = Facet::OAuth::Authorize.issue_code(db, client_account_id, client_params, "iam.Roles.client_reader")
+
+      client_ex = expect_raises(Facet::OAuth::Token::Error) do
+        Facet::OAuth::Token.call(db,
+          grant_type: "authorization_code", code: client_issued.code,
+          redirect_uri: "https://app.example.com/cb",
+          code_verifier: client_verifier, client_id: "client_someone_else")
+      end
+      client_ex.error_code.should eq("invalid_grant")
     end
   end
 
@@ -285,82 +259,80 @@ describe "OAuth::Token" do
     end
   end
 
-  it "rejects a disabled account at token time" do
+  it "rejects inactive, status-less, and role-less accounts at token time" do
     with_db do |db|
-      _, client_id = create_test_app(db, "test-app",
+      # Origin: rejects a disabled account at token time
+      redis_cleanup
+      _, disabled_client_id = create_test_app(db, "test-app",
         grants: [oauth_grant("crm.Contact", [oauth_action("read", required: true)])])
-      create_test_role(db, "reader", [oauth_perm("read", "crm.Contact")])
-      account_id = create_test_account(db, roles: ["iam.Roles.reader"], default_role: "iam.Roles.reader")
-
-      verifier = "verifier_account_disabled"
-      params = make_authorize_params(client_id, "https://app.example.com/cb",
-        code_challenge: s256_challenge(verifier), state: nil)
-      issued = Facet::OAuth::Authorize.issue_code(db, account_id, params, "iam.Roles.reader")
+      create_test_role(db, "disabled_reader", [oauth_perm("read", "crm.Contact")])
+      disabled_account_id = create_test_account(db, email: "disabled@example.com",
+        roles: ["iam.Roles.disabled_reader"], default_role: "iam.Roles.disabled_reader")
+      disabled_verifier = "verifier_account_disabled"
+      disabled_params = make_authorize_params(disabled_client_id, "https://app.example.com/cb",
+        code_challenge: s256_challenge(disabled_verifier), state: nil)
+      disabled_issued = Facet::OAuth::Authorize.issue_code(db, disabled_account_id, disabled_params, "iam.Roles.disabled_reader")
 
       db.exec("UPDATE projections SET content = jsonb_set(content, '{status}', to_jsonb($2::text)) " \
               "WHERE domain = 'iam' AND doc_type = 'Account' AND id = $1",
-        account_id, "disabled")
+        disabled_account_id, "disabled")
 
-      ex = expect_raises(Facet::OAuth::Token::Error) do
+      disabled_ex = expect_raises(Facet::OAuth::Token::Error) do
         Facet::OAuth::Token.call(db,
-          grant_type: "authorization_code", code: issued.code,
+          grant_type: "authorization_code", code: disabled_issued.code,
           redirect_uri: "https://app.example.com/cb",
-          code_verifier: verifier, client_id: client_id)
+          code_verifier: disabled_verifier, client_id: disabled_client_id)
       end
-      ex.error_code.should eq("invalid_grant")
-      ex.message.to_s.should contain("Account is not active")
-    end
-  end
+      disabled_ex.error_code.should eq("invalid_grant")
+      disabled_ex.message.to_s.should contain("Account is not active")
 
-  it "rejects a token when the account holds no status (fail closed)" do
-    with_db do |db|
-      _, client_id = create_test_app(db, "test-app",
+      # Origin: rejects a token when the account holds no status (fail closed)
+      redis_cleanup
+      _, no_status_client_id = create_test_app(db, "test-app",
         grants: [oauth_grant("crm.Contact", [oauth_action("read", required: true)])])
-      create_test_role(db, "reader", [oauth_perm("read", "crm.Contact")])
-      account_id = create_test_account(db, roles: ["iam.Roles.reader"], default_role: "iam.Roles.reader")
-
-      verifier = "verifier_account_no_status"
-      params = make_authorize_params(client_id, "https://app.example.com/cb",
-        code_challenge: s256_challenge(verifier), state: nil)
-      issued = Facet::OAuth::Authorize.issue_code(db, account_id, params, "iam.Roles.reader")
+      create_test_role(db, "no_status_reader", [oauth_perm("read", "crm.Contact")])
+      no_status_account_id = create_test_account(db, email: "no-status@example.com",
+        roles: ["iam.Roles.no_status_reader"], default_role: "iam.Roles.no_status_reader")
+      no_status_verifier = "verifier_account_no_status"
+      no_status_params = make_authorize_params(no_status_client_id, "https://app.example.com/cb",
+        code_challenge: s256_challenge(no_status_verifier), state: nil)
+      no_status_issued = Facet::OAuth::Authorize.issue_code(db, no_status_account_id, no_status_params, "iam.Roles.no_status_reader")
 
       db.exec("UPDATE projections SET content = content - 'status' " \
-              "WHERE domain = 'iam' AND doc_type = 'Account' AND id = $1", account_id)
+              "WHERE domain = 'iam' AND doc_type = 'Account' AND id = $1", no_status_account_id)
 
-      ex = expect_raises(Facet::OAuth::Token::Error) do
+      no_status_ex = expect_raises(Facet::OAuth::Token::Error) do
         Facet::OAuth::Token.call(db,
-          grant_type: "authorization_code", code: issued.code,
+          grant_type: "authorization_code", code: no_status_issued.code,
           redirect_uri: "https://app.example.com/cb",
-          code_verifier: verifier, client_id: client_id)
+          code_verifier: no_status_verifier, client_id: no_status_client_id)
       end
-      ex.error_code.should eq("invalid_grant")
-      ex.message.to_s.should contain("Account is not active")
-    end
-  end
+      no_status_ex.error_code.should eq("invalid_grant")
+      no_status_ex.message.to_s.should contain("Account is not active")
 
-  it "rejects a token when the account lost the elected role" do
-    with_db do |db|
-      _, client_id = create_test_app(db, "test-app",
+      # Origin: rejects a token when the account lost the elected role
+      redis_cleanup
+      _, removed_role_client_id = create_test_app(db, "test-app",
         grants: [oauth_grant("crm.Contact", [oauth_action("read", required: true)])])
-      create_test_role(db, "reader", [oauth_perm("read", "crm.Contact")])
-      account_id = create_test_account(db, roles: ["iam.Roles.reader"], default_role: "iam.Roles.reader")
-
-      verifier = "verifier_account_role_removed"
-      params = make_authorize_params(client_id, "https://app.example.com/cb",
-        code_challenge: s256_challenge(verifier), state: nil)
-      issued = Facet::OAuth::Authorize.issue_code(db, account_id, params, "iam.Roles.reader")
+      create_test_role(db, "removed_role_reader", [oauth_perm("read", "crm.Contact")])
+      removed_role_account_id = create_test_account(db, email: "role-removed@example.com",
+        roles: ["iam.Roles.removed_role_reader"], default_role: "iam.Roles.removed_role_reader")
+      removed_role_verifier = "verifier_account_role_removed"
+      removed_role_params = make_authorize_params(removed_role_client_id, "https://app.example.com/cb",
+        code_challenge: s256_challenge(removed_role_verifier), state: nil)
+      removed_role_issued = Facet::OAuth::Authorize.issue_code(db, removed_role_account_id, removed_role_params, "iam.Roles.removed_role_reader")
 
       db.exec("UPDATE projections SET content = jsonb_set(content, '{roles}', '[]'::jsonb) " \
-              "WHERE domain = 'iam' AND doc_type = 'Account' AND id = $1", account_id)
+              "WHERE domain = 'iam' AND doc_type = 'Account' AND id = $1", removed_role_account_id)
 
-      ex = expect_raises(Facet::OAuth::Token::Error) do
+      removed_role_ex = expect_raises(Facet::OAuth::Token::Error) do
         Facet::OAuth::Token.call(db,
-          grant_type: "authorization_code", code: issued.code,
+          grant_type: "authorization_code", code: removed_role_issued.code,
           redirect_uri: "https://app.example.com/cb",
-          code_verifier: verifier, client_id: client_id)
+          code_verifier: removed_role_verifier, client_id: removed_role_client_id)
       end
-      ex.error_code.should eq("invalid_grant")
-      ex.message.to_s.should contain("no longer assigned")
+      removed_role_ex.error_code.should eq("invalid_grant")
+      removed_role_ex.message.to_s.should contain("no longer assigned")
     end
   end
 
@@ -446,13 +418,14 @@ describe "OAuth::Token" do
     end
   end
 
-  it "does not consume the code when the DPoP proof fails — the same code exchanges after a corrected proof (B-55)" do
+  it "marks DPoP proofs at issuance and rejects replay on a later exchange" do
     with_db do |db|
+      # Origin: does not consume the code when the DPoP proof fails — the same code exchanges after a corrected proof (B-55)
+      redis_cleanup
       _, client_id = create_test_app(db, "test-app",
         grants: [oauth_grant("crm.Contact", [oauth_action("read", required: true)])])
       create_test_role(db, "reader", [oauth_perm("read", "crm.Contact")])
       account_id = create_test_account(db, roles: ["iam.Roles.reader"], default_role: "iam.Roles.reader")
-
       verifier = "verifier_dpop_recover"
       challenge = s256_challenge(verifier)
       params = make_authorize_params(client_id, "https://app.example.com/cb",
@@ -487,6 +460,43 @@ describe "OAuth::Token" do
 
       decoded = Facet::IAM::JWT.decode(result.access_token, Facet::IAM::TokenEmitter.keys)
       decoded.payload["cnf"].as_h["jkt"].as_s.should eq(pair.jkt)
+
+      # Origin: marks the proof at the hoisted verification — a reused jti on a later exchange fails as a replay (B-55)
+      redis_cleanup
+      _, replay_client_id = create_test_app(db, "test-app",
+        grants: [oauth_grant("crm.Contact", [oauth_action("read", required: true)])])
+      create_test_role(db, "replay_reader", [oauth_perm("read", "crm.Contact")])
+      replay_account_id = create_test_account(db, email: "dpop-replay@example.com",
+        roles: ["iam.Roles.replay_reader"], default_role: "iam.Roles.replay_reader")
+      replay_verifier = "verifier_dpop_replay"
+      replay_params = make_authorize_params(replay_client_id, "https://app.example.com/cb",
+        code_challenge: s256_challenge(replay_verifier), state: nil)
+
+      replay_htu = "https://localhost:3000/OAuth/token"
+      replay_pair = dpop_key_pair
+      replay_proof = sign_dpop_proof(replay_pair, htm: "POST", htu: replay_htu)
+
+      # The first exchange consumes its code with the proof; the hoisted
+      # verification marks `(jkt, jti)` in the replay cache.
+      replay_issued1 = Facet::OAuth::Authorize.issue_code(db, replay_account_id, replay_params, "iam.Roles.replay_reader")
+      first_replay_result = Facet::OAuth::Token.call(db,
+        grant_type: "authorization_code", code: replay_issued1.code,
+        redirect_uri: "https://app.example.com/cb",
+        code_verifier: replay_verifier, client_id: replay_client_id,
+        dpop_proof: replay_proof, htu: replay_htu)
+      first_replay_result.token_type.should eq("DPoP")
+
+      # A second exchange reusing the same proof (same `jti`) fails as a
+      # replay — the hoisted pass is the only verification, and it registers.
+      replay_issued2 = Facet::OAuth::Authorize.issue_code(db, replay_account_id, replay_params, "iam.Roles.replay_reader")
+      replay_ex = expect_raises(Facet::OAuth::Token::Error, /replay/) do
+        Facet::OAuth::Token.call(db,
+          grant_type: "authorization_code", code: replay_issued2.code,
+          redirect_uri: "https://app.example.com/cb",
+          code_verifier: replay_verifier, client_id: replay_client_id,
+          dpop_proof: replay_proof, htu: replay_htu)
+      end
+      replay_ex.error_code.should eq("invalid_dpop_proof")
     end
   end
 
@@ -538,45 +548,6 @@ describe "OAuth::Token" do
       session_id = result.refresh_token.split('.', 2)[0]
       loaded = Facet::IAM::RedisSession.load(session_id).not_nil!
       loaded.dpop_jkt.should eq(pair.jkt)
-    end
-  end
-
-  it "marks the proof at the hoisted verification — a reused jti on a later exchange fails as a replay (B-55)" do
-    with_db do |db|
-      _, client_id = create_test_app(db, "test-app",
-        grants: [oauth_grant("crm.Contact", [oauth_action("read", required: true)])])
-      create_test_role(db, "reader", [oauth_perm("read", "crm.Contact")])
-      account_id = create_test_account(db, roles: ["iam.Roles.reader"], default_role: "iam.Roles.reader")
-
-      verifier = "verifier_dpop_replay"
-      challenge = s256_challenge(verifier)
-      params = make_authorize_params(client_id, "https://app.example.com/cb",
-        code_challenge: challenge, state: nil)
-
-      htu = "https://localhost:3000/OAuth/token"
-      pair = dpop_key_pair
-      proof = sign_dpop_proof(pair, htm: "POST", htu: htu)
-
-      exchange = ->(code : String) {
-        Facet::OAuth::Token.call(db,
-          grant_type: "authorization_code", code: code,
-          redirect_uri: "https://app.example.com/cb",
-          code_verifier: verifier, client_id: client_id,
-          dpop_proof: proof, htu: htu)
-      }
-
-      # The first exchange consumes its code with the proof; the hoisted
-      # verification marks `(jkt, jti)` in the replay cache.
-      issued1 = Facet::OAuth::Authorize.issue_code(db, account_id, params, "iam.Roles.reader")
-      exchange.call(issued1.code).token_type.should eq("DPoP")
-
-      # A second exchange reusing the same proof (same `jti`) fails as a
-      # replay — the hoisted pass is the only verification, and it registers.
-      issued2 = Facet::OAuth::Authorize.issue_code(db, account_id, params, "iam.Roles.reader")
-      ex = expect_raises(Facet::OAuth::Token::Error, /replay/) do
-        exchange.call(issued2.code)
-      end
-      ex.error_code.should eq("invalid_dpop_proof")
     end
   end
 

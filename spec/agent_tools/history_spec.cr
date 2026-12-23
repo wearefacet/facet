@@ -32,7 +32,7 @@ end
 # - `get_links` returns the projection's precomputed `links` column for a
 #   document that points to another (a `reference` field populated).
 # - A denied read on the target surfaces as `NotFound` (non-disclosing).
-describe "AgentTools::History" do
+describe "AgentTools::History", tags: "db" do
   before_each do
     with_db do |db|
       seed_iam_doctypes(db)

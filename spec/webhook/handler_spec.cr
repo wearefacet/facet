@@ -127,7 +127,7 @@ def aggregate_child_message(parent_doc_id, child_doctype, child_doc_id, *, mutat
 end
 
 module Facet
-  describe Facet::Webhook::Handler do
+  describe Facet::Webhook::Handler, tags: "db" do
     # `background_jobs` is not in the global truncation list — clean it per
     # example (mirrors `spec/jobs/manager_spec.cr`). The manager is
     # installed in enqueue-only mode (no worker), so enqueues insert rows
@@ -143,7 +143,8 @@ module Facet
 
     # ── Happy path ─────────────────────────────────────────────────────
 
-    it "enqueues exactly one webhook_delivery row with the right payload shape" do
+    it "enqueues deliveries and enforces event filters, RBAC and payload metadata" do
+      # enqueues exactly one webhook_delivery row with the right payload shape
       with_db do |db|
         seed_webhook_source(db)
         role_id = seed_role(db, "inv_reader", [{"action" => "read", "on" => "sales.Invoice"}])
@@ -173,9 +174,15 @@ module Facet
         payload["url"].as_s.should eq("https://receiver.test/hook")
         payload["secret"].as_s.should eq("secret-key-123456")
       end
-    end
 
-    it "does nothing when no webhook matches the source doctype" do
+      # does nothing when no webhook matches the source doctype
+      Facet::Jobs::Manager.reset!
+      db_truncate_mutations
+      Facet::Doctype::DefinitionStore.cache.clear
+      Facet::Grants::Registry.mark_stale
+      Fiber.current.auth_context = nil
+      with_db(&.exec("DELETE FROM background_jobs"))
+      Facet::Jobs::Manager.instance = Facet::Jobs::Manager.new
       with_db do |db|
         seed_webhook_source(db)
         role_id = seed_role(db, "inv_reader", [{"action" => "read", "on" => "sales.Invoice"}])
@@ -187,11 +194,16 @@ module Facet
 
         delivery_count(db).should eq(0)
       end
-    end
 
-    # ── Reentrancy ─────────────────────────────────────────────────────
-
-    it "skips a reentrant message without enqueuing" do
+      # skips a reentrant message without enqueuing
+      # ── Reentrancy ─────────────────────────────────────────────────────
+      Facet::Jobs::Manager.reset!
+      db_truncate_mutations
+      Facet::Doctype::DefinitionStore.cache.clear
+      Facet::Grants::Registry.mark_stale
+      Fiber.current.auth_context = nil
+      with_db(&.exec("DELETE FROM background_jobs"))
+      Facet::Jobs::Manager.instance = Facet::Jobs::Manager.new
       with_db do |db|
         seed_webhook_source(db)
         role_id = seed_role(db, "inv_reader", [{"action" => "read", "on" => "sales.Invoice"}])
@@ -203,11 +215,16 @@ module Facet
 
         delivery_count(db).should eq(0)
       end
-    end
 
-    # ── Event filter ───────────────────────────────────────────────────
-
-    it "filters bindings by event name" do
+      # filters bindings by event name
+      # ── Event filter ───────────────────────────────────────────────────
+      Facet::Jobs::Manager.reset!
+      db_truncate_mutations
+      Facet::Doctype::DefinitionStore.cache.clear
+      Facet::Grants::Registry.mark_stale
+      Fiber.current.auth_context = nil
+      with_db(&.exec("DELETE FROM background_jobs"))
+      Facet::Jobs::Manager.instance = Facet::Jobs::Manager.new
       with_db do |db|
         seed_webhook_source(db)
         role_id = seed_role(db, "inv_reader", [{"action" => "read", "on" => "sales.Invoice"}])
@@ -228,9 +245,15 @@ module Facet
         payloads.size.should eq(3)
         payloads.map(&.["webhook_id"].as_s).sort!.should eq(["wh-all", "wh-all", "wh-created"])
       end
-    end
 
-    it "never fires a webhook whose events list is empty" do
+      # never fires a webhook whose events list is empty
+      Facet::Jobs::Manager.reset!
+      db_truncate_mutations
+      Facet::Doctype::DefinitionStore.cache.clear
+      Facet::Grants::Registry.mark_stale
+      Fiber.current.auth_context = nil
+      with_db(&.exec("DELETE FROM background_jobs"))
+      Facet::Jobs::Manager.instance = Facet::Jobs::Manager.new
       with_db do |db|
         seed_webhook_source(db)
         role_id = seed_role(db, "inv_reader", [{"action" => "read", "on" => "sales.Invoice"}])
@@ -242,9 +265,15 @@ module Facet
 
         delivery_count(db).should eq(0)
       end
-    end
 
-    it "does not fire a match-all webhook on a notified event" do
+      # does not fire a match-all webhook on a notified event
+      Facet::Jobs::Manager.reset!
+      db_truncate_mutations
+      Facet::Doctype::DefinitionStore.cache.clear
+      Facet::Grants::Registry.mark_stale
+      Fiber.current.auth_context = nil
+      with_db(&.exec("DELETE FROM background_jobs"))
+      Facet::Jobs::Manager.instance = Facet::Jobs::Manager.new
       with_db do |db|
         seed_webhook_source(db)
         role_id = seed_role(db, "inv_reader", [{"action" => "read", "on" => "sales.Invoice"}])
@@ -256,9 +285,15 @@ module Facet
 
         delivery_count(db).should eq(0)
       end
-    end
 
-    it "fires only webhooks whose events list explicitly includes notified" do
+      # fires only webhooks whose events list explicitly includes notified
+      Facet::Jobs::Manager.reset!
+      db_truncate_mutations
+      Facet::Doctype::DefinitionStore.cache.clear
+      Facet::Grants::Registry.mark_stale
+      Fiber.current.auth_context = nil
+      with_db(&.exec("DELETE FROM background_jobs"))
+      Facet::Jobs::Manager.instance = Facet::Jobs::Manager.new
       with_db do |db|
         seed_webhook_source(db)
         role_id = seed_role(db, "inv_reader", [{"action" => "read", "on" => "sales.Invoice"}])
@@ -279,11 +314,16 @@ module Facet
         payloads.first["content"]["id"].as_s.should eq("inv-1")
         payloads.first["content"]["notification"]["title"].as_s.should eq("Leave approved")
       end
-    end
 
-    # ── Multiple bindings ──────────────────────────────────────────────
-
-    it "enqueues one row per matching webhook on the same source" do
+      # enqueues one row per matching webhook on the same source
+      # ── Multiple bindings ──────────────────────────────────────────────
+      Facet::Jobs::Manager.reset!
+      db_truncate_mutations
+      Facet::Doctype::DefinitionStore.cache.clear
+      Facet::Grants::Registry.mark_stale
+      Fiber.current.auth_context = nil
+      with_db(&.exec("DELETE FROM background_jobs"))
+      Facet::Jobs::Manager.instance = Facet::Jobs::Manager.new
       with_db do |db|
         seed_webhook_source(db)
         role_id = seed_role(db, "inv_reader", [{"action" => "read", "on" => "sales.Invoice"}])
@@ -299,11 +339,16 @@ module Facet
         ids.should contain("wh-a")
         ids.should contain("wh-b")
       end
-    end
 
-    # ── Per-binding decision (one failing binding does not block the rest)
-
-    it "decides each binding independently: a disabled-account binding produces no row while the other enqueues" do
+      # decides each binding independently: a disabled-account binding produces no row while the other enqueues
+      # ── Per-binding decision (one failing binding does not block the rest)
+      Facet::Jobs::Manager.reset!
+      db_truncate_mutations
+      Facet::Doctype::DefinitionStore.cache.clear
+      Facet::Grants::Registry.mark_stale
+      Fiber.current.auth_context = nil
+      with_db(&.exec("DELETE FROM background_jobs"))
+      Facet::Jobs::Manager.instance = Facet::Jobs::Manager.new
       with_db do |db|
         seed_webhook_source(db)
         role_id = seed_role(db, "inv_reader", [{"action" => "read", "on" => "sales.Invoice"}])
@@ -322,11 +367,16 @@ module Facet
         delivery_count(db).should eq(1)
         delivery_payloads(db).first["webhook_id"].as_s.should eq("wh-ok")
       end
-    end
 
-    # ── Enqueue-time RBAC (decision 8) ─────────────────────────────────
-
-    it "enqueues when the binding is valid and the bound role can read the source (default state)" do
+      # enqueues when the binding is valid and the bound role can read the source (default state)
+      # ── Enqueue-time RBAC (decision 8) ─────────────────────────────────
+      Facet::Jobs::Manager.reset!
+      db_truncate_mutations
+      Facet::Doctype::DefinitionStore.cache.clear
+      Facet::Grants::Registry.mark_stale
+      Fiber.current.auth_context = nil
+      with_db(&.exec("DELETE FROM background_jobs"))
+      Facet::Jobs::Manager.instance = Facet::Jobs::Manager.new
       with_db do |db|
         seed_webhook_source(db)
         role_id = seed_role(db, "inv_reader", [{"action" => "read", "on" => "sales.Invoice"}])
@@ -338,9 +388,15 @@ module Facet
 
         delivery_count(db).should eq(1)
       end
-    end
 
-    it "skips when the role was revoked from the account" do
+      # skips when the role was revoked from the account
+      Facet::Jobs::Manager.reset!
+      db_truncate_mutations
+      Facet::Doctype::DefinitionStore.cache.clear
+      Facet::Grants::Registry.mark_stale
+      Fiber.current.auth_context = nil
+      with_db(&.exec("DELETE FROM background_jobs"))
+      Facet::Jobs::Manager.instance = Facet::Jobs::Manager.new
       with_db do |db|
         seed_webhook_source(db)
         role_id = seed_role(db, "inv_reader", [{"action" => "read", "on" => "sales.Invoice"}])
@@ -356,9 +412,15 @@ module Facet
 
         delivery_count(db).should eq(0)
       end
-    end
 
-    it "skips when the bound account is not active" do
+      # skips when the bound account is not active
+      Facet::Jobs::Manager.reset!
+      db_truncate_mutations
+      Facet::Doctype::DefinitionStore.cache.clear
+      Facet::Grants::Registry.mark_stale
+      Fiber.current.auth_context = nil
+      with_db(&.exec("DELETE FROM background_jobs"))
+      Facet::Jobs::Manager.instance = Facet::Jobs::Manager.new
       with_db do |db|
         seed_webhook_source(db)
         role_id = seed_role(db, "inv_reader", [{"action" => "read", "on" => "sales.Invoice"}])
@@ -374,9 +436,15 @@ module Facet
 
         delivery_count(db).should eq(0)
       end
-    end
 
-    it "skips when the bound role projection is deleted" do
+      # skips when the bound role projection is deleted
+      Facet::Jobs::Manager.reset!
+      db_truncate_mutations
+      Facet::Doctype::DefinitionStore.cache.clear
+      Facet::Grants::Registry.mark_stale
+      Fiber.current.auth_context = nil
+      with_db(&.exec("DELETE FROM background_jobs"))
+      Facet::Jobs::Manager.instance = Facet::Jobs::Manager.new
       with_db do |db|
         seed_webhook_source(db)
         role_id = seed_role(db, "inv_reader", [{"action" => "read", "on" => "sales.Invoice"}])
@@ -389,9 +457,15 @@ module Facet
 
         delivery_count(db).should eq(0)
       end
-    end
 
-    it "skips when the webhook is disabled" do
+      # skips when the webhook is disabled
+      Facet::Jobs::Manager.reset!
+      db_truncate_mutations
+      Facet::Doctype::DefinitionStore.cache.clear
+      Facet::Grants::Registry.mark_stale
+      Fiber.current.auth_context = nil
+      with_db(&.exec("DELETE FROM background_jobs"))
+      Facet::Jobs::Manager.instance = Facet::Jobs::Manager.new
       with_db do |db|
         seed_webhook_source(db)
         role_id = seed_role(db, "inv_reader", [{"action" => "read", "on" => "sales.Invoice"}])
@@ -403,9 +477,15 @@ module Facet
 
         delivery_count(db).should eq(0)
       end
-    end
 
-    it "skips when the source document is not readable by the bound role" do
+      # skips when the source document is not readable by the bound role
+      Facet::Jobs::Manager.reset!
+      db_truncate_mutations
+      Facet::Doctype::DefinitionStore.cache.clear
+      Facet::Grants::Registry.mark_stale
+      Fiber.current.auth_context = nil
+      with_db(&.exec("DELETE FROM background_jobs"))
+      Facet::Jobs::Manager.instance = Facet::Jobs::Manager.new
       with_db do |db|
         seed_webhook_source(db)
         # The role can read a different doctype only — `sales.Invoice` is
@@ -419,9 +499,15 @@ module Facet
 
         delivery_count(db).should eq(0)
       end
-    end
 
-    it "skips a webhook with no bound account/role" do
+      # skips a webhook with no bound account/role
+      Facet::Jobs::Manager.reset!
+      db_truncate_mutations
+      Facet::Doctype::DefinitionStore.cache.clear
+      Facet::Grants::Registry.mark_stale
+      Fiber.current.auth_context = nil
+      with_db(&.exec("DELETE FROM background_jobs"))
+      Facet::Jobs::Manager.instance = Facet::Jobs::Manager.new
       with_db do |db|
         seed_webhook_source(db)
         # A system-bypass create leaves account_id / role_id unset — the
@@ -433,9 +519,15 @@ module Facet
 
         delivery_count(db).should eq(0)
       end
-    end
 
-    it "skips when the webhook projection was deleted after the registry build" do
+      # skips when the webhook projection was deleted after the registry build
+      Facet::Jobs::Manager.reset!
+      db_truncate_mutations
+      Facet::Doctype::DefinitionStore.cache.clear
+      Facet::Grants::Registry.mark_stale
+      Fiber.current.auth_context = nil
+      with_db(&.exec("DELETE FROM background_jobs"))
+      Facet::Jobs::Manager.instance = Facet::Jobs::Manager.new
       with_db do |db|
         seed_webhook_source(db)
         role_id = seed_role(db, "inv_reader", [{"action" => "read", "on" => "sales.Invoice"}])
@@ -453,11 +545,16 @@ module Facet
 
         delivery_count(db).should eq(0)
       end
-    end
 
-    # ── Aggregate child_changed events (opt-in, child-visibility gate) ──
-
-    it "fires only webhooks whose events list explicitly includes child_changed" do
+      # fires only webhooks whose events list explicitly includes child_changed
+      # ── Aggregate child_changed events (opt-in, child-visibility gate) ──
+      Facet::Jobs::Manager.reset!
+      db_truncate_mutations
+      Facet::Doctype::DefinitionStore.cache.clear
+      Facet::Grants::Registry.mark_stale
+      Fiber.current.auth_context = nil
+      with_db(&.exec("DELETE FROM background_jobs"))
+      Facet::Jobs::Manager.instance = Facet::Jobs::Manager.new
       with_db do |db|
         seed_aggregate_webhook_source(db)
         role_id = seed_role(db, "order_reader", [
@@ -483,9 +580,15 @@ module Facet
         payloads.first["content"]["id"].as_s.should eq("ord-1")
         payloads.first["content"]["child"]["doc_id"].as_s.should eq("line-1")
       end
-    end
 
-    it "does not fire a match-all webhook on a child_changed event" do
+      # does not fire a match-all webhook on a child_changed event
+      Facet::Jobs::Manager.reset!
+      db_truncate_mutations
+      Facet::Doctype::DefinitionStore.cache.clear
+      Facet::Grants::Registry.mark_stale
+      Fiber.current.auth_context = nil
+      with_db(&.exec("DELETE FROM background_jobs"))
+      Facet::Jobs::Manager.instance = Facet::Jobs::Manager.new
       with_db do |db|
         seed_aggregate_webhook_source(db)
         role_id = seed_role(db, "order_reader", [
@@ -500,9 +603,15 @@ module Facet
 
         delivery_count(db).should eq(0)
       end
-    end
 
-    it "skips with ChildUnreadable when the bound role cannot read the child" do
+      # skips with ChildUnreadable when the bound role cannot read the child
+      Facet::Jobs::Manager.reset!
+      db_truncate_mutations
+      Facet::Doctype::DefinitionStore.cache.clear
+      Facet::Grants::Registry.mark_stale
+      Fiber.current.auth_context = nil
+      with_db(&.exec("DELETE FROM background_jobs"))
+      Facet::Jobs::Manager.instance = Facet::Jobs::Manager.new
       with_db do |db|
         seed_aggregate_webhook_source(db)
         # The role reads the parent only — step 6 passes, step 7 fails.
@@ -525,9 +634,15 @@ module Facet
           Facet::Webhook::AuthCheck.skip_label(gate.as(Facet::Webhook::AuthCheck::SkipReason)).should contain("child")
         end
       end
-    end
 
-    it "passes the child-visibility step when the bound role reads both documents" do
+      # passes the child-visibility step when the bound role reads both documents
+      Facet::Jobs::Manager.reset!
+      db_truncate_mutations
+      Facet::Doctype::DefinitionStore.cache.clear
+      Facet::Grants::Registry.mark_stale
+      Fiber.current.auth_context = nil
+      with_db(&.exec("DELETE FROM background_jobs"))
+      Facet::Jobs::Manager.instance = Facet::Jobs::Manager.new
       with_db do |db|
         seed_aggregate_webhook_source(db)
         role_id = seed_role(db, "order_reader", [
@@ -544,9 +659,15 @@ module Facet
           gate.should be_a(Facet::Webhook::AuthCheck::Pass)
         end
       end
-    end
 
-    it "skips with ChannelClosed when the bound role's connectivity drops the webhook channel" do
+      # skips with ChannelClosed when the bound role's connectivity drops the webhook channel
+      Facet::Jobs::Manager.reset!
+      db_truncate_mutations
+      Facet::Doctype::DefinitionStore.cache.clear
+      Facet::Grants::Registry.mark_stale
+      Fiber.current.auth_context = nil
+      with_db(&.exec("DELETE FROM background_jobs"))
+      Facet::Jobs::Manager.instance = Facet::Jobs::Manager.new
       with_db do |db|
         seed_webhook_source(db)
         role_id = seed_role(db, "wh_gated", [{"action" => "read", "on" => "sales.Invoice"}])
@@ -570,9 +691,15 @@ module Facet
             .should contain("connectivity")
         end
       end
-    end
 
-    it "keeps delivering when the bound role carries the webhook channel" do
+      # keeps delivering when the bound role carries the webhook channel
+      Facet::Jobs::Manager.reset!
+      db_truncate_mutations
+      Facet::Doctype::DefinitionStore.cache.clear
+      Facet::Grants::Registry.mark_stale
+      Fiber.current.auth_context = nil
+      with_db(&.exec("DELETE FROM background_jobs"))
+      Facet::Jobs::Manager.instance = Facet::Jobs::Manager.new
       with_db do |db|
         seed_webhook_source(db)
         role_id = seed_role(db, "wh_open", [{"action" => "read", "on" => "sales.Invoice"}])
@@ -584,9 +711,15 @@ module Facet
           gate.should be_a(Facet::Webhook::AuthCheck::Pass)
         end
       end
-    end
 
-    it "fails closed on a child_changed payload without a usable child pointer" do
+      # fails closed on a child_changed payload without a usable child pointer
+      Facet::Jobs::Manager.reset!
+      db_truncate_mutations
+      Facet::Doctype::DefinitionStore.cache.clear
+      Facet::Grants::Registry.mark_stale
+      Fiber.current.auth_context = nil
+      with_db(&.exec("DELETE FROM background_jobs"))
+      Facet::Jobs::Manager.instance = Facet::Jobs::Manager.new
       with_db do |db|
         seed_aggregate_webhook_source(db)
         role_id = seed_role(db, "order_reader", [
@@ -612,11 +745,16 @@ module Facet
           gate.should eq(Facet::Webhook::AuthCheck::SkipReason::ChildUnreadable)
         end
       end
-    end
 
-    # ── Reconciler path (skip set + original emitted_at) ───────────────
-
-    it "skips bindings named in skip_webhook_ids before the RBAC gate" do
+      # skips bindings named in skip_webhook_ids before the RBAC gate
+      # ── Reconciler path (skip set + original emitted_at) ───────────────
+      Facet::Jobs::Manager.reset!
+      db_truncate_mutations
+      Facet::Doctype::DefinitionStore.cache.clear
+      Facet::Grants::Registry.mark_stale
+      Fiber.current.auth_context = nil
+      with_db(&.exec("DELETE FROM background_jobs"))
+      Facet::Jobs::Manager.instance = Facet::Jobs::Manager.new
       with_db do |db|
         seed_webhook_source(db)
         role_id = seed_role(db, "inv_reader", [{"action" => "read", "on" => "sales.Invoice"}])
@@ -634,9 +772,15 @@ module Facet
         payloads.size.should eq(1)
         payloads.first["webhook_id"].as_s.should eq("wh-fire")
       end
-    end
 
-    it "stamps the emitted_at header on the payload when the message carries one" do
+      # stamps the emitted_at header on the payload when the message carries one
+      Facet::Jobs::Manager.reset!
+      db_truncate_mutations
+      Facet::Doctype::DefinitionStore.cache.clear
+      Facet::Grants::Registry.mark_stale
+      Fiber.current.auth_context = nil
+      with_db(&.exec("DELETE FROM background_jobs"))
+      Facet::Jobs::Manager.instance = Facet::Jobs::Manager.new
       with_db do |db|
         seed_webhook_source(db)
         role_id = seed_role(db, "inv_reader", [{"action" => "read", "on" => "sales.Invoice"}])
@@ -654,9 +798,15 @@ module Facet
         payloads.size.should eq(1)
         payloads.first["emitted_at"].as_s.should eq("2026-01-02T03:04:05Z")
       end
-    end
 
-    it "carries the source commit LSN from the event header onto the payload" do
+      # carries the source commit LSN from the event header onto the payload
+      Facet::Jobs::Manager.reset!
+      db_truncate_mutations
+      Facet::Doctype::DefinitionStore.cache.clear
+      Facet::Grants::Registry.mark_stale
+      Fiber.current.auth_context = nil
+      with_db(&.exec("DELETE FROM background_jobs"))
+      Facet::Jobs::Manager.instance = Facet::Jobs::Manager.new
       with_db do |db|
         seed_webhook_source(db)
         role_id = seed_role(db, "inv_reader", [{"action" => "read", "on" => "sales.Invoice"}])
@@ -671,9 +821,15 @@ module Facet
         payloads.size.should eq(1)
         payloads.first["lsn"].as_s.should eq("16/B374D848")
       end
-    end
 
-    it "omits the lsn field when the event carries no commit position" do
+      # omits the lsn field when the event carries no commit position
+      Facet::Jobs::Manager.reset!
+      db_truncate_mutations
+      Facet::Doctype::DefinitionStore.cache.clear
+      Facet::Grants::Registry.mark_stale
+      Fiber.current.auth_context = nil
+      with_db(&.exec("DELETE FROM background_jobs"))
+      Facet::Jobs::Manager.instance = Facet::Jobs::Manager.new
       with_db do |db|
         seed_webhook_source(db)
         role_id = seed_role(db, "inv_reader", [{"action" => "read", "on" => "sales.Invoice"}])
@@ -685,6 +841,7 @@ module Facet
 
         delivery_payloads(db).first["lsn"]?.should be_nil
       end
+
     end
   end
 end

@@ -54,7 +54,7 @@ def seed_csrf_person : String
   "identity.Person.#{person_id}"
 end
 
-describe "document write routes CSRF gate" do
+describe "document write routes CSRF gate", tags: "db" do
   before_each do
     seed_csrf_doctypes
   end
@@ -236,7 +236,7 @@ describe "document routes media gate" do
     resp.body.should contain("Invalid JSON body")
   end
 
-  it "keeps the no-Content-Type tolerance on create" do
+  it "keeps the no-Content-Type tolerance on create", tags: "db" do
     request = HTTP::Request.new(
       "POST", "/Api/core/Domain",
       HTTP::Headers{"X-Requested-With" => "XMLHttpRequest"},

@@ -13,7 +13,7 @@ module Facet
         end
       end
 
-      describe "Redis implementation" do
+      describe "Redis implementation", tags: "redis" do
         # A closed loopback port keeps both examples deterministic: the
         # suite never requires a live Redis, and a real endpoint would
         # turn the fail-open assertions into environment-dependent ones.

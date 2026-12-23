@@ -13,135 +13,111 @@ module Facet
       end
 
       describe "#validate" do
-        fd = FieldDefinition.new(type: PeriodType.new)
-
-        it "passes for a valid {start, end} object with ISO 8601 datetimes" do
+        it "checks datetime range input by case and degrades truncated bounds" do
+          # checks datetime range input by case
+          # passes for a valid {start, end} object with ISO 8601 datetimes
           errors = [] of Facet::ValidationError
-          value = JSON.parse(%({"start":"2026-01-01T00:00:00Z","end":"2026-02-01T00:00:00Z"}))
-          subject.validate(value, fd, "tenure", errors)
+          subject.validate(JSON.parse(%({"start":"2026-01-01T00:00:00Z","end":"2026-02-01T00:00:00Z"})), FieldDefinition.new(type: PeriodType.new), "tenure", errors)
           errors.should be_empty
-        end
 
-        it "passes with timezone offsets in the datetimes" do
+          # passes with timezone offsets in the datetimes
           errors = [] of Facet::ValidationError
-          value = JSON.parse(%({"start":"2026-01-01T00:00:00+02:00","end":"2026-02-01T00:00:00Z"}))
-          subject.validate(value, fd, "tenure", errors)
+          subject.validate(JSON.parse(%({"start":"2026-01-01T00:00:00+02:00","end":"2026-02-01T00:00:00Z"})), FieldDefinition.new(type: PeriodType.new), "tenure", errors)
           errors.should be_empty
-        end
 
-        it "rejects non-object values" do
+          # rejects non-object values
           errors = [] of Facet::ValidationError
-          subject.validate(JSON::Any.new("2026-01-01"), fd, "tenure", errors)
-          errors.size.should eq(1)
-          errors.first.message.should contain("must be an object")
-        end
+          subject.validate(JSON::Any.new("2026-01-01"), FieldDefinition.new(type: PeriodType.new), "tenure", errors)
+          errors.map { |error| {error.field || "<nil>", error.message, error.code || "<nil>"} }.should eq([{"tenure", "must be an object with 'start' and 'end' (ISO 8601 datetimes)", "invalid_type"}])
 
-        it "rejects an object missing 'end'" do
+          # rejects an object missing 'end'
           errors = [] of Facet::ValidationError
-          value = JSON.parse(%({"start":"2026-01-01T00:00:00Z"}))
-          subject.validate(value, fd, "tenure", errors)
-          errors.size.should be >= 1
-          errors.first.message.should contain("both 'start' and 'end'")
-        end
+          subject.validate(JSON.parse(%({"start":"2026-01-01T00:00:00Z"})), FieldDefinition.new(type: PeriodType.new), "tenure", errors)
+          errors.map { |error| {error.field || "<nil>", error.message, error.code || "<nil>"} }.should eq([{"tenure", "must specify both 'start' and 'end'", "required"}])
 
-        it "rejects an object where start >= end (exclusive upper bound)" do
+          # rejects an object where start >= end (exclusive upper bound)
           errors = [] of Facet::ValidationError
-          value = JSON.parse(%({"start":"2026-02-01T00:00:00Z","end":"2026-01-01T00:00:00Z"}))
-          subject.validate(value, fd, "tenure", errors)
-          errors.any?(&.message.includes?("strictly before")).should be_true
-        end
+          subject.validate(JSON.parse(%({"start":"2026-02-01T00:00:00Z","end":"2026-01-01T00:00:00Z"})), FieldDefinition.new(type: PeriodType.new), "tenure", errors)
+          errors.map { |error| {error.field || "<nil>", error.message, error.code || "<nil>"} }.should eq([{"tenure", "start must be strictly before end (period bounds are '[)' — exclusive upper)", "out_of_range"}])
 
-        it "rejects equal start and end (exclusive upper bound)" do
+          # rejects equal start and end (exclusive upper bound)
           errors = [] of Facet::ValidationError
-          value = JSON.parse(%({"start":"2026-01-01T00:00:00Z","end":"2026-01-01T00:00:00Z"}))
-          subject.validate(value, fd, "tenure", errors)
-          errors.any?(&.message.includes?("strictly before")).should be_true
-        end
+          subject.validate(JSON.parse(%({"start":"2026-01-01T00:00:00Z","end":"2026-01-01T00:00:00Z"})), FieldDefinition.new(type: PeriodType.new), "tenure", errors)
+          errors.map { |error| {error.field || "<nil>", error.message, error.code || "<nil>"} }.should eq([{"tenure", "start must be strictly before end (period bounds are '[)' — exclusive upper)", "out_of_range"}])
 
-        it "rejects plain date strings for the bounds (period requires a time)" do
+          # rejects plain date strings for the bounds (period requires a time)
           errors = [] of Facet::ValidationError
-          value = JSON.parse(%({"start":"2026-01-01","end":"2026-02-01"}))
-          subject.validate(value, fd, "tenure", errors)
-          errors.any? { |e| e.message.includes?("must include a time component") }.should be_true
-        end
+          subject.validate(JSON.parse(%({"start":"2026-01-01","end":"2026-02-01"})), FieldDefinition.new(type: PeriodType.new), "tenure", errors)
+          errors.map { |error| {error.field || "<nil>", error.message, error.code || "<nil>"} }.should eq([
+            {"tenure.start", "must include a time component (use datetime, not date, for period bounds): '2026-01-01'", "invalid_format"},
+            {"tenure.end", "must include a time component (use datetime, not date, for period bounds): '2026-02-01'", "invalid_format"},
+          ])
 
-        it "rejects an invalid ISO 8601 datetime in start" do
+          # rejects an invalid ISO 8601 datetime in start
           errors = [] of Facet::ValidationError
-          value = JSON.parse(%({"start":"not-a-date","end":"2026-02-01T00:00:00Z"}))
-          subject.validate(value, fd, "tenure", errors)
-          errors.any? { |e| e.field == "tenure.start" && e.message.includes?("not a valid ISO 8601 datetime") }.should be_true
-        end
+          subject.validate(JSON.parse(%({"start":"not-a-date","end":"2026-02-01T00:00:00Z"})), FieldDefinition.new(type: PeriodType.new), "tenure", errors)
+          errors.map { |error| {error.field || "<nil>", error.message, error.code || "<nil>"} }.should eq([{"tenure.start", "is not a valid ISO 8601 datetime: 'not-a-date'", "invalid_format"}])
 
-        it "rejects a truncated YYYY-MM bound with a validation error (no crash)" do
+          # rejects integer values for start
+          errors = [] of Facet::ValidationError
+          subject.validate(JSON.parse(%({"start":42,"end":"2026-02-01T00:00:00Z"})), FieldDefinition.new(type: PeriodType.new), "tenure", errors)
+          errors.map { |error| {error.field || "<nil>", error.message, error.code || "<nil>"} }.should eq([{"tenure.start", "must be a string (ISO 8601 datetime)", "invalid_type"}])
+
+          # rejects a truncated YYYY-MM bound with a validation error (no crash)
           # `Time.parse_iso8601` raises IndexError on `YYYY-MM`; the bound
           # must degrade to the normal validation error, never a 500.
           errors = [] of Facet::ValidationError
+          fd = FieldDefinition.new(type: PeriodType.new)
           value = JSON.parse(%({"start":"2026-01","end":"2026-06"}))
           subject.validate(value, fd, "tenure", errors)
           errors.size.should eq(2)
           errors.any? { |e| e.field == "tenure.start" && e.message.includes?("not a valid ISO 8601 datetime") }.should be_true
           errors.any? { |e| e.field == "tenure.end" && e.message.includes?("not a valid ISO 8601 datetime") }.should be_true
         end
-
-        it "rejects integer values for start" do
-          errors = [] of Facet::ValidationError
-          value = JSON.parse(%({"start":42,"end":"2026-02-01T00:00:00Z"}))
-          subject.validate(value, fd, "tenure", errors)
-          errors.any? { |e| e.field == "tenure.start" }.should be_true
-        end
       end
 
       describe "#normalize" do
-        fd = FieldDefinition.new(type: PeriodType.new)
+        it "canonicalizes each range by case" do
+          # returns the value unchanged for a non-object
+          result = subject.normalize(JSON::Any.new("2026-01-01"), FieldDefinition.new(type: PeriodType.new))
+          result.should eq(JSON::Any.new("2026-01-01"))
 
-        it "returns the value unchanged for a non-object" do
-          result = subject.normalize(JSON::Any.new("2026-01-01"), fd)
-          result.raw.should eq("2026-01-01")
-        end
-
-        it "returns the value unchanged when 'start' or 'end' is missing" do
+          # returns the value unchanged when 'start' or 'end' is missing
           value = JSON.parse(%({"start":"2026-01-01T00:00:00Z"}))
-          result = subject.normalize(value, fd)
+          result = subject.normalize(value, FieldDefinition.new(type: PeriodType.new))
           result.should eq(value)
-        end
 
-        it "returns the value unchanged when a bound is unparseable" do
+          # returns the value unchanged when a bound is unparseable
           value = JSON.parse(%({"start":"not-a-date","end":"2026-02-01T00:00:00Z"}))
-          result = subject.normalize(value, fd)
+          result = subject.normalize(value, FieldDefinition.new(type: PeriodType.new))
           result.should eq(value)
-        end
 
-        it "returns the value unchanged when a bound is a truncated YYYY-MM string" do
+          # returns the value unchanged when a bound is a truncated YYYY-MM string
           # The normalize pass skips the unparseable bound; `validate` then
           # surfaces the normal ISO 8601 error.
           value = JSON.parse(%({"start":"2026-01","end":"2026-06"}))
-          result = subject.normalize(value, fd)
+          result = subject.normalize(value, FieldDefinition.new(type: PeriodType.new))
           result.should eq(value)
-        end
 
-        it "normalizes both bounds to UTC RFC‑3339" do
-          value = JSON.parse(%({"start":"2026-01-01T00:00:00+02:00","end":"2026-02-01T00:00:00-05:00"}))
-          result = subject.normalize(value, fd)
-          result["start"].raw.should eq("2025-12-31T22:00:00Z")
-          result["end"].raw.should eq("2026-02-01T05:00:00Z")
-        end
+          # normalizes both bounds to UTC RFC‑3339
+          result = subject.normalize(JSON.parse(%({"start":"2026-01-01T00:00:00+02:00","end":"2026-02-01T00:00:00-05:00"})), FieldDefinition.new(type: PeriodType.new))
+          result.should eq(JSON.parse(%({"start":"2025-12-31T22:00:00Z","end":"2026-02-01T05:00:00Z"})))
 
-        it "leaves already‑UTC bounds untouched" do
+          # leaves already‑UTC bounds untouched
           value = JSON.parse(%({"start":"2026-01-01T00:00:00Z","end":"2026-02-01T00:00:00Z"}))
-          result = subject.normalize(value, fd)
-          result["start"].raw.should eq("2026-01-01T00:00:00Z")
-          result["end"].raw.should eq("2026-02-01T00:00:00Z")
-        end
+          result = subject.normalize(value, FieldDefinition.new(type: PeriodType.new))
+          result.should eq(value)
 
-        it "preserves other keys in the object" do
+          # preserves other keys in the object
           value = JSON.parse(%({"start":"2026-01-01T00:00:00Z","end":"2026-02-01T00:00:00Z","label":"Q1"}))
-          result = subject.normalize(value, fd)
-          result["label"].raw.should eq("Q1")
+          result = subject.normalize(value, FieldDefinition.new(type: PeriodType.new))
+          result.should eq(value)
         end
       end
 
       describe "#validate_definition" do
-        it "passes for allowed capabilities" do
+        it "checks allowed and rejected capabilities" do
+          # passes for allowed capabilities
           errors = [] of Facet::ValidationError
           fd = FieldDefinition.new(
             type: PeriodType.new,
@@ -149,9 +125,8 @@ module Facet
           )
           subject.validate_definition(fd, "tenure", errors)
           errors.should be_empty
-        end
 
-        it "rejects the 'comparison' capability" do
+          # rejects the 'comparison' capability
           errors = [] of Facet::ValidationError
           fd = FieldDefinition.new(
             type: PeriodType.new,
@@ -159,9 +134,8 @@ module Facet
           )
           subject.validate_definition(fd, "tenure", errors)
           errors.any?(&.message.includes?("comparison")).should be_true
-        end
 
-        it "rejects 'text_search', 'membership', 'currency'" do
+          # rejects 'text_search', 'membership', 'currency'
           errors = [] of Facet::ValidationError
           fd = FieldDefinition.new(
             type: PeriodType.new,
@@ -169,9 +143,8 @@ module Facet
           )
           subject.validate_definition(fd, "tenure", errors)
           errors.size.should eq(3)
-        end
 
-        it "passes when no filters are declared" do
+          # passes when no filters are declared
           errors = [] of Facet::ValidationError
           fd = FieldDefinition.new(type: PeriodType.new)
           subject.validate_definition(fd, "tenure", errors)

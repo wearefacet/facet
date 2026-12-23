@@ -32,7 +32,7 @@ private def request_limits_person(full_name : String, email : String) : String
     %({"full_name": "#{full_name}", "email": "#{email}", "date_of_birth": "1990-01-01"}))
 end
 
-describe "HTTP request resource limits" do
+describe "HTTP request resource limits", tags: "db" do
   before_each { seed_request_limits_doctype }
 
   it "accepts a normal create and list request" do

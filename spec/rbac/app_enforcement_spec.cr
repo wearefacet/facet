@@ -98,7 +98,7 @@ def make_parent_child_doctypes(db)
   order.as(Facet::Document::Create::Result).projection
 end
 
-describe "AuthContext app-grant enforcement" do
+describe "AuthContext app-grant enforcement", tags: "db" do
   # Apps are usually created via the document API; but the grant *policy*
   # tests construct it from JSON literals directly.
   # Re-seed meta doctypes so doctype creation in helper works.
@@ -107,7 +107,7 @@ describe "AuthContext app-grant enforcement" do
   end
 
   describe "AuthContext constructor invariants" do
-    it "permits a domain-wildcard grant resolved against a wildcard role" do
+    it "enforces app-grant constructor invariants and reserved account guards" do
       # A `crm.*` grant collapsed with a `*.*` admin permission emits an
       # entry whose path is the wildcard — `app_grant_permits?` must treat
       # it as covering every doctype in the domain (mirrors
@@ -120,17 +120,15 @@ describe "AuthContext app-grant enforcement" do
       ctx = app_ctx("svc_01", r, grant)
       ctx.app_grant_permits?("read", "crm", ["Contact"]).should be_true
       ctx.app_grant_permits?("read", "iam", ["Account"]).should be_false
-    end
 
-    it "permits a Real principal without an app_grant (normal request)" do
+      # permits a Real principal without an app_grant (normal request)
       r = rbac_role([rbac_perm("read", "crm.Contact")])
       ctx = Facet::RBAC::AuthContext.authenticated("alice", r)
       ctx.app_grant.should be_nil
       # app_grant_permits? short-circuits to true on nil grant.
       ctx.app_grant_permits?("read", "crm", ["Contact"]).should be_true
-    end
 
-    it "rejects a System principal with an app_grant (constructor guard)" do
+      # rejects a System principal with an app_grant (constructor guard)
       r = rbac_role([] of Facet::RBAC::Permission)
       grant = effective_scope(
         %([{"target": "crm.Contact", "actions": [{"name": "read", "required": true}]}]),
@@ -144,9 +142,8 @@ describe "AuthContext app-grant enforcement" do
       expect_raises(ArgumentError, /system principal cannot carry an app grant/) do
         Facet::RBAC::AuthContext.new(Facet::RBAC::Principal::System.new("system"), grant, "app_01")
       end
-    end
 
-    it "rejects reserved account_id in app_scoped factory" do
+      # rejects reserved account_id in app_scoped factory
       r = rbac_role([] of Facet::RBAC::Permission)
       grant = effective_scope(
         %([{"target": "crm.Contact", "actions": [{"name": "read", "required": true}]}]),
@@ -159,7 +156,7 @@ describe "AuthContext app-grant enforcement" do
   end
 
   describe "app_grant_permits? pure logic" do
-    it "denies everything when the EffectiveScope is present but empty" do
+    it "evaluates app_grant_permits? for empty scopes, exact, prefix, and write expansion" do
       r = rbac_role([] of Facet::RBAC::Permission)
       # A grant on a domain the role has no permission on results in an
       # empty EffectiveScope — the fail-closed shape.
@@ -172,9 +169,8 @@ describe "AuthContext app-grant enforcement" do
       ctx = app_ctx("alice", r, grant)
       ctx.app_grant_permits?("read", "crm", ["Contact"]).should be_false
       ctx.app_grant_permits?("create", "crm", ["Contact"]).should be_false
-    end
 
-    it "matches an exact (domain, doctype, action)" do
+      # matches an exact (domain, doctype, action)
       r = rbac_role([rbac_perm("read", "crm.Contact")])
       grant = effective_scope(
         %([{"target": "crm.Contact", "actions": [{"name": "read", "required": true}]}]),
@@ -184,9 +180,8 @@ describe "AuthContext app-grant enforcement" do
       ctx.app_grant_permits?("read", "crm", ["Contact"]).should be_true
       ctx.app_grant_permits?("read", "crm", ["Other"]).should be_false
       ctx.app_grant_permits?("create", "crm", ["Contact"]).should be_false
-    end
 
-    it "keeps host-prefix matching for a sidecar path" do
+      # keeps host-prefix matching for a sidecar path
       r = rbac_role([rbac_perm("read", "hr.Employee")])
       grant = effective_scope(
         %([{"target": "hr.Employee", "actions": [{"name": "read", "required": true}]}]),
@@ -199,9 +194,8 @@ describe "AuthContext app-grant enforcement" do
       ctx.app_grant_permits?("read", "hr", ["Employee", "Comment"]).should be_true
       ctx.app_grant_permits?("read", "hr", ["Other"]).should be_false
       ctx.app_grant_permits?("read", "crm", ["Employee"]).should be_false
-    end
 
-    it "expands write to create+update in the EffectiveScope (Phase 2 carry-through)" do
+      # expands write to create+update in the EffectiveScope (Phase 2 carry-through)
       r = rbac_role([rbac_perm("create", "crm.Contact"), rbac_perm("update", "crm.Contact")])
       grant = effective_scope(
         %([{"target": "crm.Contact", "actions": [{"name": "write", "required": true}]}]),
@@ -216,7 +210,7 @@ describe "AuthContext app-grant enforcement" do
   end
 
   describe "service-layer integration" do
-    it "denies reads outside the grant and permits inside it" do
+    it "enforces reads, writes, lists, actions, and fail-closed behavior on the service layer" do
       with_db do |db|
         # Role can read anywhere; grant narrows to crm.Contact only.
         r = rbac_role([rbac_perm("read", "*.*")])
@@ -240,9 +234,13 @@ describe "AuthContext app-grant enforcement" do
         out_result.should be_a(Facet::ServiceError)
         out_result.as(Facet::ServiceError).status.should eq(403)
       end
-    end
 
-    it "denies writes outside the grant, permits writes inside it (create path)" do
+      # denies writes outside the grant, permits writes inside it (create path)
+      db_truncate_mutations
+      Facet::Doctype::DefinitionStore.cache.clear
+      Facet::Grants::Registry.mark_stale
+      Fiber.current.auth_context = nil
+      with_db { |db| seed_app_doctypes(db) }
       with_db do |db|
         # Role is wildcard-admin; grant narrows to crm.Contact create only.
         r = rbac_role([rbac_perm("create", "*.*")])
@@ -270,9 +268,13 @@ describe "AuthContext app-grant enforcement" do
         out_result.should be_a(Facet::ServiceError)
         out_result.as(Facet::ServiceError).status.should eq(403)
       end
-    end
 
-    it "denies update/delete outside the grant" do
+      # denies update/delete outside the grant
+      db_truncate_mutations
+      Facet::Doctype::DefinitionStore.cache.clear
+      Facet::Grants::Registry.mark_stale
+      Fiber.current.auth_context = nil
+      with_db { |db| seed_app_doctypes(db) }
       with_db do |db|
         r = rbac_role([rbac_perm("update", "*.*"), rbac_perm("delete", "*.*")])
         grant = effective_scope(
@@ -307,9 +309,13 @@ describe "AuthContext app-grant enforcement" do
         del_in.should be_a(Facet::ServiceError)
         del_in.as(Facet::ServiceError).status.should eq(403)
       end
-    end
 
-    it "denies list outside the grant with a 403" do
+      # denies list outside the grant with a 403
+      db_truncate_mutations
+      Facet::Doctype::DefinitionStore.cache.clear
+      Facet::Grants::Registry.mark_stale
+      Fiber.current.auth_context = nil
+      with_db { |db| seed_app_doctypes(db) }
       with_db do |db|
         r = rbac_role([rbac_perm("read", "*.*")])
         grant = effective_scope(
@@ -334,9 +340,13 @@ describe "AuthContext app-grant enforcement" do
         out_list.should be_a(Facet::ServiceError)
         out_list.as(Facet::ServiceError).status.should eq(403)
       end
-    end
 
-    it "denies a document-child read when the app grant covers only the parent" do
+      # denies a document-child read when the app grant covers only the parent
+      db_truncate_mutations
+      Facet::Doctype::DefinitionStore.cache.clear
+      Facet::Grants::Registry.mark_stale
+      Fiber.current.auth_context = nil
+      with_db { |db| seed_app_doctypes(db) }
       r = rbac_role([
         rbac_perm("read", "crm.Contact"),
         rbac_perm("read", "crm.Comment"),
@@ -355,9 +365,13 @@ describe "AuthContext app-grant enforcement" do
       Facet::RBAC::EnforcerSupport.dispatch_action(
         "read", "crm", "Comment", ctx, path
       ).denied?.should be_true
-    end
 
-    it "denies a named action outside the grant, permits inside" do
+      # denies a named action outside the grant, permits inside
+      db_truncate_mutations
+      Facet::Doctype::DefinitionStore.cache.clear
+      Facet::Grants::Registry.mark_stale
+      Fiber.current.auth_context = nil
+      with_db { |db| seed_app_doctypes(db) }
       with_db do |db|
         # Doctype with a named action `promote` and a Lua script that
         # defines `export.promote`. Without the script, the action
@@ -411,9 +425,13 @@ describe "AuthContext app-grant enforcement" do
         act_out.should be_a(Facet::ServiceError)
         act_out.as(Facet::ServiceError).status.should eq(403)
       end
-    end
 
-    it "fail-closed: a present-but-empty EffectiveScope denies everything" do
+      # fail-closed: a present-but-empty EffectiveScope denies everything
+      db_truncate_mutations
+      Facet::Doctype::DefinitionStore.cache.clear
+      Facet::Grants::Registry.mark_stale
+      Fiber.current.auth_context = nil
+      with_db { |db| seed_app_doctypes(db) }
       with_db do |db|
         r = rbac_role([] of Facet::RBAC::Permission)
         grant = effective_scope(
@@ -440,9 +458,13 @@ describe "AuthContext app-grant enforcement" do
         crt.should be_a(Facet::ServiceError)
         crt.as(Facet::ServiceError).status.should eq(403)
       end
-    end
 
-    it "no regression: AuthContext.authenticated (no app_grant) behaves as before" do
+      # no regression: AuthContext.authenticated (no app_grant) behaves as before
+      db_truncate_mutations
+      Facet::Doctype::DefinitionStore.cache.clear
+      Facet::Grants::Registry.mark_stale
+      Fiber.current.auth_context = nil
+      with_db { |db| seed_app_doctypes(db) }
       with_db do |db|
         # A normal authenticated context, no app grant.
         r = rbac_role([rbac_perm("read", "crm.Contact")])
@@ -458,13 +480,13 @@ describe "AuthContext app-grant enforcement" do
         # so it is a class-level denial: 403 like any doctype the role
         # cannot read at all.
         make_doc(db, "hr", "Employee", %({"name": "B"}))
-        hr_doc = Facet::Document::Read.call(
+        hr_read = Facet::Document::Read.call(
           db, "hr", "Employee",
           Facet::Document::List.call(db, "hr", "Employee").as(Facet::Document::List::Result).items.first.id,
           ctx,
         )
-        hr_doc.should be_a(Facet::ServiceError)
-        hr_doc.as(Facet::ServiceError).status.should eq(403)
+        hr_read.should be_a(Facet::ServiceError)
+        hr_read.as(Facet::ServiceError).status.should eq(403)
       end
     end
   end
@@ -479,7 +501,7 @@ describe "AuthContext app-grant enforcement" do
   # `create fieldops.WorkOrder.WorkLog` does not substitute for the per-level
   # lines either. The role and the app grant must pass at both levels.
   describe "nested child create authorizes on the composition path" do
-    it "accepts a grant and a permission on both levels (parent and child)" do
+    it "requires grants and permissions at every level of a nested child path" do
       with_db do |db|
         order = make_parent_child_doctypes(db)
         r = rbac_role([
@@ -503,9 +525,13 @@ describe "AuthContext app-grant enforcement" do
         )
         result.should be_a(Facet::Document::Create::Result)
       end
-    end
 
-    it "refuses a parent-only permission — the child level needs its own line" do
+      # refuses a parent-only permission — the child level needs its own line
+      db_truncate_mutations
+      Facet::Doctype::DefinitionStore.cache.clear
+      Facet::Grants::Registry.mark_stale
+      Fiber.current.auth_context = nil
+      with_db { |db| seed_app_doctypes(db) }
       with_db do |db|
         order = make_parent_child_doctypes(db)
         r = rbac_role([
@@ -529,9 +555,13 @@ describe "AuthContext app-grant enforcement" do
         result.should be_a(Facet::ServiceError)
         result.as(Facet::ServiceError).status.should eq(403)
       end
-    end
 
-    it "refuses a full nested-path permission alone — it does not cover the parent level" do
+      # refuses a full nested-path permission alone — it does not cover the parent level
+      db_truncate_mutations
+      Facet::Doctype::DefinitionStore.cache.clear
+      Facet::Grants::Registry.mark_stale
+      Fiber.current.auth_context = nil
+      with_db { |db| seed_app_doctypes(db) }
       with_db do |db|
         order = make_parent_child_doctypes(db)
         r = rbac_role([
@@ -555,9 +585,13 @@ describe "AuthContext app-grant enforcement" do
         result.should be_a(Facet::ServiceError)
         result.as(Facet::ServiceError).status.should eq(403)
       end
-    end
 
-    it "refuses a bare-child grant and permission — the flat rule does not reach the nested route" do
+      # refuses a bare-child grant and permission — the flat rule does not reach the nested route
+      db_truncate_mutations
+      Facet::Doctype::DefinitionStore.cache.clear
+      Facet::Grants::Registry.mark_stale
+      Fiber.current.auth_context = nil
+      with_db { |db| seed_app_doctypes(db) }
       with_db do |db|
         order = make_parent_child_doctypes(db)
         # A grant and a permission on the bare child doctype only. Ancestor
@@ -583,9 +617,13 @@ describe "AuthContext app-grant enforcement" do
         result.should be_a(Facet::ServiceError)
         result.as(Facet::ServiceError).status.should eq(403)
       end
-    end
 
-    it "refuses a domain-wildcard grant whose action the role does not hold" do
+      # refuses a domain-wildcard grant whose action the role does not hold
+      db_truncate_mutations
+      Facet::Doctype::DefinitionStore.cache.clear
+      Facet::Grants::Registry.mark_stale
+      Fiber.current.auth_context = nil
+      with_db { |db| seed_app_doctypes(db) }
       with_db do |db|
         order = make_parent_child_doctypes(db)
         r = rbac_role([rbac_perm("read", "fieldops.WorkOrder")])
@@ -603,9 +641,13 @@ describe "AuthContext app-grant enforcement" do
         result.should be_a(Facet::ServiceError)
         result.as(Facet::ServiceError).status.should eq(403)
       end
-    end
 
-    it "the flat create of the same child keeps the bare-path gate (two rules, one resource)" do
+      # the flat create of the same child keeps the bare-path gate (two rules, one resource)
+      db_truncate_mutations
+      Facet::Doctype::DefinitionStore.cache.clear
+      Facet::Grants::Registry.mark_stale
+      Fiber.current.auth_context = nil
+      with_db { |db| seed_app_doctypes(db) }
       with_db do |db|
         make_parent_child_doctypes(db)
         # The member_of flat-create guard fires before RBAC — the flat route
@@ -623,7 +665,7 @@ describe "AuthContext app-grant enforcement" do
   end
 
   describe "WebSocket subscription resolver inherits enforcement" do
-    it "permits a subscription inside the grant, denies outside (403)" do
+    it "inherits enforcement on the WebSocket subscription resolver" do
       with_db do |db|
         # Re-register the hr domain + Employee doctype + seed row.
         Facet::Document::Create.call(
@@ -662,9 +704,13 @@ describe "AuthContext app-grant enforcement" do
         res_out.should be_a(Facet::ServiceError)
         res_out.as(Facet::ServiceError).status.should eq(403)
       end
-    end
 
-    it "fail-closed: app-scoped identity with empty EffectiveScope is denied" do
+      # fail-closed: app-scoped identity with empty EffectiveScope is denied
+      db_truncate_mutations
+      Facet::Doctype::DefinitionStore.cache.clear
+      Facet::Grants::Registry.mark_stale
+      Fiber.current.auth_context = nil
+      with_db { |db| seed_app_doctypes(db) }
       with_db do |db|
         Facet::Document::Create.call(
           db, "core", "Domain", %({"domain": "hr"}), Facet::RBAC::AuthContext.system,
@@ -698,7 +744,7 @@ describe "AuthContext app-grant enforcement" do
     # reach is the effective scope itself. The admin-pinned role below
     # must not widen `core.DocType` / `core.Domain` answers past the
     # grant, and no `core.DocType` grant entry is needed.
-    it "serves the granted definition row and refuses the rest" do
+    it "restricts the metadata plane to the effective scope" do
       with_db do |db|
         make_doc(db, "crm", "Contact")
         make_doc(db, "hr", "Employee")
@@ -713,9 +759,13 @@ describe "AuthContext app-grant enforcement" do
         Facet::RBAC::ReadEnforcer.authorized?(db, "core", "DocType", "crm.Contact", ctx).should be_true
         Facet::RBAC::ReadEnforcer.authorized?(db, "core", "DocType", "hr.Employee", ctx).should be_false
       end
-    end
 
-    it "lists only the granted definitions and domains" do
+      # lists only the granted definitions and domains
+      db_truncate_mutations
+      Facet::Doctype::DefinitionStore.cache.clear
+      Facet::Grants::Registry.mark_stale
+      Fiber.current.auth_context = nil
+      with_db { |db| seed_app_doctypes(db) }
       with_db do |db|
         make_doc(db, "crm", "Contact")
         make_doc(db, "hr", "Employee")
@@ -747,9 +797,13 @@ describe "AuthContext app-grant enforcement" do
         )
         domains.as(Facet::Document::List::Result).items.map(&.id).should eq(["crm"])
       end
-    end
 
-    it "gates a nested metadata parent row through the metadata gate" do
+      # gates a nested metadata parent row through the metadata gate
+      db_truncate_mutations
+      Facet::Doctype::DefinitionStore.cache.clear
+      Facet::Grants::Registry.mark_stale
+      Fiber.current.auth_context = nil
+      with_db { |db| seed_app_doctypes(db) }
       with_db do |db|
         make_doc(db, "crm", "Contact")
         make_doc(db, "hr", "Employee")
@@ -764,9 +818,13 @@ describe "AuthContext app-grant enforcement" do
         Facet::RBAC::ReadEnforcer.parent_authorized?(db, "core", "DocType", "crm.Contact", ctx).should be_true
         Facet::RBAC::ReadEnforcer.parent_authorized?(db, "core", "DocType", "hr.Employee", ctx).should be_false
       end
-    end
 
-    it "does not apply the metadata exception outside core" do
+      # does not apply the metadata exception outside core
+      db_truncate_mutations
+      Facet::Doctype::DefinitionStore.cache.clear
+      Facet::Grants::Registry.mark_stale
+      Fiber.current.auth_context = nil
+      with_db { |db| seed_app_doctypes(db) }
       with_db do |db|
         r = rbac_role([rbac_perm("read", "*.*")])
         grant = effective_scope(
@@ -780,9 +838,13 @@ describe "AuthContext app-grant enforcement" do
           authorize_path: ["DocType", "CollectionView"], authorize_root_id: "metafake.DocType",
         ).should be_false
       end
-    end
 
-    it "serves the definition-plane children of a granted doctype" do
+      # serves the definition-plane children of a granted doctype
+      db_truncate_mutations
+      Facet::Doctype::DefinitionStore.cache.clear
+      Facet::Grants::Registry.mark_stale
+      Fiber.current.auth_context = nil
+      with_db { |db| seed_app_doctypes(db) }
       with_db do |db|
         make_doc(db, "crm", "Contact")
         make_doc(db, "hr", "Employee")
@@ -803,9 +865,13 @@ describe "AuthContext app-grant enforcement" do
           authorize_path: ["DocType", "CollectionView"], authorize_root_id: "hr.Employee",
         ).should be_false
       end
-    end
 
-    it "answers field aggregates from the metadata gate" do
+      # answers field aggregates from the metadata gate
+      db_truncate_mutations
+      Facet::Doctype::DefinitionStore.cache.clear
+      Facet::Grants::Registry.mark_stale
+      Fiber.current.auth_context = nil
+      with_db { |db| seed_app_doctypes(db) }
       with_db do |db|
         make_doc(db, "crm", "Contact")
 

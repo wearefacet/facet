@@ -78,7 +78,7 @@ module ListFilters
   end
 end
 
-describe "Audit::List filter validation (B-145)" do
+describe "Audit::List filter validation (B-145)", tags: "db" do
   # ── Loud failures ──────────────────────────────────────────────────
 
   it "answers 422 for an unknown filter field, naming the filterable set" do

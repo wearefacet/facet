@@ -26,7 +26,7 @@ private def create_read_tombstone(db : DB::Connection, domain : String, doctype 
   doc_id
 end
 
-describe Facet::Document::Read do
+describe Facet::Document::Read, tags: "db" do
   it "reads an existing document" do
     with_temp_doctype("readtest") do |db, domain, doctype|
       ensure_domain(db, domain)

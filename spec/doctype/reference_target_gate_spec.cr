@@ -70,7 +70,7 @@ private def expect_target_gate_update_ok(result : Facet::Doctype::Update::Result
 end
 
 module Facet::Doctype
-  describe "reference-target qualification gate (F02-01)" do
+  describe "reference-target qualification gate (F02-01)", tags: "db" do
     it "rejects a bare reference target on the create door (422)" do
       with_temp_doctype do |db, domain, dt|
         ensure_domain(db, domain)

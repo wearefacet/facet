@@ -17,7 +17,7 @@ private def account_status(db, id) : String?
   db.query_one?("SELECT content->>'status' FROM projections WHERE id = $1", id, as: String)
 end
 
-describe "iam.Account lifecycle script" do
+describe "iam.Account lifecycle script", tags: "db" do
   it "creates a human account pending, even when active is submitted" do
     with_db do |db|
       Facet::Doctype::Seed.ensure_doctype(db, "iam", "Account")

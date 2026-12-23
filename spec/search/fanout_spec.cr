@@ -111,7 +111,7 @@ private def create_fanout_database(database : String) : Nil
   end
 end
 
-describe "Search app-wide fan-out" do
+describe "Search app-wide fan-out", tags: "db" do
   after_each do
     # Restore the suite setup — configured timeout + session tuning — for
     # every example that follows.

@@ -37,7 +37,15 @@ private def auth_context(db, account_id : String, role_id : String) : Facet::RBA
   Facet::RBAC::AuthContext.authenticated(account_id, active_role)
 end
 
-describe "Lua notification.send helper" do
+private def reset_lua_notification_state
+  db_truncate_mutations
+  with_db(&.exec("TRUNCATE notifications"))
+  Facet::Doctype::DefinitionStore.cache.clear
+  Facet::Grants::Registry.mark_stale
+  Fiber.current.auth_context = nil
+end
+
+describe "Lua notification.send helper", tags: "db" do
   before_each do
     # The global per-example truncate covers `mutations` / `projections`
     # and their cascade children; `notifications` is not in the truncate
@@ -45,7 +53,8 @@ describe "Lua notification.send helper" do
     with_db(&.exec("TRUNCATE notifications"))
   end
 
-  it "sends a notification with actions from a create hook" do
+  it "sends notifications, resolves refs, drains transactions, and validates failures" do
+    # sends a notification with actions from a create hook
     with_temp_doctype("luanota") do |db, domain, doctype|
       ensure_domain(db, domain)
       account_id = create_test_account(db, email: "prod-#{unique_suffix}@example.com")
@@ -105,9 +114,9 @@ describe "Lua notification.send helper" do
       # notification.send returns true — the notification id is not exposed.
       proj.content["sent_ok"].as_bool.should be_true
     end
-  end
 
-  it "resolves doc_ref = nil from a create hook to the created document" do
+    # resolves doc_ref = nil from a create hook to the created document
+    reset_lua_notification_state
     with_temp_doctype("luanoth") do |db, domain, doctype|
       ensure_domain(db, domain)
       account_id = create_test_account(db, email: "self-#{unique_suffix}@example.com")
@@ -134,9 +143,9 @@ describe "Lua notification.send helper" do
       n_doc_type.should eq(doctype)
       n_doc_id.should eq(proj.id)
     end
-  end
 
-  it "sends from an action hook with doc_ref nil resolved to the actioned document" do
+    # sends from an action hook with doc_ref nil resolved to the actioned document
+    reset_lua_notification_state
     with_temp_doctype("luanotb") do |db, domain, doctype|
       ensure_domain(db, domain)
       account_id = create_test_account(db, email: "prod-#{unique_suffix}@example.com")
@@ -162,22 +171,22 @@ describe "Lua notification.send helper" do
       action_result.should be_a(Facet::Document::Action::Result)
 
       notification_count(db).should eq(1)
-      row = db.query_one(
+      row_action = db.query_one(
         "SELECT account_id, domain, doc_type, doc_id, kind FROM notifications",
         as: {String, String, String, String, String},
       )
-      row[0].should eq(account_id)
+      row_action[0].should eq(account_id)
 
       # doc_ref = nil resolves at drain time to the action flow's
       # domain + doc_type + doc_id — the actioned document.
-      row[1].should eq(domain)
-      row[2].should eq(doctype)
-      row[3].should eq(doc_id)
-      row[4].should eq("leave_pending")
+      row_action[1].should eq(domain)
+      row_action[2].should eq(doctype)
+      row_action[3].should eq(doc_id)
+      row_action[4].should eq("leave_pending")
     end
-  end
 
-  it "splits an explicit qualified doc_ref into the domain, doc_type, and doc_id columns" do
+    # splits an explicit qualified doc_ref into the domain, doc_type, and doc_id columns
+    reset_lua_notification_state
     with_temp_doctype("luanotc") do |db, domain, doctype|
       ensure_domain(db, domain)
       account_id = create_test_account(db, email: "ref-#{unique_suffix}@example.com")
@@ -201,9 +210,9 @@ describe "Lua notification.send helper" do
       n_doc_type.should eq("LeaveRequest")
       n_doc_id.should eq(doc_ref.split('.')[2])
     end
-  end
 
-  it "rejects a bare doc_ref without the domain.Doctype prefix" do
+    # rejects a bare doc_ref without the domain.Doctype prefix
+    reset_lua_notification_state
     with_temp_doctype("luanotd") do |db, domain, doctype|
       ensure_domain(db, domain)
       account_id = create_test_account(db, email: "bare-#{unique_suffix}@example.com")
@@ -223,9 +232,9 @@ describe "Lua notification.send helper" do
       proj.content["error_caught"].as_bool.should be_true
       notification_count(db).should eq(0)
     end
-  end
 
-  it "lets pcall catch an unknown account_id at send time and commits the parent mutation" do
+    # lets pcall catch an unknown account_id at send time and commits the parent mutation
+    reset_lua_notification_state
     with_temp_doctype("luanotd") do |db, domain, doctype|
       ensure_domain(db, domain)
       bogus_account = Facet::Util::ScriptHelpers.ulid
@@ -249,9 +258,9 @@ describe "Lua notification.send helper" do
       # mutation committed and no notification row exists.
       notification_count(db).should eq(0)
     end
-  end
 
-  it "leaves no row when the hook sends and then fails the operation" do
+    # leaves no row when the hook sends and then fails the operation
+    reset_lua_notification_state
     with_temp_doctype("luanoti") do |db, domain, doctype|
       ensure_domain(db, domain)
       account_id = create_test_account(db, email: "ghost-#{unique_suffix}@example.com")
@@ -273,9 +282,9 @@ describe "Lua notification.send helper" do
       # notification pointing at a document that never persisted.
       notification_count(db).should eq(0)
     end
-  end
 
-  it "drains into an ambient transaction: visible on the connection, gone after rollback" do
+    # drains into an ambient transaction: visible on the connection, gone after rollback
+    reset_lua_notification_state
     with_temp_doctype("luanotd") do |conn, domain, doctype|
       ensure_domain(conn, domain)
       account_id = create_test_account(conn, email: "rb-#{unique_suffix}@example.com")
@@ -306,9 +315,9 @@ describe "Lua notification.send helper" do
       rolled_back.should be_true
       notification_count(conn).should eq(0)
     end
-  end
 
-  it "strips a qualified iam.Account prefix from the account_id" do
+    # strips a qualified iam.Account prefix from the account_id
+    reset_lua_notification_state
     with_temp_doctype("luanote") do |db, domain, doctype|
       ensure_domain(db, domain)
       account_id = create_test_account(db, email: "qual-#{unique_suffix}@example.com")
@@ -326,9 +335,9 @@ describe "Lua notification.send helper" do
       row_account = db.query_one("SELECT account_id FROM notifications", as: String)
       row_account.should eq(account_id)
     end
-  end
 
-  it "dispatches an invoked action on the notification's source document" do
+    # dispatches an invoked action on the notification's source document
+    reset_lua_notification_state
     with_temp_doctype("luanotf") do |db, domain, doctype|
       ensure_domain(db, domain)
       account_id = create_test_account(db, email: "disp-#{unique_suffix}@example.com")
@@ -361,9 +370,9 @@ describe "Lua notification.send helper" do
       outcome.result["meta"]["id"].as_s.should eq(doc_id)
       outcome.read_at.should be_close(Time.utc, 1.minute)
     end
-  end
 
-  it "raises a Lua error at send time for reserved __-prefixed action keys" do
+    # raises a Lua error at send time for reserved __-prefixed action keys
+    reset_lua_notification_state
     with_temp_doctype("luanotg") do |db, domain, doctype|
       ensure_domain(db, domain)
       account_id = create_test_account(db, email: "rsv-#{unique_suffix}@example.com")
@@ -385,9 +394,9 @@ describe "Lua notification.send helper" do
       proj.content["error_caught"].as_bool.should be_true
       notification_count(db).should eq(0)
     end
-  end
 
-  it "surfaces an uncaught send-time validation failure as a 422 script refusal" do
+    # surfaces an uncaught send-time validation failure as a 422 script refusal
+    reset_lua_notification_state
     with_temp_doctype("luanoth") do |db, domain, doctype|
       ensure_domain(db, domain)
       account_id = create_test_account(db, email: "uncaught-#{unique_suffix}@example.com")
@@ -413,9 +422,9 @@ describe "Lua notification.send helper" do
       # The refused create wrote nothing — no document, no notification.
       notification_count(db).should eq(0)
     end
-  end
 
-  it "surfaces an uncaught send-time validation failure from a named action as a 422 refusal" do
+    # surfaces an uncaught send-time validation failure from a named action as a 422 refusal
+    reset_lua_notification_state
     with_temp_doctype("luanotj") do |db, domain, doctype|
       ensure_domain(db, domain)
       account_id = create_test_account(db, email: "uncaught-a-#{unique_suffix}@example.com")

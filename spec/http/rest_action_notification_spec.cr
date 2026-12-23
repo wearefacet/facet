@@ -87,7 +87,7 @@ private def b53_auth_context(db, account_id : String) : Facet::RBAC::AuthContext
   Facet::RBAC::AuthContext.authenticated(account_id, active_role)
 end
 
-describe "B-53 notification.send from a named action" do
+describe "B-53 notification.send from a named action", tags: "db" do
   before_each do
     # `notifications` is not in the global truncate list — clear it here to
     # keep count assertions honest.
@@ -127,7 +127,7 @@ describe "B-53 notification.send from a named action" do
     end
   end
 
-  it "delivers the notification through the HTTP action route and the login read path" do
+  it "delivers the notification through the HTTP action route and the login read path", tags: "redis" do
     with_temp_doctype("notrest") do |db, domain, doctype|
       admin_email = "b53-admin-#{unique_suffix}@example.com"
       account_id = create_test_account(db, email: admin_email)

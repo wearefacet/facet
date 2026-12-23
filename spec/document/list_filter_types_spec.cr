@@ -67,14 +67,14 @@ def list_result(result)
   result.as(Facet::Document::List::Result)
 end
 
-describe Facet::Document::List do
+describe Facet::Document::List, tags: "db" do
   # ── Numeric (integer) comparison operators with string values ──────
   #
   # The query-string path delivers values as JSON strings. Each test
   # expects *numeric* comparison semantics; the current text-based path
   # fails because, e.g., `"5" > "20"` is true in text ordering.
 
-  it "filters integer field by __gt with a string value, numerically" do
+  it "applies type-aware filters and sorts across numeric, money, boolean, string, reference and malformed values" do
     with_temp_doctype("typedgt") do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       [5, 10, 20, 100, 200].each do |n|
@@ -84,9 +84,7 @@ describe Facet::Document::List do
       r = list_result(list_typed(db, domain, doctype, filters: {"age__gt" => JSON::Any.new("20")}))
       r.items.map(&.content["age"].as_i).sort!.should eq([100, 200])
     end
-  end
-
-  it "filters integer field by __gte with a string value, numerically" do
+    # filters integer field by __gte with a string value, numerically
     with_temp_doctype("typedgte") do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       [5, 10, 20, 100, 200].each do |n|
@@ -96,9 +94,7 @@ describe Facet::Document::List do
       r = list_result(list_typed(db, domain, doctype, filters: {"age__gte" => JSON::Any.new("20")}))
       r.items.map(&.content["age"].as_i).sort!.should eq([20, 100, 200])
     end
-  end
-
-  it "filters integer field by __lt with a string value, numerically" do
+    # filters integer field by __lt with a string value, numerically
     with_temp_doctype("typedlt") do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       [5, 10, 20, 100, 200].each do |n|
@@ -108,9 +104,7 @@ describe Facet::Document::List do
       r = list_result(list_typed(db, domain, doctype, filters: {"age__lt" => JSON::Any.new("100")}))
       r.items.map(&.content["age"].as_i).sort!.should eq([5, 10, 20])
     end
-  end
-
-  it "filters integer field by __lte with a string value, numerically" do
+    # filters integer field by __lte with a string value, numerically
     with_temp_doctype("typedlte") do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       [5, 10, 20, 100, 200].each do |n|
@@ -120,9 +114,7 @@ describe Facet::Document::List do
       r = list_result(list_typed(db, domain, doctype, filters: {"age__lte" => JSON::Any.new("100")}))
       r.items.map(&.content["age"].as_i).sort!.should eq([5, 10, 20, 100])
     end
-  end
-
-  it "filters integer field by __between with string bounds, numerically" do
+    # filters integer field by __between with string bounds, numerically
     with_temp_doctype("typedbetween") do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       [5, 10, 20, 100, 200].each do |n|
@@ -133,16 +125,14 @@ describe Facet::Document::List do
       r = list_result(list_typed(db, domain, doctype, filters: {"age__between" => bounds}))
       r.items.map(&.content["age"].as_i).sort!.should eq([20, 100])
     end
-  end
+    # ── Numeric (money) comparison operators with string values ─────────
+    #
+    # Money fields store `{"value":"...","currency":"..."}` and route through
+    # `facet_money_value_as_numeric(content->'field')` (NOT `jsonb_as_numeric`).
+    # The filter grammar accepts `"<CCY> <amount>"` (currency-prefixed) or
+    # `"<amount>"` (currency-agnostic) per the money revamp filter grammar.
 
-  # ── Numeric (money) comparison operators with string values ─────────
-  #
-  # Money fields store `{"value":"...","currency":"..."}` and route through
-  # `facet_money_value_as_numeric(content->'field')` (NOT `jsonb_as_numeric`).
-  # The filter grammar accepts `"<CCY> <amount>"` (currency-prefixed) or
-  # `"<amount>"` (currency-agnostic) per the money revamp filter grammar.
-
-  it "filters money field by __gt with a currency-agnostic value, numerically" do
+    # filters money field by __gt with a currency-agnostic value, numerically
     with_temp_doctype("typedmoneygt") do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       [{"price": money("9.99", "USD"), "name": "a"},
@@ -155,9 +145,7 @@ describe Facet::Document::List do
       r = list_result(list_typed(db, domain, doctype, filters: {"price__gt" => JSON::Any.new("100")}))
       r.items.map(&.content.["price"].["value"].as_s.to_f).sort!.should eq([199.99, 1000.0])
     end
-  end
-
-  it "filters money field by __gte with a currency-prefixed value" do
+    # filters money field by __gte with a currency-prefixed value
     with_temp_doctype("typedmoneygte") do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       [{"price": money("9.99", "USD"), "name": "a"},
@@ -170,9 +158,7 @@ describe Facet::Document::List do
       r = list_result(list_typed(db, domain, doctype, filters: {"price__gte" => JSON::Any.new("USD 100")}))
       r.items.map(&.content.["price"].["value"].as_s.to_f).sort!.should eq([100.0, 199.99, 1000.0])
     end
-  end
-
-  it "filters money field by __lt with a currency-prefixed value, ignoring other currencies" do
+    # filters money field by __lt with a currency-prefixed value, ignoring other currencies
     with_temp_doctype("typedmoneylt") do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       [{"price": money("9.99", "USD"), "name": "a"},
@@ -186,9 +172,7 @@ describe Facet::Document::List do
       names = r.items.map(&.content.["name"].as_s).sort!
       names.should eq(["b", "c"])
     end
-  end
-
-  it "filters money field by __lte with a currency-prefixed value inclusive" do
+    # filters money field by __lte with a currency-prefixed value inclusive
     with_temp_doctype("typedmoneylte") do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       [{"price": money("9.99", "USD"), "name": "a"},
@@ -201,9 +185,7 @@ describe Facet::Document::List do
       names = r.items.map(&.content.["name"].as_s).sort!
       names.should eq(["a", "b"])
     end
-  end
-
-  it "filters money field by __between with shared-currency currency-prefixed bounds" do
+    # filters money field by __between with shared-currency currency-prefixed bounds
     with_temp_doctype("typedmoneybetween") do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       [{"price": money("9.99", "USD"), "name": "a"},
@@ -218,9 +200,7 @@ describe Facet::Document::List do
       names = r.items.map(&.content.["name"].as_s).sort!
       names.should eq(["b", "c"])
     end
-  end
-
-  it "decodes a JSON-array __between from the HTTP query string" do
+    # decodes a JSON-array __between from the HTTP query string
     # The full query-string chain: the frontend DataSource JSON-encodes an
     # array filter value and from_query must decode it back, so the money
     # __between matches both middle rows. A value left as a string would
@@ -241,9 +221,7 @@ describe Facet::Document::List do
       names = r.items.map(&.content.["name"].as_s).sort!
       names.should eq(["mid", "small"])
     end
-  end
-
-  it "rejects money __between with mixed-currency bounds (422)" do
+    # rejects money __between with mixed-currency bounds (422)
     with_temp_doctype("typedmoneybetweencross") do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       create_typed_doc(db, domain, doctype, %({"price": #{money_json("100", "USD")}, "name": "a"}))
@@ -254,15 +232,13 @@ describe Facet::Document::List do
       err.status.should eq(422)
       err.message.should contain("same currency")
     end
-  end
+    # ── Malformed array-valued filter values (B-41) ──────────────────
+    #
+    # A comma-text value (or any scalar) on an array-valued operator must
+    # answer 422 naming the filter key — never degrade to a FALSE clause
+    # that reads as "nothing matches".
 
-  # ── Malformed array-valued filter values (B-41) ──────────────────
-  #
-  # A comma-text value (or any scalar) on an array-valued operator must
-  # answer 422 naming the filter key — never degrade to a FALSE clause
-  # that reads as "nothing matches".
-
-  it "rejects a comma-text integer __between value with 422 (B-41)" do
+    # rejects a comma-text integer __between value with 422 (B-41)
     with_temp_doctype("typedbetweencommatext") do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       create_typed_doc(db, domain, doctype, %({"age": 100, "name": "a"}))
@@ -273,9 +249,7 @@ describe Facet::Document::List do
       err.message.should contain("'age__between'")
       err.message.should contain("JSON array")
     end
-  end
-
-  it "rejects a scalar text __in value with 422 (B-41)" do
+    # rejects a scalar text __in value with 422 (B-41)
     with_temp_doctype("typedinscalar") do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       create_typed_doc(db, domain, doctype, %({"age": 1, "name": "INV-1"}))
@@ -286,9 +260,7 @@ describe Facet::Document::List do
       err.message.should contain("'name__in'")
       err.message.should contain("JSON array")
     end
-  end
-
-  it "rejects a comma-text __between that arrived on the query string with 422 (B-41)" do
+    # rejects a comma-text __between that arrived on the query string with 422 (B-41)
     # The full B-41 chain: `filters[age__between]=60,3600` keeps the raw
     # string in `from_query` (only `[`-prefixed text decodes as JSON), and
     # the compiler must reject the scalar instead of matching nothing.
@@ -303,9 +275,7 @@ describe Facet::Document::List do
       err.status.should eq(422)
       err.message.should contain("'age__between'")
     end
-  end
-
-  it "filters a text field by __in with a JSON array value" do
+    # filters a text field by __in with a JSON array value
     with_temp_doctype("typedinarray") do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       ["INV-1", "INV-3", "INV-9"].each do |n|
@@ -316,9 +286,7 @@ describe Facet::Document::List do
       names = r.items.map(&.content["name"].as_s).sort!
       names.should eq(["INV-1", "INV-3"])
     end
-  end
-
-  it "filters money field by __currency" do
+    # filters money field by __currency
     with_temp_doctype("typedmoneycurrency") do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       [{"price": money("9.99", "USD"), "name": "a"},
@@ -331,9 +299,7 @@ describe Facet::Document::List do
       names = r.items.map(&.content.["name"].as_s).sort!
       names.should eq(["a", "c"])
     end
-  end
-
-  it "rejects __currency with an unregistered ticker (422)" do
+    # rejects __currency with an unregistered ticker (422)
     with_temp_doctype("typedmoneycurrencyunknown") do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       create_typed_doc(db, domain, doctype, %({"price": #{money_json("100", "USD")}, "name": "a"}))
@@ -343,9 +309,7 @@ describe Facet::Document::List do
       err.status.should eq(422)
       err.message.should contain("XYZ")
     end
-  end
-
-  it "filters money field by __eq with a currency-prefixed value" do
+    # filters money field by __eq with a currency-prefixed value
     with_temp_doctype("typedmoneyeq") do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       [{"price": money("100", "USD"), "name": "a"},
@@ -358,9 +322,7 @@ describe Facet::Document::List do
       names = r.items.map(&.content.["name"].as_s)
       names.should eq(["a"])
     end
-  end
-
-  it "filters money field by __eq with a currency-agnostic value (matches across currencies)" do
+    # filters money field by __eq with a currency-agnostic value (matches across currencies)
     with_temp_doctype("typedmoneyeqnoccy") do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       [{"price": money("100", "USD"), "name": "a"},
@@ -373,9 +335,7 @@ describe Facet::Document::List do
       names = r.items.map(&.content.["name"].as_s).sort!
       names.should eq(["a", "b"])
     end
-  end
-
-  it "rejects __gte with an unregistered currency prefix (422)" do
+    # rejects __gte with an unregistered currency prefix (422)
     with_temp_doctype("typedmoneyunknownccy") do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       create_typed_doc(db, domain, doctype, %({"price": #{money_json("100", "USD")}, "name": "a"}))
@@ -384,15 +344,13 @@ describe Facet::Document::List do
       err = result.as(Facet::ServiceError)
       err.status.should eq(422)
     end
-  end
+    # ── Boolean comparison/equality ─────────────────────────────────
+    #
+    # The grammar serves eq/ne on a boolean field; the clauses ride the
+    # text-extract LHS (`content->>'active' = 'true'`). These specs lock
+    # that contract.
 
-  # ── Boolean comparison/equality ─────────────────────────────────
-  #
-  # The grammar serves eq/ne on a boolean field; the clauses ride the
-  # text-extract LHS (`content->>'active' = 'true'`). These specs lock
-  # that contract.
-
-  it "filters boolean field by __eq with a string value" do
+    # filters boolean field by __eq with a string value
     with_temp_doctype("typedbooleq") do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       create_typed_doc(db, domain, doctype, %({"active":true,"name":"on"}))
@@ -402,9 +360,7 @@ describe Facet::Document::List do
       r = list_result(list_typed(db, domain, doctype, filters: {"active__eq" => JSON::Any.new("true")}))
       r.items.map(&.content["name"].as_s).sort!.should eq(["on"])
     end
-  end
-
-  it "filters boolean field by __ne with a string value (includes null rows)" do
+    # filters boolean field by __ne with a string value (includes null rows)
     with_temp_doctype("typedboolne") do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       create_typed_doc(db, domain, doctype, %({"active":true,"name":"on"}))
@@ -414,11 +370,9 @@ describe Facet::Document::List do
       r = list_result(list_typed(db, domain, doctype, filters: {"active__ne" => JSON::Any.new("true")}))
       r.items.map(&.content["name"].as_s).sort!.should eq(["off", "unset"])
     end
-  end
+    # ── String field: text comparison is correct (regression guard) ──────
 
-  # ── String field: text comparison is correct (regression guard) ──────
-
-  it "filters string field by __eq" do
+    # filters string field by __eq
     with_temp_doctype("typedstreq") do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       create_typed_doc(db, domain, doctype, %({"name":"Alice"}))
@@ -427,9 +381,7 @@ describe Facet::Document::List do
       r = list_result(list_typed(db, domain, doctype, filters: {"name__eq" => JSON::Any.new("Alice")}))
       r.items.map(&.content["name"].as_s).should eq(["Alice"])
     end
-  end
-
-  it "filters string field by __match (escaped substring ILIKE)" do
+    # filters string field by __match (escaped substring ILIKE)
     with_temp_doctype("typedstrmatch") do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       create_typed_doc(db, domain, doctype, %({"name":"Alice"}))
@@ -439,9 +391,7 @@ describe Facet::Document::List do
       r = list_result(list_typed(db, domain, doctype, filters: {"name__match" => JSON::Any.new("li")}))
       r.items.map(&.content["name"].as_s).sort!.should eq(["Alice", "Charlie"])
     end
-  end
-
-  it "filters string field by __starts_with (escaped prefix ILIKE)" do
+    # filters string field by __starts_with (escaped prefix ILIKE)
     with_temp_doctype("typedstrstarts") do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       create_typed_doc(db, domain, doctype, %({"name":"Alice"}))
@@ -451,9 +401,7 @@ describe Facet::Document::List do
       r = list_result(list_typed(db, domain, doctype, filters: {"name__starts_with" => JSON::Any.new("Al")}))
       r.items.map(&.content["name"].as_s).should eq(["Alice"])
     end
-  end
-
-  it "treats a literal % in a __match value as a literal, not a wildcard" do
+    # treats a literal % in a __match value as a literal, not a wildcard
     with_temp_doctype("typedstrpct") do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       create_typed_doc(db, domain, doctype, %({"name":"50%off"}))
@@ -463,9 +411,7 @@ describe Facet::Document::List do
       r = list_result(list_typed(db, domain, doctype, filters: {"name__match" => JSON::Any.new("%")}))
       r.items.map(&.content["name"].as_s).should eq(["50%off"])
     end
-  end
-
-  it "filters string field by __ne" do
+    # filters string field by __ne
     with_temp_doctype("typedstrne") do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       create_typed_doc(db, domain, doctype, %({"name":"Alice"}))
@@ -474,14 +420,12 @@ describe Facet::Document::List do
       r = list_result(list_typed(db, domain, doctype, filters: {"name__ne" => JSON::Any.new("Alice")}))
       r.items.map(&.content["name"].as_s).should eq(["Bob"])
     end
-  end
+    # ── Reference: __in over bare and qualified ids ───────────────────
+    #
+    # The picker returns bare row ids while the stored reference is the
+    # qualified token. `reference__in` binds both forms so either one matches.
 
-  # ── Reference: __in over bare and qualified ids ───────────────────
-  #
-  # The picker returns bare row ids while the stored reference is the
-  # qualified token. `reference__in` binds both forms so either one matches.
-
-  it "filters a reference field by __in with bare ids" do
+    # filters a reference field by __in with bare ids
     with_temp_doctype("refin") do |db, domain, doctype|
       ensure_domain(db, domain)
       # The target doctype the reference points at.
@@ -522,14 +466,12 @@ describe Facet::Document::List do
         "#{domain}.Company.#{a.projection.id}", "#{domain}.Company.#{b.projection.id}",
       ].sort!)
     end
-  end
+    # ── Numeric: Int64 value (JSON body numeric path) ─────────────────
+    #
+    # The JSON body path delivers numbers as `JSON::Any(Int64)`. The value
+    # still binds correctly; the LHS cast is selected from the doctype.
 
-  # ── Numeric: Int64 value (JSON body numeric path) ─────────────────
-  #
-  # The JSON body path delivers numbers as `JSON::Any(Int64)`. The value
-  # still binds correctly; the LHS cast is selected from the doctype.
-
-  it "filters integer field by __gt with an Int64 value" do
+    # filters integer field by __gt with an Int64 value
     with_temp_doctype("typedgtint") do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       [5, 10, 20, 100, 200].each do |n|
@@ -539,16 +481,14 @@ describe Facet::Document::List do
       r = list_result(list_typed(db, domain, doctype, filters: {"age__gt" => JSON::Any.new(20_i64)}))
       r.items.map(&.content["age"].as_i).sort!.should eq([100, 200])
     end
-  end
+    # ── Type-aware ORDER BY (regression guards) ────────────────────────
+    #
+    # Sort routes numerics through the IMMUTABLE `jsonb_as_numeric` helper
+    # (reading `content->'field'` directly). These specs lock the numeric sort
+    # contract so future refactors of the cast strategy don't regress to
+    # lexicographic text ordering.
 
-  # ── Type-aware ORDER BY (regression guards) ────────────────────────
-  #
-  # Sort routes numerics through the IMMUTABLE `jsonb_as_numeric` helper
-  # (reading `content->'field'` directly). These specs lock the numeric sort
-  # contract so future refactors of the cast strategy don't regress to
-  # lexicographic text ordering.
-
-  it "sorts integer fields ascending numerically" do
+    # sorts integer fields ascending numerically
     with_temp_doctype("typedsortintasc") do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       [5, 200, 10, 20, 100].each do |n|
@@ -558,9 +498,7 @@ describe Facet::Document::List do
       r = list_result(list_typed(db, domain, doctype, sort: ["age"], items_per_page: 50))
       r.items.map(&.content["age"].as_i).should eq([5, 10, 20, 100, 200])
     end
-  end
-
-  it "sorts integer fields descending numerically" do
+    # sorts integer fields descending numerically
     with_temp_doctype("typedsortintdesc") do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       [5, 200, 10, 20, 100].each do |n|
@@ -570,9 +508,7 @@ describe Facet::Document::List do
       r = list_result(list_typed(db, domain, doctype, sort: ["-age"], items_per_page: 50))
       r.items.map(&.content["age"].as_i).should eq([200, 100, 20, 10, 5])
     end
-  end
-
-  it "sorts money fields ascending numerically" do
+    # sorts money fields ascending numerically
     with_temp_doctype("typedsortmoneyasc") do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       [{"price": money("1000", "USD"), "name": "a"},
@@ -585,9 +521,7 @@ describe Facet::Document::List do
       r = list_result(list_typed(db, domain, doctype, sort: ["price"], items_per_page: 50))
       r.items.map(&.content.["price"].["value"].as_s.to_f).should eq([9.99, 100.0, 199.99, 1000.0])
     end
-  end
-
-  it "sorts money fields descending numerically" do
+    # sorts money fields descending numerically
     with_temp_doctype("typedsortmoneydesc") do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       [{"price": money("1000", "USD"), "name": "a"},
@@ -600,18 +534,16 @@ describe Facet::Document::List do
       r = list_result(list_typed(db, domain, doctype, sort: ["-price"], items_per_page: 50))
       r.items.map(&.content.["price"].["value"].as_s.to_f).should eq([1000.0, 199.99, 100.0, 9.99])
     end
-  end
+    # ── Defensive: malformed stored value does not 500 the request ──────
+    #
+    # If a stored JSON value is typologically invalid for its declared field
+    # type (e.g. a JSON string where an integer was expected — possible only
+    # via a direct snapshot mutation, since the validator rejects such inputs
+    # at create/update time), the query layer must degrade to NULL rather than
+    # raise `invalid input syntax for type bigint`. This matches sort's
+    # existing NULL-tolerance and unifies filter behaviour with it.
 
-  # ── Defensive: malformed stored value does not 500 the request ──────
-  #
-  # If a stored JSON value is typologically invalid for its declared field
-  # type (e.g. a JSON string where an integer was expected — possible only
-  # via a direct snapshot mutation, since the validator rejects such inputs
-  # at create/update time), the query layer must degrade to NULL rather than
-  # raise `invalid input syntax for type bigint`. This matches sort's
-  # existing NULL-tolerance and unifies filter behaviour with it.
-
-  it "does not 500 when an integer field holds a non-numeric value and a __gt filter is applied" do
+    # does not 500 when an integer field holds a non-numeric value and a __gt filter is applied
     with_temp_doctype("typedmalformedgt") do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       create_typed_doc(db, domain, doctype, %({"age":10,"name":"ok1"}))
@@ -633,17 +565,15 @@ describe Facet::Document::List do
       # Bad row excluded (NULL), correctly-typed rows filtered numerically.
       r.items.map(&.content["age"].as_i).sort!.should eq([100])
     end
-  end
+    # ── Defensive: malformed money stored value does not 500 the request ────
+    #
+    # `facet_money_value_as_numeric` returns NULL for any non-object / non-
+    # string-`value` JSON shape so a directly-mutated row (the validator rejects
+    # these at write time, so they only exist via raw snapshot writes) degrades
+    # to no-match on filter and NULLS LAST on sort instead of raising
+    # `invalid input syntax for type numeric`.
 
-  # ── Defensive: malformed money stored value does not 500 the request ────
-  #
-  # `facet_money_value_as_numeric` returns NULL for any non-object / non-
-  # string-`value` JSON shape so a directly-mutated row (the validator rejects
-  # these at write time, so they only exist via raw snapshot writes) degrades
-  # to no-match on filter and NULLS LAST on sort instead of raising
-  # `invalid input syntax for type numeric`.
-
-  it "does not 500 when a money field is missing its value member" do
+    # does not 500 when a money field is missing its value member
     with_temp_doctype("typedmalformedmoney1") do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       create_typed_doc(db, domain, doctype, %({"price": #{money_json("100", "USD")}, "name": "ok1"}))
@@ -663,9 +593,7 @@ describe Facet::Document::List do
       names = r.items.map(&.content["name"].as_s).sort!
       names.should eq(["ok1", "ok2"])
     end
-  end
-
-  it "does not 500 when a money field holds a blank value string" do
+    # does not 500 when a money field holds a blank value string
     with_temp_doctype("typedmalformedmoney2") do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       create_typed_doc(db, domain, doctype, %({"price": #{money_json("100", "USD")}, "name": "ok1"}))
@@ -684,9 +612,7 @@ describe Facet::Document::List do
       names = r.items.map(&.content["name"].as_s)
       names.should eq(["ok1"])
     end
-  end
-
-  it "does not 500 when a money field holds a non-numeric value string" do
+    # does not 500 when a money field holds a non-numeric value string
     with_temp_doctype("typedmalformedmoney3") do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       create_typed_doc(db, domain, doctype, %({"price": #{money_json("100", "USD")}, "name": "ok1"}))

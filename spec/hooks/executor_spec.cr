@@ -90,11 +90,22 @@ def event_payload(
   JSON::Any.new(h)
 end
 
+# Resets per-scenario global and database state between inlined executor cases.
+private def executor_reset_scenario : Nil
+  db_truncate_mutations
+  Facet::Doctype::DefinitionStore.cache.clear
+  Facet::Grants::Registry.mark_stale
+  Fiber.current.auth_context = nil
+  Facet::Event::Publisher.flush
+  Facet::Event::Publisher.manager.as(Facet::Event::InProcessManager).clear!
+end
+
 module Facet::Hooks
-  describe Executor do
+  describe Executor, tags: "db" do
     # ── ctx.event surface ─────────────────────────────────────────────
 
-    it "passes ctx.event to on_event and collects validation errors" do
+    it "handles event context/errors, domain writes/reads, and reentrant writes" do
+      # pass ctx.event to on_event and collects validation errors
       with_db do |db|
         hook = event_hook("err", EVENT_SCRIPT_THAT_ERRORS)
         payload = event_payload("src", "Source", "src-1", "updated")
@@ -106,11 +117,11 @@ module Facet::Hooks
           errors.first.code.should eq("script")
         end
       end
-    end
 
-    # ── Lua error capture ─────────────────────────────────────────────
+      # ── Lua error capture ─────────────────────────────────────────────
 
-    it "raises Executor::Error on a Lua runtime error" do
+      # raises Executor::Error on a Lua runtime error
+      executor_reset_scenario
       with_db do |db|
         hook = event_hook("boom", <<-LUA)
           local export = {}
@@ -129,9 +140,9 @@ module Facet::Hooks
           end
         end
       end
-    end
 
-    it "raises Executor::Error on a Lua syntax error" do
+      # raises Executor::Error on a Lua syntax error
+      executor_reset_scenario
       with_db do |db|
         # Unbalanced `function ... end` — parses with an error.
         hook = event_hook("syntax", "local export = {} function export.on_event(ctx) return export")
@@ -143,11 +154,11 @@ module Facet::Hooks
           end
         end
       end
-    end
 
-    # ── Write domain scoping ──────────────────────────────────────────
+      # ── Write domain scoping ──────────────────────────────────────────
 
-    it "allows the hook to write to its owning domain via document.create" do
+      # allows the hook to write to its owning domain via document.create
+      executor_reset_scenario
       with_db do |db|
         # Seed schema so the consumer domain has the Note doctype.
         restore_seeded_baseline(db)
@@ -175,11 +186,11 @@ module Facet::Hooks
         )
         rows.should contain("spawned by hook")
       end
-    end
 
-    # ── Cross-domain read (qualified document.get) ────────────────────
+      # ── Cross-domain read (qualified document.get) ────────────────────
 
-    it "allows the hook to read a source-domain document via a qualified document.get" do
+      # allows the hook to read a source-domain document via a qualified document.get
+      executor_reset_scenario
       with_db do |db|
         restore_seeded_baseline(db)
 
@@ -215,11 +226,11 @@ module Facet::Hooks
           errors.should be_empty
         end
       end
-    end
 
-    # ── Reentrant write guard ─────────────────────────────────────────
+      # ── Reentrant write guard ─────────────────────────────────────────
 
-    it "marks the hook's document.create mutations as reentrant" do
+      # marks the hook's document.create mutations as reentrant
+      executor_reset_scenario
       with_db do |db|
         restore_seeded_baseline(db)
         Facet::Mutation::Client.create(

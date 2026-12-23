@@ -61,7 +61,7 @@ def issue_app_token(db, grants, role_perms, user_agent : String? = nil, ip : Str
    access_token: issued.access_token, refresh_token: issued.refresh_token}
 end
 
-describe "OAuth::Refresh" do
+describe "OAuth::Refresh", tags: ["db", "redis"] do
   before_each { redis_cleanup }
   after_each { redis_cleanup }
 

@@ -36,7 +36,7 @@ private def mb17_get_turns(path : String) : HTTP::Client::Response
   call_api(HTTP::Request.new("GET", path))
 end
 
-describe "Assistant bounded turn pages" do
+describe "Assistant bounded turn pages", tags: "db" do
   it "walks stable keyset pages and rejects invalid pagination" do
     conversation_id = mb17_create_conversation
     mb17_create_turns(conversation_id, 5)

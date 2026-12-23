@@ -10,23 +10,20 @@ require "../../src/util/cache_freshness"
 # config singleton, following the established spec pattern.
 describe Facet::Util::CacheFreshness do
   describe ".expired?(built_at, ttl)" do
-    it "never expires when the bound is zero (disabled)" do
+    it "never expires at zero bound and treats missing stamps as expired" do
       stamp = Time.instant - 1.hour
       Facet::Util::CacheFreshness.expired?(nil, 0.seconds).should be_false
       Facet::Util::CacheFreshness.expired?(stamp, 0.seconds).should be_false
-    end
 
-    it "treats a missing stamp as expired when a bound is set" do
+      # treats a missing stamp as expired when a bound is set
       # A cache that never rebuilt has no data to trust.
       Facet::Util::CacheFreshness.expired?(nil, 30.seconds).should be_true
-    end
 
-    it "serves a stamp inside the bound" do
+      # serves a stamp inside the bound
       stamp = Time.instant - 1.second
       Facet::Util::CacheFreshness.expired?(stamp, 30.seconds).should be_false
-    end
 
-    it "expires a stamp past the bound" do
+      # expires a stamp past the bound
       stamp = Time.instant - 31.seconds
       Facet::Util::CacheFreshness.expired?(stamp, 30.seconds).should be_true
     end
@@ -48,7 +45,7 @@ describe Facet::Util::CacheFreshness do
   end
 
   describe ".expired?(built_at)" do
-    it "applies the configured bound" do
+    it "applies the configured bound and never expires when disabled" do
       original = Facet::Config.instance
       begin
         Facet::Config.instance = Facet::Config.new(
@@ -65,9 +62,8 @@ describe Facet::Util::CacheFreshness do
       ensure
         Facet::Config.instance = original
       end
-    end
 
-    it "never expires when the configured bound is disabled" do
+      # never expires when the configured bound is disabled
       # config.test.yml sets `cache.staleness_ttl_s: 0`.
       Facet::Config.instance.cache.staleness_ttl_s.should eq(0)
       Facet::Util::CacheFreshness.expired?(nil).should be_false

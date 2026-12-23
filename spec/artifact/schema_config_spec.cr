@@ -20,9 +20,11 @@ require "yaml"
 # as a single failing example rather than a worker-spawn failure.
 
 describe Facet::Artifact do
-  describe "schema (migration 0003_artifacts.sql)" do
-    it "creates the artifacts table with the documented columns" do
+  describe "schema (migration 0003_artifacts.sql)", tags: "db" do
+    it "creates the artifact tables, partial dedup index, and cascade deletes" do
+      # creates the artifact tables and partial dedup index
       Facet::Database.with_db do |db|
+        # Case: creates the artifacts table with the documented columns
         cols = db.query_all(<<-SQL, as: {String, String})
           SELECT column_name, data_type
           FROM information_schema.columns
@@ -58,11 +60,8 @@ describe Facet::Artifact do
         # size is bigint so multi-GB uploads fit.
         col_map["size"].should eq("bigint")
         col_map["signature_sha256"].should eq("text")
-      end
-    end
 
-    it "creates the artifact_owners table with the provenance columns" do
-      Facet::Database.with_db do |db|
+        # Case: creates the artifact_owners table with the provenance columns
         cols = db.query_all(<<-SQL, as: {String, String})
           SELECT column_name, data_type
           FROM information_schema.columns
@@ -80,11 +79,8 @@ describe Facet::Artifact do
         names.should contain("view_tag")
         names.should contain("created_by")
         names.should contain("created_at")
-      end
-    end
 
-    it "creates the artifact_grants table with epoch and kind" do
-      Facet::Database.with_db do |db|
+        # Case: creates the artifact_grants table with epoch and kind
         cols = db.query_all(<<-SQL, as: {String, String})
           SELECT column_name, data_type
           FROM information_schema.columns
@@ -101,11 +97,8 @@ describe Facet::Artifact do
         names.should contain("epoch")
         names.should contain("created_by")
         names.should contain("created_at")
-      end
-    end
 
-    it "creates the artifact_references table with the prune-bookkeeping columns" do
-      Facet::Database.with_db do |db|
+        # Case: creates the artifact_references table with the prune-bookkeeping columns
         cols = db.query_all(<<-SQL, as: {String, String})
           SELECT column_name, data_type
           FROM information_schema.columns
@@ -119,11 +112,8 @@ describe Facet::Artifact do
         names.should contain("resource_id")
         names.should contain("resource_field")
         names.should contain("last_reference_at")
-      end
-    end
 
-    it "deploys the partial dedup index on signature_sha256 where deleted_at is null" do
-      Facet::Database.with_db do |db|
+        # Case: deploys the partial dedup index on signature_sha256 where deleted_at is null
         # pg_indexes gives the partial predicate verbatim in `indexdef`.
         index_def = db.query_one(<<-SQL, as: String)
           SELECT indexdef
@@ -140,9 +130,8 @@ describe Facet::Artifact do
         # candidate isn't readable.
         index_def.downcase.should_not contain("unique")
       end
-    end
 
-    it "covers cascading deletes from artifacts down to grants and references" do
+      # covers cascading deletes from artifacts down to grants and references
       Facet::Database.with_db do |db|
         # Defensive cleanup: the global per-example TRUNCATE in spec_helper.cr
         # does not cover the artifact tables (they are not part of the
@@ -190,13 +179,37 @@ describe Facet::Artifact do
   end
 
   describe Facet::Artifact::Config do
-    it "fails loud when the artifact: section is absent" do
+    it "validates storage config, applies defaults and overrides, and reads s3 env fallback" do
+      # fails loud for missing or unknown storage configuration
+      # Case: fails loud when the artifact: section is absent
       expect_raises(Exception, /Missing required config key 'artifact.storage'/) do
         Facet::Artifact::Config.from_yaml(nil)
       end
-    end
 
-    it "applies the documented defaults to the optional knobs when only storage is set" do
+      # Case: fails loud when the storage entry is absent from the section
+      raw = YAML.parse(<<-YAML
+        prune_after_days: 7
+        YAML
+      )
+
+      expect_raises(Exception, /Missing required config key 'artifact.storage'/) do
+        Facet::Artifact::Config.from_yaml(raw)
+      end
+
+      # Case: fails loud on an unknown storage type
+      raw = YAML.parse(<<-YAML
+        storage:
+          type: gcs
+          bucket: facet-artifacts
+        YAML
+      )
+
+      expect_raises(Exception, /Unknown artifact.storage.type 'gcs'/) do
+        Facet::Artifact::Config.from_yaml(raw)
+      end
+
+      # applies documented defaults and individual overrides
+      # Case: applies the documented defaults to the optional knobs when only storage is set
       raw = YAML.parse(<<-YAML
         storage:
           type: filesystem
@@ -213,9 +226,8 @@ describe Facet::Artifact do
       cfg.max_upload_bytes.should eq(52_428_800_i64)
       cfg.grant_prune_days.should eq(7)
       cfg.grant_prune_cron.should eq("0 5 * * *")
-    end
 
-    it "overrides individual knobs from the artifact: section" do
+      # Case: overrides individual knobs from the artifact: section
       raw = YAML.parse(<<-YAML
         prune_after_days: 7
         grant_ttl_seconds: 30
@@ -236,20 +248,8 @@ describe Facet::Artifact do
       cfg.max_upload_bytes.should eq(1024_i64)
       cfg.grant_prune_days.should eq(14)
       cfg.grant_prune_cron.should eq("30 5 * * *")
-    end
 
-    it "fails loud when the storage entry is absent from the section" do
-      raw = YAML.parse(<<-YAML
-        prune_after_days: 7
-        YAML
-      )
-
-      expect_raises(Exception, /Missing required config key 'artifact.storage'/) do
-        Facet::Artifact::Config.from_yaml(raw)
-      end
-    end
-
-    it "defaults the storage type to filesystem" do
+      # defaults the storage type to filesystem
       raw = YAML.parse(<<-YAML
         storage:
           directory: tmp/uploads/test/store
@@ -258,22 +258,8 @@ describe Facet::Artifact do
 
       cfg = Facet::Artifact::Config.from_yaml(raw)
       cfg.storage.type.should eq("filesystem")
-    end
 
-    it "fails loud on an unknown storage type" do
-      raw = YAML.parse(<<-YAML
-        storage:
-          type: gcs
-          bucket: facet-artifacts
-        YAML
-      )
-
-      expect_raises(Exception, /Unknown artifact.storage.type 'gcs'/) do
-        Facet::Artifact::Config.from_yaml(raw)
-      end
-    end
-
-    it "fails loud when an s3 storage lacks bucket, region, or credentials" do
+      # fails loud when an s3 storage lacks bucket, region, or credentials
       ENV.delete("S3_ACCESS_KEY_ID")
       ENV.delete("S3_SECRET_ACCESS_KEY")
 
@@ -287,9 +273,8 @@ describe Facet::Artifact do
       expect_raises(Exception, /missing required fields: region, access_key_id, secret_access_key/) do
         Facet::Artifact::Config.from_yaml(raw)
       end
-    end
 
-    it "fills the s3 credentials from the env fallback" do
+      # fills the s3 credentials from the env fallback
       ENV["S3_ACCESS_KEY_ID"] = "key"
       ENV["S3_SECRET_ACCESS_KEY"] = "secret"
       begin
@@ -312,7 +297,9 @@ describe Facet::Artifact do
   end
 
   describe "Facet::Config artifact fields" do
-    it "loads artifact_base_url, the grant secret, and the_previous rotation key from YAML" do
+    it "loads artifact config from YAML, validates required keys, and handles rotation and env fallback" do
+      # Filesystem classification: Config.instance reads config.test.yml.
+      # loads artifact_base_url, the grant secret, and the_previous rotation key from YAML
       Facet::Config.reset!
       cfg = Facet::Config.instance
 
@@ -330,9 +317,9 @@ describe Facet::Artifact do
       cfg.artifact.max_upload_bytes.should eq(52_428_800_i64)
       cfg.artifact.grant_prune_days.should eq(7)
       cfg.artifact.grant_prune_cron.should eq("0 5 * * *")
-    end
 
-    it "fails loud when artifact_base_url is missing" do
+      # fails loud for missing required artifact config
+      # Case: fails loud when artifact_base_url is missing
       raw = YAML.parse(<<-YAML)
         host: "localhost:3000"
         artifact_grant_secret: "s"
@@ -349,9 +336,8 @@ describe Facet::Artifact do
       expect_raises(Exception, /Missing required config key 'artifact_base_url'/) do
         Facet::Config.from_yaml_node(raw)
       end
-    end
 
-    it "fails loud when artifact_grant_secret is missing or empty" do
+      # Case: fails loud when artifact_grant_secret is missing or empty
       raw = YAML.parse(<<-YAML)
         host: "localhost:3000"
         artifact_base_url: "http://localhost:3001"
@@ -368,9 +354,8 @@ describe Facet::Artifact do
       expect_raises(Exception, /Missing required config key 'artifact_grant_secret'/) do
         Facet::Config.from_yaml_node(raw)
       end
-    end
 
-    it "fails loud when the artifact: section is absent" do
+      # Case: fails loud when the artifact: section is absent
       raw = YAML.parse(<<-YAML)
         host: "localhost:3000"
         artifact_base_url: "http://localhost:3001"
@@ -384,9 +369,8 @@ describe Facet::Artifact do
       expect_raises(Exception, /Missing required config key 'artifact.storage'/) do
         Facet::Config.from_yaml_node(raw)
       end
-    end
 
-    it "reads the artifact grant secret from ARTIFACT_GRANT_SECRET when YAML omits it" do
+      # reads the artifact grant secret from ARTIFACT_GRANT_SECRET when YAML omits it
       ENV["ARTIFACT_GRANT_SECRET"] = "env-secret-override"
 
       begin
@@ -408,9 +392,8 @@ describe Facet::Artifact do
       ensure
         ENV.delete("ARTIFACT_GRANT_SECRET")
       end
-    end
 
-    it "loads artifact_grant_secret_previous for two-key rotation" do
+      # loads artifact_grant_secret_previous for two-key rotation
       raw = YAML.parse(<<-YAML)
         host: "localhost:3000"
         artifact_base_url: "http://localhost:3001"
@@ -429,9 +412,8 @@ describe Facet::Artifact do
       cfg = Facet::Config.from_yaml_node(raw)
       cfg.artifact_grant_secret.should eq("current")
       cfg.artifact_grant_secret_previous.should eq("previous")
-    end
 
-    it "falls back to host for base_url when base_url is absent" do
+      # falls back to host for base_url when base_url is absent
       raw = YAML.parse(<<-YAML)
         host: "example.test:8080"
         artifact_base_url: "http://cdn.example.test"
@@ -452,8 +434,11 @@ describe Facet::Artifact do
     end
   end
 
+  # Filesystem classification: these examples read and write temp config files.
+  # No Spec tag is used. Automatic DB cleanup stays skipped.
   describe "Facet::Config.load with !env" do
-    it "expands !env scalars when loading from a file" do
+    it "expands !env scalars and raises when the referenced variable is missing" do
+      # expands !env scalars when loading from a file
       ENV["FACET_TEST_GRANT_SECRET"] = "env-injected-secret"
       dir = File.join(Dir.tempdir, "facet-config-env-#{Random::Secure.hex(8)}")
       Dir.mkdir_p(dir)
@@ -480,9 +465,8 @@ describe Facet::Artifact do
         ENV.delete("FACET_TEST_GRANT_SECRET")
         FileUtils.rm_r(dir) if Dir.exists?(dir)
       end
-    end
 
-    it "raises at load when the referenced variable is not set" do
+      # raises at load when the referenced variable is not set
       ENV.delete("FACET_TEST_GRANT_SECRET_MISSING")
       dir = File.join(Dir.tempdir, "facet-config-env-#{Random::Secure.hex(8)}")
       Dir.mkdir_p(dir)

@@ -12,7 +12,8 @@ end
 
 describe Facet::Cron::ListCLI do
   describe ".run" do
-    it "prints the header and one row per task with the computed next run" do
+    it "prints the header, rows and next run, preserves order, and fails on an unparseable expression" do
+      # prints the header and one row per task with the computed next run
       io = IO::Memory.new
       now = Time.utc(2024, 1, 1, 0, 0, 0)
 
@@ -32,9 +33,8 @@ describe Facet::Cron::ListCLI do
       out.should contain("demo.pass_cron")
       out.should contain("30 5 * * *")
       out.should contain("2024-01-01 05:30:00 UTC")
-    end
 
-    it "prints the rows in the order the table carries them" do
+      # prints the rows in the order the table carries them
       io = IO::Memory.new
       entries = [
         entry("first.task", "first.task_cron", "0 3 * * *"),
@@ -46,9 +46,8 @@ describe Facet::Cron::ListCLI do
       code.should eq 0
       out = io.to_s
       out.index!("first.task").should be < out.index!("second.task")
-    end
 
-    it "marks an unparseable expression and fails the command" do
+      # marks an unparseable expression and fails the command
       io = IO::Memory.new
 
       code = Facet::Cron::ListCLI.run(

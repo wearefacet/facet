@@ -79,20 +79,26 @@ private def seed_role_for_check(db, name : String, permissions : String) : Nil
   )
 end
 
+private def reset_domain_check_state
+  db_truncate_mutations
+  Facet::Doctype::DefinitionStore.cache.clear
+  Facet::Grants::Registry.mark_stale
+  Fiber.current.auth_context = nil
+end
+
 module Facet::Domain
-  describe Check do
-    it "returns a 404 Error when the domain does not exist" do
+  describe Check, tags: "db" do
+    it "returns status, aggregates doctype issues and notices, tolerates corrupt defs, and ignores tombstones" do
+      # returns domain status and empty-draft diagnostics
       with_db do |db|
-        result = Check.call(db, "does_not_exist")
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
+        # returns a 404 Error when the domain does not exist
+        missing = Check.call(db, "does_not_exist")
+        missing.should be_a(Facet::ServiceError)
+        err = missing.as(Facet::ServiceError)
         err.status.should eq(404)
         err.message.should contain("does_not_exist")
-      end
-    end
 
-    it "surfaces a :no_doctypes domain issue for a draft with no doctypes" do
-      with_db do |db|
+        # surfaces a :no_doctypes domain issue for a draft with no doctypes
         draft = create_draft(db)
 
         result = Check.call(db, draft).as(Check::Result)
@@ -103,10 +109,11 @@ module Facet::Domain
         di.category.should eq(:no_doctypes)
         di.message.should contain(draft)
       end
-    end
 
-    it "aggregates issues across all doctypes of the draft domain" do
+      # aggregates doctype issues and separates default notices
+      reset_domain_check_state
       with_db do |db|
+        # aggregates issues across all doctypes of the draft domain
         draft = create_draft(db)
 
         # `Order` references `identity.Person` which is NOT registered → produces
@@ -166,11 +173,8 @@ module Facet::Domain
         line_item_res.issues.first.category.should eq(:defaults)
         line_item_res.issues.first.severity.should eq(:error)
         line_item_res.notices.size.should eq(2)
-      end
-    end
 
-    it "keeps :defaults notices out of the per-doctype issue list" do
-      with_db do |db|
+        # keeps :defaults notices out of the per-doctype issue list
         draft = create_draft(db)
 
         # A doctype with a broken reference AND no display_name/search: both
@@ -200,9 +204,9 @@ module Facet::Domain
         res.notices.any? { |i| i.category == :defaults }.should be_true
         res.notices.any? { |i| i.category == :reference }.should be_false
       end
-    end
 
-    it "tolerates a corrupt doctype definition by surfacing it as a :composition warning" do
+      # tolerates a corrupt doctype definition by surfacing it as a :composition warning
+      reset_domain_check_state
       with_db do |db|
         draft = create_draft(db)
 
@@ -228,9 +232,9 @@ module Facet::Domain
         issues.first.category.should eq(:composition)
         issues.first.message.should contain(doc_id)
       end
-    end
 
-    it "ignores doctypes that have been soft-deleted" do
+      # ignores doctypes that have been soft-deleted
+      reset_domain_check_state
       with_db do |db|
         draft = create_draft(db)
 
@@ -267,18 +271,20 @@ module Facet::Domain
     end
 
     describe "publish_gate diagnostics" do
-      it "surfaces a :publish_gate issue when structure changed and schema_version is not live + 1" do
+      it "evaluates source-derived structure cases and ignores freestanding drafts" do
+        # evaluates source-derived structure cases
         with_db do |db|
-          ensure_domain(db, "orders")
+          # surfaces a :publish_gate issue when structure changed and schema_version is not live + 1
+          ensure_domain(db, "orders-version")
           Facet::Mutation::Client.create(
             db, "core", "DocType",
-            doc_id: "orders.Widget",
-            content: %({"doctype": "Widget", "domain": "orders", "schema_version": 1, "search": "{{ name }}", "fields": {"name": {"type": "string"}}}),
+            doc_id: "orders-version.Widget",
+            content: %({"doctype": "Widget", "domain": "orders-version", "schema_version": 1, "search": "{{ name }}", "fields": {"name": {"type": "string"}}}),
             actioner_id: "system:test",
           )
-          Facet::Doctype::DefinitionStore.invalidate("orders.Widget")
+          Facet::Doctype::DefinitionStore.invalidate("orders-version.Widget")
 
-          draft_result = Facet::Domain::Draft.create_from(db, "orders", "user-1")
+          draft_result = Facet::Domain::Draft.create_from(db, "orders-version", "user-1")
           draft_result.should be_a(Facet::Domain::Draft::Result)
           draft = draft_result.as(Facet::Domain::Draft::Result).projection.id
 
@@ -299,21 +305,18 @@ module Facet::Domain
           pub = widget.not_nil!.issues.find { |i| i.category == :publish_gate }
           pub.should_not be_nil
           pub.not_nil!.message.should contain("schema_version must be 2")
-        end
-      end
 
-      it "surfaces a :publish_gate issue when the migration entry is missing" do
-        with_db do |db|
-          ensure_domain(db, "orders")
+          # surfaces a :publish_gate issue when the migration entry is missing
+          ensure_domain(db, "orders-migration")
           Facet::Mutation::Client.create(
             db, "core", "DocType",
-            doc_id: "orders.Widget",
-            content: %({"doctype": "Widget", "domain": "orders", "schema_version": 1, "search": "{{ name }}", "fields": {"name": {"type": "string"}}}),
+            doc_id: "orders-migration.Widget",
+            content: %({"doctype": "Widget", "domain": "orders-migration", "schema_version": 1, "search": "{{ name }}", "fields": {"name": {"type": "string"}}}),
             actioner_id: "system:test",
           )
-          Facet::Doctype::DefinitionStore.invalidate("orders.Widget")
+          Facet::Doctype::DefinitionStore.invalidate("orders-migration.Widget")
 
-          draft_result = Facet::Domain::Draft.create_from(db, "orders", "user-1")
+          draft_result = Facet::Domain::Draft.create_from(db, "orders-migration", "user-1")
           draft_result.should be_a(Facet::Domain::Draft::Result)
           draft = draft_result.as(Facet::Domain::Draft::Result).projection.id
 
@@ -334,21 +337,18 @@ module Facet::Domain
           pub = widget.not_nil!.issues.find { |i| i.category == :publish_gate }
           pub.should_not be_nil
           pub.not_nil!.message.should contain("Migration from v1 to v2 is missing")
-        end
-      end
 
-      it "does not surface a :publish_gate issue when structure is identical" do
-        with_db do |db|
-          ensure_domain(db, "orders")
+          # does not surface a :publish_gate issue when structure is identical
+          ensure_domain(db, "orders-identical")
           Facet::Mutation::Client.create(
             db, "core", "DocType",
-            doc_id: "orders.Widget",
-            content: %({"doctype": "Widget", "domain": "orders", "schema_version": 1, "search": "{{ name }}", "fields": {"name": {"type": "string"}}}),
+            doc_id: "orders-identical.Widget",
+            content: %({"doctype": "Widget", "domain": "orders-identical", "schema_version": 1, "search": "{{ name }}", "fields": {"name": {"type": "string"}}}),
             actioner_id: "system:test",
           )
-          Facet::Doctype::DefinitionStore.invalidate("orders.Widget")
+          Facet::Doctype::DefinitionStore.invalidate("orders-identical.Widget")
 
-          draft_result = Facet::Domain::Draft.create_from(db, "orders", "user-1")
+          draft_result = Facet::Domain::Draft.create_from(db, "orders-identical", "user-1")
           draft_result.should be_a(Facet::Domain::Draft::Result)
           draft = draft_result.as(Facet::Domain::Draft::Result).projection.id
 
@@ -356,21 +356,18 @@ module Facet::Domain
           widget = result.doctypes.find { |d| d.doctype_id == "#{draft}.Widget" }
           widget.should_not be_nil
           widget.not_nil!.issues.any? { |i| i.category == :publish_gate }.should be_false
-        end
-      end
 
-      it "does not surface a :publish_gate issue when only non-structural attributes changed (operators, title)" do
-        with_db do |db|
-          ensure_domain(db, "orders")
+          # does not surface a :publish_gate issue when only non-structural attributes changed (operators, title)
+          ensure_domain(db, "orders-attributes")
           Facet::Mutation::Client.create(
             db, "core", "DocType",
-            doc_id: "orders.Widget",
-            content: %({"doctype": "Widget", "domain": "orders", "schema_version": 1, "search": "{{ name }}", "fields": {"name": {"type": "string"}}}),
+            doc_id: "orders-attributes.Widget",
+            content: %({"doctype": "Widget", "domain": "orders-attributes", "schema_version": 1, "search": "{{ name }}", "fields": {"name": {"type": "string"}}}),
             actioner_id: "system:test",
           )
-          Facet::Doctype::DefinitionStore.invalidate("orders.Widget")
+          Facet::Doctype::DefinitionStore.invalidate("orders-attributes.Widget")
 
-          draft_result = Facet::Domain::Draft.create_from(db, "orders", "user-1")
+          draft_result = Facet::Domain::Draft.create_from(db, "orders-attributes", "user-1")
           draft_result.should be_a(Facet::Domain::Draft::Result)
           draft = draft_result.as(Facet::Domain::Draft::Result).projection.id
 
@@ -391,39 +388,18 @@ module Facet::Domain
           widget = result.doctypes.find { |d| d.doctype_id == "#{draft}.Widget" }
           widget.should_not be_nil
           widget.not_nil!.issues.any? { |i| i.category == :publish_gate }.should be_false
-        end
-      end
 
-      it "does not surface :publish_gate issues for a freestanding draft (no source_domain)" do
-        with_db do |db|
-          draft = create_draft(db)
+          # surfaces both :publish_gate and existing :reference issues on the same doctype
+          ensure_domain(db, "orders-reference")
           Facet::Mutation::Client.create(
             db, "core", "DocType",
-            doc_id: "#{draft}.Widget",
-            content: %({"doctype": "Widget", "domain": "#{draft}", "schema_version": 1, "fields": {"name": {"type": "string"}}}),
+            doc_id: "orders-reference.Widget",
+            content: %({"doctype": "Widget", "domain": "orders-reference", "schema_version": 1, "fields": {"name": {"type": "string"}, "customer": {"type": "reference", "doctype": "identity.Person"}}}),
             actioner_id: "system:test",
           )
-          Facet::Doctype::DefinitionStore.invalidate("#{draft}.Widget")
+          Facet::Doctype::DefinitionStore.invalidate("orders-reference.Widget")
 
-          result = Check.call(db, draft).as(Check::Result)
-          widget = result.doctypes.find { |d| d.doctype_id == "#{draft}.Widget" }
-          widget.should_not be_nil
-          widget.not_nil!.issues.any? { |i| i.category == :publish_gate }.should be_false
-        end
-      end
-
-      it "surfaces both :publish_gate and existing :reference issues on the same doctype" do
-        with_db do |db|
-          ensure_domain(db, "orders")
-          Facet::Mutation::Client.create(
-            db, "core", "DocType",
-            doc_id: "orders.Widget",
-            content: %({"doctype": "Widget", "domain": "orders", "schema_version": 1, "fields": {"name": {"type": "string"}, "customer": {"type": "reference", "doctype": "identity.Person"}}}),
-            actioner_id: "system:test",
-          )
-          Facet::Doctype::DefinitionStore.invalidate("orders.Widget")
-
-          draft_result = Facet::Domain::Draft.create_from(db, "orders", "user-1")
+          draft_result = Facet::Domain::Draft.create_from(db, "orders-reference", "user-1")
           draft_result.should be_a(Facet::Domain::Draft::Result)
           draft = draft_result.as(Facet::Domain::Draft::Result).projection.id
 
@@ -445,13 +421,32 @@ module Facet::Domain
           issues.any? { |i| i.category == :reference }.should be_true
           issues.any? { |i| i.category == :publish_gate }.should be_true
         end
+
+        # does not surface :publish_gate issues for a freestanding draft (no source_domain)
+        reset_domain_check_state
+        with_db do |db|
+          draft = create_draft(db)
+          Facet::Mutation::Client.create(
+            db, "core", "DocType",
+            doc_id: "#{draft}.Widget",
+            content: %({"doctype": "Widget", "domain": "#{draft}", "schema_version": 1, "fields": {"name": {"type": "string"}}}),
+            actioner_id: "system:test",
+          )
+          Facet::Doctype::DefinitionStore.invalidate("#{draft}.Widget")
+
+          result = Check.call(db, draft).as(Check::Result)
+          widget = result.doctypes.find { |d| d.doctype_id == "#{draft}.Widget" }
+          widget.should_not be_nil
+          widget.not_nil!.issues.any? { |i| i.category == :publish_gate }.should be_false
+        end
       end
     end
 
     # ── Role-permission lint (:rbac domain issues on the iam check) ──────
 
     describe "role permission lint" do
-      it "surfaces an :rbac warning for a role with a scoped create line" do
+      it "lints scoped create lines, names the offending index, and stays iam-only" do
+        # surfaces an :rbac warning for a role with a scoped create line
         with_db do |db|
           ensure_domain(db, "iam")
           seed_role_for_check(db, "linty", %([{"action": "create", "on": "core.Domain", "scope": ["$domain_editor"]}]))
@@ -465,9 +460,9 @@ module Facet::Domain
           issue.message.should contain("Permission #0")
           issue.message.should contain("not enforced")
         end
-      end
 
-      it "surfaces one warning per offending line and names the index" do
+        # surfaces one warning per offending line and names the index
+        reset_domain_check_state
         with_db do |db|
           ensure_domain(db, "iam")
           seed_role_for_check(db, "linty2", %([
@@ -482,9 +477,9 @@ module Facet::Domain
           rbac_issues.any?(&.message.includes?("Permission #0")).should be_true
           rbac_issues.any?(&.message.includes?("Permission #2")).should be_true
         end
-      end
 
-      it "surfaces no :rbac issue when roles hold no scoped create lines" do
+        # surfaces no :rbac issue when roles hold no scoped create lines
+        reset_domain_check_state
         with_db do |db|
           ensure_domain(db, "iam")
           seed_role_for_check(db, "clean", %([
@@ -495,9 +490,9 @@ module Facet::Domain
           result = Check.call(db, "iam").as(Check::Result)
           result.domain_issues.none? { |i| i.category == :rbac }.should be_true
         end
-      end
 
-      it "does not surface the role lint on a non-iam domain check" do
+        # does not surface the role lint on a non-iam domain check
+        reset_domain_check_state
         with_db do |db|
           ensure_domain(db, "iam")
           seed_role_for_check(db, "linty3", %([{"action": "create", "on": "core.Domain", "scope": ["$domain_editor"]}]))

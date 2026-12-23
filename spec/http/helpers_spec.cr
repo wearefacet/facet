@@ -107,7 +107,7 @@ describe Facet::HTTP::Helpers do
     end
   end
 
-  describe ".canonical_doc_id" do
+  describe ".canonical_doc_id", tags: "db" do
     it "returns a bare id without checking out a primary connection" do
       cluster = Facet::Database::ClusterConfig.new(
         databases: [
@@ -137,7 +137,7 @@ describe Facet::HTTP::Helpers do
     end
   end
 
-  describe ".lock_chain" do
+  describe ".lock_chain", tags: "db" do
     it "uses the stored parent id and locks the parent and child" do
       with_temp_doctype("hr") do |db, domain, parent_dt|
         child_dt = "C#{unique_suffix(8)}"
@@ -216,7 +216,7 @@ describe Facet::HTTP::Helpers do
               'internal', 'request', $1, 1)
     SQL
 
-    it "is true for a real 23505 on idx_mutations_doc_id_idx" do
+    it "is true for a real 23505 on idx_mutations_doc_id_idx", tags: "db" do
       doc_id = "spec.idxconflict.#{unique_suffix(8)}"
       raised = nil
       with_db do |db|
@@ -243,7 +243,7 @@ describe Facet::HTTP::Helpers do
       Facet::HTTP::Helpers.mutation_write_conflict?(ex).should be_true
     end
 
-    it "is false for a 23505 on a different constraint" do
+    it "is false for a 23505 on a different constraint", tags: "db" do
       fixed_id = Facet::Util::ScriptHelpers.ulid
       doc_id = "spec.pkeyconflict.#{unique_suffix(8)}"
       raised = nil
@@ -308,7 +308,7 @@ describe Facet::HTTP::Helpers do
 
     # F09-N4: a pooled connection that died mid-statement carries no
     # SQLSTATE, so only the exception class names the outage.
-    it "maps a lost pooled connection (DB::ConnectionLost) to postgresql" do
+    it "maps a lost pooled connection (DB::ConnectionLost) to postgresql", tags: "db" do
       Facet::HTTP::Helpers.dependency_unavailable?(lost_connection_error).should eq("postgresql")
     end
 

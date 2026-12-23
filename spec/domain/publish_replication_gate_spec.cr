@@ -44,8 +44,9 @@ private def rrg_doctype(db, domain, doctype, fields) : Nil
   )
 end
 
-describe "publish re-runs the replication invariants (B-374)" do
-  it "refuses a draft whose replica-of-replica field resolves only after the source lands" do
+describe "publish re-runs the replication invariants (B-374)", tags: "db" do
+  it "refuses replica-of-replica drafts and publishes single-hop replicate sets" do
+    # refuses a draft whose replica-of-replica field resolves only after the source lands
     with_db do |db|
       rrg_seed_core(db)
 
@@ -81,9 +82,12 @@ describe "publish re-runs the replication invariants (B-374)" do
         "SELECT count(*) FROM projections WHERE domain = 'rrorders'",
         as: Int64).should eq(0)
     end
-  end
 
-  it "publishes a set whose replicate edges are single-hop" do
+    # publishes a set whose replicate edges are single-hop
+    db_truncate_mutations
+    Facet::Doctype::DefinitionStore.cache.clear
+    Facet::Grants::Registry.mark_stale
+    Fiber.current.auth_context = nil
     with_db do |db|
       rrg_seed_core(db)
 

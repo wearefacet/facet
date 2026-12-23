@@ -18,9 +18,17 @@ require "../../../src/mutation/client"
 # the mutation rows), the Phase A all-or-nothing refusal, the Phase B
 # failure plus `--resume` convergence to the clean-run end state, and the
 # merge document cap.
-describe Facet::Domain::Portable::Import do
+private def reset_import_bulk_state
+  db_truncate_mutations
+  Facet::Doctype::DefinitionStore.cache.clear
+  Facet::Grants::Registry.mark_stale
+  Fiber.current.auth_context = nil
+end
+
+describe Facet::Domain::Portable::Import, tags: "db" do
   describe "bulk documents (two-phase)" do
-    it "lands chunked rows with derived projection columns and system:import mutations" do
+    it "imports chunked rows, refuses Phase A and caps, resumes Phase B, and matches projections" do
+      # lands chunked rows with derived projection columns and system:import mutations
       with_db do |db|
         bundle : Facet::Domain::Portable::Archive::Bundle?
         portable_reseed_core(db)
@@ -58,9 +66,9 @@ describe Facet::Domain::Portable::Import do
       ensure
         bundle.try(&.close)
       end
-    end
 
-    it "refuses a Phase A schema violation and writes nothing (all-or-nothing)" do
+      # refuses a Phase A schema violation and writes nothing (all-or-nothing)
+      reset_import_bulk_state
       path = File.join(Dir.tempdir, "facet-portable-bulk-spec-#{Random::Secure.hex(8)}")
       Dir.mkdir_p(path)
       begin
@@ -98,9 +106,9 @@ describe Facet::Domain::Portable::Import do
       ensure
         FileUtils.rm_r(path) if Dir.exists?(path)
       end
-    end
 
-    it "refuses an in-bundle duplicate under a unique field in Phase A" do
+      # refuses an in-bundle duplicate under a unique field in Phase A
+      reset_import_bulk_state
       with_db do |db|
         bundle : Facet::Domain::Portable::Archive::Bundle?
         portable_reseed_core(db)
@@ -128,9 +136,9 @@ describe Facet::Domain::Portable::Import do
       ensure
         bundle.try(&.close)
       end
-    end
 
-    it "resumes a failed Phase B and converges to the clean-run end state" do
+      # resumes a failed Phase B and converges to the clean-run end state
+      reset_import_bulk_state
       with_db do |db|
         bundle : Facet::Domain::Portable::Archive::Bundle?
         portable_reseed_core(db)
@@ -186,9 +194,9 @@ describe Facet::Domain::Portable::Import do
       ensure
         bundle.try(&.close)
       end
-    end
 
-    it "refuses a merge import above the document cap" do
+      # refuses a merge import above the document cap
+      reset_import_bulk_state
       with_db do |db|
         bundle : Facet::Domain::Portable::Archive::Bundle?
         portable_reseed_core(db)
@@ -209,9 +217,9 @@ describe Facet::Domain::Portable::Import do
       ensure
         bundle.try(&.close)
       end
-    end
 
-    it "writes byte-identical projections to the per-row path" do
+      # writes byte-identical projections to the per-row path
+      reset_import_bulk_state
       with_db do |db|
         bundle : Facet::Domain::Portable::Archive::Bundle?
         portable_reseed_core(db)

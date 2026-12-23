@@ -43,6 +43,15 @@ end
 # define yet. These specs pin the selection, the refusals, and the data that
 # lands on the target.
 
+private def pd_reset_scenario : Nil
+  with_db do |db|
+    db.exec(SeededBaseline::TRUNCATE_SQL)
+  end
+  Facet::Doctype::DefinitionStore.cache.clear
+  Facet::Grants::Registry.mark_stale
+  Fiber.current.auth_context = nil
+end
+
 private def pd_draft(db, content = "{}")
   result = Facet::Domain::Draft.create(db, content, "system:test")
   result.should be_a(Facet::Domain::Draft::Result)
@@ -131,8 +140,8 @@ private def pd_expect_batches(db, domain, doctype, batches, expected_ids)
 end
 
 describe Facet::Domain::Publish do
-  describe "document import" do
-    it "carries no documents when the selection is absent" do
+  describe "document import", tags: "db" do
+    it "carries selected, whole or no documents, handles batching and rolls back on error" do
       with_db do |db|
         draft = pd_draft(db)
         pd_doctype(db, draft, "Status", %({"name": {"type": "string"}}))
@@ -144,9 +153,9 @@ describe Facet::Domain::Publish do
 
         pd_rows(db, "orders", "Status").should be_empty
       end
-    end
 
-    it "carries the selected doctype's documents under the target name" do
+      # carries the selected doctype's documents under the target name
+      pd_reset_scenario
       with_db do |db|
         draft = pd_draft(db)
         pd_doctype(db, draft, "Status", %({"name": {"type": "string"}}))
@@ -163,9 +172,9 @@ describe Facet::Domain::Publish do
         pd_rows(db, "orders", "Sample").should be_empty
         pd_content(db, "orders", "Status", "orders.Status.1")["name"].as_s.should eq("open")
       end
-    end
 
-    it "carries every draft doctype when the selection names none" do
+      # carries every draft doctype when the selection names none
+      pd_reset_scenario
       with_db do |db|
         draft = pd_draft(db)
         pd_doctype(db, draft, "Status", %({"name": {"type": "string"}}))
@@ -180,9 +189,9 @@ describe Facet::Domain::Publish do
         pd_rows(db, "orders", "Status").size.should eq(1)
         pd_rows(db, "orders", "Sample").size.should eq(1)
       end
-    end
 
-    it "carries nothing when the selection is an empty list" do
+      # carries nothing when the selection is an empty list
+      pd_reset_scenario
       with_db do |db|
         draft = pd_draft(db)
         pd_doctype(db, draft, "Status", %({"name": {"type": "string"}}))
@@ -193,9 +202,9 @@ describe Facet::Domain::Publish do
         result.as(Facet::Domain::Publish::Result).documents_imported.should eq(0)
         pd_rows(db, "orders", "Status").should be_empty
       end
-    end
 
-    it "rewrites cross-doctype references from the draft identity to the target" do
+      # rewrites cross-doctype references from the draft identity to the target
+      pd_reset_scenario
       with_db do |db|
         draft = pd_draft(db)
         pd_doctype(db, draft, "Category", %({"name": {"type": "string"}}))
@@ -209,9 +218,9 @@ describe Facet::Domain::Publish do
 
         pd_content(db, "orders", "Status", "orders.Status.1")["category"].as_s.should eq("orders.Category.1")
       end
-    end
 
-    it "orders the imported rows by the doctype's sort_order field" do
+      # orders the imported rows by the doctype's sort_order field
+      pd_reset_scenario
       with_db do |db|
         draft = pd_draft(db)
         pd_doctype(db, draft, "Status",
@@ -232,9 +241,9 @@ describe Facet::Domain::Publish do
         )
         names.should eq(["first", "second", "third"])
       end
-    end
 
-    it "decodes each row once in one-row id-order byte batches" do
+      # decodes each row once in one-row id-order byte batches
+      pd_reset_scenario
       with_db do |db|
         draft = pd_draft(db)
         pd_doctype(db, draft, "Status", %({"name": {"type": "string"}}))
@@ -263,9 +272,9 @@ describe Facet::Domain::Publish do
         documents.map { |document| Facet::Domain::Portable::BatchBudget.document_bytes(document) }.should eq(bytes)
         Facet::Domain::PublishDocuments.spec_row_decodes.should eq(ids.size)
       end
-    end
 
-    it "decodes each row once in one-row ordered byte batches with nulls last" do
+      # decodes each row once in one-row ordered byte batches with nulls last
+      pd_reset_scenario
       with_db do |db|
         draft = pd_draft(db)
         pd_doctype(db, draft, "Status",
@@ -301,9 +310,9 @@ describe Facet::Domain::Publish do
         documents.map { |document| Facet::Domain::Portable::BatchBudget.document_bytes(document) }.should eq(bytes)
         Facet::Domain::PublishDocuments.spec_row_decodes.should eq(ids.size)
       end
-    end
 
-    it "keeps row-cap batches and yields the final partial batch" do
+      # keeps row-cap batches and yields the final partial batch
+      pd_reset_scenario
       with_db do |db|
         draft = pd_draft(db)
         pd_doctype(db, draft, "Status", %({"name": {"type": "string"}}))
@@ -321,9 +330,9 @@ describe Facet::Domain::Publish do
         pd_expect_batches(db, draft, "Status", batches, [ids[0, 2], ids[2, 2], ids[4, 1]])
         Facet::Domain::PublishDocuments.spec_row_decodes.should eq(ids.size)
       end
-    end
 
-    it "refuses a doctype the draft does not define" do
+      # refuses a doctype the draft does not define
+      pd_reset_scenario
       with_db do |db|
         draft = pd_draft(db)
         pd_doctype(db, draft, "Status", %({"name": {"type": "string"}}))
@@ -335,9 +344,9 @@ describe Facet::Domain::Publish do
         err.message.should contain("Nope")
         err.message.should contain("not defined in draft")
       end
-    end
 
-    it "rolls the whole publish back when a document violates a unique constraint" do
+      # rolls the whole publish back when a document violates a unique constraint
+      pd_reset_scenario
       with_db do |db|
         draft = pd_draft(db)
         pd_doctype(db, draft, "Status", %({"name": {"type": "string", "unique": true}}))
@@ -357,7 +366,7 @@ describe Facet::Domain::Publish do
     end
 
     describe "overwrite publish" do
-      it "imports documents into a doctype the live target does not define yet" do
+      it "imports new live doctypes on overwrite and refuses existing ones" do
         with_db do |db|
           Facet::Mutation::Client.create(
             db, "core", "Domain", doc_id: "orders",
@@ -381,9 +390,9 @@ describe Facet::Domain::Publish do
           # The live Order rows are untouched.
           pd_rows(db, "orders", "Order").should eq(["orders.Order.1"])
         end
-      end
 
-      it "refuses to import documents into a doctype the live target already defines" do
+        # refuses to import documents into a doctype the live target already defines
+        pd_reset_scenario
         with_db do |db|
           Facet::Mutation::Client.create(
             db, "core", "Domain", doc_id: "orders",
@@ -410,40 +419,35 @@ describe Facet::Domain::Publish do
   end
 
   describe ".parse_documents_field" do
-    it "answers no selection for an absent field" do
+    it "parses documents fields, whole-draft and named selections and rejects invalid shapes" do
       selection, error = Facet::Domain::Publish.parse_documents_field(nil)
       selection.should be_nil
       error.should be_nil
-    end
 
-    it "answers no selection when import is false" do
+    # answers no selection when import is false
       selection, error = Facet::Domain::Publish.parse_documents_field(JSON.parse(%({"import": false})))
       selection.should be_nil
       error.should be_nil
-    end
 
-    it "answers a whole-draft selection when import is true and doctypes is absent" do
+    # answers a whole-draft selection when import is true and doctypes is absent
       selection, error = Facet::Domain::Publish.parse_documents_field(JSON.parse(%({"import": true})))
       error.should be_nil
       selection.should_not be_nil
       selection.as(Facet::Domain::PublishDocuments::Selection).doctypes.should be_nil
-    end
 
-    it "answers the named doctypes" do
+    # answers the named doctypes
       selection, error = Facet::Domain::Publish.parse_documents_field(
         JSON.parse(%({"import": true, "doctypes": ["Status", "Category"]})),
       )
       error.should be_nil
       selection.as(Facet::Domain::PublishDocuments::Selection).doctypes.should eq(["Status", "Category"])
-    end
 
-    it "rejects a non-object field" do
+    # rejects a non-object field
       _selection, error = Facet::Domain::Publish.parse_documents_field(JSON.parse(%("yes")))
       error.should_not be_nil
       error.as(Facet::ServiceError).status.should eq(422)
-    end
 
-    it "rejects a doctypes entry that is not a string" do
+    # rejects a doctypes entry that is not a string
       _selection, error = Facet::Domain::Publish.parse_documents_field(
         JSON.parse(%({"import": true, "doctypes": [1]})),
       )

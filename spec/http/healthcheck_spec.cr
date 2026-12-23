@@ -14,13 +14,14 @@ HTTPTest.init
 # `DomainGate` (no `/Api/:domain` prefix). Returns 200 with per-dependency
 # status when everything is reachable, 503 when any backing service is down
 # — including one degraded stream consumer.
-describe "GET /Healthcheck" do
+describe "GET /Healthcheck", tags: "db" do
   before_each do
     # Consumer-health state is process-wide; isolate the probe assertions.
     Facet::Event::ConsumerHealth.reset
   end
 
-  it "returns 200 with database, redis and events status" do
+  it "returns 200 with dependency status and service identity, and does not require authentication" do
+    # returns 200 with database, redis and events status
     request = HTTP::Request.new("GET", "/Healthcheck")
     response = call_api(request)
 
@@ -35,9 +36,8 @@ describe "GET /Healthcheck" do
     # No stream consumers run under the InProcessManager.
     body["events"]["status"].as_s.should eq("in_process")
     body["events"]["consumers"].as_a.should be_empty
-  end
 
-  it "reports the service identity" do
+    # reports the service identity
     request = HTTP::Request.new("GET", "/Healthcheck")
     response = call_api(request)
 
@@ -46,9 +46,22 @@ describe "GET /Healthcheck" do
     body["service"]["instance_id"].as_s.should eq(Facet::Service.instance_id)
     body["service"]["instance_id"].as_s.should match(/^[0-9A-HJKMNP-TV-Z]{26}$/)
     body["service"]["env"].as_s.should eq(Facet::Service.app_env)
+
+    # does not require authentication
+    # Enable AuthHandler so the public-route whitelist is actually exercised.
+    Facet::HTTP::AuthHandler.enabled = true
+
+    begin
+      request = HTTP::Request.new("GET", "/Healthcheck")
+      response = call_api(request)
+      assert_http_status(response, 200)
+    ensure
+      Facet::HTTP::AuthHandler.enabled = false
+    end
   end
 
-  it "returns 503 with consumer detail when a stream consumer is degraded" do
+  it "reports degraded consumers with detail and a clean consumer registry with 200" do
+    # returns 503 with consumer detail when a stream consumer is degraded
     Facet::Event::ConsumerHealth.register("cg:spec:degraded")
     Facet::Event::ConsumerHealth.report_failure("cg:spec:degraded", RuntimeError.new("Connection refused"))
 
@@ -68,9 +81,9 @@ describe "GET /Healthcheck" do
     ensure
       Facet::Event::ConsumerHealth.unregister("cg:spec:degraded")
     end
-  end
 
-  it "returns 200 with a clean consumer registry" do
+    # returns 200 with a clean consumer registry
+    Facet::Event::ConsumerHealth.reset
     Facet::Event::ConsumerHealth.register("cg:spec:healthy")
     Facet::Event::ConsumerHealth.report_success("cg:spec:healthy")
 
@@ -85,23 +98,11 @@ describe "GET /Healthcheck" do
       Facet::Event::ConsumerHealth.unregister("cg:spec:healthy")
     end
   end
-
-  it "does not require authentication" do
-    # Enable AuthHandler so the public-route whitelist is actually exercised.
-    Facet::HTTP::AuthHandler.enabled = true
-
-    begin
-      request = HTTP::Request.new("GET", "/Healthcheck")
-      response = call_api(request)
-      assert_http_status(response, 200)
-    ensure
-      Facet::HTTP::AuthHandler.enabled = false
-    end
-  end
 end
 
 describe "GET /Healthcheck/live" do
-  it "returns 200 with uptime and runs no dependency checks" do
+  it "returns 200 with uptime, runs no dependency checks and does not require authentication" do
+    # returns 200 with uptime and runs no dependency checks
     request = HTTP::Request.new("GET", "/Healthcheck/live")
     response = call_api(request)
 
@@ -113,9 +114,8 @@ describe "GET /Healthcheck/live" do
     # process itself is alive, regardless of backing services.
     body.as_h.has_key?("database").should be_false
     body.as_h.has_key?("redis").should be_false
-  end
 
-  it "does not require authentication" do
+    # does not require authentication
     Facet::HTTP::AuthHandler.enabled = true
 
     begin

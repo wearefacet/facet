@@ -9,7 +9,18 @@ require "../../src/iam"
 # uses — the MFA challenge answers "N attempts remaining"; the password path
 # now exposes the same signal in the error `meta`, so the login form can
 # render the same inline warning.
-describe "Login remaining attempts (B-139)" do
+private def login_remaining_reset_scenario : Nil
+  with_db do |db|
+    db.exec(SeededBaseline::TRUNCATE_SQL)
+  end
+  Facet::Doctype::DefinitionStore.cache.clear
+  Facet::Grants::Registry.mark_stale
+  Fiber.current.auth_context = nil
+  Facet::MetricsCollectors.reset!
+  redis_cleanup
+end
+
+describe "Login remaining attempts (B-139)", tags: ["db", "redis"] do
   around_each do |example|
     redis_cleanup
     begin
@@ -19,7 +30,8 @@ describe "Login remaining attempts (B-139)" do
     end
   end
 
-  it "carries remaining_attempts on the 401 meta, decrementing per failure" do
+  it "reports remaining_attempts, clamps at zero and resets the counter on success" do
+    # carries remaining_attempts on the 401 meta, decrementing per failure
     with_db do |db|
       create_test_account(db, email: "tries@example.com", password: "correct-password")
 
@@ -34,9 +46,9 @@ describe "Login remaining attempts (B-139)" do
         password: "wrong-password", cookie: false)
       r2.as(Facet::ServiceError).meta.not_nil!["remaining_attempts"]?.should eq("8")
     end
-  end
 
-  it "clamps the count at zero once the window is exhausted" do
+    # clamps the count at zero once the window is exhausted
+    login_remaining_reset_scenario
     with_db do |db|
       account_id = create_test_account(db, email: "exhaust@example.com", password: "correct-password")
 
@@ -54,9 +66,9 @@ describe "Login remaining attempts (B-139)" do
       err.status.should eq(401)
       err.meta.not_nil!["remaining_attempts"]?.should eq("0")
     end
-  end
 
-  it "resets the counter after a successful login" do
+    # resets the counter after a successful login
+    login_remaining_reset_scenario
     with_db do |db|
       create_test_account(db, email: "reset-tries@example.com", password: "correct-password")
 

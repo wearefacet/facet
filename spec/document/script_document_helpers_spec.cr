@@ -7,8 +7,8 @@ require "json"
 require "../../src/rbac"
 
 module Facet::Document
-  describe "Lua document.* helpers" do
-    it "allows a create hook to create a child document via document.create" do
+  describe "Lua document.* helpers", tags: "db" do
+    it "supports document.create, document.get, document.list and db connection in script contexts" do
       with_temp_doctype("dochelpers") do |db, domain, doctype|
         ensure_domain(db, domain)
 
@@ -72,9 +72,8 @@ module Facet::Document
         channel.should eq("internal")
         cause_kind.should eq("request")
       end
-    end
 
-    it "handles document.create failure gracefully" do
+      # handles document.create failure gracefully
       with_temp_doctype("docfail") do |db, domain, doctype|
         ensure_domain(db, domain)
 
@@ -102,9 +101,8 @@ module Facet::Document
         proj = expect_create_success(proj_res).projection
         proj.content["error_caught"].as_bool.should be_true
       end
-    end
 
-    it "allows a create hook to read another document via document.get" do
+      # allows a create hook to read another document via document.get
       with_temp_doctype("docget") do |db, domain, doctype|
         ensure_domain(db, domain)
 
@@ -146,9 +144,8 @@ module Facet::Document
         # The script succeeded (no errors) so config content was set
         proj.content["default_role"].should_not be_nil
       end
-    end
 
-    it "allows a create hook to list documents via document.list" do
+      # allows a create hook to list documents via document.list
       with_temp_doctype("doclist") do |db, domain, doctype|
         ensure_domain(db, domain)
 
@@ -192,9 +189,8 @@ module Facet::Document
 
         proj.content["note_count"].as_i64.should eq(2)
       end
-    end
 
-    it "passes db connection to create and action script contexts" do
+      # passes db connection to create and action script contexts
       with_temp_doctype("docdbconn") do |db, domain, doctype|
         ensure_domain(db, domain)
 

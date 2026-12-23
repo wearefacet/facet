@@ -80,7 +80,7 @@ def upload_into(db, domain, doctype, doc_id)
   result.as(Facet::Artifact::Uploader::Result).artifact_id
 end
 
-describe Facet::Artifact::Owners do
+describe Facet::Artifact::Owners, tags: "db" do
   before_each { truncate_owners_tables }
 
   describe ".append" do

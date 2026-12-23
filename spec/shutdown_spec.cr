@@ -198,13 +198,11 @@ end
 
 describe Facet::Shutdown do
   describe "stop_quietly" do
-    it "runs the step and returns normally" do
+    it "runs the step and returns normally, logging instead of raising when it fails" do
       ran = false
       Facet::Shutdown.stop_quietly("probe step") { ran = true }
       ran.should be_true
-    end
 
-    it "logs instead of raising when the step fails" do
       Facet::Shutdown.stop_quietly("failing step") { raise "boom" }
     end
   end

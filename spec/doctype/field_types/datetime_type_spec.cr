@@ -13,41 +13,35 @@ module Facet
       end
 
       describe "#validate" do
-        fd = FieldDefinition.new(type: DatetimeType.new)
-
-        it "passes for valid ISO 8601 datetime" do
+        it "checks ISO 8601 input by case" do
+          # passes for valid ISO 8601 datetime
           errors = [] of Facet::ValidationError
-          subject.validate(JSON::Any.new("2025-01-15T10:30:00Z"), fd, "created", errors)
+          subject.validate(JSON::Any.new("2025-01-15T10:30:00Z"), FieldDefinition.new(type: DatetimeType.new), "created", errors)
           errors.should be_empty
-        end
 
-        it "passes for ISO 8601 with timezone offset" do
+          # passes for ISO 8601 with timezone offset
           errors = [] of Facet::ValidationError
-          subject.validate(JSON::Any.new("2025-01-15T10:30:00+02:00"), fd, "created", errors)
+          subject.validate(JSON::Any.new("2025-01-15T10:30:00+02:00"), FieldDefinition.new(type: DatetimeType.new), "created", errors)
           errors.should be_empty
-        end
 
-        it "passes for ISO 8601 with fractional seconds" do
+          # passes for ISO 8601 with fractional seconds
           errors = [] of Facet::ValidationError
-          subject.validate(JSON::Any.new("2025-01-15T10:30:00.123Z"), fd, "created", errors)
+          subject.validate(JSON::Any.new("2025-01-15T10:30:00.123Z"), FieldDefinition.new(type: DatetimeType.new), "created", errors)
           errors.should be_empty
-        end
 
-        it "rejects non-string values" do
+          # rejects non-string values
           errors = [] of Facet::ValidationError
-          subject.validate(JSON::Any.new(42), fd, "created", errors)
+          subject.validate(JSON::Any.new(42), FieldDefinition.new(type: DatetimeType.new), "created", errors)
           errors.map(&.message).should eq(["must be a string (ISO 8601 datetime)"])
-        end
 
-        it "rejects invalid datetime strings" do
+          # rejects invalid datetime strings
           errors = [] of Facet::ValidationError
-          subject.validate(JSON::Any.new("not-a-date"), fd, "created", errors)
+          subject.validate(JSON::Any.new("not-a-date"), FieldDefinition.new(type: DatetimeType.new), "created", errors)
           errors.first.message.should contain("not a valid ISO 8601 datetime")
-        end
 
-        it "rejects strings with no time component" do
+          # rejects strings with no time component
           errors = [] of Facet::ValidationError
-          subject.validate(JSON::Any.new("2025-01-15"), fd, "created", errors)
+          subject.validate(JSON::Any.new("2025-01-15"), FieldDefinition.new(type: DatetimeType.new), "created", errors)
           errors.first.message.should contain("not a valid ISO 8601 datetime")
         end
 
@@ -55,50 +49,44 @@ module Facet
           # `Time.parse_iso8601` raises IndexError on `YYYY-MM`; the value
           # must degrade to the normal validation error, never a 500.
           errors = [] of Facet::ValidationError
+          fd = FieldDefinition.new(type: DatetimeType.new)
           subject.validate(JSON::Any.new("2026-01"), fd, "created", errors)
           errors.first.message.should contain("not a valid ISO 8601 datetime")
         end
       end
 
       describe "#normalize" do
-        fd = FieldDefinition.new(type: DatetimeType.new)
-
-        it "returns the value unchanged for a non-string" do
+        it "canonicalizes each input by case" do
+          # returns the value unchanged for a non-string
           # `validate` still surfaces the original error message.
-          result = subject.normalize(JSON::Any.new(42), fd)
-          result.raw.should eq(42)
-        end
+          result = subject.normalize(JSON::Any.new(42), FieldDefinition.new(type: DatetimeType.new))
+          result.should eq(JSON::Any.new(42))
 
-        it "returns the value unchanged for an unparseable string" do
-          result = subject.normalize(JSON::Any.new("not-a-date"), fd)
-          result.raw.should eq("not-a-date")
-        end
+          # returns the value unchanged for an unparseable string
+          result = subject.normalize(JSON::Any.new("not-a-date"), FieldDefinition.new(type: DatetimeType.new))
+          result.should eq(JSON::Any.new("not-a-date"))
 
-        it "returns the value unchanged for a truncated YYYY-MM string" do
+          # returns the value unchanged for a truncated YYYY-MM string
           # The normalize pass skips the unparseable value; `validate` then
           # surfaces the normal ISO 8601 error.
-          result = subject.normalize(JSON::Any.new("2026-01"), fd)
-          result.raw.should eq("2026-01")
-        end
+          result = subject.normalize(JSON::Any.new("2026-01"), FieldDefinition.new(type: DatetimeType.new))
+          result.should eq(JSON::Any.new("2026-01"))
 
-        it "leaves a UTC ISO‑8601 value as UTC RFC‑3339" do
-          result = subject.normalize(JSON::Any.new("2025-01-15T10:30:00Z"), fd)
-          result.raw.should eq("2025-01-15T10:30:00Z")
-        end
+          # leaves a UTC ISO‑8601 value as UTC RFC‑3339
+          result = subject.normalize(JSON::Any.new("2025-01-15T10:30:00Z"), FieldDefinition.new(type: DatetimeType.new))
+          result.should eq(JSON::Any.new("2025-01-15T10:30:00Z"))
 
-        it "normalizes a timezone offset to UTC RFC‑3339" do
-          result = subject.normalize(JSON::Any.new("2025-01-15T10:30:00+02:00"), fd)
-          result.raw.should eq("2025-01-15T08:30:00Z")
-        end
+          # normalizes a timezone offset to UTC RFC‑3339
+          result = subject.normalize(JSON::Any.new("2025-01-15T10:30:00+02:00"), FieldDefinition.new(type: DatetimeType.new))
+          result.should eq(JSON::Any.new("2025-01-15T08:30:00Z"))
 
-        it "normalizes a negative timezone offset to UTC RFC‑3339" do
-          result = subject.normalize(JSON::Any.new("2025-01-15T10:30:00-05:00"), fd)
-          result.raw.should eq("2025-01-15T15:30:00Z")
-        end
+          # normalizes a negative timezone offset to UTC RFC‑3339
+          result = subject.normalize(JSON::Any.new("2025-01-15T10:30:00-05:00"), FieldDefinition.new(type: DatetimeType.new))
+          result.should eq(JSON::Any.new("2025-01-15T15:30:00Z"))
 
-        it "drops fractional seconds in the canonical form" do
-          result = subject.normalize(JSON::Any.new("2025-01-15T10:30:00.123Z"), fd)
-          result.raw.should eq("2025-01-15T10:30:00Z")
+          # drops fractional seconds in the canonical form
+          result = subject.normalize(JSON::Any.new("2025-01-15T10:30:00.123Z"), FieldDefinition.new(type: DatetimeType.new))
+          result.should eq(JSON::Any.new("2025-01-15T10:30:00Z"))
         end
       end
 

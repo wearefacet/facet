@@ -8,7 +8,7 @@ require "../../src/doctype"
 require "../../src/rbac"
 
 module Facet::Document
-  describe Create do
+  describe Create, tags: "db" do
     # ── core.DocType delegation ─────────────────────────────────────────
 
     describe "core.DocType delegation" do
@@ -27,7 +27,8 @@ module Facet::Document
         end
       end
 
-      it "returns an error for invalid core.DocType definitions" do
+      it "rejects invalid definitions and requests" do
+        # returns an error for invalid core.DocType definitions
         with_temp_doctype("delegation") do |db, domain, doctype|
           ensure_domain(db, domain)
           # Empty field name → Doctype::Validation error
@@ -39,18 +40,16 @@ module Facet::Document
           err.details.should be_a(Array(Facet::ValidationError))
           err.details.try &.should_not be_empty
         end
-      end
 
-      it "returns an error for malformed JSON in core.DocType" do
+        # returns an error for malformed JSON in core.DocType
         with_temp_doctype("delegation") do |db, _, _|
           result = Create.call(db, "core", "DocType", "this is not json", Facet::RBAC::AuthContext.system)
 
           err = expect_create_error(result, status: 422)
           err.message.should contain("Invalid doctype definition")
         end
-      end
 
-      it "returns an error when the domain does not exist" do
+        # returns an error when the domain does not exist
         with_temp_doctype("delegation") do |db, _, doctype|
           json = %({"doctype": "#{doctype}", "domain": "nonexistent", "fields": {"title": {"type": "string", "required": true}}})
           result = Create.call(db, "core", "DocType", json, Facet::RBAC::AuthContext.system)
@@ -64,7 +63,8 @@ module Facet::Document
     # ── General document creation ───────────────────────────────────────
 
     describe "general document creation" do
-      it "returns 404 when the doctype definition does not exist" do
+      it "rejects unknown doctypes and invalid JSON bodies" do
+        # returns 404 when the doctype definition does not exist
         with_temp_doctype("gen") do |db, domain, _|
           result = Create.call(db, domain, "UnknownDoctype", %({"title": "foo"}), Facet::RBAC::AuthContext.system)
 
@@ -72,9 +72,8 @@ module Facet::Document
           err.message.should contain("Unknown doctype")
           err.message.should contain("#{domain}.UnknownDoctype")
         end
-      end
 
-      it "returns 422 for invalid JSON body" do
+        # returns 422 for invalid JSON body
         with_temp_doctype("gen") do |db, domain, doctype|
           # First create the doctype definition
           defn_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"title": {"type": "string", "required": true}}})
@@ -86,12 +85,11 @@ module Facet::Document
           err = expect_create_error(result, status: 422)
           err.message.should contain("Invalid JSON body")
         end
-      end
 
-      # B-59: a body that parses but is not a JSON object used to escape as
-      # a 500 Crystal type error (`Expected Hash for #[]?`); it must answer
-      # the same 422 channel the update/doctype/action paths use.
-      it "returns 422 for a non-object JSON body on document create (B-59)" do
+        # B-59: a body that parses but is not a JSON object used to escape as
+        # a 500 Crystal type error (`Expected Hash for #[]?`); it must answer
+        # the same 422 channel the update/doctype/action paths use.
+        # returns 422 for a non-object JSON body on document create (B-59)
         with_temp_doctype("gen") do |db, domain, doctype|
           defn_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"title": {"type": "string", "required": true}}})
           create_doctype(Facet::Doctype::DoctypeDefinition.from_json(defn_schema))
@@ -104,9 +102,8 @@ module Facet::Document
           err = expect_create_error(result, status: 422)
           err.message.should eq("Body must be a JSON object (got array)")
         end
-      end
 
-      it "returns 422 for a non-object JSON body on core.Domain create (B-59)" do
+        # returns 422 for a non-object JSON body on core.Domain create (B-59)
         with_temp_doctype("gen") do |db, _, _|
           result = Create.call(db, "core", "Domain", %("x"), Facet::RBAC::AuthContext.system)
           err = expect_create_error(result, status: 422)
@@ -133,7 +130,8 @@ module Facet::Document
         end
       end
 
-      it "returns field-level errors when document validation fails" do
+      it "returns field-level validation errors" do
+        # returns field-level errors when document validation fails
         with_temp_doctype("gen") do |db, domain, doctype|
           # First create the doctype definition
           defn_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"title": {"type": "string", "required": true}}})
@@ -149,9 +147,8 @@ module Facet::Document
           details = err.details.not_nil!
           details.any? { |e| e.field == "title" && e.code == "required" }.should be_true
         end
-      end
 
-      it "returns multiple field-level errors for multiple violations" do
+        # returns multiple field-level errors for multiple violations
         with_temp_doctype("gen") do |db, domain, doctype|
           # Define a doctype with two required fields of different types
           json = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {
@@ -170,9 +167,8 @@ module Facet::Document
           details.any? { |e| e.field == "age" && e.code == "invalid_type" }.should be_true
           details.any? { |e| e.field == "extra" && e.code == "unknown_field" }.should be_true
         end
-      end
 
-      it "rejects an explicit null on a required field with a 422 (not a 500)" do
+        # rejects an explicit null on a required field with a 422 (not a 500)
         with_temp_doctype("gen") do |db, domain, doctype|
           # `subject` is required; the other fields are optional.
           json = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {
@@ -240,7 +236,8 @@ module Facet::Document
       # rejects the value instead of storing it. The field is `dangling` so
       # the example needs no target documents — the duplicate rule runs in
       # the field-type validation, before the existence check.
-      it "rejects a collection reference that repeats a target with a 422 naming the field (F10-A)" do
+      it "validates collection reference targets" do
+        # rejects a collection reference that repeats a target with a 422 naming the field (F10-A)
         with_temp_doctype("gen") do |db, domain, doctype|
           defn_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {
             "name": {"type": "string", "required": true},
@@ -253,9 +250,8 @@ module Facet::Document
           details = err.details.not_nil!
           details.any? { |e| e.field == "watchers" && e.code == "duplicate_reference_target" }.should be_true
         end
-      end
 
-      it "creates a document with distinct and single-element collection references (F10-A)" do
+        # creates a document with distinct and single-element collection references (F10-A)
         with_temp_doctype("gen") do |db, domain, doctype|
           defn_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {
             "name": {"type": "string", "required": true},
@@ -293,7 +289,8 @@ module Facet::Document
 
       # ── write_only field stripping ───────────────────────────────────
 
-      it "strips write_only fields from the persisted document" do
+      it "strips write_only fields and preserves script access" do
+        # strips write_only fields from the persisted document
         with_temp_doctype("gen") do |db, domain, doctype|
           defn_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {
             "name": {"type": "string", "required": true},
@@ -306,9 +303,8 @@ module Facet::Document
           proj.content["name"].should eq(JSON.parse(%("Alice")))
           proj.content["password"]?.should be_nil
         end
-      end
 
-      it "keeps write_only fields available to the script during create" do
+        # keeps write_only fields available to the script during create
         with_temp_doctype("gen") do |db, domain, doctype|
           script = <<-LUA
             local export = {}
@@ -332,7 +328,8 @@ module Facet::Document
         end
       end
 
-      it "rejects read_only fields in user input" do
+      it "enforces read_only fields and defaults" do
+        # rejects read_only fields in user input
         with_temp_doctype("gen") do |db, domain, doctype|
           defn_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {
             "name": {"type": "string", "required": true},
@@ -344,14 +341,13 @@ module Facet::Document
           err = expect_create_error(result, status: 422)
           err.details.not_nil!.any? { |e| e.field == "slug" && e.code == "read_only" }.should be_true
         end
-      end
 
-      # B-349: the read-only caller-write gate runs on the raw caller body,
-      # before defaults are applied. `ApplyDefaults` fills a missing
-      # read-only field with its declared default after the gate, so a
-      # create that omits the field succeeds and stores the default. An
-      # explicit caller value still answers 422.
-      it "creates with a read_only default applied when the caller omits the field (B-349)" do
+        # B-349: the read-only caller-write gate runs on the raw caller body,
+        # before defaults are applied. `ApplyDefaults` fills a missing
+        # read-only field with its declared default after the gate, so a
+        # create that omits the field succeeds and stores the default. An
+        # explicit caller value still answers 422.
+        # creates with a read_only default applied when the caller omits the field (B-349)
         with_temp_doctype("gen") do |db, domain, doctype|
           defn_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {
             "name": {"type": "string", "required": true},
@@ -363,9 +359,8 @@ module Facet::Document
           proj = expect_create_success(result).projection
           proj.content["active"].as_bool.should be_false
         end
-      end
 
-      it "rejects an explicit read_only field that carries a default (B-349)" do
+        # rejects an explicit read_only field that carries a default (B-349)
         with_temp_doctype("gen") do |db, domain, doctype|
           defn_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {
             "name": {"type": "string", "required": true},

@@ -24,7 +24,7 @@ private def estimated_flag(db, turn_id) : Bool
     "SELECT estimated FROM assistant_usage WHERE turn_id = $1", turn_id, as: Bool)
 end
 
-describe Facet::Assistant::Usage do
+describe Facet::Assistant::Usage, tags: "db" do
   it "sums exact input and output totals per account over a window" do
     with_db do |db|
       insert_usage(db, "acct_1", "turn_1", 100, 20)

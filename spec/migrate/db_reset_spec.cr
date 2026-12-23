@@ -49,7 +49,7 @@ private def dbreset_seed_tickers : Array(String)
   YAML.parse(File.read(path)).as_a.map(&.["content"]["ticker"].as_s)
 end
 
-describe "Facet::Migrate.db_reset" do
+describe "Facet::Migrate.db_reset", tags: "db" do
   it "ends with a warm registry hydrated from the seeded core.Currency rows" do
     original_url = ENV.fetch("DATABASE_URL")
     dbreset_drop_scratch

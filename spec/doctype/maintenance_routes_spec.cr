@@ -102,7 +102,7 @@ private def body_json(response : HTTP::Client::Response) : JSON::Any
   JSON.parse(response.body)
 end
 
-describe Facet::Doctype::MaintenanceRoutes do
+describe Facet::Doctype::MaintenanceRoutes, tags: "db" do
   before_each do
     Facet::Config.reset!
     Facet::Config.instance
@@ -113,7 +113,7 @@ describe Facet::Doctype::MaintenanceRoutes do
   end
 
   describe "enqueue" do
-    it "answers 202 with job_id and status_url and stages a pending job" do
+    it "answers 202 with job_id and status_url and stages a pending job", tags: "redis" do
       with_db do |db|
         domain = "maint#{unique_suffix(4)}"
         dt = "T#{unique_suffix(4)}"
@@ -142,7 +142,7 @@ describe Facet::Doctype::MaintenanceRoutes do
       end
     end
 
-    it "replaces a live reproject instead of deduping — the newer run owns the cancel key" do
+    it "replaces a live reproject instead of deduping — the newer run owns the cancel key", tags: "redis" do
       with_db do |db|
         domain = "maint#{unique_suffix(4)}"
         dt = "T#{unique_suffix(4)}"
@@ -296,7 +296,7 @@ describe Facet::Doctype::MaintenanceRoutes do
   end
 
   describe "jobs list" do
-    it "lists the doctype's maintenance jobs, newest first" do
+    it "lists the doctype's maintenance jobs, newest first", tags: "redis" do
       with_db do |db|
         domain = "maint#{unique_suffix(4)}"
         dt = "T#{unique_suffix(4)}"
@@ -322,7 +322,7 @@ describe Facet::Doctype::MaintenanceRoutes do
       end
     end
 
-    it "paginates with the capped count and more flag" do
+    it "paginates with the capped count and more flag", tags: "redis" do
       with_db do |db|
         domain = "maint#{unique_suffix(4)}"
         dt = "T#{unique_suffix(4)}"

@@ -11,7 +11,7 @@ require "../../src/rbac"
 # ── Helpers (top-level, like doctype_helper.cr) ───────────────────────
 
 # Creates a doctype at version 1 (returns its qualified id).
-def create_v1_doctype(db, domain, dt, script = nil)
+private def create_v1_doctype(db, domain, dt, script = nil)
   fields_json = %({"title": {"type": "string", "required": true}})
   body = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 1, "search": "{{ title }}", "fields": #{fields_json}})
 
@@ -27,7 +27,7 @@ def create_v1_doctype(db, domain, dt, script = nil)
 end
 
 # Returns a v2 definition JSON string for update.
-def v2_defn_json(domain, dt, script = nil, migrations = nil)
+private def v2_defn_json(domain, dt, script = nil, migrations = nil)
   fields_json = %({"title": {"type": "string", "required": true}, "priority": {"type": "string"}})
   mig_json = (migrations || {"1" => "migrate_from_1"}).to_json
   body = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 2, "search": "{{ title }}", "fields": #{fields_json}, "migrations": #{mig_json}})
@@ -40,7 +40,7 @@ end
 
 # Creates a v1 doctype with caller-chosen fields (and optional extra JSON
 # members such as `children` / `member_of`). Returns its qualified id.
-def create_v1_fields_doctype(db, domain, dt, fields_json, extra = "")
+private def create_v1_fields_doctype(db, domain, dt, fields_json, extra = "")
   ensure_domain(db, domain)
   body = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 1, "search": "{{ display_name }}", "fields": #{fields_json}#{extra}})
   defn = Facet::Doctype::DoctypeDefinition.from_json(body)
@@ -50,24 +50,12 @@ def create_v1_fields_doctype(db, domain, dt, fields_json, extra = "")
 end
 
 # Builds a same-version (still v1) update body with caller-chosen fields.
-def same_v1_body(domain, dt, fields_json, extra = "")
+private def same_v1_body(domain, dt, fields_json, extra = "")
   %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 1, "search": "{{ display_name }}", "fields": #{fields_json}#{extra}})
 end
 
-# Asserts the generic same-version data-shape rejection naming `label`.
-def assert_shape_rejection(result, label)
-  case result
-  in Facet::ServiceError
-    result.status.should eq(422)
-    result.message.should contain("data shape")
-    result.message.should contain(label)
-  in Facet::Doctype::Update::Result
-    fail "Expected data-shape rejection but got success"
-  end
-end
-
 # Asserts a successful update and returns the mutation id.
-def assert_update_ok(result) : String
+private def assert_update_ok(result) : String
   case result
   in Facet::Doctype::Update::Result
     result.mutation_id.should be_a(String)
@@ -80,7 +68,7 @@ end
 # Seeds a draft domain row (`draft: true`, `_`-prefixed id) and one doctype
 # in it, written directly — the same shape `Domain::Draft.create` and the
 # builder editor's nested create produce. Returns the qualified doctype id.
-def seed_b93_draft_doctype(db, dt) : String
+private def seed_b93_draft_doctype(db, dt) : String
   draft = "_#{unique_suffix(12)}"
   Facet::Mutation::Client.create(
     db, "core", "Domain", doc_id: draft, content: %({"draft": true}),
@@ -98,7 +86,7 @@ end
 
 # Builds the editor's GET→PUT round-trip body: the stored definition with
 # one added field, `domain` and `doctype` echoed unchanged.
-def b93_round_trip_body(db, doctype_id) : String
+private def b93_round_trip_body(db, doctype_id) : String
   stored = Facet::Mutation::Client.fetch_content(db, "core", "DocType", doctype_id)
   h = stored.as_h.dup
   fields = h["fields"].as_h.dup
@@ -108,7 +96,7 @@ def b93_round_trip_body(db, doctype_id) : String
 end
 
 # Bumps a doctype to v2 with a migration entry and returns its id.
-def bump_to_v2_with_migration(db, domain, dt)
+private def bump_to_v2_with_migration(db, domain, dt)
   doctype_id = create_v1_doctype(db, domain, dt)
   script = <<-LUA
     local export = {}
@@ -124,7 +112,7 @@ def bump_to_v2_with_migration(db, domain, dt)
 end
 
 module Facet::Doctype
-  describe Update do
+  describe Update, tags: "db" do
     # ── Happy path ────────────────────────────────────────────────────
 
     it "updates a doctype from v1 to v2 with a migration entry" do
@@ -590,232 +578,253 @@ module Facet::Doctype
 
     # ── Same-version data-shape gate (generic catch-all) ─────────────
 
-    it "rejects a same-version nested property removal" do
+    it "rejects same-version data-shape changes by case" do
+      # rejects a same-version nested property removal
       with_temp_doctype("mig") do |db, domain, dt|
-        doctype_id = create_v1_fields_doctype(db, domain, dt,
-          %({"meta": {"type": "object", "properties": {"city": {"type": "string"}}}}))
-        result = Update.call(db, doctype_id, same_v1_body(domain, dt,
-          %({"meta": {"type": "object", "properties": {}}})), Facet::RBAC::AuthContext.system)
-        assert_shape_rejection(result, "field 'meta' property 'city' removed")
+        doctype_id = create_v1_fields_doctype(db, domain, dt, %({"meta": {"type": "object", "properties": {"city": {"type": "string"}}}}))
+        result = Update.call(db, doctype_id, same_v1_body(domain, dt, %({"meta": {"type": "object", "properties": {}}})), Facet::RBAC::AuthContext.system)
+        result.should be_a(Facet::ServiceError)
+        error = result.as(Facet::ServiceError)
+        error.status.should eq(422)
+        error.message.should contain("data shape")
+        error.message.should contain("field 'meta' property 'city' removed")
       end
-    end
 
-    it "rejects a same-version nested property type change" do
+      # rejects a same-version nested property type change
       with_temp_doctype("mig") do |db, domain, dt|
-        doctype_id = create_v1_fields_doctype(db, domain, dt,
-          %({"meta": {"type": "object", "properties": {"city": {"type": "string"}}}}))
-        result = Update.call(db, doctype_id, same_v1_body(domain, dt,
-          %({"meta": {"type": "object", "properties": {"city": {"type": "integer"}}}})), Facet::RBAC::AuthContext.system)
-        assert_shape_rejection(result, "field 'meta' property 'city' type string → integer")
+        doctype_id = create_v1_fields_doctype(db, domain, dt, %({"meta": {"type": "object", "properties": {"city": {"type": "string"}}}}))
+        result = Update.call(db, doctype_id, same_v1_body(domain, dt, %({"meta": {"type": "object", "properties": {"city": {"type": "integer"}}}})), Facet::RBAC::AuthContext.system)
+        result.should be_a(Facet::ServiceError)
+        error = result.as(Facet::ServiceError)
+        error.status.should eq(422)
+        error.message.should contain("data shape")
+        error.message.should contain("field 'meta' property 'city' type string → integer")
       end
-    end
 
-    it "rejects a same-version collection flip" do
+      # rejects a same-version collection flip
       with_temp_doctype("mig") do |db, domain, dt|
-        doctype_id = create_v1_fields_doctype(db, domain, dt,
-          %({"tag": {"type": "string", "collection": false}}))
-        result = Update.call(db, doctype_id, same_v1_body(domain, dt,
-          %({"tag": {"type": "string", "collection": true}})), Facet::RBAC::AuthContext.system)
-        assert_shape_rejection(result, "field 'tag' collection false → true")
+        doctype_id = create_v1_fields_doctype(db, domain, dt, %({"tag": {"type": "string", "collection": false}}))
+        result = Update.call(db, doctype_id, same_v1_body(domain, dt, %({"tag": {"type": "string", "collection": true}})), Facet::RBAC::AuthContext.system)
+        result.should be_a(Facet::ServiceError)
+        error = result.as(Facet::ServiceError)
+        error.status.should eq(422)
+        error.message.should contain("data shape")
+        error.message.should contain("field 'tag' collection false → true")
       end
-    end
 
-    it "rejects a same-version required tighten" do
+      # rejects a same-version required tighten
       with_temp_doctype("mig") do |db, domain, dt|
-        doctype_id = create_v1_fields_doctype(db, domain, dt,
-          %({"name": {"type": "string"}}))
-        result = Update.call(db, doctype_id, same_v1_body(domain, dt,
-          %({"name": {"type": "string", "required": true}})), Facet::RBAC::AuthContext.system)
-        assert_shape_rejection(result, "field 'name' required false → true")
+        doctype_id = create_v1_fields_doctype(db, domain, dt, %({"name": {"type": "string"}}))
+        result = Update.call(db, doctype_id, same_v1_body(domain, dt, %({"name": {"type": "string", "required": true}})), Facet::RBAC::AuthContext.system)
+        result.should be_a(Facet::ServiceError)
+        error = result.as(Facet::ServiceError)
+        error.status.should eq(422)
+        error.message.should contain("data shape")
+        error.message.should contain("field 'name' required false → true")
       end
-    end
 
-    it "rejects a same-version required loosen (symmetric add rule)" do
+      # rejects a same-version required loosen (symmetric add rule)
       with_temp_doctype("mig") do |db, domain, dt|
-        doctype_id = create_v1_fields_doctype(db, domain, dt,
-          %({"name": {"type": "string", "required": true}}))
-        result = Update.call(db, doctype_id, same_v1_body(domain, dt,
-          %({"name": {"type": "string"}})), Facet::RBAC::AuthContext.system)
-        assert_shape_rejection(result, "field 'name' required true → false")
+        doctype_id = create_v1_fields_doctype(db, domain, dt, %({"name": {"type": "string", "required": true}}))
+        result = Update.call(db, doctype_id, same_v1_body(domain, dt, %({"name": {"type": "string"}})), Facet::RBAC::AuthContext.system)
+        result.should be_a(Facet::ServiceError)
+        error = result.as(Facet::ServiceError)
+        error.status.should eq(422)
+        error.message.should contain("data shape")
+        error.message.should contain("field 'name' required true → false")
       end
-    end
 
-    it "rejects a same-version unique add" do
+      # rejects a same-version unique add
       with_temp_doctype("mig") do |db, domain, dt|
-        doctype_id = create_v1_fields_doctype(db, domain, dt,
-          %({"name": {"type": "string"}}))
-        result = Update.call(db, doctype_id, same_v1_body(domain, dt,
-          %({"name": {"type": "string", "unique": true}})), Facet::RBAC::AuthContext.system)
-        assert_shape_rejection(result, "field 'name' unique false → true")
+        doctype_id = create_v1_fields_doctype(db, domain, dt, %({"name": {"type": "string"}}))
+        result = Update.call(db, doctype_id, same_v1_body(domain, dt, %({"name": {"type": "string", "unique": true}})), Facet::RBAC::AuthContext.system)
+        result.should be_a(Facet::ServiceError)
+        error = result.as(Facet::ServiceError)
+        error.status.should eq(422)
+        error.message.should contain("data shape")
+        error.message.should contain("field 'name' unique false → true")
       end
-    end
 
-    it "rejects a same-version min change" do
+      # rejects a same-version min change
       with_temp_doctype("mig") do |db, domain, dt|
-        doctype_id = create_v1_fields_doctype(db, domain, dt,
-          %({"age": {"type": "integer", "min": 0}}))
-        result = Update.call(db, doctype_id, same_v1_body(domain, dt,
-          %({"age": {"type": "integer", "min": 18}})), Facet::RBAC::AuthContext.system)
-        assert_shape_rejection(result, "field 'age' min/max/pattern changed")
+        doctype_id = create_v1_fields_doctype(db, domain, dt, %({"age": {"type": "integer", "min": 0}}))
+        result = Update.call(db, doctype_id, same_v1_body(domain, dt, %({"age": {"type": "integer", "min": 18}})), Facet::RBAC::AuthContext.system)
+        result.should be_a(Facet::ServiceError)
+        error = result.as(Facet::ServiceError)
+        error.status.should eq(422)
+        error.message.should contain("data shape")
+        error.message.should contain("field 'age' min/max/pattern changed")
       end
-    end
 
-    it "rejects a same-version max change" do
+      # rejects a same-version max change
       with_temp_doctype("mig") do |db, domain, dt|
-        doctype_id = create_v1_fields_doctype(db, domain, dt,
-          %({"age": {"type": "integer", "max": 100}}))
-        result = Update.call(db, doctype_id, same_v1_body(domain, dt,
-          %({"age": {"type": "integer", "max": 200}})), Facet::RBAC::AuthContext.system)
-        assert_shape_rejection(result, "field 'age' min/max/pattern changed")
+        doctype_id = create_v1_fields_doctype(db, domain, dt, %({"age": {"type": "integer", "max": 100}}))
+        result = Update.call(db, doctype_id, same_v1_body(domain, dt, %({"age": {"type": "integer", "max": 200}})), Facet::RBAC::AuthContext.system)
+        result.should be_a(Facet::ServiceError)
+        error = result.as(Facet::ServiceError)
+        error.status.should eq(422)
+        error.message.should contain("data shape")
+        error.message.should contain("field 'age' min/max/pattern changed")
       end
-    end
 
-    it "rejects a same-version pattern change" do
+      # rejects a same-version pattern change
       with_temp_doctype("mig") do |db, domain, dt|
-        doctype_id = create_v1_fields_doctype(db, domain, dt,
-          %({"code": {"type": "string", "pattern": "^[a-z]+$"}}))
-        result = Update.call(db, doctype_id, same_v1_body(domain, dt,
-          %({"code": {"type": "string", "pattern": "^[A-Z]+$"}})), Facet::RBAC::AuthContext.system)
-        assert_shape_rejection(result, "field 'code' min/max/pattern changed")
+        doctype_id = create_v1_fields_doctype(db, domain, dt, %({"code": {"type": "string", "pattern": "^[a-z]+$"}}))
+        result = Update.call(db, doctype_id, same_v1_body(domain, dt, %({"code": {"type": "string", "pattern": "^[A-Z]+$"}})), Facet::RBAC::AuthContext.system)
+        result.should be_a(Facet::ServiceError)
+        error = result.as(Facet::ServiceError)
+        error.status.should eq(422)
+        error.message.should contain("data shape")
+        error.message.should contain("field 'code' min/max/pattern changed")
       end
-    end
 
-    it "rejects a same-version pattern_flags change" do
+      # rejects a same-version pattern_flags change
       with_temp_doctype("mig") do |db, domain, dt|
-        doctype_id = create_v1_fields_doctype(db, domain, dt,
-          %({"code": {"type": "string", "pattern": "x", "pattern_flags": "i"}}))
-        result = Update.call(db, doctype_id, same_v1_body(domain, dt,
-          %({"code": {"type": "string", "pattern": "x", "pattern_flags": "m"}})), Facet::RBAC::AuthContext.system)
-        assert_shape_rejection(result, "field 'code' min/max/pattern changed")
+        doctype_id = create_v1_fields_doctype(db, domain, dt, %({"code": {"type": "string", "pattern": "x", "pattern_flags": "i"}}))
+        result = Update.call(db, doctype_id, same_v1_body(domain, dt, %({"code": {"type": "string", "pattern": "x", "pattern_flags": "m"}})), Facet::RBAC::AuthContext.system)
+        result.should be_a(Facet::ServiceError)
+        error = result.as(Facet::ServiceError)
+        error.status.should eq(422)
+        error.message.should contain("data shape")
+        error.message.should contain("field 'code' min/max/pattern changed")
       end
-    end
 
-    it "rejects a same-version enum key removal" do
+      # rejects a same-version enum key removal
       with_temp_doctype("mig") do |db, domain, dt|
-        doctype_id = create_v1_fields_doctype(db, domain, dt,
-          %({"status": {"type": "enum", "values": [{"key": "a"}, {"key": "b"}]}}))
-        result = Update.call(db, doctype_id, same_v1_body(domain, dt,
-          %({"status": {"type": "enum", "values": [{"key": "a"}]}})), Facet::RBAC::AuthContext.system)
-        assert_shape_rejection(result, "field 'status' enum keys changed")
+        doctype_id = create_v1_fields_doctype(db, domain, dt, %({"status": {"type": "enum", "values": [{"key": "a"}, {"key": "b"}]}}))
+        result = Update.call(db, doctype_id, same_v1_body(domain, dt, %({"status": {"type": "enum", "values": [{"key": "a"}]}})), Facet::RBAC::AuthContext.system)
+        result.should be_a(Facet::ServiceError)
+        error = result.as(Facet::ServiceError)
+        error.status.should eq(422)
+        error.message.should contain("data shape")
+        error.message.should contain("field 'status' enum keys changed")
       end
-    end
 
-    it "rejects a same-version reference target change" do
+      # rejects a same-version reference target change
       with_temp_doctype("mig") do |db, domain, dt|
-        doctype_id = create_v1_fields_doctype(db, domain, dt,
-          %({"owner": {"type": "reference", "doctype": "hr.Employee"}}))
-        result = Update.call(db, doctype_id, same_v1_body(domain, dt,
-          %({"owner": {"type": "reference", "doctype": "hr.Contractor"}})), Facet::RBAC::AuthContext.system)
-        assert_shape_rejection(result, "field 'owner' reference target hr.Employee → hr.Contractor")
+        doctype_id = create_v1_fields_doctype(db, domain, dt, %({"owner": {"type": "reference", "doctype": "hr.Employee"}}))
+        result = Update.call(db, doctype_id, same_v1_body(domain, dt, %({"owner": {"type": "reference", "doctype": "hr.Contractor"}})), Facet::RBAC::AuthContext.system)
+        result.should be_a(Facet::ServiceError)
+        error = result.as(Facet::ServiceError)
+        error.status.should eq(422)
+        error.message.should contain("data shape")
+        error.message.should contain("field 'owner' reference target hr.Employee → hr.Contractor")
       end
-    end
 
-    it "rejects a same-version owned change" do
+      # rejects a same-version owned change
       with_temp_doctype("mig") do |db, domain, dt|
-        doctype_id = create_v1_fields_doctype(db, domain, dt,
-          %({"owner": {"type": "reference", "doctype": "hr.Employee"}}))
-        result = Update.call(db, doctype_id, same_v1_body(domain, dt,
-          %({"owner": {"type": "reference", "doctype": "hr.Employee", "owned": true}})), Facet::RBAC::AuthContext.system)
-        assert_shape_rejection(result, "field 'owner' owned / on_source_delete / replicate / filter changed")
+        doctype_id = create_v1_fields_doctype(db, domain, dt, %({"owner": {"type": "reference", "doctype": "hr.Employee"}}))
+        result = Update.call(db, doctype_id, same_v1_body(domain, dt, %({"owner": {"type": "reference", "doctype": "hr.Employee", "owned": true}})), Facet::RBAC::AuthContext.system)
+        result.should be_a(Facet::ServiceError)
+        error = result.as(Facet::ServiceError)
+        error.status.should eq(422)
+        error.message.should contain("data shape")
+        error.message.should contain("field 'owner' owned / on_source_delete / replicate / filter changed")
       end
-    end
 
-    it "rejects a same-version on_source_delete change" do
+      # rejects a same-version on_source_delete change
       with_temp_doctype("mig") do |db, domain, dt|
-        doctype_id = create_v1_fields_doctype(db, domain, dt,
-          %({"owner": {"type": "reference", "doctype": "hr.Employee"}, "owner_name": {"type": "string", "replicate": {"via": "owner", "field": "name"}, "on_source_delete": "keep"}}))
-        result = Update.call(db, doctype_id, same_v1_body(domain, dt,
-          %({"owner": {"type": "reference", "doctype": "hr.Employee"}, "owner_name": {"type": "string", "replicate": {"via": "owner", "field": "name"}, "on_source_delete": "unset"}})), Facet::RBAC::AuthContext.system)
-        assert_shape_rejection(result, "field 'owner_name' owned / on_source_delete / replicate / filter changed")
+        doctype_id = create_v1_fields_doctype(db, domain, dt, %({"owner": {"type": "reference", "doctype": "hr.Employee"}, "owner_name": {"type": "string", "replicate": {"via": "owner", "field": "name"}, "on_source_delete": "keep"}}))
+        result = Update.call(db, doctype_id, same_v1_body(domain, dt, %({"owner": {"type": "reference", "doctype": "hr.Employee"}, "owner_name": {"type": "string", "replicate": {"via": "owner", "field": "name"}, "on_source_delete": "unset"}})), Facet::RBAC::AuthContext.system)
+        result.should be_a(Facet::ServiceError)
+        error = result.as(Facet::ServiceError)
+        error.status.should eq(422)
+        error.message.should contain("data shape")
+        error.message.should contain("field 'owner_name' owned / on_source_delete / replicate / filter changed")
       end
-    end
 
-    it "rejects a same-version replicate change" do
+      # rejects a same-version replicate change
       with_temp_doctype("mig") do |db, domain, dt|
-        doctype_id = create_v1_fields_doctype(db, domain, dt,
-          %({"owner": {"type": "reference", "doctype": "hr.Employee"}, "owner_name": {"type": "string", "replicate": {"via": "owner", "field": "name"}}}))
-        result = Update.call(db, doctype_id, same_v1_body(domain, dt,
-          %({"owner": {"type": "reference", "doctype": "hr.Employee"}, "owner_name": {"type": "string", "replicate": {"via": "owner", "field": "surname"}}})), Facet::RBAC::AuthContext.system)
-        assert_shape_rejection(result, "field 'owner_name' owned / on_source_delete / replicate / filter changed")
+        doctype_id = create_v1_fields_doctype(db, domain, dt, %({"owner": {"type": "reference", "doctype": "hr.Employee"}, "owner_name": {"type": "string", "replicate": {"via": "owner", "field": "name"}}}))
+        result = Update.call(db, doctype_id, same_v1_body(domain, dt, %({"owner": {"type": "reference", "doctype": "hr.Employee"}, "owner_name": {"type": "string", "replicate": {"via": "owner", "field": "surname"}}})), Facet::RBAC::AuthContext.system)
+        result.should be_a(Facet::ServiceError)
+        error = result.as(Facet::ServiceError)
+        error.status.should eq(422)
+        error.message.should contain("data shape")
+        error.message.should contain("field 'owner_name' owned / on_source_delete / replicate / filter changed")
       end
-    end
 
-    it "rejects a same-version reference filter change" do
+      # rejects a same-version reference filter change
       with_temp_doctype("mig") do |db, domain, dt|
-        doctype_id = create_v1_fields_doctype(db, domain, dt,
-          %({"owner": {"type": "reference", "doctype": "hr.Employee", "filter": {"status_eq": "active"}}}))
-        result = Update.call(db, doctype_id, same_v1_body(domain, dt,
-          %({"owner": {"type": "reference", "doctype": "hr.Employee", "filter": {"status_eq": "inactive"}}})), Facet::RBAC::AuthContext.system)
-        assert_shape_rejection(result, "field 'owner' owned / on_source_delete / replicate / filter changed")
+        doctype_id = create_v1_fields_doctype(db, domain, dt, %({"owner": {"type": "reference", "doctype": "hr.Employee", "filter": {"status_eq": "active"}}}))
+        result = Update.call(db, doctype_id, same_v1_body(domain, dt, %({"owner": {"type": "reference", "doctype": "hr.Employee", "filter": {"status_eq": "inactive"}}})), Facet::RBAC::AuthContext.system)
+        result.should be_a(Facet::ServiceError)
+        error = result.as(Facet::ServiceError)
+        error.status.should eq(422)
+        error.message.should contain("data shape")
+        error.message.should contain("field 'owner' owned / on_source_delete / replicate / filter changed")
       end
-    end
 
-    it "rejects a same-version children entry removal" do
+      # rejects a same-version children entry removal
       with_temp_doctype("mig") do |db, domain, dt|
-        doctype_id = create_v1_fields_doctype(db, domain, dt, %({}),
-          %(, "children": {"events": {"doctype": "Event"}}))
+        doctype_id = create_v1_fields_doctype(db, domain, dt, %({}), %(, "children": {"events": {"doctype": "Event"}}))
         result = Update.call(db, doctype_id, same_v1_body(domain, dt, %({})), Facet::RBAC::AuthContext.system)
-        assert_shape_rejection(result, "children: entry 'events' removed")
+        result.should be_a(Facet::ServiceError)
+        error = result.as(Facet::ServiceError)
+        error.status.should eq(422)
+        error.message.should contain("data shape")
+        error.message.should contain("children: entry 'events' removed")
       end
-    end
 
-    it "rejects a same-version children retarget" do
+      # rejects a same-version children retarget
       with_temp_doctype("mig") do |db, domain, dt|
-        doctype_id = create_v1_fields_doctype(db, domain, dt, %({}),
-          %(, "children": {"events": {"doctype": "Event"}}))
-        result = Update.call(db, doctype_id, same_v1_body(domain, dt, %({}),
-          %(, "children": {"events": {"doctype": "Activity"}})), Facet::RBAC::AuthContext.system)
-        assert_shape_rejection(result, "children: entry 'events' changed")
+        doctype_id = create_v1_fields_doctype(db, domain, dt, %({}), %(, "children": {"events": {"doctype": "Event"}}))
+        result = Update.call(db, doctype_id, same_v1_body(domain, dt, %({}), %(, "children": {"events": {"doctype": "Activity"}})), Facet::RBAC::AuthContext.system)
+        result.should be_a(Facet::ServiceError)
+        error = result.as(Facet::ServiceError)
+        error.status.should eq(422)
+        error.message.should contain("data shape")
+        error.message.should contain("children: entry 'events' changed")
       end
-    end
 
-    it "rejects a same-version children collection flip" do
+      # rejects a same-version children collection flip
       with_temp_doctype("mig") do |db, domain, dt|
-        doctype_id = create_v1_fields_doctype(db, domain, dt, %({}),
-          %(, "children": {"events": {"doctype": "Event"}}))
-        result = Update.call(db, doctype_id, same_v1_body(domain, dt, %({}),
-          %(, "children": {"events": {"doctype": "Event", "collection": false}})), Facet::RBAC::AuthContext.system)
-        assert_shape_rejection(result, "children: entry 'events' changed")
+        doctype_id = create_v1_fields_doctype(db, domain, dt, %({}), %(, "children": {"events": {"doctype": "Event"}}))
+        result = Update.call(db, doctype_id, same_v1_body(domain, dt, %({}), %(, "children": {"events": {"doctype": "Event", "collection": false}})), Facet::RBAC::AuthContext.system)
+        result.should be_a(Facet::ServiceError)
+        error = result.as(Facet::ServiceError)
+        error.status.should eq(422)
+        error.message.should contain("data shape")
+        error.message.should contain("children: entry 'events' changed")
       end
-    end
 
-    it "rejects a same-version member_of change" do
+      # rejects a same-version member_of change
       with_temp_doctype("mig") do |db, domain, dt|
         doctype_id = create_v1_fields_doctype(db, domain, dt, %({}))
-        result = Update.call(db, doctype_id, same_v1_body(domain, dt, %({}),
-          %(, "member_of": "Company")), Facet::RBAC::AuthContext.system)
-        assert_shape_rejection(result, "member_of: none → Company")
+        result = Update.call(db, doctype_id, same_v1_body(domain, dt, %({}), %(, "member_of": "Company")), Facet::RBAC::AuthContext.system)
+        result.should be_a(Facet::ServiceError)
+        error = result.as(Facet::ServiceError)
+        error.status.should eq(422)
+        error.message.should contain("data shape")
+        error.message.should contain("member_of: none → Company")
       end
     end
 
     # Additive same-version edits stay legal without $force.
 
-    it "allows a same-version enum key addition" do
+    it "allows additive same-version edits by case" do
+      # allows a same-version enum key addition
       with_temp_doctype("mig") do |db, domain, dt|
-        doctype_id = create_v1_fields_doctype(db, domain, dt,
-          %({"status": {"type": "enum", "values": [{"key": "a"}]}}))
-        result = Update.call(db, doctype_id, same_v1_body(domain, dt,
-          %({"status": {"type": "enum", "values": [{"key": "a"}, {"key": "b"}]}})), Facet::RBAC::AuthContext.system)
-        assert_update_ok(result)
+        doctype_id = create_v1_fields_doctype(db, domain, dt, %({"status": {"type": "enum", "values": [{"key": "a"}]}}))
+        result = Update.call(db, doctype_id, same_v1_body(domain, dt, %({"status": {"type": "enum", "values": [{"key": "a"}, {"key": "b"}]}})), Facet::RBAC::AuthContext.system)
+        result.should be_a(Update::Result)
+        result.as(Update::Result).mutation_id.should be_a(String)
       end
-    end
 
-    it "allows a same-version nested property addition" do
+      # allows a same-version nested property addition
       with_temp_doctype("mig") do |db, domain, dt|
-        doctype_id = create_v1_fields_doctype(db, domain, dt,
-          %({"addr": {"type": "object", "properties": {"city": {"type": "string"}}}}))
-        result = Update.call(db, doctype_id, same_v1_body(domain, dt,
-          %({"addr": {"type": "object", "properties": {"city": {"type": "string"}, "zip": {"type": "string"}}}})), Facet::RBAC::AuthContext.system)
-        assert_update_ok(result)
+        doctype_id = create_v1_fields_doctype(db, domain, dt, %({"addr": {"type": "object", "properties": {"city": {"type": "string"}}}}))
+        result = Update.call(db, doctype_id, same_v1_body(domain, dt, %({"addr": {"type": "object", "properties": {"city": {"type": "string"}, "zip": {"type": "string"}}}})), Facet::RBAC::AuthContext.system)
+        result.should be_a(Update::Result)
+        result.as(Update::Result).mutation_id.should be_a(String)
       end
-    end
 
-    it "allows a same-version children entry addition" do
+      # allows a same-version children entry addition
       with_temp_doctype("mig") do |db, domain, dt|
         doctype_id = create_v1_fields_doctype(db, domain, dt, %({}))
-        result = Update.call(db, doctype_id, same_v1_body(domain, dt, %({}),
-          %(, "children": {"events": {"doctype": "Event"}})), Facet::RBAC::AuthContext.system)
-        assert_update_ok(result)
+        result = Update.call(db, doctype_id, same_v1_body(domain, dt, %({}), %(, "children": {"events": {"doctype": "Event"}})), Facet::RBAC::AuthContext.system)
+        result.should be_a(Update::Result)
+        result.as(Update::Result).mutation_id.should be_a(String)
       end
     end
 
@@ -992,51 +1001,38 @@ module Facet::Doctype
 
     # ── Error: invalid JSON body ──────────────────────────────────────
 
-    it "returns 422 for unparseable JSON body" do
-      with_temp_doctype("mig") do |db, domain, dt|
-        doctype_id = create_v1_doctype(db, domain, dt)
-        result = Update.call(db, doctype_id, "this is not json", Facet::RBAC::AuthContext.system)
-
-        case result
-        in Facet::ServiceError
-          result.status.should eq(422)
-          result.message.should contain("Invalid JSON body")
-        in Update::Result
-          fail "Expected error"
-        end
-      end
-    end
-
     # F09-01 — the `$force` probe indexes the parsed body. A body that
     # parses but is not an object must answer `422`, not the `500` the
     # probe raises on the wrapped value.
-    it "returns 422 for a JSON body that is not an object (F09-01)" do
+    it "rejects invalid JSON bodies by case" do
+      # returns 422 for unparseable JSON body
+      with_temp_doctype("mig") do |db, domain, dt|
+        doctype_id = create_v1_doctype(db, domain, dt)
+        result = Update.call(db, doctype_id, "this is not json", Facet::RBAC::AuthContext.system)
+        result.should be_a(Facet::ServiceError)
+        error = result.as(Facet::ServiceError)
+        error.status.should eq(422)
+        error.message.should contain("Invalid JSON body")
+      end
+
+      # returns 422 for a JSON body that is not an object (F09-01)
       with_temp_doctype("mig") do |db, domain, dt|
         doctype_id = create_v1_doctype(db, domain, dt)
         result = Update.call(db, doctype_id, %("x"), Facet::RBAC::AuthContext.system)
-
-        case result
-        in Facet::ServiceError
-          result.status.should eq(422)
-          result.message.should eq("Invalid JSON body — the request body must be a JSON object")
-        in Update::Result
-          fail "Expected error"
-        end
+        result.should be_a(Facet::ServiceError)
+        error = result.as(Facet::ServiceError)
+        error.status.should eq(422)
+        error.message.should eq("Invalid JSON body — the request body must be a JSON object")
       end
-    end
 
-    it "returns 422 for a JSON array body (F09-01)" do
+      # returns 422 for a JSON array body (F09-01)
       with_temp_doctype("mig") do |db, domain, dt|
         doctype_id = create_v1_doctype(db, domain, dt)
         result = Update.call(db, doctype_id, %([1, 2]), Facet::RBAC::AuthContext.system)
-
-        case result
-        in Facet::ServiceError
-          result.status.should eq(422)
-          result.message.should eq("Invalid JSON body — the request body must be a JSON object")
-        in Update::Result
-          fail "Expected error"
-        end
+        result.should be_a(Facet::ServiceError)
+        error = result.as(Facet::ServiceError)
+        error.status.should eq(422)
+        error.message.should eq("Invalid JSON body — the request body must be a JSON object")
       end
     end
 

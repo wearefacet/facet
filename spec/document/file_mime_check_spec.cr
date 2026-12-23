@@ -34,7 +34,7 @@ def seed_file_mime_artifact(db, id, mime_type)
 end
 
 module Facet
-  describe Document::FileMimeCheck do
+  describe Document::FileMimeCheck, tags: "db" do
     describe ".check" do
       it "passes when no field declares an accept list" do
         with_db do |conn|

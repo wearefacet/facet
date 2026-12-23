@@ -86,7 +86,7 @@ end
 # that inserting into `mutations` correctly drives the `projections` table
 # via the PL/pgSQL trigger.
 
-describe "Mutations → Projections" do
+describe "Mutations → Projections", tags: "db" do
   # Pre-requisite: the migration 0001_document_store has been applied by db_reset
   # in spec_helper. We do NOT reset the DB per example since migrations are
   # stateful; instead each test uses unique document IDs to avoid collisions.

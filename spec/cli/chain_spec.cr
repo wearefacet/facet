@@ -28,20 +28,19 @@ private def chain_options : Array(String)
 end
 
 describe "Facet::CLI.parse_chain" do
-  it "splits a chain of bare commands into ordered steps" do
+  it "splits, folds and validates a command chain" do
+    # splits a chain of bare commands into ordered steps
     steps = Facet::CLI.parse_chain(["db_reset", "seed:dev", "server"], chain_known, chain_options)
     steps.map(&.name).should eq(["db_reset", "seed:dev", "server"])
     steps.all?(&.flags.empty?).should be_true
-  end
 
-  it "hands dash tokens to the preceding chainable command" do
+    # hands dash tokens to the preceding chainable command
     steps = Facet::CLI.parse_chain(["db_reset", "--yes", "seed:dev"], chain_known, chain_options)
     steps.map(&.name).should eq(["db_reset", "seed:dev"])
     steps.first.flags.should eq(["--yes"])
     steps.last.flags.should be_empty
-  end
 
-  it "rejects an unknown bare token before any command would run" do
+    # rejects an unknown bare token before any command would run
     expect_raises(Facet::CLI::ChainError, "Unknown command: boguss") do
       Facet::CLI.parse_chain(["db_reset", "boguss"], chain_known, chain_options)
     end
@@ -51,22 +50,19 @@ describe "Facet::CLI.parse_chain" do
     expect_raises(Facet::CLI::ChainError, "Unknown command: seed:dv") do
       Facet::CLI.parse_chain(["db_reset", "seed:dev", "seed:dv"], chain_known, chain_options)
     end
-  end
 
-  it "leaves an unknown dash token to the command's own parser" do
+    # leaves an unknown dash token to the command's own parser
     steps = Facet::CLI.parse_chain(["db_reset", "--nope", "seed:dev"], chain_known, chain_options)
     steps.map(&.name).should eq(["db_reset", "seed:dev"])
     steps.first.flags.should eq(["--nope"])
-  end
 
-  it "folds the rest of the list into an option-taking command" do
+    # folds the rest of the list into an option-taking command
     steps = Facet::CLI.parse_chain(["migrate:down", "0008", "--yes"], chain_known, chain_options)
     steps.size.should eq(1)
     steps.first.name.should eq("migrate:down")
     steps.first.flags.should eq(["0008", "--yes"])
-  end
 
-  it "does not chain-validate the tokens after an option-taking command" do
+    # does not chain-validate the tokens after an option-taking command
     steps = Facet::CLI.parse_chain(["migrate:down", "--yes", "not-a-command"], chain_known, chain_options)
     steps.size.should eq(1)
     steps.first.flags.should eq(["--yes", "not-a-command"])
@@ -74,12 +70,12 @@ describe "Facet::CLI.parse_chain" do
 end
 
 describe "Facet::Migrate::DbResetCLI.parse" do
-  it "accepts --yes and -y as the skip-confirmation flag" do
+  it "accepts --yes and -y and defaults to asking for confirmation" do
+    # accepts --yes and -y as the skip-confirmation flag
     Facet::Migrate::DbResetCLI.parse(["--yes"]).assume_yes.should be_true
     Facet::Migrate::DbResetCLI.parse(["-y"]).assume_yes.should be_true
-  end
 
-  it "defaults to asking for confirmation" do
+    # defaults to asking for confirmation
     Facet::Migrate::DbResetCLI.parse([] of String).assume_yes.should be_false
   end
 
@@ -91,11 +87,11 @@ describe "Facet::Migrate::DbResetCLI.parse" do
 end
 
 describe "Facet::Migrate.ask (confirmation gate)" do
-  it "refuses when stdin is not a terminal" do
+  it "handles non-tty, accepted and declined answers" do
+    # refuses when stdin is not a terminal
     Facet::Migrate.ask(tty: false).should eq(Facet::Migrate::ConfirmResult::NeedsTerminal)
-  end
 
-  it "prints the prompt and accepts y and yes" do
+    # prints the prompt and accepts y and yes
     ["y\n", "Y\n", "yes\n", "  YES  \n"].each do |answer|
       input = IO::Memory.new(answer)
       output = IO::Memory.new
@@ -103,9 +99,8 @@ describe "Facet::Migrate.ask (confirmation gate)" do
       result.should eq(Facet::Migrate::ConfirmResult::Accepted)
       output.to_s.should contain("Proceed? [y/N]")
     end
-  end
 
-  it "declines any other answer and an empty stream" do
+    # declines any other answer and an empty stream
     ["n\n", "\n", ""].each do |answer|
       result = Facet::Migrate.ask(tty: true, input: IO::Memory.new(answer), output: IO::Memory.new)
       result.should eq(Facet::Migrate::ConfirmResult::Declined)

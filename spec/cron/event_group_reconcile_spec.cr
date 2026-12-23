@@ -40,12 +40,13 @@ def reconcile_group_names(redis : ::Redis::Client, key : String) : Array(String?
 end
 
 module Facet
-  describe Cron::EventGroupReconcile do
+  describe Cron::EventGroupReconcile, tags: "redis" do
     before_each do
       with_event_redis(TEST_RECONCILE_REDIS_URL, &.flushdb)
     end
 
-    it "keeps a replication group with a live pair and destroys one without" do
+    it "reconciles replication, hooks, subsystem, unknown, bare, nil-manager, and non-stream groups" do
+      # keeps a replication group with a live pair and destroys one without
       with_event_redis(TEST_RECONCILE_REDIS_URL) do |redis|
         key = "FACET:RESOURCE:clients:Company$4"
         redis.xadd(key, "1-0", {"msg" => "x"})
@@ -69,9 +70,9 @@ module Facet
         names.should contain("cg:repl:rentals")
         names.should_not contain("cg:repl:gone")
       end
-    end
 
-    it "keeps a hooks group with a live pair and destroys one without" do
+      # keeps a hooks group with a live pair and destroys one without
+      with_event_redis(TEST_RECONCILE_REDIS_URL, &.flushdb)
       with_event_redis(TEST_RECONCILE_REDIS_URL) do |redis|
         key = "FACET:RESOURCE:rentals:Booking$9"
         redis.xadd(key, "1-0", {"msg" => "x"})
@@ -92,9 +93,9 @@ module Facet
         names.should contain("cg:hooks:equipment")
         names.should_not contain("cg:hooks:equipment-copy")
       end
-    end
 
-    it "keeps the subsystem-owned group names wherever they are found" do
+      # keeps the subsystem-owned group names wherever they are found
+      with_event_redis(TEST_RECONCILE_REDIS_URL, &.flushdb)
       with_event_redis(TEST_RECONCILE_REDIS_URL) do |redis|
         key = "FACET:RESOURCE:gone:Widget$0"
         redis.xadd(key, "1-0", {"msg" => "x"})
@@ -113,9 +114,9 @@ module Facet
         names.should contain("cg:sidecar:sidecar")
         names.should contain("cg:webhooks:core")
       end
-    end
 
-    it "never destroys an unknown cg:* shape" do
+      # never destroys an unknown cg:* shape
+      with_event_redis(TEST_RECONCILE_REDIS_URL, &.flushdb)
       with_event_redis(TEST_RECONCILE_REDIS_URL) do |redis|
         key = "FACET:RESOURCE:sales:Invoice$0"
         redis.xadd(key, "1-0", {"msg" => "x"})
@@ -131,9 +132,9 @@ module Facet
         result.destroyed.should be_empty
         reconcile_group_names(redis, key).should contain("cg:future:thing")
       end
-    end
 
-    it "keeps a bare group only while a published domain carries its name" do
+      # keeps a bare group only while a published domain carries its name
+      with_event_redis(TEST_RECONCILE_REDIS_URL, &.flushdb)
       with_event_redis(TEST_RECONCILE_REDIS_URL) do |redis|
         key = "FACET:RESOURCE:iam:Account$7"
         redis.xadd(key, "1-0", {"msg" => "x"})
@@ -155,9 +156,9 @@ module Facet
         names.should contain("iam")
         names.should_not contain("ghost")
       end
-    end
 
-    it "keeps a subsystem's groups while its manager is unknown (nil pairs)" do
+      # keeps a subsystem's groups while its manager is unknown (nil pairs)
+      with_event_redis(TEST_RECONCILE_REDIS_URL, &.flushdb)
       with_event_redis(TEST_RECONCILE_REDIS_URL) do |redis|
         key = "FACET:RESOURCE:clients:Company$4"
         redis.xadd(key, "1-0", {"msg" => "x"})
@@ -177,9 +178,9 @@ module Facet
         result.destroyed.first.group.should eq("cg:hooks:anything")
         reconcile_group_names(redis, key).should contain("cg:repl:anything")
       end
-    end
 
-    it "skips a non-stream key under the prefix and continues" do
+      # skips a non-stream key under the prefix and continues
+      with_event_redis(TEST_RECONCILE_REDIS_URL, &.flushdb)
       with_event_redis(TEST_RECONCILE_REDIS_URL) do |redis|
         redis.set("FACET:RESOURCE:gone$0", "x")
         key = "FACET:RESOURCE:sales:Invoice$0"
@@ -197,10 +198,24 @@ module Facet
         result.destroyed.size.should eq(1)
         result.destroyed.first.group.should eq("ghost")
       end
+
+      # finds nothing on an empty keyspace
+      with_event_redis(TEST_RECONCILE_REDIS_URL, &.flushdb)
+      with_event_redis(TEST_RECONCILE_REDIS_URL) do |redis|
+        expected = Cron::EventGroupReconcile::Expected.new(
+          repl_pairs: reconcile_pairs([] of Tuple(String, String)),
+          hooks_pairs: reconcile_pairs([] of Tuple(String, String)),
+          domains: Set(String).new,
+        )
+        result = Cron::EventGroupReconcile.reconcile(redis, expected)
+
+        result.destroyed.should be_empty
+      end
     end
 
     describe "consumer-idle gate" do
-      it "destroys a stale group whose consumers are all idle past the threshold" do
+      it "destroys idle groups and keeps fresh, active, or consumerless groups" do
+        # destroys a stale group whose consumers are all idle past the threshold
         with_event_redis(TEST_RECONCILE_REDIS_URL) do |redis|
           key = "FACET:RESOURCE:sales:Invoice$0"
           redis.xadd(key, "1-0", {"msg" => "x"})
@@ -218,9 +233,9 @@ module Facet
           result.destroyed.map(&.group).should eq(["ghost"])
           reconcile_group_names(redis, key).should_not contain("ghost")
         end
-      end
 
-      it "keeps a stale group with a recently active consumer" do
+        # keeps a stale group with a recently active consumer
+        with_event_redis(TEST_RECONCILE_REDIS_URL, &.flushdb)
         with_event_redis(TEST_RECONCILE_REDIS_URL) do |redis|
           key = "FACET:RESOURCE:sales:Invoice$0"
           redis.xadd(key, "1-0", {"msg" => "x"})
@@ -240,9 +255,9 @@ module Facet
           result.destroyed.should be_empty
           reconcile_group_names(redis, key).should contain("ghost")
         end
-      end
 
-      it "keeps a stale group with no consumers (when in doubt, keep)" do
+        # keeps a stale group with no consumers (when in doubt, keep)
+        with_event_redis(TEST_RECONCILE_REDIS_URL, &.flushdb)
         with_event_redis(TEST_RECONCILE_REDIS_URL) do |redis|
           key = "FACET:RESOURCE:sales:Invoice$0"
           redis.xadd(key, "1-0", {"msg" => "x"})
@@ -261,20 +276,7 @@ module Facet
       end
     end
 
-    it "finds nothing on an empty keyspace" do
-      with_event_redis(TEST_RECONCILE_REDIS_URL) do |redis|
-        expected = Cron::EventGroupReconcile::Expected.new(
-          repl_pairs: reconcile_pairs([] of Tuple(String, String)),
-          hooks_pairs: reconcile_pairs([] of Tuple(String, String)),
-          domains: Set(String).new,
-        )
-        result = Cron::EventGroupReconcile.reconcile(redis, expected)
-
-        result.destroyed.should be_empty
-      end
-    end
-
-    it "gathers the expected set against the live database and managers" do
+    it "gathers the expected set against the live database and managers", tags: ["redis", "db"] do
       # No replication/hooks manager is installed in the spec process, so
       # both pair sets read as "unknown" (nil) — the pass keeps their
       # groups. The domain set runs the real query: one published domain,

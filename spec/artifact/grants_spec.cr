@@ -133,7 +133,7 @@ def upload_grant_fixture(db, doctype, doc_id, bytes : Bytes = grant_png_bytes)
   {res.artifact_id, res.path, owner_id}
 end
 
-describe Facet::Artifact::Grants do
+describe Facet::Artifact::Grants, tags: "db" do
   before_each { truncate_grants_tables }
 
   # ── 1. ephemeral mint ──────────────────────────────────────────────────

@@ -48,7 +48,7 @@ private def seed_legacy_source(db, domain : String)
   Facet::Doctype::DefinitionStore.invalidate("#{domain}.Widget")
 end
 
-describe "portable import legacy template backfill" do
+describe "portable import legacy template backfill", tags: "db" do
   it "skips the post-commit backfill when root inspection of the stored template fails" do
     with_db do |db|
       bundle : Facet::Domain::Portable::Archive::Bundle?

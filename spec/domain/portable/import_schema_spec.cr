@@ -73,7 +73,7 @@ SCHEMA_WIDGET_DEF = %({
   }
 })
 
-describe "Domain::Portable import schema gate (F09-01)" do
+describe "Domain::Portable import schema gate (F09-01)", tags: "db" do
   it "refuses a row whose enum value is outside the declared set (422, names the row)" do
     with_db do |db|
       schema_reseed_core(db)

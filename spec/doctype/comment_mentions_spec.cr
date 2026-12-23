@@ -65,7 +65,7 @@ private def mention_rows_for(rows, account_id : String)
   rows.select { |row| row[0] == account_id }
 end
 
-describe "core.Comment mention notifications" do
+describe "core.Comment mention notifications", tags: "db" do
   before_each do
     with_db do |db|
       # `notifications` is not in the global truncation list.
@@ -76,7 +76,7 @@ describe "core.Comment mention notifications" do
     end
   end
 
-  it "notifies each mentioned account once, routed to the host document" do
+  it "notifies mentioned accounts, dedupes, skips author and system, and tracks net-new mentions on update" do
     with_db do |db|
       upsert_account_grant(db)
       author = create_test_account(db, email: "author-#{unique_suffix}@example.com", display_name: "Ada Lovelace")
@@ -104,11 +104,9 @@ describe "core.Comment mention notifications" do
       bob_rows = mention_rows_for(rows, bob)
       bob_rows.size.should eq(1)
       bob_rows[0][3].should eq("Ada Lovelace mentioned you")
-    end
-  end
 
-  it "skips the author's own mention" do
-    with_db do |db|
+      # skips the author's own mention
+      db.exec("TRUNCATE notifications")
       upsert_account_grant(db)
       author = create_test_account(db, email: "self-#{unique_suffix}@example.com", display_name: "Ada Lovelace")
       bob = create_test_account(db, email: "bob-#{unique_suffix}@example.com", display_name: "Bob Ferris")
@@ -122,11 +120,9 @@ describe "core.Comment mention notifications" do
       rows = mention_notification_rows(db)
       mention_rows_for(rows, author).size.should eq(0)
       mention_rows_for(rows, bob).size.should eq(1)
-    end
-  end
 
-  it "keeps the comment when a mention names an unknown account" do
-    with_db do |db|
+      # keeps the comment when a mention names an unknown account
+      db.exec("TRUNCATE notifications")
       author = create_test_account(db, email: "ghost-#{unique_suffix}@example.com", display_name: "Ada Lovelace")
       host = create_test_account(db, email: "host-#{unique_suffix}@example.com", display_name: "Host Record")
       ghost = Facet::Util::ScriptHelpers.ulid
@@ -140,11 +136,9 @@ describe "core.Comment mention notifications" do
       # persisted and no notification row exists.
       result.projection.id.should_not be_empty
       mention_notification_rows(db).size.should eq(0)
-    end
-  end
 
-  it "dedupes repeated mentions in one body (link and bare form)" do
-    with_db do |db|
+      # dedupes repeated mentions in one body (link and bare form)
+      db.exec("TRUNCATE notifications")
       upsert_account_grant(db)
       author = create_test_account(db, email: "dup-#{unique_suffix}@example.com", display_name: "Ada Lovelace")
       alice = create_test_account(db, email: "alice-#{unique_suffix}@example.com", display_name: "Alice Chen")
@@ -157,11 +151,9 @@ describe "core.Comment mention notifications" do
 
       rows = mention_notification_rows(db)
       mention_rows_for(rows, alice).size.should eq(1)
-    end
-  end
 
-  it "degrades the title when the actor label is unreadable" do
-    with_db do |db|
+      # degrades the title when the actor label is unreadable
+      db.exec("TRUNCATE notifications")
       author = create_test_account(db, email: "degraded-#{unique_suffix}@example.com", display_name: "Ada Lovelace")
       alice = create_test_account(db, email: "alice-#{unique_suffix}@example.com", display_name: "Alice Chen")
       host = create_test_account(db, email: "host-#{unique_suffix}@example.com", display_name: "Host Record")
@@ -175,11 +167,9 @@ describe "core.Comment mention notifications" do
       rows.size.should eq(1)
       rows[0][0].should eq(alice)
       rows[0][3].should eq("Ada Lovelace mentioned you")
-    end
-  end
 
-  it "notifies nothing for a system-context create" do
-    with_db do |db|
+      # notifies nothing for a system-context create
+      db.exec("TRUNCATE notifications")
       create_test_account(db, email: "author-#{unique_suffix}@example.com", display_name: "Ada Lovelace")
       alice = create_test_account(db, email: "alice-#{unique_suffix}@example.com", display_name: "Alice Chen")
       host = create_test_account(db, email: "host-#{unique_suffix}@example.com", display_name: "Host Record")
@@ -191,11 +181,9 @@ describe "core.Comment mention notifications" do
       result.should be_a(Facet::Document::Create::Result)
 
       mention_notification_rows(db).size.should eq(0)
-    end
-  end
 
-  it "notifies net-new mentions only on update" do
-    with_db do |db|
+      # notifies net-new mentions only on update
+      db.exec("TRUNCATE notifications")
       upsert_account_grant(db)
       author = create_test_account(db, email: "editor-#{unique_suffix}@example.com", display_name: "Ada Lovelace")
       alice = create_test_account(db, email: "alice-#{unique_suffix}@example.com", display_name: "Alice Chen")
@@ -216,11 +204,9 @@ describe "core.Comment mention notifications" do
       rows = mention_notification_rows(db)
       mention_rows_for(rows, alice).size.should eq(1)
       mention_rows_for(rows, bob).size.should eq(1)
-    end
-  end
 
-  it "keeps a resubmitted body silent" do
-    with_db do |db|
+      # keeps a resubmitted body silent
+      db.exec("TRUNCATE notifications")
       upsert_account_grant(db)
       author = create_test_account(db, email: "same-#{unique_suffix}@example.com", display_name: "Ada Lovelace")
       alice = create_test_account(db, email: "alice-#{unique_suffix}@example.com", display_name: "Alice Chen")
@@ -231,11 +217,9 @@ describe "core.Comment mention notifications" do
       update_mention_comment(db, mention_actor_ctx(db, author), comment.projection.id, body)
 
       mention_rows_for(mention_notification_rows(db), alice).size.should eq(1)
-    end
-  end
 
-  it "re-notifies a mention removed and re-added" do
-    with_db do |db|
+      # re-notifies a mention removed and re-added
+      db.exec("TRUNCATE notifications")
       upsert_account_grant(db)
       author = create_test_account(db, email: "readd-#{unique_suffix}@example.com", display_name: "Ada Lovelace")
       alice = create_test_account(db, email: "alice-#{unique_suffix}@example.com", display_name: "Alice Chen")
@@ -262,11 +246,9 @@ describe "core.Comment mention notifications" do
         "Back: [Alice](urn:facet:iam.Account.#{alice}).",
       )
       mention_rows_for(mention_notification_rows(db), alice).size.should eq(2)
-    end
-  end
 
-  it "notifies a mention whose account id is the account's email" do
-    with_db do |db|
+      # notifies a mention whose account id is the account's email
+      db.exec("TRUNCATE notifications")
       upsert_account_grant(db)
       author = create_test_account(db, email: "author-#{unique_suffix}@example.com", display_name: "Ada Lovelace")
       jean = create_test_account(

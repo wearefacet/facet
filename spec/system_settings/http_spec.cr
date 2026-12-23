@@ -34,7 +34,7 @@ private def settings_patch_request(body : String) : HTTP::Request
   )
 end
 
-describe "SystemSettings HTTP surface" do
+describe "SystemSettings HTTP surface", tags: "db" do
   before_each do
     Facet::SystemSettings.reset_cache!
     with_db do |db|

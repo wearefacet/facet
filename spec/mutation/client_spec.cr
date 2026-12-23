@@ -12,11 +12,12 @@ require "../../src/document/search"
 # cross-contamination from the PL/pgSQL trigger state.
 
 module Facet::Mutation
-  describe Client do
+  describe Client, tags: "db" do
     # ── create ──────────────────────────────────────────────────────────
 
     describe ".create" do
-      it "inserts a create mutation and creates a projection" do
+      it "inserts create mutations with supplied or generated doc ids" do
+        # inserts a create mutation and creates a projection
         with_db do |db|
           doc_id = "client_test_#{Facet::Util::ScriptHelpers.ulid}"
           mut_id = Client.create(db, "test", "TestDoc", doc_id: doc_id, content: %({"name": "Alice"}), actioner_id: "spec")
@@ -31,16 +32,14 @@ module Facet::Mutation
           proj.deleted_at.should be_nil
           proj.version.should eq(1)
         end
-      end
 
-      it "auto-generates a ULID doc_id when none is provided" do
+        # auto-generates a ULID doc_id when none is provided
         with_db do |db|
           mut_id = Client.create(db, "test", "TestDoc", content: %({"name": "AutoID"}), actioner_id: "spec")
           mut_id.should_not be_empty
         end
-      end
 
-      it "inserts a create mutation with a custom doc_id" do
+        # inserts a create mutation with a custom doc_id
         with_db do |db|
           doc_id = "custom_doc_#{Facet::Util::ScriptHelpers.ulid}"
           mut_id = Client.create(db, "test", "TestDoc", doc_id: doc_id, content: %({"custom": true}), actioner_id: "spec")
@@ -56,7 +55,8 @@ module Facet::Mutation
     # ── update ──────────────────────────────────────────────────────────
 
     describe ".update" do
-      it "applies an incremental update via JsonDiff" do
+      it "applies diffs, unsets fields and rejects empty diffs" do
+        # applies an incremental update via JsonDiff
         with_db do |db|
           doc_id = "client_test_upd_#{Facet::Util::ScriptHelpers.ulid}"
           Client.create(db, "test", "TestDoc", doc_id: doc_id, content: %({"name": "Alice", "age": 30}), actioner_id: "spec")
@@ -69,9 +69,8 @@ module Facet::Mutation
           proj.content["name"].as_s.should eq("Alice")
           proj.content["age"].as_i.should eq(31)
         end
-      end
 
-      it "supports unsetting fields" do
+        # supports unsetting fields
         with_db do |db|
           doc_id = "client_test_unset_#{Facet::Util::ScriptHelpers.ulid}"
           Client.create(db, "test", "TestDoc", doc_id: doc_id, content: %({"name": "Alice", "temp": "remove_me"}), actioner_id: "spec")
@@ -83,9 +82,8 @@ module Facet::Mutation
           proj.content["temp"]?.should be_nil
           proj.content["name"].as_s.should eq("Alice")
         end
-      end
 
-      it "raises ArgumentError for empty diff (no set, no unset)" do
+        # raises ArgumentError for empty diff (no set, no unset)
         with_db do |db|
           doc_id = "client_test_emptydiff_#{Facet::Util::ScriptHelpers.ulid}"
           Client.create(db, "test", "TestDoc", doc_id: doc_id, content: %({"name": "Alice"}), actioner_id: "spec")
@@ -99,9 +97,8 @@ module Facet::Mutation
           proj = Client.fetch_projection(db, "test", "TestDoc", doc_id)
           proj.content["name"].as_s.should eq("Alice")
         end
-      end
 
-      it "raises ArgumentError for diff with only empty set" do
+        # raises ArgumentError for diff with only empty set
         with_db do |db|
           doc_id = "client_test_emptyset_#{Facet::Util::ScriptHelpers.ulid}"
           Client.create(db, "test", "TestDoc", doc_id: doc_id, content: %({"name": "Alice"}), actioner_id: "spec")
@@ -117,7 +114,8 @@ module Facet::Mutation
     # ── snapshot_mutation ──────────────────────────────────────────────
 
     describe ".snapshot_mutation" do
-      it "overwrites the full projection content" do
+      it "overwrites content and sets the snapshot version" do
+        # overwrites the full projection content
         with_db do |db|
           doc_id = "client_test_snap_#{Facet::Util::ScriptHelpers.ulid}"
           Client.create(db, "test", "TestDoc", doc_id: doc_id, content: %({"name": "Original"}), actioner_id: "spec")
@@ -129,9 +127,8 @@ module Facet::Mutation
           proj.content["name"].as_s.should eq("Snapshot")
           proj.version.should eq(2)
         end
-      end
 
-      it "sets version correctly on snapshot" do
+        # sets version correctly on snapshot
         with_db do |db|
           doc_id = "client_test_snap_v_#{Facet::Util::ScriptHelpers.ulid}"
           Client.create(db, "test", "TestDoc", doc_id: doc_id, content: %({"name": "A"}), actioner_id: "spec")
@@ -148,7 +145,8 @@ module Facet::Mutation
     # ── delete ──────────────────────────────────────────────────────────
 
     describe ".delete" do
-      it "soft-deletes a document by setting deleted_at" do
+      it "soft-deletes and keeps the tombstone payload" do
+        # soft-deletes a document by setting deleted_at
         with_db do |db|
           doc_id = "client_test_del_#{Facet::Util::ScriptHelpers.ulid}"
           Client.create(db, "test", "TestDoc", doc_id: doc_id, content: %({"name": "Alice"}), actioner_id: "spec")
@@ -159,9 +157,8 @@ module Facet::Mutation
           proj = Client.fetch_projection(db, "test", "TestDoc", doc_id)
           proj.deleted_at.should_not be_nil
         end
-      end
 
-      it "keeps content, links, and search after delete (tombstone retention)" do
+        # keeps content, links, and search after delete (tombstone retention)
         with_db do |db|
           doc_id = "client_test_del2_#{Facet::Util::ScriptHelpers.ulid}"
           Client.create(db, "test", "TestDoc", doc_id: doc_id, content: %({"name": "ToDelete"}), actioner_id: "spec")
@@ -196,7 +193,8 @@ module Facet::Mutation
     # ── fetch_projection ────────────────────────────────────────────────
 
     describe ".fetch_projection" do
-      it "returns the full projection record" do
+      it "returns a projection record and raises for a missing document" do
+        # returns the full projection record
         with_db do |db|
           doc_id = "client_test_fp_#{Facet::Util::ScriptHelpers.ulid}"
           Client.create(db, "test", "TestDoc", doc_id: doc_id, content: %({"k": "v"}), actioner_id: "spec")
@@ -210,9 +208,8 @@ module Facet::Mutation
           proj.updated_at.should be_a(Time)
           proj.created_at.should be_a(Time)
         end
-      end
 
-      it "raises DB::NoResultsError for non-existent document" do
+        # raises DB::NoResultsError for non-existent document
         with_db do |db|
           expect_raises(DB::NoResultsError) do
             Client.fetch_projection(db, "test", "TestDoc", "does_not_exist")
@@ -224,16 +221,16 @@ module Facet::Mutation
     # ── projection_exists? ──────────────────────────────────────────────
 
     describe ".projection_exists?" do
-      it "returns true when the projection exists" do
+      it "returns true for an existing projection and false otherwise" do
+        # returns true when the projection exists
         with_db do |db|
           doc_id = "client_test_pex_#{Facet::Util::ScriptHelpers.ulid}"
           Client.create(db, "test", "TestDoc", doc_id: doc_id, content: "{}", actioner_id: "spec")
 
           Client.projection_exists?(db, "test", "TestDoc", doc_id).should be_true
         end
-      end
 
-      it "returns false when the projection does not exist" do
+        # returns false when the projection does not exist
         with_db do |db|
           Client.projection_exists?(db, "test", "TestDoc", "nonexistent").should be_false
         end
@@ -243,7 +240,8 @@ module Facet::Mutation
     # ── cause stamping ───────────────────────────────────────────────
 
     describe "cause metadata" do
-      it "writes the cause columns and leaves the document arguments untouched" do
+      it "stamps cause columns and defaults without touching document arguments" do
+        # writes the cause columns and leaves the document arguments untouched
         with_db do |db|
           doc_id = "client_test_cause_#{Facet::Util::ScriptHelpers.ulid}"
           Client.create(db, "test", "TestDoc", doc_id: doc_id, content: %({"name": "A"}), actioner_id: "spec", cause: Cause.root(CauseKind::Request, event: "test.event"))
@@ -257,20 +255,19 @@ module Facet::Mutation
           row[0].as_h.has_key?("_reason").should be_false
           row[1].should eq("test.event")
         end
-      end
 
-      it "stamps a default request cause with trace when no cause is given" do
+        # stamps a default request cause with trace when no cause is given
         with_db do |db|
           doc_id = "client_test_nocause_#{Facet::Util::ScriptHelpers.ulid}"
           mut_id = Client.create(db, "test", "TestDoc", doc_id: doc_id, content: %({"name": "A"}), actioner_id: "spec")
 
-          row = db.query_one(
+          row2 = db.query_one(
             "SELECT channel, cause_kind, cause_trace FROM mutations WHERE doc_id = $1 AND action = 'create'",
             doc_id, as: {String, String, String}
           )
-          row[0].should eq("internal")
-          row[1].should eq("request")
-          row[2].should eq(mut_id)
+          row2[0].should eq("internal")
+          row2[1].should eq("request")
+          row2[2].should eq(mut_id)
         end
       end
     end

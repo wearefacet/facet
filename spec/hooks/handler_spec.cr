@@ -210,7 +210,7 @@ private def seed_note_doctype(db) : Nil
 end
 
 module Facet::Hooks
-  describe Handler do
+  describe Handler, tags: "db" do
     # ── Reentrant skip ───────────────────────────────────────────────
 
     it "skips a reentrant message without writing" do

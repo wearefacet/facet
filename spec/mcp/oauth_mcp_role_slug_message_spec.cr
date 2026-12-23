@@ -27,7 +27,7 @@ def role_slug_params(client_id : String) : Facet::OAuth::Authorize::Params
   )
 end
 
-describe "OAuth MCP authorize role parameter (B-201)" do
+describe "OAuth MCP authorize role parameter (B-201)", tags: ["db", "redis"] do
   before_each { redis_cleanup }
   after_each { redis_cleanup }
   before_each do

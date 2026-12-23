@@ -50,7 +50,7 @@ private def mb19_expand_fixture(db : DB::Connection) : Tuple(String, String, Str
   {domain, source_id, "Source", target_ids}
 end
 
-describe "AgentTools expansion budgets" do
+describe "AgentTools expansion budgets", tags: "db" do
   before_each do
     with_db do |db|
       seed_iam_doctypes(db)

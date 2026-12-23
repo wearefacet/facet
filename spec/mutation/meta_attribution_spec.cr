@@ -23,7 +23,7 @@ private def mcp_wildcard_role
   )
 end
 
-describe "Mutation::Client meta attribution" do
+describe "Mutation::Client meta attribution", tags: "db" do
   it "persists channel=mcp with acting_role and a request cause" do
     with_db do |db|
       mut_id = Facet::Mutation::Client.create(

@@ -14,7 +14,7 @@ private def create_level_role(db, body : String)
   Facet::Document::Create.call(db, "iam", "Roles", body, Facet::RBAC::AuthContext.system)
 end
 
-describe "iam.Roles level validation" do
+describe "iam.Roles level validation", tags: "db" do
   before_each do
     # The iam.Roles document seed validates permission scopes against the
     # registered core doctypes. Re-ensure the referenced definitions (in
@@ -25,7 +25,8 @@ describe "iam.Roles level validation" do
     end
   end
 
-  it "fails validation when level is missing" do
+  it "validates the level field, boundaries and stored value" do
+    # fails validation when level is missing
     with_db do |db|
       result = create_level_role(db, %({"name": "no_level", "permissions": []}))
       result.should be_a(Facet::ServiceError)
@@ -36,23 +37,20 @@ describe "iam.Roles level validation" do
       detail.as(Facet::ValidationError).field.should eq("level")
       detail.as(Facet::ValidationError).code.should eq("required")
     end
-  end
 
-  it "accepts the boundary level 0" do
+    # accepts the boundary level 0
     with_db do |db|
       create_level_role(db, %({"name": "level_zero", "level": 0, "permissions": []}))
         .should be_a(Facet::Document::Create::Result)
     end
-  end
 
-  it "accepts the boundary level 100" do
+    # accepts the boundary level 100
     with_db do |db|
       create_level_role(db, %({"name": "level_hundred", "level": 100, "permissions": []}))
         .should be_a(Facet::Document::Create::Result)
     end
-  end
 
-  it "rejects level -1" do
+    # rejects level -1
     with_db do |db|
       result = create_level_role(db, %({"name": "level_negative", "level": -1, "permissions": []}))
       result.should be_a(Facet::ServiceError)
@@ -60,9 +58,8 @@ describe "iam.Roles level validation" do
       detail.should_not be_nil
       detail.as(Facet::ValidationError).field.should eq("level")
     end
-  end
 
-  it "rejects level 101" do
+    # rejects level 101
     with_db do |db|
       result = create_level_role(db, %({"name": "level_over", "level": 101, "permissions": []}))
       result.should be_a(Facet::ServiceError)
@@ -70,9 +67,8 @@ describe "iam.Roles level validation" do
       detail.should_not be_nil
       detail.as(Facet::ValidationError).field.should eq("level")
     end
-  end
 
-  it "rejects a non-integer level" do
+    # rejects a non-integer level
     with_db do |db|
       result = create_level_role(db, %({"name": "level_text", "level": "high", "permissions": []}))
       result.should be_a(Facet::ServiceError)
@@ -80,9 +76,8 @@ describe "iam.Roles level validation" do
       detail.should_not be_nil
       detail.as(Facet::ValidationError).field.should eq("level")
     end
-  end
 
-  it "keeps the level on the stored role content" do
+    # keeps the level on the stored role content
     with_db do |db|
       result = create_level_role(db, %({"name": "level_kept", "level": 42, "permissions": []}))
       result.should be_a(Facet::Document::Create::Result)

@@ -26,7 +26,7 @@ def crm_reader_role(db) : String
   create_test_role(db, "crm_reader", [oauth_perm("read", "crm.*")])
 end
 
-describe Facet::IAM::AppLauncher do
+describe Facet::IAM::AppLauncher, tags: "db" do
   before_each do
     with_db do |db|
       seed_app_doctypes(db)

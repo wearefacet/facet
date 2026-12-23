@@ -76,13 +76,13 @@ describe Facet::Cron::ProcessCacheExpirySweep do
     Facet::IAM::RoleStore.cache = Facet::IAM::RoleStore::PassThrough.new
   end
 
-  it "names the parent registration id, schedule key, and default" do
+  it "names the registration metadata and sweeps every process-cache family" do
+    # names the parent registration id, schedule key, and default
     Facet::Cron::ProcessCacheExpirySweep::TASK_ID.should eq("cache.expiry_sweep")
     Facet::Cron::ProcessCacheExpirySweep::SCHEDULE_KEY.should eq("cache.expiry_sweep_cron")
     Facet::Cron::ProcessCacheExpirySweep::DEFAULT_CRON.should eq("* * * * *")
-  end
 
-  it "sweeps every process-cache family and runs the task entry point" do
+    # sweeps every process-cache family and runs the task entry point
     with_process_cache_spec_ttl(60) do
       now = Time.instant
       definitions = Facet::Doctype::ProcessDefinitionCache.new(clock: -> { now })

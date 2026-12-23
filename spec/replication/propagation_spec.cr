@@ -207,11 +207,11 @@ end
 # ── Specs ──────────────────────────────────────────────────────────────────
 
 describe "Replication source-update propagation (real event bus)" do
-  redis_available = replication_test_redis_available?
   skip_msg = "requires Redis at #{PROPAGATION_BUS_URL} (config.event.url)"
 
-  it "propagates a source rename to a same-domain consumer registered after boot", tags: %(redis) do
-    pending skip_msg unless redis_available
+  it "propagates source updates, deletes and replays through the real event bus", tags: ["db", "redis"] do
+    # propagates a source rename to a same-domain consumer registered after boot
+    pending skip_msg unless replication_test_redis_available?
 
     with_propagation_manager do |_manager|
       suffix = unique_suffix
@@ -238,10 +238,13 @@ describe "Replication source-update propagation (real event bus)" do
 
       reached.should be_true
     end
-  end
 
-  it "propagates a source rename across domains through an active grant", tags: %(redis) do
-    pending skip_msg unless redis_available
+    # propagates a source rename across domains through an active grant
+    db_truncate_mutations
+    Facet::Doctype::DefinitionStore.cache.clear
+    Facet::Grants::Registry.mark_stale
+    Fiber.current.auth_context = nil
+    pending skip_msg unless replication_test_redis_available?
 
     with_propagation_manager do |_manager|
       suffix = unique_suffix
@@ -269,10 +272,13 @@ describe "Replication source-update propagation (real event bus)" do
 
       reached.should be_true
     end
-  end
 
-  it "clears the replica when the source is deleted (on_source_delete unset)", tags: %(redis) do
-    pending skip_msg unless redis_available
+    # clears the replica when the source is deleted (on_source_delete unset)
+    db_truncate_mutations
+    Facet::Doctype::DefinitionStore.cache.clear
+    Facet::Grants::Registry.mark_stale
+    Fiber.current.auth_context = nil
+    pending skip_msg unless replication_test_redis_available?
 
     with_propagation_manager do |_manager|
       suffix = unique_suffix
@@ -303,10 +309,13 @@ describe "Replication source-update propagation (real event bus)" do
 
       cleared.should be_true
     end
-  end
 
-  it "converges by replaying the retained stream when the consumer group is created after the events", tags: %(redis) do
-    pending skip_msg unless redis_available
+    # converges by replaying the retained stream when the consumer group is created after the events
+    db_truncate_mutations
+    Facet::Doctype::DefinitionStore.cache.clear
+    Facet::Grants::Registry.mark_stale
+    Fiber.current.auth_context = nil
+    pending skip_msg unless replication_test_redis_available?
 
     with_propagation_manager do |_manager|
       suffix = unique_suffix
@@ -362,10 +371,13 @@ describe "Replication source-update propagation (real event bus)" do
       end
       replayed.should be >= 2
     end
-  end
 
-  it "propagates to a consumer whose source channel was added to an already-subscribed domain", tags: %(redis) do
-    pending skip_msg unless redis_available
+    # propagates to a consumer whose source channel was added to an already-subscribed domain
+    db_truncate_mutations
+    Facet::Doctype::DefinitionStore.cache.clear
+    Facet::Grants::Registry.mark_stale
+    Fiber.current.auth_context = nil
+    pending skip_msg unless replication_test_redis_available?
 
     suffix = unique_suffix
     source_domain = "rp#{suffix}"
@@ -405,5 +417,6 @@ describe "Replication source-update propagation (real event bus)" do
 
       reached.should be_true
     end
+
   end
 end

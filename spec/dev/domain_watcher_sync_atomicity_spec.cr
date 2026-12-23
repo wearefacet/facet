@@ -154,7 +154,7 @@ end
 # ── Specs ──────────────────────────────────────────────────────────────────
 
 module Facet
-  describe "Dev::DomainWatcher sync atomicity (B-207)" do
+  describe "Dev::DomainWatcher sync atomicity (B-207)", tags: "db" do
     before_each do
       SYNC_LOGS.clear
     end

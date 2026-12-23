@@ -63,7 +63,8 @@ end
 
 describe Facet::Websocket::Manager do
   describe "register and unregister" do
-    it "registers a connection and subscribes to the fanout channel" do
+    it "registers, unregisters, and deduplicates fanout subscriptions" do
+      # registers a connection and subscribes to the fanout channel
       fanout = FakeFanout.new
       manager = Facet::Websocket::Manager.new(fanout)
       conn = FakeConnection.new
@@ -73,9 +74,7 @@ describe Facet::Websocket::Manager do
       manager.listened_resources.has_key?("fanout:hr.Employee:e1").should be_true
       manager.listened_resources["fanout:hr.Employee:e1"].includes?(conn).should be_true
       fanout.commands.should contain({:subscribe, "fanout:hr.Employee:e1"})
-    end
-
-    it "unregisters a connection and unsubscribes when set becomes empty" do
+      # unregisters a connection and unsubscribes when set becomes empty
       fanout = FakeFanout.new
       manager = Facet::Websocket::Manager.new(fanout)
       conn = FakeConnection.new
@@ -85,9 +84,7 @@ describe Facet::Websocket::Manager do
 
       manager.listened_resources.has_key?("fanout:hr.Employee:e1").should be_false
       fanout.commands.should contain({:unsubscribe, "fanout:hr.Employee:e1"})
-    end
-
-    it "does not subscribe twice when a second connection registers for the same channel" do
+      # does not subscribe twice when a second connection registers for the same channel
       fanout = FakeFanout.new
       manager = Facet::Websocket::Manager.new(fanout)
       conn1 = FakeConnection.new
@@ -98,9 +95,7 @@ describe Facet::Websocket::Manager do
 
       subscribe_calls = fanout.commands.count({:subscribe, "fanout:hr.Employee:e1"})
       subscribe_calls.should eq(1)
-    end
-
-    it "does not unsubscribe while other connections remain on the channel" do
+      # does not unsubscribe while other connections remain on the channel
       fanout = FakeFanout.new
       manager = Facet::Websocket::Manager.new(fanout)
       conn1 = FakeConnection.new
@@ -133,7 +128,8 @@ describe Facet::Websocket::Manager do
   end
 
   describe "dispatch" do
-    it "delivers a message to all registered connections" do
+    it "delivers to all registered connections and ignores unknown channels" do
+      # delivers a message to all registered connections
       fanout = FakeFanout.new
       manager = Facet::Websocket::Manager.new(fanout)
       conn1 = FakeConnection.new
@@ -149,9 +145,7 @@ describe Facet::Websocket::Manager do
 
       conn1.delivered_messages.size.should eq(1)
       conn2.delivered_messages.size.should eq(1)
-    end
-
-    it "does not crash when dispatching to a channel with no listeners" do
+      # does not crash when dispatching to a channel with no listeners
       fanout = FakeFanout.new
       manager = Facet::Websocket::Manager.new(fanout)
 
@@ -164,21 +158,18 @@ describe Facet::Websocket::Manager do
   end
 
   describe "singleton" do
-    it "raises when accessed before being set" do
+    it "raises before set, then returns and clears the set instance" do
+      # raises when accessed before being set
       expect_raises(Exception, "not initialized") do
         # Clear the class variable through internal reset mechanism
         Facet::Websocket::Manager.instance
       end
-    end
-
-    it "returns the set instance" do
+      # returns the set instance
       fanout = FakeFanout.new
       manager = Facet::Websocket::Manager.new(fanout)
       Facet::Websocket::Manager.instance = manager
       Facet::Websocket::Manager.instance.should be(manager)
-    end
-
-    it "exposes a nilable instance? that never raises" do
+      # exposes a nilable instance? that never raises
       fanout = FakeFanout.new
       manager = Facet::Websocket::Manager.new(fanout)
       Facet::Websocket::Manager.instance = manager
@@ -189,7 +180,8 @@ describe Facet::Websocket::Manager do
   end
 
   describe "connection tracking" do
-    it "tracks and untracks a connection" do
+    it "tracks and untracks connections idempotently" do
+      # tracks and untracks a connection
       fanout = FakeFanout.new
       manager = Facet::Websocket::Manager.new(fanout)
       conn = FakeConnection.new
@@ -199,9 +191,7 @@ describe Facet::Websocket::Manager do
 
       manager.untrack(conn)
       manager.connections.includes?(conn).should be_false
-    end
-
-    it "untrack is idempotent" do
+      # untrack is idempotent
       fanout = FakeFanout.new
       manager = Facet::Websocket::Manager.new(fanout)
       conn = FakeConnection.new
@@ -215,7 +205,8 @@ describe Facet::Websocket::Manager do
   end
 
   describe "close_all" do
-    it "closes every tracked connection, including sockets with no subscriptions" do
+    it "closes tracked connections and isolates close errors" do
+      # closes every tracked connection, including sockets with no subscriptions
       fanout = FakeFanout.new
       manager = Facet::Websocket::Manager.new(fanout)
       subscribed = FakeConnection.new
@@ -232,18 +223,14 @@ describe Facet::Websocket::Manager do
 
       subscribed.closed?.should be_true
       idle.closed?.should be_true
-    end
-
-    it "closes nothing when no connection is live" do
+      # closes nothing when no connection is live
       fanout = FakeFanout.new
       manager = Facet::Websocket::Manager.new(fanout)
 
       manager.close_all
 
       fanout.commands.size.should eq(0)
-    end
-
-    it "does not fail when one connection raises on close" do
+      # does not fail when one connection raises on close
       fanout = FakeFanout.new
       manager = Facet::Websocket::Manager.new(fanout)
       healthy = FakeConnection.new

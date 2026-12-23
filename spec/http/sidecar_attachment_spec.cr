@@ -144,7 +144,7 @@ end
 
 # ── Tests ─────────────────────────────────────────────────────────────
 
-describe "Attachment sidecar (core.Attachment)" do
+describe "Attachment sidecar (core.Attachment)", tags: "db" do
   before_each do
     seed_sidecar_attachment_doctype
     seed_test_roles(with_db { |db| db })

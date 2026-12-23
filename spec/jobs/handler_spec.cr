@@ -22,7 +22,8 @@ module Facet
     end
 
     describe Handler do
-      it "subclasses return a Result for each Kind" do
+      it "returns a Result for each Kind and exposes kind defaults" do
+        # subclasses return a Result for each Kind
         job = Job.new(id: "01JTESTJOB", kind: "test", payload: JSON.parse(%({"n": 1})),
           attempts: 1, max_attempts: 5, backoff: nil)
 
@@ -37,9 +38,8 @@ module Facet
         result.status.should eq(Handler::Kind::Failed)
         result.error.should eq("boom")
         result.http_status.should eq(500)
-      end
 
-      it "exposes kind defaults as class methods" do
+        # exposes kind defaults as class methods
         Handler.default_max_attempts.should eq(5)
         Handler.default_backoff.should eq([10, 60, 300, 1800, 7200])
         SpecHandler.default_max_attempts.should eq(5)

@@ -38,7 +38,8 @@ private def run_request_log(method : String, path : String, status : Int32) : JS
 end
 
 describe Facet::HTTP::RequestLogHandler do
-  it "emits one structured line per request" do
+  it "emits structured log lines with the final upstream status" do
+    # emits one structured line per request
     entry = run_request_log("GET", "/Api/crm/Contact", 200)
 
     entry["source"].as_s.should eq("facet.request")
@@ -50,9 +51,8 @@ describe Facet::HTTP::RequestLogHandler do
     http["path"].as_s.should eq("/Api/crm/Contact")
     http["status"].as_i.should eq(200)
     http["duration_ms"].as_f.should be >= 0
-  end
 
-  it "records the final status code set downstream" do
+    # records the final status code set downstream
     entry = run_request_log("POST", "/Api/crm/Contact", 422)
 
     entry["data"]["http"]["status"].as_i.should eq(422)

@@ -87,7 +87,7 @@ end
 
 module Facet::Domain
   describe Publish do
-    describe "stale derived-column warnings (STALE-LABEL-01)" do
+    describe "stale derived-column warnings (STALE-LABEL-01)", tags: "db" do
       it "warns when the display_name template changed and live rows exist" do
         with_db do |db|
           draft = seed_orders_and_draft(db, display_name: "{{ name }}")

@@ -196,7 +196,7 @@ module Facet
             return Result.new(items: [] of Mutation::Client::Projection, total: total, more: total > COUNT_CAP, has_next_page: false)
           end
 
-          if aggregate.in?(Aggregate::FIELD_AGGREGATES) && (field_param = field)
+          if aggregate && aggregate.in?(Aggregate::FIELD_AGGREGATES) && (field_param = field)
             result = field_aggregate_result(db, defn, aggregate.as(String), where_sql, all_params, field_param, auth_context, skip_authorization, domain, doc_type, authorize_path)
             return result if result.is_a?(Facet::ServiceError)
 

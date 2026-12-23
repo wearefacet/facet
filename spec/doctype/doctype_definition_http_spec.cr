@@ -20,9 +20,10 @@ private def doctype_body(overrides : String) : String
      "aggregate_root": true, "search": "{{ display_name }}", #{overrides}})
 end
 
-describe "Doctype definition wrong-type keys (B-12)" do
-  it "answers 422 (not 500) on the create path for each container key" do
+describe "Doctype definition wrong-type keys (B-12)", tags: "db" do
+  it "answers 422 (not 500) on the create and update paths for container keys" do
     with_db do |db|
+      # answers 422 (not 500) on the create path for each container key
       ensure_domain(db, "b12dom")
 
       {
@@ -42,11 +43,12 @@ describe "Doctype definition wrong-type keys (B-12)" do
         message.should_not contain("/usr/")
         message.should_not contain(" at line")
       end
-    end
-  end
 
-  it "answers 422 (not 500) on the update path for a wrong-typed key" do
-    with_db do |db|
+      # answers 422 (not 500) on the update path for a wrong-typed key
+      db_truncate_mutations
+      Facet::Doctype::DefinitionStore.cache.clear
+      Facet::Grants::Registry.mark_stale
+      Fiber.current.auth_context = nil
       ensure_domain(db, "b12dom")
       valid = create_doctype_http(doctype_body(%("fields": {"name": {"type": "string"}})))
       assert_http_status(valid, 201)

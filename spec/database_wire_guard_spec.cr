@@ -30,15 +30,15 @@ private def wg_discards : Float64
   Facet::Metrics.value("facet_db_poisoned_discards_total")
 end
 
-describe "PG wire-state guard" do
-  it "leaves a clean connection idle: one query, one ReadyForQuery" do
+describe "PG wire-state guard", tags: "db" do
+  it "tracks pending ReadyForQuery and discards poisoned connections" do
+    # leaves a clean connection idle: one query, one ReadyForQuery
     Facet::Database.with_db do |db|
       db.query_all("SELECT g FROM generate_series(1, 3) AS g", as: Int32).should eq [1, 2, 3]
       wg_pending_ready(db).should eq 0
     end
-  end
 
-  it "discards a connection whose ResultSet was abandoned" do
+    # discards a connection whose ResultSet was abandoned
     before = wg_discards
 
     Facet::Database.with_db do |db|
@@ -57,9 +57,8 @@ describe "PG wire-state guard" do
       db.query_all("SELECT g FROM generate_series(1, 3) AS g", as: Int32).should eq [1, 2, 3]
       db.scalar("SELECT 'clean'").should eq "clean"
     end
-  end
 
-  it "discards a connection lagged by one whole unread response" do
+    # discards a connection lagged by one whole unread response
     before = wg_discards
     facet_db = nil
     pq = nil
@@ -84,9 +83,8 @@ describe "PG wire-state guard" do
     Facet::Database.with_db do |db|
       db.scalar("SELECT 'after'").should eq "after"
     end
-  end
 
-  it "keeps the connection clean when the block raises after a closed query" do
+    # keeps the connection clean when the block raises after a closed query
     before = wg_discards
 
     begin
@@ -103,9 +101,8 @@ describe "PG wire-state guard" do
     Facet::Database.with_db do |db|
       db.scalar("SELECT 'still clean'").should eq "still clean"
     end
-  end
 
-  it "keeps the connection clean when a server-side error rolls back a transaction" do
+    # keeps the connection clean when a server-side error rolls back a transaction
     before = wg_discards
 
     expect_raises(PQ::PQError, "no_such_table") do
@@ -119,9 +116,8 @@ describe "PG wire-state guard" do
     Facet::Database.with_db do |db|
       db.scalar("SELECT 'recovered'").should eq "recovered"
     end
-  end
 
-  it "keeps the connection clean after a clean exec_all" do
+    # keeps the connection clean after a clean exec_all
     before = wg_discards
 
     Facet::Database.with_db do |db|
@@ -130,9 +126,8 @@ describe "PG wire-state guard" do
     end
 
     (wg_discards - before).should eq 0
-  end
 
-  it "discards a connection whose COPY output was abandoned" do
+    # discards a connection whose COPY output was abandoned
     before = wg_discards
 
     Facet::Database.with_db do |db|

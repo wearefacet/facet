@@ -27,6 +27,7 @@ end
 # Yields a connection pinned to the current fiber. Nested `with_db` calls
 # reuse the same connection (no-op).
 def with_db(& : DB::Connection -> _)
+  SpecResourceContext.guard_database!
   Facet::Database.with_db { |db| yield db }
 end
 
@@ -34,6 +35,7 @@ end
 # closing it. Used when a spec needs a second independent connection (e.g.
 # lock-probing) that is not part of the singleton pool.
 def db_open : DB::Database
+  SpecResourceContext.guard_database!
   DB.open(ENV.fetch("DATABASE_URL") { abort("DATABASE_URL is required") })
 end
 

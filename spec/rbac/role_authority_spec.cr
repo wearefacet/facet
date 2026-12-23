@@ -65,10 +65,11 @@ private def authority_self_locked_ctx(db, account_id, role_id, budget : Int64)
   Facet::RBAC::AuthContext.authenticated(account_id, role)
 end
 
-describe "RBAC::RoleAuthority on CRUD" do
+describe "RBAC::RoleAuthority on CRUD", tags: "db" do
   # ── iam.Account writes ──────────────────────────────────────────────
 
-  it "denies self-assign admin to a lower-level caller" do
+  it "enforces role authority on account and role CRUD, budget locks and template impact" do
+    # denies self-assign admin to a lower-level caller
     with_db do |db|
       authority_seed_roles(db)
       # `read iam.Roles` is the B-356 reference-check requirement: assigning
@@ -84,9 +85,12 @@ describe "RBAC::RoleAuthority on CRUD" do
       result.should be_a(Facet::ServiceError)
       result.as(Facet::ServiceError).status.should eq(403)
     end
-  end
 
-  it "denies minting a god role (permission widening + level)" do
+    # denies minting a god role (permission widening + level)
+    db_truncate_mutations
+    Facet::Doctype::DefinitionStore.cache.clear
+    Facet::Grants::Registry.mark_stale
+    Fiber.current.auth_context = nil
     with_db do |db|
       authority_seed_roles(db)
       ctx = authority_caller_ctx(30, ["create|*.*", "update|*.*"])
@@ -97,9 +101,12 @@ describe "RBAC::RoleAuthority on CRUD" do
       err = result.as(Facet::ServiceError)
       err.status.should eq(403)
     end
-  end
 
-  it "denies creating a standing admin account" do
+    # denies creating a standing admin account
+    db_truncate_mutations
+    Facet::Doctype::DefinitionStore.cache.clear
+    Facet::Grants::Registry.mark_stale
+    Fiber.current.auth_context = nil
     with_db do |db|
       authority_seed_roles(db)
       ctx = authority_caller_ctx(30, ["create|*.*", "update|*.*"])
@@ -107,9 +114,12 @@ describe "RBAC::RoleAuthority on CRUD" do
       result.should be_a(Facet::ServiceError)
       result.as(Facet::ServiceError).status.should eq(403)
     end
-  end
 
-  it "denies patching iam.Roles.admin.level from 100 to 30 (target protection first)" do
+    # denies patching iam.Roles.admin.level from 100 to 30 (target protection first)
+    db_truncate_mutations
+    Facet::Doctype::DefinitionStore.cache.clear
+    Facet::Grants::Registry.mark_stale
+    Fiber.current.auth_context = nil
     with_db do |db|
       authority_seed_roles(db)
       ctx = authority_caller_ctx(30, ["update|*.*"])
@@ -117,9 +127,12 @@ describe "RBAC::RoleAuthority on CRUD" do
       result.should be_a(Facet::ServiceError)
       result.as(Facet::ServiceError).status.should eq(403)
     end
-  end
 
-  it "denies updating or deleting a higher-level role, including a narrowing-only patch" do
+    # denies updating or deleting a higher-level role, including a narrowing-only patch
+    db_truncate_mutations
+    Facet::Doctype::DefinitionStore.cache.clear
+    Facet::Grants::Registry.mark_stale
+    Fiber.current.auth_context = nil
     with_db do |db|
       authority_seed_roles(db)
       ctx = authority_caller_ctx(30, ["update|*.*", "delete|*.*"])
@@ -133,9 +146,12 @@ describe "RBAC::RoleAuthority on CRUD" do
       deleted.should be_a(Facet::ServiceError)
       deleted.as(Facet::ServiceError).status.should eq(403)
     end
-  end
 
-  it "denies update, suspend, and delete of a higher-ceiling account" do
+    # denies update, suspend, and delete of a higher-ceiling account
+    db_truncate_mutations
+    Facet::Doctype::DefinitionStore.cache.clear
+    Facet::Grants::Registry.mark_stale
+    Fiber.current.auth_context = nil
     with_db do |db|
       authority_seed_roles(db)
       ctx = authority_caller_ctx(30, ["update|*.*", "delete|*.*"])
@@ -152,9 +168,12 @@ describe "RBAC::RoleAuthority on CRUD" do
       deleted.should be_a(Facet::ServiceError)
       deleted.as(Facet::ServiceError).status.should eq(403)
     end
-  end
 
-  it "denies a cosmetic edit of a higher-ceiling account" do
+    # denies a cosmetic edit of a higher-ceiling account
+    db_truncate_mutations
+    Facet::Doctype::DefinitionStore.cache.clear
+    Facet::Grants::Registry.mark_stale
+    Fiber.current.auth_context = nil
     with_db do |db|
       authority_seed_roles(db)
       ctx = authority_caller_ctx(30, ["update|*.*"])
@@ -166,9 +185,12 @@ describe "RBAC::RoleAuthority on CRUD" do
       result.should be_a(Facet::ServiceError)
       result.as(Facet::ServiceError).status.should eq(403)
     end
-  end
 
-  it "allows account and role edits at or below the caller level" do
+    # allows account and role edits at or below the caller level
+    db_truncate_mutations
+    Facet::Doctype::DefinitionStore.cache.clear
+    Facet::Grants::Registry.mark_stale
+    Fiber.current.auth_context = nil
     with_db do |db|
       authority_seed_roles(db)
       ctx = authority_caller_ctx(30, ["create|*.*", "update|*.*", "delete|*.*", "read|*.*"])
@@ -188,9 +210,12 @@ describe "RBAC::RoleAuthority on CRUD" do
         %({"permissions": [{"action": "read", "on": "crm.Project"}]}), ctx)
       narrowed.should be_a(Facet::Document::Update::Result)
     end
-  end
 
-  it "allows same-level lateral assignment deliberately" do
+    # allows same-level lateral assignment deliberately
+    db_truncate_mutations
+    Facet::Doctype::DefinitionStore.cache.clear
+    Facet::Grants::Registry.mark_stale
+    Fiber.current.auth_context = nil
     with_db do |db|
       authority_seed_roles(db)
       # The caller assigns a role at the same level even though the
@@ -205,9 +230,12 @@ describe "RBAC::RoleAuthority on CRUD" do
       result = authority_update(db, "iam", "Account", target_id, %({"roles": ["iam.Roles.editor", "iam.Roles.viewer"]}), ctx)
       result.should be_a(Facet::Document::Update::Result)
     end
-  end
 
-  it "denies a final default_role outside the final roles array" do
+    # denies a final default_role outside the final roles array
+    db_truncate_mutations
+    Facet::Doctype::DefinitionStore.cache.clear
+    Facet::Grants::Registry.mark_stale
+    Fiber.current.auth_context = nil
     with_db do |db|
       authority_seed_roles(db)
       ctx = authority_caller_ctx(30, ["create|*.*"])
@@ -218,9 +246,12 @@ describe "RBAC::RoleAuthority on CRUD" do
       err.status.should eq(403)
       err.details.try(&.any?(&.message.includes?("default_role"))).should be_true
     end
-  end
 
-  it "denies dangling or deleted role references" do
+    # denies dangling or deleted role references
+    db_truncate_mutations
+    Facet::Doctype::DefinitionStore.cache.clear
+    Facet::Grants::Registry.mark_stale
+    Fiber.current.auth_context = nil
     with_db do |db|
       authority_seed_roles(db)
       ctx = authority_caller_ctx(30, ["create|*.*"])
@@ -235,9 +266,12 @@ describe "RBAC::RoleAuthority on CRUD" do
       result2.should be_a(Facet::ServiceError)
       result2.as(Facet::ServiceError).status.should eq(403)
     end
-  end
 
-  it "checks assigned accounts beyond the first list page before deleting a role" do
+    # checks assigned accounts beyond the first list page before deleting a role
+    db_truncate_mutations
+    Facet::Doctype::DefinitionStore.cache.clear
+    Facet::Grants::Registry.mark_stale
+    Fiber.current.auth_context = nil
     with_db do |db|
       authority_seed_roles(db)
       Facet::Document::List::MAX_ITEMS.times do |i|
@@ -261,11 +295,13 @@ describe "RBAC::RoleAuthority on CRUD" do
       error.details.try(&.any?(&.message.includes?("role is still assigned"))).should be_true
       db.query_one?("SELECT 1 FROM projections WHERE id = $1 AND deleted_at IS NULL", "iam.Roles.viewer", as: Int32).should_not be_nil
     end
-  end
 
-  # ── iam.Roles power rules ──────────────────────────────────────────────
-
-  it "allows a role update that only narrows existing power when the target is not above the caller" do
+    # allows a role update that only narrows existing power when the target is not above the caller
+    # ── iam.Roles power rules ──────────────────────────────────────────────
+    db_truncate_mutations
+    Facet::Doctype::DefinitionStore.cache.clear
+    Facet::Grants::Registry.mark_stale
+    Fiber.current.auth_context = nil
     with_db do |db|
       authority_seed_roles(db)
       ctx = authority_caller_ctx(30, ["update|*.*"])
@@ -275,9 +311,12 @@ describe "RBAC::RoleAuthority on CRUD" do
         %({"permissions": [{"action": "read", "on": "core.Currency"}]}), ctx)
       result.should be_a(Facet::Document::Update::Result)
     end
-  end
 
-  it "denies visible-tag widening outside previous plus caller tags" do
+    # denies visible-tag widening outside previous plus caller tags
+    db_truncate_mutations
+    Facet::Doctype::DefinitionStore.cache.clear
+    Facet::Grants::Registry.mark_stale
+    Fiber.current.auth_context = nil
     with_db do |db|
       authority_seed_roles(db)
       ctx = authority_caller_ctx(30, ["update|*.*"])
@@ -292,9 +331,12 @@ describe "RBAC::RoleAuthority on CRUD" do
       # the roles UI surfaces the field to the operator through it.
       err.details.try(&.any?(&.message.includes?("visible_tags"))).should be_true
     end
-  end
 
-  it "allows any tag when the caller holds the wildcard tag" do
+    # allows any tag when the caller holds the wildcard tag
+    db_truncate_mutations
+    Facet::Doctype::DefinitionStore.cache.clear
+    Facet::Grants::Registry.mark_stale
+    Fiber.current.auth_context = nil
     with_db do |db|
       authority_seed_roles(db)
       # Same shape as the denial above, but the caller's visible_tags
@@ -307,9 +349,12 @@ describe "RBAC::RoleAuthority on CRUD" do
         %({"visible_tags": {"*.*": ["default", "finance"]}}), ctx)
       result.should be_a(Facet::Document::Update::Result)
     end
-  end
 
-  it "allows tag narrowing within the previous plus caller union" do
+    # allows tag narrowing within the previous plus caller union
+    db_truncate_mutations
+    Facet::Doctype::DefinitionStore.cache.clear
+    Facet::Grants::Registry.mark_stale
+    Fiber.current.auth_context = nil
     with_db do |db|
       authority_seed_roles(db)
       ctx = authority_caller_ctx(30, ["update|*.*"])
@@ -317,9 +362,12 @@ describe "RBAC::RoleAuthority on CRUD" do
         %({"visible_tags": {"*.*": ["default", "hr"]}}), ctx)
       result.should be_a(Facet::Document::Update::Result)
     end
-  end
 
-  it "denies connectivity widening without an enabling baseline" do
+    # denies connectivity widening without an enabling baseline
+    db_truncate_mutations
+    Facet::Doctype::DefinitionStore.cache.clear
+    Facet::Grants::Registry.mark_stale
+    Fiber.current.auth_context = nil
     with_db do |db|
       authority_seed_roles(db)
       # The fixture viewer carries all four channels, so the containment
@@ -336,9 +384,12 @@ describe "RBAC::RoleAuthority on CRUD" do
       result.should be_a(Facet::ServiceError)
       result.as(Facet::ServiceError).status.should eq(403)
     end
-  end
 
-  it "denies a budget above the enabling baseline even when access is enabled on both sides" do
+    # denies a budget above the enabling baseline even when access is enabled on both sides
+    db_truncate_mutations
+    Facet::Doctype::DefinitionStore.cache.clear
+    Facet::Grants::Registry.mark_stale
+    Fiber.current.auth_context = nil
     with_db do |db|
       authority_seed_roles(db)
       # Caller: assistant-enabled with a 100-token budget. The target starts
@@ -362,9 +413,12 @@ describe "RBAC::RoleAuthority on CRUD" do
         %({"assistant_token_budget": 100}), ctx)
       ok.should be_a(Facet::Document::Update::Result)
     end
-  end
 
-  it "does not merge access from one baseline with an inert unlimited budget from another" do
+    # does not merge access from one baseline with an inert unlimited budget from another
+    db_truncate_mutations
+    Facet::Doctype::DefinitionStore.cache.clear
+    Facet::Grants::Registry.mark_stale
+    Fiber.current.auth_context = nil
     with_db do |db|
       authority_seed_roles(db)
       # Caller: enabled, unlimited budget. Previous viewer: disabled.
@@ -386,9 +440,12 @@ describe "RBAC::RoleAuthority on CRUD" do
       result.should be_a(Facet::ServiceError)
       result.as(Facet::ServiceError).status.should eq(403)
     end
-  end
 
-  it "denies an unrecognized role-power field change" do
+    # denies an unrecognized role-power field change
+    db_truncate_mutations
+    Facet::Doctype::DefinitionStore.cache.clear
+    Facet::Grants::Registry.mark_stale
+    Fiber.current.auth_context = nil
     with_db do |db|
       authority_seed_roles(db)
       ctx = authority_caller_ctx(30, ["update|*.*"])
@@ -399,9 +456,12 @@ describe "RBAC::RoleAuthority on CRUD" do
       result.should be_a(Facet::ServiceError)
       result.as(Facet::ServiceError).status.should eq(422)
     end
-  end
 
-  it "denies an unknown field on role create for a Real caller" do
+    # denies an unknown field on role create for a Real caller
+    db_truncate_mutations
+    Facet::Doctype::DefinitionStore.cache.clear
+    Facet::Grants::Registry.mark_stale
+    Fiber.current.auth_context = nil
     with_db do |db|
       authority_seed_roles(db)
       ctx = authority_caller_ctx(30, ["create|*.*"])
@@ -410,9 +470,12 @@ describe "RBAC::RoleAuthority on CRUD" do
       result.should be_a(Facet::ServiceError)
       result.as(Facet::ServiceError).status.should eq(422)
     end
-  end
 
-  it "gives a caller holding admin and editor only viewer authority while viewer is elected" do
+    # gives a caller holding admin and editor only viewer authority while viewer is elected
+    db_truncate_mutations
+    Facet::Doctype::DefinitionStore.cache.clear
+    Facet::Grants::Registry.mark_stale
+    Fiber.current.auth_context = nil
     with_db do |db|
       authority_seed_roles(db)
       # The account holds both roles, but the elected active role is viewer
@@ -437,9 +500,12 @@ describe "RBAC::RoleAuthority on CRUD" do
       result2.should be_a(Facet::ServiceError)
       result2.as(Facet::ServiceError).status.should eq(403)
     end
-  end
 
-  it "keeps System writes unchanged (OIDC JIT, invite, provisioning)" do
+    # keeps System writes unchanged (OIDC JIT, invite, provisioning)
+    db_truncate_mutations
+    Facet::Doctype::DefinitionStore.cache.clear
+    Facet::Grants::Registry.mark_stale
+    Fiber.current.auth_context = nil
     with_db do |db|
       authority_seed_roles(db)
       sys = Facet::RBAC::AuthContext.system
@@ -456,9 +522,12 @@ describe "RBAC::RoleAuthority on CRUD" do
       lowered = authority_update(db, "iam", "Roles", "iam.Roles.sys_role", %({"level": 10}), sys)
       lowered.should be_a(Facet::Document::Update::Result)
     end
-  end
 
-  it "denies a Real write when the elected role carries no level (fail closed)" do
+    # denies a Real write when the elected role carries no level (fail closed)
+    db_truncate_mutations
+    Facet::Doctype::DefinitionStore.cache.clear
+    Facet::Grants::Registry.mark_stale
+    Fiber.current.auth_context = nil
     with_db do |db|
       authority_seed_roles(db)
       role_content = %({"name": "levelless", "visible_tags": {"*.*": ["default"]}, "permissions": [{"action": "update", "on": "*.*"}]})
@@ -469,11 +538,13 @@ describe "RBAC::RoleAuthority on CRUD" do
       result.should be_a(Facet::ServiceError)
       result.as(Facet::ServiceError).status.should eq(403)
     end
-  end
 
-  # ── Assistant budget lock (B-372) ───────────────────────────────────
-
-  it "lets a self-locked admin restore the budget its other roles imply" do
+    # lets a self-locked admin restore the budget its other roles imply
+    # ── Assistant budget lock (B-372) ───────────────────────────────────
+    db_truncate_mutations
+    Facet::Doctype::DefinitionStore.cache.clear
+    Facet::Grants::Registry.mark_stale
+    Fiber.current.auth_context = nil
     with_db do |db|
       authority_seed_roles(db)
       sys = Facet::RBAC::AuthContext.system
@@ -500,9 +571,12 @@ describe "RBAC::RoleAuthority on CRUD" do
         %({"assistant_token_budget": null}), ctx)
       cleared.should be_a(Facet::Document::Update::Result)
     end
-  end
 
-  it "refuses a raise or clear when the caller holds no wider other role" do
+    # refuses a raise or clear when the caller holds no wider other role
+    db_truncate_mutations
+    Facet::Doctype::DefinitionStore.cache.clear
+    Facet::Grants::Registry.mark_stale
+    Fiber.current.auth_context = nil
     with_db do |db|
       authority_seed_roles(db)
       sys = Facet::RBAC::AuthContext.system
@@ -533,9 +607,12 @@ describe "RBAC::RoleAuthority on CRUD" do
         %({"assistant_token_budget": 200}), ctx)
       at_cap.should be_a(Facet::Document::Update::Result)
     end
-  end
 
-  it "lets a self-locked admin restore a budget another role already holds" do
+    # lets a self-locked admin restore a budget another role already holds
+    db_truncate_mutations
+    Facet::Doctype::DefinitionStore.cache.clear
+    Facet::Grants::Registry.mark_stale
+    Fiber.current.auth_context = nil
     with_db do |db|
       authority_seed_roles(db)
       sys = Facet::RBAC::AuthContext.system
@@ -553,9 +630,12 @@ describe "RBAC::RoleAuthority on CRUD" do
         %({"assistant_token_budget": 5000}), ctx)
       restored.should be_a(Facet::Document::Update::Result)
     end
-  end
 
-  it "lets a self-locked admin that holds no other role raise or clear the budget" do
+    # lets a self-locked admin that holds no other role raise or clear the budget
+    db_truncate_mutations
+    Facet::Doctype::DefinitionStore.cache.clear
+    Facet::Grants::Registry.mark_stale
+    Fiber.current.auth_context = nil
     with_db do |db|
       authority_seed_roles(db)
       sys = Facet::RBAC::AuthContext.system
@@ -577,9 +657,12 @@ describe "RBAC::RoleAuthority on CRUD" do
         %({"assistant_token_budget": null}), ctx)
       cleared.should be_a(Facet::Document::Update::Result)
     end
-  end
 
-  it "still refuses enabling the assistant channel on the caller's own role" do
+    # still refuses enabling the assistant channel on the caller's own role
+    db_truncate_mutations
+    Facet::Doctype::DefinitionStore.cache.clear
+    Facet::Grants::Registry.mark_stale
+    Fiber.current.auth_context = nil
     with_db do |db|
       authority_seed_roles(db)
       sys = Facet::RBAC::AuthContext.system
@@ -599,9 +682,12 @@ describe "RBAC::RoleAuthority on CRUD" do
       result.should be_a(Facet::ServiceError)
       result.as(Facet::ServiceError).status.should eq(403)
     end
-  end
 
-  it "does not extend the escape to a role outside the caller's own" do
+    # does not extend the escape to a role outside the caller's own
+    db_truncate_mutations
+    Facet::Doctype::DefinitionStore.cache.clear
+    Facet::Grants::Registry.mark_stale
+    Fiber.current.auth_context = nil
     with_db do |db|
       authority_seed_roles(db)
       sys = Facet::RBAC::AuthContext.system
@@ -628,11 +714,13 @@ describe "RBAC::RoleAuthority on CRUD" do
       above.should be_a(Facet::ServiceError)
       above.as(Facet::ServiceError).status.should eq(403)
     end
-  end
 
-  # ── iam.RoleTemplate impact dry-run ──────────────────────────────────
-
-  it "gates the template impact dry-run on the template ceiling" do
+    # gates the template impact dry-run on the template ceiling
+    # ── iam.RoleTemplate impact dry-run ──────────────────────────────────
+    db_truncate_mutations
+    Facet::Doctype::DefinitionStore.cache.clear
+    Facet::Grants::Registry.mark_stale
+    Fiber.current.auth_context = nil
     with_db do |db|
       authority_seed_roles(db)
       sys = Facet::RBAC::AuthContext.system
@@ -660,9 +748,12 @@ describe "RBAC::RoleAuthority on CRUD" do
       # The system bypass skips the gate exactly as the write plane does.
       Facet::RBAC::RoleAuthority.impact_denial(db, "sales_rep", sys).should be_nil
     end
-  end
 
-  it "lets the impact dry-run through when no composed role references the template" do
+    # lets the impact dry-run through when no composed role references the template
+    db_truncate_mutations
+    Facet::Doctype::DefinitionStore.cache.clear
+    Facet::Grants::Registry.mark_stale
+    Fiber.current.auth_context = nil
     with_db do |db|
       authority_seed_roles(db)
       sys = Facet::RBAC::AuthContext.system
@@ -675,9 +766,12 @@ describe "RBAC::RoleAuthority on CRUD" do
       low = authority_caller_ctx(10, ["update|iam.RoleTemplate"])
       Facet::RBAC::RoleAuthority.impact_denial(db, "lonely", low).should be_nil
     end
-  end
 
-  it "gates the impact dry-run on a qualified stored ref too" do
+    # gates the impact dry-run on a qualified stored ref too
+    db_truncate_mutations
+    Facet::Doctype::DefinitionStore.cache.clear
+    Facet::Grants::Registry.mark_stale
+    Fiber.current.auth_context = nil
     with_db do |db|
       authority_seed_roles(db)
       sys = Facet::RBAC::AuthContext.system
@@ -697,5 +791,6 @@ describe "RBAC::RoleAuthority on CRUD" do
       denial.should be_a(Facet::ServiceError)
       denial.as(Facet::ServiceError).status.should eq(403)
     end
+
   end
 end
