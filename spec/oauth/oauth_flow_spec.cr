@@ -431,6 +431,5 @@ describe "OAuth — full HTTP flow", tags: ["db", "redis"] do
       assert_http_status(resp, 204)
       resp.headers["Access-Control-Allow-Origin"]?.should eq("https://app.example.com")
     end
-
   end
 end

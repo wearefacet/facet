@@ -66,7 +66,6 @@ describe "HTTP ETag — single-document reads", tags: "db" do
   before_each { seed_count_doctype }
 
   it "checks single-document ETags, revalidation, permission changes, mutations, reprojection and selections" do
-
     # checks one-request single-document ETag cases
     # emits an ETag header on 200
     doc_id = create_person_http("EtagOne", "etag-one@test.com")
@@ -277,7 +276,6 @@ describe "HTTP ETag — write responses", tags: "db" do
   end
 
   it "checks create, PATCH, action and doctype PUT response ETags and refuses If-Match" do
-
     # checks create response ETag cases
     # carries an ETag on a create response, containing meta.mid
     resp = call_api(HTTP::Request.new("POST", "/Api/identity/EtagOrder", body: %({"name": "Order1"})))
@@ -377,7 +375,6 @@ describe "HTTP ETag — collection reads", tags: "db" do
   before_each { seed_count_doctype }
 
   it "checks collection ETags, 304s, cache headers, permission and scope rotation, mutations and filters" do
-
     # emits an ETag header on 200
     create_person_http("ListEtag1", "list-etag-1@test.com")
     create_person_http("ListEtag2", "list-etag-2@test.com")
@@ -658,7 +655,6 @@ describe "HTTP error responses — cache headers", tags: "db" do
   # must carry `Cache-Control: no-store` — a cached tombstone would
   # outlive the data behind it.
   it "sets Cache-Control no-store on tombstone 410 and 404 responses" do
-
     # sets Cache-Control: no-store on a tombstone 410 (read route)
     doc_id = create_person_http("CacheGone", "cache-gone@test.com")
     delete_document_http("identity", "Person", doc_id)
@@ -699,7 +695,6 @@ describe "HTTP ETag — collection reads in preview mode", tags: "db" do
   # `Principal::Real`). The fingerprint must cover the preview variant so
   # the list renders and the validator round-trips to a 304.
   it "serves preview collection lists with ETag isolation between preview accounts" do
-
     # serves a collection list to a preview principal and 304s on the same capability
     draft = seed_preview_etag_draft
 

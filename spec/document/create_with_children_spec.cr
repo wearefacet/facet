@@ -12,7 +12,6 @@ require "../support/composition_helper"
 describe Facet::Document::CreateWithChildren, tags: "db" do
   it "creates a parent document with children atomically" do
     with_temp_domain_doctype("cwcbasic") do |db, domain, doctype|
-
       # Create parent doctype with a child relationship
       child_dt = "#{doctype}Child"
       parent_defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "aggregate_root": true, "search": "{{ display_name }}", "fields": {"name": {"type": "string"}}, "children": {"items": {"doctype": "#{child_dt}", "collection": true}}})

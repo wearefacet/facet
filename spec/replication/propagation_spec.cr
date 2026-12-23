@@ -400,6 +400,5 @@ describe "Replication source-update propagation (real event bus)" do
 
       reached.should be_true
     end
-
   end
 end

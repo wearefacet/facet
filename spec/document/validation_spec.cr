@@ -172,7 +172,7 @@ module Facet::Document
       errors.first.field.should eq("id")
       errors.first.code.should eq("reserved")
 
-    # ── Type validation ──────────────────────────────────────────────
+      # ── Type validation ──────────────────────────────────────────────
 
       # validates string field
       Facet::Config.reset!
@@ -274,7 +274,7 @@ module Facet::Document
       errors = Validation.validate(JSON.parse(%({"cost": {"currency": "USD"}})), defn)
       errors.any? { |e| e.field == "cost.value" }.should be_true
 
-    # ── Enum validation ──────────────────────────────────────────────
+      # ── Enum validation ──────────────────────────────────────────────
 
       # validates enum field with allowed values
       Facet::Config.reset!
@@ -301,7 +301,7 @@ module Facet::Document
       errors = Validation.validate(doc, defn)
       errors.any? { |e| e.field == "status" && e.message.includes?("must be a string (enum)") }.should be_true
 
-    # ── Reference validation ──────────────────────────────────────────
+      # ── Reference validation ──────────────────────────────────────────
 
       # validates scalar references by case
       Facet::Config.reset!
@@ -338,9 +338,9 @@ module Facet::Document
       errors = Validation.validate(doc, defn)
       errors.any? { |e| e.field == "product" && e.code == "reference_doctype_mismatch" }.should be_true
 
-    # A `collection: true` reference field carries a JSON array of qualified
-    # ids; each element is validated in turn. Mirrors the collection handling
-    # in `ReferenceCheck`, `Links`, and the CSV serializer.
+      # A `collection: true` reference field carries a JSON array of qualified
+      # ids; each element is validated in turn. Mirrors the collection handling
+      # in `ReferenceCheck`, `Links`, and the CSV serializer.
       # accepts valid collection references by case
       Facet::Config.reset!
       Facet::Config.instance
@@ -383,9 +383,9 @@ module Facet::Document
       errors = Validation.validate(doc, defn)
       errors.map(&.field).should eq(["assignees.1"])
 
-    # A repeated target renders one capsule per token against a keyed
-    # each-block whose key is the token, so the render throws (F10-A). The
-    # write path rejects the value; it never dedupes stored content.
+      # A repeated target renders one capsule per token against a keyed
+      # each-block whose key is the token, so the render throws (F10-A). The
+      # write path rejects the value; it never dedupes stored content.
       # rejects a collection reference that repeats the same target (F10-A)
       Facet::Config.reset!
       Facet::Config.instance
@@ -412,7 +412,7 @@ module Facet::Document
       errors = Validation.validate(normalized, defn)
       errors.any? { |e| e.code == "duplicate_reference_target" }.should be_true
 
-    # ── Read‑only field ───────────────────────────────────────────────
+      # ── Read‑only field ───────────────────────────────────────────────
 
       # rejects caller writes to read-only and computed fields by case
       Facet::Config.reset!
@@ -468,11 +468,11 @@ module Facet::Document
       errors = Validation.validate(doc, defn)
       errors.any? { |e| e.field == "password" && e.message.includes?("must be a string") }.should be_true
 
-    # ── Data (computed) field ─────────────────────────────────────────
+      # ── Data (computed) field ─────────────────────────────────────────
 
-    # A system write (the portable import, the replication handler) carries
-    # the stored computed value — the refusal is a caller-write gate, the
-    # same family as read_only/replicated. A caller write keeps the refusal.
+      # A system write (the portable import, the replication handler) carries
+      # the stored computed value — the refusal is a caller-write gate, the
+      # same family as read_only/replicated. A caller write keeps the refusal.
       # accepts a computed (data) value on a system write
       Facet::Config.reset!
       Facet::Config.instance
@@ -484,7 +484,7 @@ module Facet::Document
       errors = Validation.validate(doc, defn, allow_system_writes: true)
       errors.should be_empty
 
-    # ── Multiple errors ──────────────────────────────────────────────
+      # ── Multiple errors ──────────────────────────────────────────────
 
       # returns multiple errors for multiple field violations
       Facet::Config.reset!
@@ -498,7 +498,7 @@ module Facet::Document
       errors = Validation.validate(doc, defn)
       errors.size.should be >= 2
 
-    # ── Implicit reference ───────────────────────────────────────
+      # ── Implicit reference ───────────────────────────────────────
 
       # validates implicit reference (doctype without type)
       Facet::Config.reset!
@@ -511,7 +511,7 @@ module Facet::Document
       errors = Validation.validate(doc, defn)
       errors.should be_empty
 
-    # ── LongText validation ───────────────────────────────────────────
+      # ── LongText validation ───────────────────────────────────────────
 
       # validates text and pattern fields by case
       Facet::Config.reset!
@@ -553,7 +553,7 @@ module Facet::Document
       errors = Validation.validate(JSON.parse(%({"email": "user@other.com"})), defn)
       errors.any? { |e| e.field == "email" && e.message.includes?("does not match pattern") }.should be_true
 
-    # ── Pattern validation ────────────────────────────────────────────
+      # ── Pattern validation ────────────────────────────────────────────
 
       # skips unset pattern constraints by case
       Facet::Config.reset!

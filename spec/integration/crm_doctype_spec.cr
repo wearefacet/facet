@@ -599,9 +599,9 @@ describe "CRM integration", tags: "redis" do
         list_data["meta"]["count"].as_i.should eq(1)
         list_data["data"].as_a.first["data"]["subject"].as_s.should eq("Initial call")
 
-      # 8a. Children linkage: Verify meta.parent_id is set on child documents.
-      # The Company -> CompanyMembership edge is the only owned-composition
-      # link in the new model; the membership carries the contact reference.
+        # 8a. Children linkage: Verify meta.parent_id is set on child documents.
+        # The Company -> CompanyMembership edge is the only owned-composition
+        # link in the new model; the membership carries the contact reference.
         # sets meta.parent_id on child documents
         reset_spec_state
         redis_cleanup
@@ -616,9 +616,9 @@ describe "CRM integration", tags: "redis" do
         meta = parse_body(read_resp)["meta"]
         meta["parent_id"].as_s.should eq(company_id)
 
-      # 8b. No child leakage: membership rows under one company do not appear
-      # under another. (The inverse N-N direction -- "memberships of a contact"
-      # -- is filtered via the contact__eq query filter, not the parent route.)
+        # 8b. No child leakage: membership rows under one company do not appear
+        # under another. (The inverse N-N direction -- "memberships of a contact"
+        # -- is filtered via the contact__eq query filter, not the parent route.)
         # prevents child leakage between parents
         reset_spec_state
         redis_cleanup
@@ -650,13 +650,13 @@ describe "CRM integration", tags: "redis" do
         list_b["data"].as_a.size.should eq(1)
         list_b["data"].as_a.first["data"]["contact"].as_s.should eq("crm.Contact.#{contact_b_id}")
 
-      # 8c. Cascade delete: deleting a Company tombstones its owned
-      # CompanyMembership children. The platform primitive
-      # Document::Delete#cascade_delete_children walks every children: entry
-      # whose target declares member_of == parent_doctype, so the Company ->
-      # CompanyMembership edge is walked automatically -- no Lua hook on
-      # Company is needed (unlike Contact, which is an aggregate root and
-      # owns no membership rows).
+        # 8c. Cascade delete: deleting a Company tombstones its owned
+        # CompanyMembership children. The platform primitive
+        # Document::Delete#cascade_delete_children walks every children: entry
+        # whose target declares member_of == parent_doctype, so the Company ->
+        # CompanyMembership edge is walked automatically -- no Lua hook on
+        # Company is needed (unlike Contact, which is an aggregate root and
+        # owns no membership rows).
         # cascade-deletes CompanyMembership children when Company is deleted
         reset_spec_state
         redis_cleanup

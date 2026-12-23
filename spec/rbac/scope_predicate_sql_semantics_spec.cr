@@ -85,7 +85,6 @@ module Facet::RBAC
   describe ScopePredicateSql do
     describe "Ne against a context set (fail closed)" do
       it "fails closed for Ne against empty or missing context sets and emits ANY for non-empty sets" do
-
         # emits FALSE for an empty resolved set (no rows, never vacuous-true)
         predicates = ScopePredicateParser.parse_where({"team__ne" => "$my_teams"})
         clause, params, idx = ScopePredicateSql.build_clauses(
@@ -121,7 +120,6 @@ module Facet::RBAC
 
     describe "Eq and pattern clauses through the unified compiler" do
       it "emits membership, FALSE and escaped pattern clauses for Eq and Match context sets" do
-
         # emits membership for Eq against a non-empty resolved set
         predicates = ScopePredicateParser.parse_where({"team" => "$my_teams"})
         clause, params, idx = ScopePredicateSql.build_clauses(
@@ -173,7 +171,6 @@ module Facet::RBAC
 
     describe "$self across both stored principal forms" do
       it "binds both $self forms for Eq, Ne and StartsWith" do
-
         # binds the bare id and the qualified reference for Eq
         predicates = ScopePredicateParser.parse_where({"owner_id" => "$self"})
         clause, params, idx = ScopePredicateSql.build_clauses(
@@ -243,7 +240,6 @@ module Facet::RBAC
 
     describe "money / range dispatch (field-driven)" do
       it "dispatches money, typed, text and period operators and fails closed without definitions" do
-
         # routes gt on a money field to the numeric money value clause
         predicates = ScopePredicateParser.parse_where({"price__gt" => "5"})
         clause, params, idx = ScopePredicateSql.build_clauses(
@@ -335,7 +331,6 @@ module Facet::RBAC
 
     describe "JSONB container fields (array / collection reference)" do
       it "emits array membership, overlaps, contains, null and self clauses and fails closed" do
-
         # emits any-membership for Eq against a non-empty resolved set on an array field
         predicates = ScopePredicateParser.parse_where({"tags" => "$my_tags"})
         clause, params, idx = ScopePredicateSql.build_clauses(
@@ -474,7 +469,6 @@ module Facet::RBAC
       end
 
       it "fails closed outside containers and expands collection references to bare and qualified forms" do
-
         # fails closed for operators outside the container surface
         {"tags__ne" => "eng", "tags__match" => "eng", "tags__gt" => "eng"}.each do |key, value|
           predicates = ScopePredicateParser.parse_where({key => value})

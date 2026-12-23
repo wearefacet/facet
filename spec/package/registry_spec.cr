@@ -120,7 +120,6 @@ end
 describe Facet::Package::Registry do
   describe "fetch_index" do
     it "fetches and verifies indexes and refuses invalid, unsigned, malformed, oversized, unreachable or unconfigured registries" do
-
       # fetches and verifies the index
       archive = "fake archive bytes".to_slice
       index_body = pkg_reg_index(archive, "http://127.0.0.1:1/crm-1.2.0.facet-pkg")
@@ -237,7 +236,6 @@ describe Facet::Package::Registry do
 
   describe "fetch_package" do
     it "downloads and verifies packages and refuses bad digests, caps, signatures and unknown packages or versions" do
-
       # downloads, verifies sha256 and signature, and spools the bytes
       archive = "real package bytes".to_slice
       url_path = "/packages/crm-1.2.0.facet-pkg"
@@ -406,7 +404,6 @@ describe Facet::Package::Registry do
 
   describe "index entry metadata" do
     it "parses catalogue metadata, defaults optional fields and drops malformed content" do
-
       # parses the optional catalogue fields and per-version date/notes
       archive = "fake archive bytes".to_slice
       digest = OpenSSL::Digest.new("SHA256")
@@ -502,7 +499,6 @@ describe Facet::Package::Registry do
 
   describe "fetch_readme" do
     it "fetches readmes and refuses oversized, unknown or upstream-failed readmes" do
-
       # fetches the entry's readme server-side
       archive = "fake archive bytes".to_slice
       url_path = "/packages/crm-1.2.0.facet-pkg"

@@ -2194,6 +2194,5 @@ describe Facet::Document::List, tags: "db" do
       err = expect_service_error(result, 422)
       err.message.should contain("member_of")
     end
-
   end
 end

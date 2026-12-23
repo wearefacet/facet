@@ -128,7 +128,6 @@ describe "core.DocumentView" do
       core_dt_defn.children.has_key?("document_view").should be_true
       core_dt_defn.children["document_view"].doctype.should eq("DocumentView")
       core_dt_defn.children["document_view"].collection?.should be_true
-
     end
   end
 
@@ -175,7 +174,6 @@ describe "core.DocumentView" do
       doc = JSON.parse(%({"parent_doctype": "test.T"}))
       errs = Facet::Document::Validation.validate(doc, view_defn)
       errs.any? { |e| e.field == "kind" && e.code == "required" }.should be_true
-
     end
   end
 
@@ -247,7 +245,6 @@ describe "core.DocumentView" do
 
       response = call_api(HTTP::Request.new("DELETE", "/Api/core/DocType/#{doctype_id}/document_view/#{view_id}"))
       assert_http_status(response, 204)
-
     end
   end
 
@@ -321,7 +318,6 @@ describe "core.DocumentView" do
       err_body = JSON.parse(patch_resp.body)
       details = err_body["details"]
       details.as_a.any? { |d| d["message"].as_s.downcase.includes?("duplicate") }.should be_true
-
     end
   end
 
@@ -439,7 +435,6 @@ describe "core.DocumentView" do
       template.as_h.keys.sort!.should eq(["type", "value"])
       template["type"].as_s.should eq("label")
       template["value"].as_s.should eq("ONLY-LABEL")
-
     end
   end
 end

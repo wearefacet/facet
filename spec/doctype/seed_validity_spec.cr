@@ -143,18 +143,18 @@ module Facet::Doctype
       defn = try_parse_seed(dir)
       defn.should_not be_nil
 
-    # The reference picker's search rides the generic `search` filter. A
-    # missing template yields an empty corpus, so every term matches
-    # nothing (run-24 finding B-78). The template reads the `content`
-    # namespace: `domain` / `doctype` are identity keys, not declared
-    # fields, so a bare `{{ domain }}` renders empty over the row's
-    # content (`Templating::Context` binds declared fields only). The
-    # corpus carries the display label first (so the human name finds the
-    # doctype) and the qualified id after (so the identity form still
-    # matches). The fallback rides a `{% if %}` block: Crinja's `or`
-    # operator yields a Bool, and the blank node is truthy to filters —
-    # only the `{% if %}` branch takes the absent-label path.
-    # declares a search corpus over label, domain, and doctype
+      # The reference picker's search rides the generic `search` filter. A
+      # missing template yields an empty corpus, so every term matches
+      # nothing (run-24 finding B-78). The template reads the `content`
+      # namespace: `domain` / `doctype` are identity keys, not declared
+      # fields, so a bare `{{ domain }}` renders empty over the row's
+      # content (`Templating::Context` binds declared fields only). The
+      # corpus carries the display label first (so the human name finds the
+      # doctype) and the qualified id after (so the identity form still
+      # matches). The fallback rides a `{% if %}` block: Crinja's `or`
+      # operator yields a Bool, and the blank node is truthy to filters —
+      # only the `{% if %}` branch takes the absent-label path.
+      # declares a search corpus over label, domain, and doctype
       defn = try_parse_seed(dir).not_nil!
       defn.search.should eq(
         "{% if content.label %}{{ content.label }} {% endif %}{{ content.domain }}.{{ content.doctype }}"

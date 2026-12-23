@@ -2,6 +2,7 @@
 # Copyright (c) 2026 Amplitude Solutions Ltd
 
 require "../../src/mcp"
+
 # ── Shared HTTP request helpers ──────────────────────────────────────────────
 #
 # Convenience functions for making HTTP requests through the Kemal test chain.

@@ -170,7 +170,7 @@ describe "RBAC::FieldVisibility" do
     masked = Facet::RBAC::FieldVisibility.mask_content(content, fv_ctx(["*"]), fv_definition)
     masked.should eq(content)
 
-  # ── Write guard ─────────────────────────────────────────────────────
+    # ── Write guard ─────────────────────────────────────────────────────
 
     # names invisible paths on submitted writes, explicit null included
     submitted = JSON.parse(%({
@@ -208,7 +208,7 @@ describe "RBAC::FieldVisibility" do
     paths.should contain("attachments.token")
     paths.should contain("tagged_items")
 
-  # ── Changed-path guard ──────────────────────────────────────────────
+    # ── Changed-path guard ──────────────────────────────────────────────
 
     # flags changed paths that land in invisible fields
     before = JSON.parse(%({"name": "a", "profile": {"bio": "b", "deep": {"secret": "s", "note": "n"}}}))
@@ -318,10 +318,10 @@ describe "RBAC::FieldVisibility", tags: "db" do
       detail.as(Facet::ValidationError).message.should contain("ssn")
     end
 
-  # B-325: format validation runs after the field-write guard, so a caller
-  # whose role cannot see a field never learns the field's type contract
-  # from a 422 — a bad value on an invisible field answers the same 403 as
-  # any other write into it, on create and update alike.
+    # B-325: format validation runs after the field-write guard, so a caller
+    # whose role cannot see a field never learns the field's type contract
+    # from a 422 — a bad value on an invisible field answers the same 403 as
+    # any other write into it, on create and update alike.
     # answers 403, not a format 422, for a bad value on an invisible secret field (B-325)
     reset_spec_state
     with_temp_domain_doctype("fvsec") do |db, domain, doctype|
@@ -427,7 +427,7 @@ describe "RBAC::FieldVisibility", tags: "db" do
       result.should be_a(Facet::Document::Update::Result)
     end
 
-  # ── Pipeline: action / rollback ─────────────────────────────────────
+    # ── Pipeline: action / rollback ─────────────────────────────────────
 
     # refuses an action that changes an invisible field and allows a visible-only action
     reset_spec_state
@@ -641,7 +641,7 @@ describe "RBAC::FieldVisibility", tags: "db" do
       allowed.should be_a(Facet::Audit::Rollback::Result)
     end
 
-  # ── Trusted lifecycle writes ────────────────────────────────────────
+    # ── Trusted lifecycle writes ────────────────────────────────────────
 
     # lets defaults, computed values, replication, and hooks populate invisible fields
     reset_spec_state

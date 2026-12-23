@@ -148,7 +148,6 @@ end
 module Facet::RBAC
   describe "ScopePredicateSql $doc_id field expression" do
     it "compiles $doc_id to the row id and keeps content fields on content extraction" do
-
       # compiles the token to the row id column
       ScopePredicateSql.field_expr("$doc_id", "test").should eq("id")
 
@@ -165,7 +164,6 @@ module Facet::RBAC
     end
 
     it "matches $doc_id context sets for single rows, outsiders and draft chains" do
-
       # matches when the row id is in the resolved context set
       with_db do |db|
         ctx = doc_id_role_ctx(db, "acc_1")
@@ -216,7 +214,6 @@ module Facet::RBAC
     end
 
     it "compiles $doc_id against projections.id for lists and fails closed without grants" do
-
       # compiles the token against projections.id for scoped lists
       with_db do |db|
         ctx = doc_id_role_ctx(db, "acc_1")
@@ -262,7 +259,6 @@ module Facet::RBAC
 
   describe "$doc_id qualified identity forms", tags: "db" do
     it "matches bare, qualified, dotted and excluded $doc_id forms and fails closed on empty sets" do
-
       # matches a bare row id through a qualified context-set reference
       with_db do |db|
         domain = qdid_create_fixture(db)
@@ -349,7 +345,6 @@ module Facet::RBAC
     end
 
     it "projects the row id into the resolved context set" do
-
       # projects the row id into the resolved set
       with_db do |db|
         # A doctype inside a granted domain — editor_doctypes selects the
@@ -375,7 +370,6 @@ module Facet::RBAC
 
   describe "authoring-time validation" do
     it "validates $doc_id eq/ne scopes and rejects unsupported operators", tags: "db" do
-
       # accepts $doc_id with eq in named scopes
       with_db do |db|
         create_doc_id_fixture(db)
@@ -417,7 +411,6 @@ module Facet::RBAC
     end
 
     it "validates $doc_id context-set where and select forms" do
-
       # rejects $doc_id in context-set where maps with other operators
       parsed = JSON.parse(
         %({"context_sets": {"bad": {"from": "Domain", "select": "$doc_id", "where": {"$doc_id__match": "_"}}}}),

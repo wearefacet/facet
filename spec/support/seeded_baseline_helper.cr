@@ -2,6 +2,7 @@
 # Copyright (c) 2026 Amplitude Solutions Ltd
 
 require "yaml"
+
 # ── Seeded baseline restore ────────────────────────────────────────────────
 #
 # Fast fixture re-seed for specs that need the production corpus after the

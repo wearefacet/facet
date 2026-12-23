@@ -69,7 +69,7 @@ module Facet
         Webhook::Manager.instance = prev
       end
 
-    # ── Lifecycle: start / stop are idempotent, single transition ─────
+      # ── Lifecycle: start / stop are idempotent, single transition ─────
 
       # start and stop are idempotent, single transition
       webhook_manager_spec_reset
@@ -147,7 +147,7 @@ module Facet
         end
       end
 
-    # ── Subscription registration + channel provider on core ──────────
+      # ── Subscription registration + channel provider on core ──────────
 
       # registers every source stream under the owning domain core and installs the channel provider
       webhook_manager_spec_reset
@@ -221,7 +221,7 @@ module Facet
         end
       end
 
-    # ── B-54: live delivery without a restart ─────────────────────────
+      # ── B-54: live delivery without a restart ─────────────────────────
 
       # creates the core stream subscriber at boot even with zero webhooks
       webhook_manager_spec_reset
@@ -333,7 +333,7 @@ module Facet
         end
       end
 
-    # ── Dispatcher registration into Jobs::Manager ─────────────────────
+      # ── Dispatcher registration into Jobs::Manager ─────────────────────
 
       # registers the webhook_delivery handler before Jobs::Manager.start, and the started worker carries it
       webhook_manager_spec_reset
@@ -361,7 +361,7 @@ module Facet
         end
       end
 
-    # ── Empty registry: start with no webhooks is a valid no-op ────────
+      # ── Empty registry: start with no webhooks is a valid no-op ────────
 
       # starts cleanly with an empty registry (no subscriptions, provider returns an empty set)
       webhook_manager_spec_reset

@@ -41,7 +41,6 @@ end
 describe "Assistant Conversation Routes", tags: ["db", "redis"] do
   describe "POST /Api/assistant/conversations" do
     it "creates conversations, ignores config, bakes language and rejects invalid bodies" do
-
       # creates a conversation and returns 201 with persisted fields
       response = post_json_http("/Api/assistant/conversations", conversation_body)
 
@@ -155,7 +154,6 @@ describe "Assistant Conversation Routes", tags: ["db", "redis"] do
 
   describe "GET /Api/assistant/conversations" do
     it "lists conversations ordered, filters contexts, sorts and flags active turns" do
-
       # lists conversations paginated, updated_at DESC by default
       # Seed 3 conversations.
       post_json_http("/Api/assistant/conversations", conversation_body)
@@ -292,7 +290,6 @@ describe "Assistant Conversation Routes", tags: ["db", "redis"] do
 
   describe "GET /Api/assistant/conversations/:id" do
     it "reads a conversation, reports active state and 404s on unknown ids" do
-
       # returns a single conversation by id
       create_response = post_json_http("/Api/assistant/conversations", conversation_body)
       id = JSON.parse(create_response.body)["data"]["id"].as_s
@@ -352,7 +349,6 @@ describe "Assistant Conversation Routes", tags: ["db", "redis"] do
 
   describe "PATCH /Api/assistant/conversations/:id" do
     it "archives, lists archived, renames, clears title and validates PATCH" do
-
       # archives a conversation, then unarchives it
       create_response = post_json_http("/Api/assistant/conversations", conversation_body)
       id = JSON.parse(create_response.body)["data"]["id"].as_s
@@ -447,7 +443,6 @@ describe "Assistant Conversation Routes", tags: ["db", "redis"] do
 
   describe "Turn Routes" do
     it "records turns, surfaces turn tokens, errors and validates turn routes" do
-
       # POST records a turn and GET lists turns for a conversation
       create_response = post_json_http("/Api/assistant/conversations", conversation_body)
       conversation_id = JSON.parse(create_response.body)["data"]["id"].as_s
@@ -572,7 +567,6 @@ describe "Assistant Conversation Routes", tags: ["db", "redis"] do
 
   describe "Stream Routes" do
     it "handles stream route validation and 404s" do
-
       # POST /stream returns 404 for unknown conversation
       body = JSON.build { |j| j.object { j.field "content", "hello" } }
       response = post_json_http("/Api/assistant/conversations/01NONEXISTENT0/stream", body)
@@ -607,7 +601,6 @@ describe "Assistant Conversation Routes", tags: ["db", "redis"] do
     # The csrf_check runs before any state change, so unknown ids never
     # reach the handlers — every rejection below needs no seed data.
     it "enforces CSRF protection on assistant write routes" do
-
       # rejects POST /conversations without X-Requested-With
       response = post_json_no_csrf_http("/Api/assistant/conversations", conversation_body)
 
@@ -654,7 +647,6 @@ describe "Assistant Conversation Routes", tags: ["db", "redis"] do
 
   describe "Cancel Route", tags: "redis" do
     it "cancels a turn token with a body or empty body" do
-
       # POST /cancel/:turn_token returns 200 with cancelled: true
       response = post_json_http("/Api/assistant/cancel/01ANYTOK", "{}")
 
@@ -701,7 +693,6 @@ describe "Assistant Conversation Ownership", tags: ["db", "redis"] do
   after_each { Fiber.current.auth_context = nil }
 
   it "enforces conversation ownership across get, stream, list, turns and writes" do
-
     # allows the owner to get their domain-builder conversation
     owner = Facet::Util::ScriptHelpers.ulid
     conv_id = nil
@@ -1017,7 +1008,6 @@ describe "Assistant authentication gate", tags: ["db", "redis"] do
   after_each { Fiber.current.auth_context = nil }
 
   it "rejects anonymous and anonymous-role callers and allows the system principal" do
-
     # rejects anonymous callers on every assistant route
     conv_id = nil
     turn_token = "anon_turn_#{unique_suffix}"
@@ -1151,7 +1141,6 @@ describe "Assistant stream permission re-check" do
   after_each { Fiber.current.auth_context = nil }
 
   it "re-checks domain-builder stream permissions", tags: ["db", "redis"] do
-
     # denies a domain-builder owner whose builder permission was removed
     owner = Facet::Util::ScriptHelpers.ulid
     draft_id = "_draft_#{unique_suffix}"
@@ -1263,7 +1252,6 @@ describe "GET /Api/assistant/usage", tags: ["db", "redis"] do
   after_each { Fiber.current.auth_context = nil }
 
   it "reports usage totals, estimated totals and 401 without a billable account" do
-
     # returns the rolling-window total and the effective budget
     account = Facet::Util::ScriptHelpers.ulid
     with_db do |db|

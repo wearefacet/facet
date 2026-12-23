@@ -662,7 +662,6 @@ describe Facet::Document::Action, tags: "db" do
     # ties the whole cluster to the action mutation.
     reset_spec_state
     with_temp_domain_doctype("actorigin") do |db, domain, primary_dt|
-
       sibling_dt = "Sibling"
       sibling_script = "local export = {}\nfunction export.create(ctx) end\nreturn export"
       sibling_defn = %({
@@ -1153,6 +1152,5 @@ describe Facet::Document::Action, tags: "db" do
       after.content.should eq(before.content)
       action_tombstone_mutation_count(db, domain, doctype, doc_id).should eq(before_count)
     end
-
   end
 end

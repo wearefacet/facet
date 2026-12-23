@@ -94,5 +94,4 @@ describe "Event::Publisher LSN stamping" do
       Fiber.current.commit_lsn.not_nil!.to_s.should eq("16/CCCC")
     end
   end
-
 end

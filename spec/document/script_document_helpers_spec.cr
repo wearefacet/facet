@@ -10,7 +10,6 @@ module Facet::Document
   describe "Lua document.* helpers", tags: "db" do
     it "supports document.create, document.get, document.list and db connection in script contexts" do
       with_temp_domain_doctype("dochelpers") do |db, domain, doctype|
-
         # 1. Create a simple Task doctype (the child)
         task_doctype = %({"doctype": "Task", "domain": "#{domain}", "fields": {"title": {"type": "string"}, "project": {"type": "string"}}})
         result = Facet::Document::Create.call(db, "core", "DocType", task_doctype, Facet::RBAC::AuthContext.system)
@@ -74,7 +73,6 @@ module Facet::Document
 
       # handles document.create failure gracefully
       with_temp_domain_doctype("docfail") do |db, domain, doctype|
-
         script = <<-LUA
           local export = {}
           function export.create(ctx)
@@ -102,7 +100,6 @@ module Facet::Document
 
       # allows a create hook to read another document via document.get
       with_temp_domain_doctype("docget") do |db, domain, doctype|
-
         # Create a simple Config doctype
         config_doctype = %({"doctype": "Config", "domain": "#{domain}", "fields": {"key": {"type": "string"}, "value": {"type": "string"}}})
         result = Facet::Document::Create.call(db, "core", "DocType", config_doctype, Facet::RBAC::AuthContext.system)
@@ -144,7 +141,6 @@ module Facet::Document
 
       # allows a create hook to list documents via document.list
       with_temp_domain_doctype("doclist") do |db, domain, doctype|
-
         # Create a simple Note doctype
         note_doctype = %({"doctype": "Note", "domain": "#{domain}", "fields": {"label": {"type": "string"}, "priority": {"type": "integer"}}})
         result = Facet::Document::Create.call(db, "core", "DocType", note_doctype, Facet::RBAC::AuthContext.system)
@@ -188,7 +184,6 @@ module Facet::Document
 
       # passes db connection to create and action script contexts
       with_temp_domain_doctype("docdbconn") do |db, domain, doctype|
-
         # Create a "Todo" doctype
         todo_doctype = %({"doctype": "Todo", "domain": "#{domain}", "fields": {"title": {"type": "string"}}})
         result = Facet::Document::Create.call(db, "core", "DocType", todo_doctype, Facet::RBAC::AuthContext.system)

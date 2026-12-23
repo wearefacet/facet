@@ -16,7 +16,6 @@ require "../replication/validator_spec" # brings this spec's describe blocks
 
 # ── Helpers ─────────────────────────────────────────────────────────────────
 
-
 # Re-registers a seed doctype definition (`core.Domain`, `core.CollectionView`,
 # …). The global TRUNCATE before each example wipes the seeded `core.DocType`
 # projections, so any spec that exercises `Document::Update.call` on such a

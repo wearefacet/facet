@@ -418,30 +418,30 @@ describe Facet::Domain::Publish do
       selection.should be_nil
       error.should be_nil
 
-    # answers no selection when import is false
+      # answers no selection when import is false
       selection, error = Facet::Domain::Publish.parse_documents_field(JSON.parse(%({"import": false})))
       selection.should be_nil
       error.should be_nil
 
-    # answers a whole-draft selection when import is true and doctypes is absent
+      # answers a whole-draft selection when import is true and doctypes is absent
       selection, error = Facet::Domain::Publish.parse_documents_field(JSON.parse(%({"import": true})))
       error.should be_nil
       selection.should_not be_nil
       selection.as(Facet::Domain::PublishDocuments::Selection).doctypes.should be_nil
 
-    # answers the named doctypes
+      # answers the named doctypes
       selection, error = Facet::Domain::Publish.parse_documents_field(
         JSON.parse(%({"import": true, "doctypes": ["Status", "Category"]})),
       )
       error.should be_nil
       selection.as(Facet::Domain::PublishDocuments::Selection).doctypes.should eq(["Status", "Category"])
 
-    # rejects a non-object field
+      # rejects a non-object field
       _selection, error = Facet::Domain::Publish.parse_documents_field(JSON.parse(%("yes")))
       error.should_not be_nil
       error.as(Facet::ServiceError).status.should eq(422)
 
-    # rejects a doctypes entry that is not a string
+      # rejects a doctypes entry that is not a string
       _selection, error = Facet::Domain::Publish.parse_documents_field(
         JSON.parse(%({"import": true, "doctypes": [1]})),
       )

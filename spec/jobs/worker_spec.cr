@@ -272,7 +272,6 @@ describe Facet::Jobs::Worker, tags: "db" do
 
   describe "#enqueue / #start" do
     it "enqueues jobs, leaves them pending and persists handler result payloads" do
-
       # executes an enqueued job and writes succeeded
       with_db do |db|
         worker = new_worker
@@ -320,7 +319,6 @@ describe Facet::Jobs::Worker, tags: "db" do
 
   describe "retry semantics" do
     it "handles retries, max attempts, non-retryable jobs, exceptions and missing handlers" do
-
       # requeues a failed job with run_after pushed out while attempts remain
       with_db do |db|
         worker = new_worker
@@ -444,7 +442,6 @@ describe Facet::Jobs::Worker, tags: "db" do
 
   describe "claim gating" do
     it "does not claim a job whose run_after is in the future" do
-
       # does not claim a job whose run_after is in the future
       with_db do |db|
         worker = new_worker
@@ -464,7 +461,6 @@ describe Facet::Jobs::Worker, tags: "db" do
 
   describe "lifecycle" do
     it "stops picking up jobs after stop and resumes after a stop/start cycle" do
-
       # does not pick up jobs enqueued after stop
       worker = new_worker
       worker.start
@@ -500,7 +496,6 @@ describe Facet::Jobs::Worker, tags: "db" do
 
   describe "attempt hooks" do
     it "runs attempt hooks in order, survives raising hooks and fires abandoned on sweep" do
-
       # invokes started and finished per attempt, in order
       with_db do |db|
         # nil backoff retries immediately, so both attempts land in quick
@@ -559,7 +554,6 @@ describe Facet::Jobs::Worker, tags: "db" do
 
   describe "concurrency gate" do
     it "bounds concurrency and releases parked claim passes on stop" do
-
       # runs at most max_concurrent jobs at once
       with_db do |db|
         state = BlockingState.new
@@ -627,7 +621,6 @@ describe Facet::Jobs::Worker, tags: "db" do
 
   describe "attempt-log prune" do
     it "delegates prune passes with the retention horizon" do
-
       # delegates the prune pass to handlers with the queue's retention horizon
       worker = new_worker(handlers: {"test" => PruneCountingHandler} of String => Facet::Jobs::Handler.class)
       worker.start
@@ -641,7 +634,6 @@ describe Facet::Jobs::Worker, tags: "db" do
 
   describe "lease sweep" do
     it "requeues expired leases and re-executes them" do
-
       # requeues a row with an expired lease and re-executes it
       with_db do |db|
         worker = new_worker
@@ -665,7 +657,6 @@ describe Facet::Jobs::Worker, tags: "db" do
 
   describe "owner liveness sweep" do
     it "refreshes liveness and sweeps dead or live owners with retry caps" do
-
       # refreshes the instance liveness key on each sweep tick
       with_db do
         liveness = SpecLiveness.new
@@ -739,7 +730,6 @@ describe Facet::Jobs::Worker, tags: "db" do
 
   describe "metrics counters" do
     it "counts enqueued, claimed, succeeded, failed and abandoned jobs" do
-
       # counts enqueue, claim, and success per kind
       with_db do |db|
         worker = new_worker
@@ -792,7 +782,6 @@ describe Facet::Jobs::Worker, tags: "db" do
 
   describe "multi-worker claim isolation" do
     it "claims disjoint rows across two workers" do
-
       # two workers on the same database claim disjoint rows
       with_db do |db|
         10.times do

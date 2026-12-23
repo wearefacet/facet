@@ -384,7 +384,6 @@ module Facet
               Archive.read_directory(root, verify_checksums: true)
             end
           end
-
         end
       end
 
@@ -733,7 +732,6 @@ module Facet
           expect_raises(Package::Error, /does not exist/) do
             Archive.read("/nonexistent/pkg.facet-pkg")
           end
-
         end
       end
 
@@ -933,7 +931,6 @@ module Facet
             problems = Archive.validate(envelope)
             problems.select(&.starts_with?("domains/")).should be_empty
           end
-
         end
       end
     end

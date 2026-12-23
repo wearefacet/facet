@@ -115,7 +115,6 @@ describe Facet::Document::Read, tags: "db" do
 
   it "applies lazy schema migration when schema_version is behind" do
     with_temp_domain_doctype("readmig") do |db, domain, doctype|
-
       # Create v1 doctype
       script_v1 = LUA_EMPTY_CREATE
       defn_v1 = %({"doctype": "#{doctype}", "domain": "#{domain}", "schema_version": 1, "fields": {"title": {"type": "string"}}, "script": #{script_v1.to_json}})

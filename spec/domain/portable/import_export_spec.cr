@@ -149,7 +149,6 @@ describe "Domain::Portable end-to-end" do
 
   describe "Export", tags: "db" do
     it "captures export bundles, refuses draft domains and 404s missing domains" do
-
       # captures the domain, doctypes, document views, and general collection views
       with_db do |db|
         portable_reseed_core(db)
@@ -205,7 +204,6 @@ describe "Domain::Portable end-to-end" do
 
   describe "Import", tags: "db" do
     it "imports domains fresh and with merge, round-trips scripts and documents and enforces bundle gates" do
-
       # creates the target domain on fresh import
       with_db do |db|
         portable_reseed_core(db)
@@ -878,7 +876,6 @@ describe "Domain::Portable end-to-end" do
   describe Facet::Domain::Portable::CLI do
     describe ".expand_comma_list" do
       it "expands comma lists across separators, dedupes and rejects empty tokens" do
-
         # accepts whitespace-separated values
         Facet::Domain::Portable::CLI.expand_comma_list(["crm", "hr", "production"])
           .should eq(["crm", "hr", "production"])
@@ -959,7 +956,6 @@ describe "Domain::Portable end-to-end" do
   describe "role templates in bundles", tags: "db" do
     describe "Export selection" do
       it "selects role templates that govern the source domain and drops stale parent links" do
-
         # captures the templates whose permission lines govern the source domain
         with_db do |db|
           portable_reseed_core(db)
@@ -1010,7 +1006,6 @@ describe "Domain::Portable end-to-end" do
 
     describe "Import — the package-lineage gate" do
       it "imports role templates with lineage, drift, rewriting and composition rules" do
-
         # creates an absent template with the source stamp
         with_db do |db|
           portable_reseed_core(db)
@@ -1282,7 +1277,6 @@ describe "Domain::Portable end-to-end" do
 
   describe "importing the crm fixture bundle", tags: "db" do
     it "imports the crm fixture bundle with search, operators and idempotent re-import" do
-
       # populates the search column so a full domain value matches
       with_db do |db|
         portable_reseed_core(db)
@@ -1364,7 +1358,6 @@ describe "Domain::Portable end-to-end" do
 
   describe "importing the iam fixture bundle", tags: "db" do
     it "imports the iam fixture bundle and keeps seed document views" do
-
       # merges into the seed-created iam domain with every doctype unchanged
       with_db do |db|
         # The dev flow: `IAM::Seed` pre-creates the iam doctypes from

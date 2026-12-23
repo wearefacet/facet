@@ -82,7 +82,7 @@ describe "facet-cli seed", tags: "db" do
 
   describe "seed round-trip" do
     it "seeds the app, intersects role actions, rejects non-deploy roles and blocks API keys" do
-    # creates the app through the document pipeline
+      # creates the app through the document pipeline
       app = with_db { |db| seed_facet_cli_app(db) }
 
       app.id.should eq("facet-cli")

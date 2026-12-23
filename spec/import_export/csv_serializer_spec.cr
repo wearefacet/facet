@@ -56,7 +56,6 @@ describe Facet::ImportExport::CsvSerializer do
 
   describe ".encode_row / .decode_row — round trip per field type" do
     it "round-trips text, numeric, temporal, structured, secret and collection cells" do
-
       # round-trips text scalars and empty cells
       # round-trips the text scalars as stored text
       defn = make_defn(%({
@@ -218,7 +217,6 @@ describe Facet::ImportExport::CsvSerializer do
     end
 
     it "writes and decodes money cells and rejects invalid ones" do
-
       # writes and decodes money cells
       # writes the stored value verbatim after the ticker
       defn = make_defn(%({"price": {"type": "money"}}))
@@ -252,7 +250,6 @@ describe Facet::ImportExport::CsvSerializer do
 
   describe "decode rules" do
     it "applies decode rules for missing, server-managed, invalid and typed cells" do
-
       # leaves no entry for a column missing from the header
       defn = make_defn(%({
         "title": {"type": "string"},
@@ -323,7 +320,6 @@ describe Facet::ImportExport::CsvSerializer do
 
   describe "formula-injection guard" do
     it "guards formula injection in text, decode, numeric, view and CSV text paths" do
-
       # prefixes a text cell that starts with a formula trigger
       defn = make_defn(%({"notes": {"type": "longtext"}}))
       # prefixes a text cell that starts with a formula trigger: = trigger

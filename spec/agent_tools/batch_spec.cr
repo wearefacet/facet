@@ -451,7 +451,6 @@ describe "AgentTools::Batch", tags: "db" do
   end
 end
 
-
 private def batch_child_chain_fixture(db, domain : String)
   ensure_domain(db, domain)
   suffix = unique_suffix

@@ -200,7 +200,6 @@ describe Facet::Document::Delete, tags: "db" do
     it "enforces system and class-grant owned child cascades" do
       # Case: deleting a parent document tombstones its owned child documents
       with_temp_domain_doctype("delcasc") do |db, domain, doctype|
-
         child_dt = "#{doctype}Child"
         parent_defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "aggregate_root": true, "search": "{{ display_name }}", "fields": {"name": {"type": "string"}}, "children": {"items": {"doctype": "#{child_dt}", "collection": true}}})
         Facet::Document::Create.call(db, "core", "DocType", parent_defn, Facet::RBAC::AuthContext.system)

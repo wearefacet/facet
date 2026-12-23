@@ -106,7 +106,7 @@ describe "Document::Create child class gates", tags: "db" do
       end
     end
 
-      # answers 403 for an existing and a missing parent without an ancestor read grant
+    # answers 403 for an existing and a missing parent without an ancestor read grant
     with_temp_doctype("createclass") do |db, domain, root|
       fixture = create_class_gate_setup(db, domain, root)
       ctx = create_class_gate_ctx(fixture, [
@@ -120,7 +120,7 @@ describe "Document::Create child class gates", tags: "db" do
       end
     end
 
-      # denies a nested child create with an app grant on the parent level only
+    # denies a nested child create with an app grant on the parent level only
     with_temp_doctype("createclass") do |db, domain, root|
       fixture = create_class_gate_setup(db, domain, root)
       ctx = create_class_gate_app_ctx(fixture, [fixture.root])
@@ -130,7 +130,7 @@ describe "Document::Create child class gates", tags: "db" do
       end
     end
 
-      # creates a nested child with an app grant at each level
+    # creates a nested child with an app grant at each level
     with_temp_doctype("createclass") do |db, domain, root|
       fixture = create_class_gate_setup(db, domain, root)
       ctx = create_class_gate_app_ctx(fixture, [fixture.root, fixture.child])
@@ -141,7 +141,7 @@ describe "Document::Create child class gates", tags: "db" do
       created.projection.content["note"].as_s.should eq("attempted")
     end
 
-      # creates a nested child when read and create grants cover each level
+    # creates a nested child when read and create grants cover each level
     with_temp_doctype("createclass") do |db, domain, root|
       fixture = create_class_gate_setup(db, domain, root)
       ctx = create_class_gate_ctx(fixture, [
@@ -157,7 +157,7 @@ describe "Document::Create child class gates", tags: "db" do
       created.projection.content["note"].as_s.should eq("attempted")
     end
 
-      # keeps the 404 for a missing parent when class grants cover each level
+    # keeps the 404 for a missing parent when class grants cover each level
     with_temp_doctype("createclass") do |db, domain, root|
       fixture = create_class_gate_setup(db, domain, root)
       ctx = create_class_gate_ctx(fixture, [

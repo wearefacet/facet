@@ -217,7 +217,6 @@ describe Facet::IAM::Refresh, tags: ["db", "redis"] do
       # Refusal happens before reuse detection — the session stays intact.
       Facet::IAM::RedisSession.load(ctx[:session_id]).should_not be_nil
     end
-
   end
   describe "token delivery mode (B-278)" do
     it "enforces token delivery modes, account status and role revalidation on refresh" do
@@ -376,7 +375,6 @@ describe Facet::IAM::Refresh, tags: ["db", "redis"] do
 
         Facet::IAM::RedisSession.load(ctx[:session_id]).should be_nil
       end
-
     end
   end
 end

@@ -658,6 +658,5 @@ describe "RBAC::RoleAuthority on CRUD", tags: "db" do
       denial = Facet::RBAC::RoleAuthority.impact_denial(db, "sales_rep", below)
       expect_service_error(denial, 403)
     end
-
   end
 end

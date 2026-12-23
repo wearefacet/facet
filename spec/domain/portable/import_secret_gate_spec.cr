@@ -93,7 +93,7 @@ describe "Domain::Portable import secret-leaf gate (B-370)", tags: "db" do
         as: Int64).should eq(0)
     end
 
-      # refuses a forged marker (shape-valid, no slot) with 422 naming the field
+    # refuses a forged marker (shape-valid, no slot) with 422 naming the field
     with_db do |db|
       restore_seeded_baseline(db)
 
@@ -113,7 +113,7 @@ describe "Domain::Portable import secret-leaf gate (B-370)", tags: "db" do
         as: Int64).should eq(0)
     end
 
-      # refuses a stage handle with 422 (no staging row exists for the import)
+    # refuses a stage handle with 422 (no staging row exists for the import)
     with_db do |db|
       restore_seeded_baseline(db)
 
@@ -131,7 +131,7 @@ describe "Domain::Portable import secret-leaf gate (B-370)", tags: "db" do
         as: Int64).should eq(0)
     end
 
-      # imports a bundle whose secret leaves are absent or null
+    # imports a bundle whose secret leaves are absent or null
     with_db do |db|
       restore_seeded_baseline(db)
 
@@ -156,7 +156,7 @@ describe "Domain::Portable import secret-leaf gate (B-370)", tags: "db" do
         as: Int64).should eq(0)
     end
 
-      # imports a bundle for a doctype with no secret fields unchanged
+    # imports a bundle for a doctype with no secret fields unchanged
     with_db do |db|
       restore_seeded_baseline(db)
 
@@ -175,11 +175,11 @@ describe "Domain::Portable import secret-leaf gate (B-370)", tags: "db" do
       result.as(Facet::Domain::Portable::Import::Result).documents_created.should eq(1)
     end
 
-      # Seeds a live domain whose `Vault` document carries a real secret marker,
-      # so the export has a marker to strip (F09-03). The marker comes from a
-      # staged handle adopted by the document pipeline — the same shape a live
-      # document stores.
-      # exports a bundle with --omit-secrets that imports on a fresh instance (F09-03)
+    # Seeds a live domain whose `Vault` document carries a real secret marker,
+    # so the export has a marker to strip (F09-03). The marker comes from a
+    # staged handle adopted by the document pipeline — the same shape a live
+    # document stores.
+    # exports a bundle with --omit-secrets that imports on a fresh instance (F09-03)
     with_db do |db|
       carried : Facet::Domain::Portable::Archive::Bundle?
       bundle : Facet::Domain::Portable::Archive::Bundle?

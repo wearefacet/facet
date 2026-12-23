@@ -754,7 +754,6 @@ module Facet
 
         delivery_payloads(db).first["lsn"]?.should be_nil
       end
-
     end
   end
 end

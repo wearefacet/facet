@@ -17,7 +17,6 @@ describe Facet::IAM::RedisSession, tags: "redis" do
 
   describe ".create and .load" do
     it "creates and loads sessions with optional fields, delivery modes, kinds and legacy inference" do
-
       # creates a session and loads it
       session_id, refresh_id = Facet::IAM::RedisSession.create(
         account_id: "account_123",
@@ -119,7 +118,6 @@ describe Facet::IAM::RedisSession, tags: "redis" do
 
   describe ".create_app_session and .load" do
     it "stores, omits and rotates app session client ids" do
-
       # stores the client id on an app session
       session_id, refresh_id = Facet::IAM::RedisSession.create_app_session(
         account_id: "account_123",
@@ -162,7 +160,6 @@ describe Facet::IAM::RedisSession, tags: "redis" do
 
   describe ".create_mcp_session and .load" do
     it "stores mcp session kind, audience, client binding and role pinning" do
-
       # stores kind, audience, client binding, and role pinning
       session_id, refresh_id = Facet::IAM::RedisSession.create_mcp_session(
         account_id: "account_123",
@@ -182,7 +179,6 @@ describe Facet::IAM::RedisSession, tags: "redis" do
 
   describe ".rotate" do
     it "rotates refresh ids, updates roles, refuses pinned changes and stays atomic" do
-
       # rotates the refresh_id and stores the previous one
       session_id, refresh_id = Facet::IAM::RedisSession.create(
         account_id: "account_123",
@@ -269,7 +265,6 @@ describe Facet::IAM::RedisSession, tags: "redis" do
 
   describe ".validate_refresh_id" do
     it "validates current, grace and stale refresh ids" do
-
       # returns :valid when refresh_id matches
       session_id, refresh_id = Facet::IAM::RedisSession.create(
         account_id: "account_123",
@@ -302,7 +297,6 @@ describe Facet::IAM::RedisSession, tags: "redis" do
 
   describe ".delete" do
     it "deletes a session and removes it from account sessions" do
-
       # deletes a session and removes it from account_sessions
       session_id, _ = Facet::IAM::RedisSession.create(
         account_id: "account_123",
@@ -315,7 +309,6 @@ describe Facet::IAM::RedisSession, tags: "redis" do
 
   describe ".list_account_sessions" do
     it "lists all sessions for an account" do
-
       # lists all sessions for an account
       sid1, _ = Facet::IAM::RedisSession.create(account_id: "account_123", active_role: "iam.Roles.admin")
       sid2, _ = Facet::IAM::RedisSession.create(account_id: "account_123", active_role: "iam.Roles.editor")

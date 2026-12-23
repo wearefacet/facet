@@ -4,6 +4,7 @@
 require "../../src/domain/portable/export"
 require "../../src/domain/portable/archive"
 require "json"
+
 # Shared seed helpers for the portable-domain (import/export) specs.
 # Each example re-seeds the core doctypes (`core.DocType`, `core.Domain`,
 # `core.DocumentView`, `core.CollectionView`) since the global per-spec

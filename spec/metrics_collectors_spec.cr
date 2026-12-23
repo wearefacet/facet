@@ -206,7 +206,6 @@ describe "Facet::MetricsCollectors", tags: ["db", "redis"] do
       ensure
         Facet::Config.instance = original
       end
-
     end
   end
 
@@ -239,7 +238,6 @@ describe "Facet::MetricsCollectors", tags: ["db", "redis"] do
       second = metrics_collector_scrape
       metrics_collector_series_value(second, "facet_artifact_bytes").should eq(100.0)
       metrics_collector_series_value(second, "facet_artifacts").should eq(1.0)
-
     end
   end
 
@@ -314,7 +312,6 @@ describe "Facet::MetricsCollectors", tags: ["db", "redis"] do
       help_names.should contain("facet_active_accounts")
       help_names.should contain("facet_artifact_bytes")
       help_names.should contain("facet_artifacts")
-
     end
   end
 end

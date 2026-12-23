@@ -74,7 +74,6 @@ end
 describe "Unknown list parameters (B-169 remainder)" do
   describe "Parser level" do
     it "parses strict queries and bodies, names accepted keys and stays lenient by default" do
-
       # from_query strict rejects unknown and unadmitted keys with named errors
       # from_query strict answers 422 for an unknown parameter
       err = Facet::HTTP::ListRequest.from_query(
@@ -208,7 +207,6 @@ describe "Unknown list parameters (B-169 remainder)" do
     # ── Document collection list (strict) ────────────────────────────────
 
     it "enforces strict list parameters across document, child, audit, history and webhook surfaces" do
-
       # answers 422 on the GET list for an unknown parameter
       seed_count_doctype
       create_doc_id_http("identity", "Person", %({"full_name": "Ulp One", "email": "ulp-one@test.com", "date_of_birth": "1990-01-01"}))
@@ -414,7 +412,6 @@ describe "List doctype pre-check and admitted-param shapes (B-366 / B-358)", tag
   # ── Unknown doctype answers 404 before the strict parse (B-366) ──
 
   it "checks unknown-doctype pre-checks, field and select validation and valid selects" do
-
     # answers 404 on the unknown-doctype GET list before strict parsing
     # answers 404 for an unknown doctype with garbage parameters
     resp = call_api(HTTP::Request.new("GET", "/Api/b366dom/NoSuchDoctype?bogus=1"))

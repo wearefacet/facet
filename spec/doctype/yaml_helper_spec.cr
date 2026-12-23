@@ -38,13 +38,13 @@ module Facet::Doctype
         result["description"].raw.should be_nil
 
         # ── YAML 1.1 boolean-coerced keys ────────────────────────────────
-      #
-      # Crystal's YAML parser follows YAML 1.1: the bare words on, off, yes,
-      # no, true, false are parsed as booleans. When used as hash keys, they
-      # are stored as Bool, not String. yml files that use `on:` as a key
-      # (e.g. RBAC permission definitions) silently lose the key name.
+        #
+        # Crystal's YAML parser follows YAML 1.1: the bare words on, off, yes,
+        # no, true, false are parsed as booleans. When used as hash keys, they
+        # are stored as Bool, not String. yml files that use `on:` as a key
+        # (e.g. RBAC permission definitions) silently lose the key name.
 
-      # raises on the bare word 'on' used as a key
+        # raises on the bare word 'on' used as a key
         yaml = YAML.parse(%(
           permissions:
             - action: "*"
@@ -54,7 +54,7 @@ module Facet::Doctype
           YamlHelper.to_json_any(yaml)
         end
 
-      # raises when 'on' appears at the top level
+        # raises when 'on' appears at the top level
         yaml = YAML.parse(%(on: value))
         expect_raises(ArgumentError, /boolean/i) do
           YamlHelper.to_json_any(yaml)
