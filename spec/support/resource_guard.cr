@@ -196,9 +196,9 @@ end
 
 # Capture the owner context when any project fiber starts.
 # A child that outlives its owner fails the active-context check later.
-def spawn(*, name : String? = nil, same_thread = false, &block)
+def spawn(*, name : String? = nil, &block)
   context = SpecResourceContext.current
-  previous_def(name: name, same_thread: same_thread) do
+  previous_def(name: name) do
     SpecResourceContext.with_child(context) { block.call }
   end
 end
