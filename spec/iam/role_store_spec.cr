@@ -79,7 +79,8 @@ describe Facet::IAM::RoleStore::ProcessCache do
 
     # reloads an entry when the staleness bound expires
     with_cache_ttl(1) do
-      cache = Facet::IAM::RoleStore::ProcessCache.new
+      now = Time.instant
+      cache = Facet::IAM::RoleStore::ProcessCache.new(clock: -> { now })
       loads = 0
       version = 0
 
@@ -100,15 +101,15 @@ describe Facet::IAM::RoleStore::ProcessCache do
       loads.should eq(1)
 
       # Past the bound the next fetch reloads and sees the new state.
-      assert_eventually(timeout: 4.0, interval: 0.05) do
-        cache.fetch("iam.Roles.editor") { loader.call }.not_nil!["name"].as_s == "editorV1"
-      end
-      loads.should be >= 2
+      now += 2.seconds
+      cache.fetch("iam.Roles.editor") { loader.call }.not_nil!["name"].as_s.should eq("editorV1")
+      loads.should eq(2)
     end
 
     # reloads a keyed miss when the staleness bound expires
     with_cache_ttl(1) do
-      cache = Facet::IAM::RoleStore::ProcessCache.new
+      now = Time.instant
+      cache = Facet::IAM::RoleStore::ProcessCache.new(clock: -> { now })
       loads = 0
 
       # The role does not exist yet: the miss is cached.
@@ -128,13 +129,12 @@ describe Facet::IAM::RoleStore::ProcessCache do
       loads.should eq(1)
 
       # Past the bound the miss expires and the fetch reloads.
-      assert_eventually(timeout: 4.0, interval: 0.05) do
-        result = cache.fetch("iam.Roles.Later") do
-          loads += 1
-          make_role_content("later")
-        end
-        !result.nil?
+      now += 2.seconds
+      result = cache.fetch("iam.Roles.Later") do
+        loads += 1
+        make_role_content("later")
       end
+      result.should_not be_nil
       loads.should eq(2)
     end
 

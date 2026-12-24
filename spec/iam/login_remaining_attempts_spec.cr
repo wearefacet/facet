@@ -11,7 +11,7 @@ require "../../src/iam"
 # render the same inline warning.
 private def login_remaining_reset_scenario : Nil
   with_db do |db|
-    db.exec(SeededBaseline::TRUNCATE_SQL)
+    SeededBaseline.clear(db)
   end
   reset_spec_caches
   Facet::MetricsCollectors.reset!

@@ -149,8 +149,7 @@ end
 def with_mcp_caps(rows : Int32, bytes : Int32, & : -> Nil) : Nil
   original = Facet::Config.instance
   begin
-    Facet::Config.instance = Facet::Config.new(
-      artifact_grant_secret: "test-secret",
+    Facet::Config.instance = original.with(
       mcp: Facet::Config::MCPConfig.new(max_result_rows: rows, max_response_bytes: bytes),
     )
     yield

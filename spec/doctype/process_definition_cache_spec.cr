@@ -54,7 +54,8 @@ describe Facet::Doctype::ProcessDefinitionCache do
 
     # reloads an entry when the staleness bound expires
     with_cache_ttl(1) do
-      cache = Facet::Doctype::ProcessDefinitionCache.new
+      now = Time.instant
+      cache = Facet::Doctype::ProcessDefinitionCache.new(clock: -> { now })
       loads = 0
       version = 0
 
@@ -75,15 +76,15 @@ describe Facet::Doctype::ProcessDefinitionCache do
       loads.should eq(1)
 
       # Past the bound the next fetch reloads and sees the new state.
-      assert_eventually(timeout: 4.0, interval: 0.05) do
-        cache.fetch("spec.Widget") { loader_version.call }.not_nil!.doctype == "WidgetV1"
-      end
-      loads.should be >= 2
+      now += 2.seconds
+      cache.fetch("spec.Widget") { loader_version.call }.not_nil!.doctype.should eq("WidgetV1")
+      loads.should eq(2)
     end
 
     # reloads a keyed miss when the staleness bound expires
     with_cache_ttl(1) do
-      cache = Facet::Doctype::ProcessDefinitionCache.new
+      now = Time.instant
+      cache = Facet::Doctype::ProcessDefinitionCache.new(clock: -> { now })
       loads = 0
 
       # The doctype does not exist yet: the miss is cached.
@@ -102,16 +103,13 @@ describe Facet::Doctype::ProcessDefinitionCache do
       end.should be_nil
       loads.should eq(1)
 
-      # Past the bound the miss expires and the fetch reloads. Polls
-      # inside the bound never call the loader — the count only moves
-      # when the expired miss finally reloads.
-      assert_eventually(timeout: 4.0, interval: 0.05) do
-        result = cache.fetch("spec.Later") do
-          loads += 1
-          make_definition("Later")
-        end
-        !result.nil?
+      # Past the bound the miss expires and the fetch reloads.
+      now += 2.seconds
+      result = cache.fetch("spec.Later") do
+        loads += 1
+        make_definition("Later")
       end
+      result.should_not be_nil
       loads.should eq(2)
     end
 

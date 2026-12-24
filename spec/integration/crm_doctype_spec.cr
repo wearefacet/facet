@@ -12,20 +12,6 @@ require "../support/http_helpers"
 # Initialize the HTTP handler chain once (idempotent across spec files)
 HTTPTest.init
 
-# Registers all CRM doctypes via the service layer (no HTTP calls).
-# Avoids HTTP calls in before_each, which would hit the corrupted handler
-# chain when multiple spec files compile together.
-def setup_crm_doctypes : Nil
-  create_doctype(load_doctype_schema("crm.PipelineStage/definition.yml"))
-  create_doctype(build_doctype_definition("crm.Company/definition.yml", "crm.Company/script.lua"))
-  create_doctype(build_doctype_definition("crm.Prospect/definition.yml", "crm.Prospect/script.lua"))
-  create_doctype(build_doctype_definition("crm.Customer/definition.yml"))
-  create_doctype(build_doctype_definition("crm.Contact/definition.yml", "crm.Contact/script.lua"))
-  create_doctype(build_doctype_definition("crm.CompanyMembership/definition.yml", "crm.CompanyMembership/script.lua"))
-  create_doctype(build_doctype_definition("crm.Deal/definition.yml", "crm.Deal/script.lua"))
-  create_doctype(build_doctype_definition("crm.Activity/definition.yml", "crm.Activity/script.lua"))
-end
-
 # ── Load schemas once for the suite ──────────────────────────────────────
 PIPELINE_STAGE_DEFN     = load_doctype_schema("crm.PipelineStage/definition.yml")
 COMPANY_DEFN            = build_doctype_definition("crm.Company/definition.yml", "crm.Company/script.lua")
@@ -35,6 +21,22 @@ CONTACT_DEFN            = build_doctype_definition("crm.Contact/definition.yml",
 COMPANY_MEMBERSHIP_DEFN = build_doctype_definition("crm.CompanyMembership/definition.yml", "crm.CompanyMembership/script.lua")
 DEAL_DEFN               = build_doctype_definition("crm.Deal/definition.yml", "crm.Deal/script.lua")
 ACTIVITY_DEFN           = build_doctype_definition("crm.Activity/definition.yml", "crm.Activity/script.lua")
+
+# Registers all CRM doctypes via the service layer (no HTTP calls).
+# Avoids HTTP calls in before_each, which would hit the corrupted handler
+# chain when multiple spec files compile together. Reuses the definitions
+# parsed once above: re-reading the YAML files cost ~150 ms per call, and
+# these examples call it after every state reset.
+def setup_crm_doctypes : Nil
+  create_doctype(PIPELINE_STAGE_DEFN)
+  create_doctype(COMPANY_DEFN)
+  create_doctype(PROSPECT_DEFN)
+  create_doctype(CUSTOMER_DEFN)
+  create_doctype(CONTACT_DEFN)
+  create_doctype(COMPANY_MEMBERSHIP_DEFN)
+  create_doctype(DEAL_DEFN)
+  create_doctype(ACTIVITY_DEFN)
+end
 
 # ────────────────────────────────────────────────────────────────────────────
 # CRM Integration Test Suite

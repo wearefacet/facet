@@ -30,8 +30,15 @@ require "../../src/rbac"
 # ── Shared fixture helpers ───────────────────────────────────────────
 # Top-level methods (Crystal forbids `def` inside `describe`).
 
+TYPED_FILTER_DOMAIN  = "typedfilters"
+TYPED_FILTER_DOCTYPE = "TypedRow"
+
 def make_typed_doctype(db, domain, doctype)
   ensure_domain(db, domain)
+  doctype_id = "#{domain}.#{doctype}"
+  return if db.query_one?(
+              "SELECT 1 FROM projections WHERE domain = 'core' AND doc_type = 'DocType' AND id = $1 AND deleted_at IS NULL",
+              doctype_id, as: Int32)
   schema = %({
     "doctype": "#{doctype}",
     "domain": "#{domain}",
@@ -45,6 +52,21 @@ def make_typed_doctype(db, domain, doctype)
   expect_create_success(
     Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system),
   )
+end
+
+# Reuses one typed doctype across the scenarios. Each scenario needs an
+# empty set of rows, not a fresh definition: rebuilding the 4-field,
+# filter-indexed doctype ~36 times accumulated ~220 managed indexes on
+# `projections` and dominated the example. The previous scenario's rows are
+# deleted before the block runs; the doctype definition, its managed
+# indexes, and the `core.Domain` row stay put.
+def with_typed_doctype(& : DB::Connection, String, String ->)
+  with_db do |db|
+    ensure_domain(db, TYPED_FILTER_DOMAIN)
+    db.exec("DELETE FROM projections WHERE domain = $1 AND doc_type = $2", TYPED_FILTER_DOMAIN, TYPED_FILTER_DOCTYPE)
+    db.exec("DELETE FROM mutations WHERE domain = $1 AND doc_type = $2", TYPED_FILTER_DOMAIN, TYPED_FILTER_DOCTYPE)
+    yield db, TYPED_FILTER_DOMAIN, TYPED_FILTER_DOCTYPE
+  end
 end
 
 def create_typed_doc(db, domain, doctype, content : String)
@@ -75,7 +97,7 @@ describe Facet::Document::List, tags: "db" do
   # fails because, e.g., `"5" > "20"` is true in text ordering.
 
   it "applies type-aware filters and sorts across numeric, money, boolean, string, reference and malformed values" do
-    with_temp_doctype("typedgt") do |db, domain, doctype|
+    with_typed_doctype do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       [5, 10, 20, 100, 200].each do |n|
         create_typed_doc(db, domain, doctype, %({"age":#{n},"name":"u#{n}"}))
@@ -85,7 +107,7 @@ describe Facet::Document::List, tags: "db" do
       r.items.map(&.content["age"].as_i).sort!.should eq([100, 200])
     end
     # filters integer field by __gte with a string value, numerically
-    with_temp_doctype("typedgte") do |db, domain, doctype|
+    with_typed_doctype do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       [5, 10, 20, 100, 200].each do |n|
         create_typed_doc(db, domain, doctype, %({"age":#{n},"name":"u#{n}"}))
@@ -95,7 +117,7 @@ describe Facet::Document::List, tags: "db" do
       r.items.map(&.content["age"].as_i).sort!.should eq([20, 100, 200])
     end
     # filters integer field by __lt with a string value, numerically
-    with_temp_doctype("typedlt") do |db, domain, doctype|
+    with_typed_doctype do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       [5, 10, 20, 100, 200].each do |n|
         create_typed_doc(db, domain, doctype, %({"age":#{n},"name":"u#{n}"}))
@@ -105,7 +127,7 @@ describe Facet::Document::List, tags: "db" do
       r.items.map(&.content["age"].as_i).sort!.should eq([5, 10, 20])
     end
     # filters integer field by __lte with a string value, numerically
-    with_temp_doctype("typedlte") do |db, domain, doctype|
+    with_typed_doctype do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       [5, 10, 20, 100, 200].each do |n|
         create_typed_doc(db, domain, doctype, %({"age":#{n},"name":"u#{n}"}))
@@ -115,7 +137,7 @@ describe Facet::Document::List, tags: "db" do
       r.items.map(&.content["age"].as_i).sort!.should eq([5, 10, 20, 100])
     end
     # filters integer field by __between with string bounds, numerically
-    with_temp_doctype("typedbetween") do |db, domain, doctype|
+    with_typed_doctype do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       [5, 10, 20, 100, 200].each do |n|
         create_typed_doc(db, domain, doctype, %({"age":#{n},"name":"u#{n}"}))
@@ -133,7 +155,7 @@ describe Facet::Document::List, tags: "db" do
     # `"<amount>"` (currency-agnostic) per the money revamp filter grammar.
 
     # filters money field by __gt with a currency-agnostic value, numerically
-    with_temp_doctype("typedmoneygt") do |db, domain, doctype|
+    with_typed_doctype do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       [{"price": money("9.99", "USD"), "name": "a"},
        {"price": money("100", "USD"), "name": "b"},
@@ -146,7 +168,7 @@ describe Facet::Document::List, tags: "db" do
       r.items.map(&.content.["price"].["value"].as_s.to_f).sort!.should eq([199.99, 1000.0])
     end
     # filters money field by __gte with a currency-prefixed value
-    with_temp_doctype("typedmoneygte") do |db, domain, doctype|
+    with_typed_doctype do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       [{"price": money("9.99", "USD"), "name": "a"},
        {"price": money("100", "USD"), "name": "b"},
@@ -159,7 +181,7 @@ describe Facet::Document::List, tags: "db" do
       r.items.map(&.content.["price"].["value"].as_s.to_f).sort!.should eq([100.0, 199.99, 1000.0])
     end
     # filters money field by __lt with a currency-prefixed value, ignoring other currencies
-    with_temp_doctype("typedmoneylt") do |db, domain, doctype|
+    with_typed_doctype do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       [{"price": money("9.99", "USD"), "name": "a"},
        {"price": money("50", "EUR"), "name": "b"},
@@ -173,7 +195,7 @@ describe Facet::Document::List, tags: "db" do
       names.should eq(["b", "c"])
     end
     # filters money field by __lte with a currency-prefixed value inclusive
-    with_temp_doctype("typedmoneylte") do |db, domain, doctype|
+    with_typed_doctype do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       [{"price": money("9.99", "USD"), "name": "a"},
        {"price": money("100", "USD"), "name": "b"},
@@ -186,7 +208,7 @@ describe Facet::Document::List, tags: "db" do
       names.should eq(["a", "b"])
     end
     # filters money field by __between with shared-currency currency-prefixed bounds
-    with_temp_doctype("typedmoneybetween") do |db, domain, doctype|
+    with_typed_doctype do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       [{"price": money("9.99", "USD"), "name": "a"},
        {"price": money("100", "USD"), "name": "b"},
@@ -205,7 +227,7 @@ describe Facet::Document::List, tags: "db" do
     # array filter value and from_query must decode it back, so the money
     # __between matches both middle rows. A value left as a string would
     # degrade to FALSE and empty the lane.
-    with_temp_doctype("typedqsbetween") do |db, domain, doctype|
+    with_typed_doctype do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       [{"price": money("45000", "USD"), "name": "small"},
        {"price": money("80000", "USD"), "name": "mid"},
@@ -222,7 +244,7 @@ describe Facet::Document::List, tags: "db" do
       names.should eq(["mid", "small"])
     end
     # rejects money __between with mixed-currency bounds (422)
-    with_temp_doctype("typedmoneybetweencross") do |db, domain, doctype|
+    with_typed_doctype do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       create_typed_doc(db, domain, doctype, %({"price": #{money_json("100", "USD")}, "name": "a"}))
 
@@ -239,7 +261,7 @@ describe Facet::Document::List, tags: "db" do
     # that reads as "nothing matches".
 
     # rejects a comma-text integer __between value with 422 (B-41)
-    with_temp_doctype("typedbetweencommatext") do |db, domain, doctype|
+    with_typed_doctype do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       create_typed_doc(db, domain, doctype, %({"age": 100, "name": "a"}))
 
@@ -250,7 +272,7 @@ describe Facet::Document::List, tags: "db" do
       err.message.should contain("JSON array")
     end
     # rejects a scalar text __in value with 422 (B-41)
-    with_temp_doctype("typedinscalar") do |db, domain, doctype|
+    with_typed_doctype do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       create_typed_doc(db, domain, doctype, %({"age": 1, "name": "INV-1"}))
 
@@ -264,7 +286,7 @@ describe Facet::Document::List, tags: "db" do
     # The full B-41 chain: `filters[age__between]=60,3600` keeps the raw
     # string in `from_query` (only `[`-prefixed text decodes as JSON), and
     # the compiler must reject the scalar instead of matching nothing.
-    with_temp_doctype("typedqscommatext") do |db, domain, doctype|
+    with_typed_doctype do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       create_typed_doc(db, domain, doctype, %({"age": 100, "name": "a"}))
 
@@ -276,7 +298,7 @@ describe Facet::Document::List, tags: "db" do
       err.message.should contain("'age__between'")
     end
     # filters a text field by __in with a JSON array value
-    with_temp_doctype("typedinarray") do |db, domain, doctype|
+    with_typed_doctype do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       ["INV-1", "INV-3", "INV-9"].each do |n|
         create_typed_doc(db, domain, doctype, %({"age": 1, "name": "#{n}"}))
@@ -287,7 +309,7 @@ describe Facet::Document::List, tags: "db" do
       names.should eq(["INV-1", "INV-3"])
     end
     # filters money field by __currency
-    with_temp_doctype("typedmoneycurrency") do |db, domain, doctype|
+    with_typed_doctype do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       [{"price": money("9.99", "USD"), "name": "a"},
        {"price": money("50", "EUR"), "name": "b"},
@@ -300,7 +322,7 @@ describe Facet::Document::List, tags: "db" do
       names.should eq(["a", "c"])
     end
     # rejects __currency with an unregistered ticker (422)
-    with_temp_doctype("typedmoneycurrencyunknown") do |db, domain, doctype|
+    with_typed_doctype do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       create_typed_doc(db, domain, doctype, %({"price": #{money_json("100", "USD")}, "name": "a"}))
 
@@ -310,7 +332,7 @@ describe Facet::Document::List, tags: "db" do
       err.message.should contain("XYZ")
     end
     # filters money field by __eq with a currency-prefixed value
-    with_temp_doctype("typedmoneyeq") do |db, domain, doctype|
+    with_typed_doctype do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       [{"price": money("100", "USD"), "name": "a"},
        {"price": money("100", "EUR"), "name": "b"},
@@ -323,7 +345,7 @@ describe Facet::Document::List, tags: "db" do
       names.should eq(["a"])
     end
     # filters money field by __eq with a currency-agnostic value (matches across currencies)
-    with_temp_doctype("typedmoneyeqnoccy") do |db, domain, doctype|
+    with_typed_doctype do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       [{"price": money("100", "USD"), "name": "a"},
        {"price": money("100", "EUR"), "name": "b"},
@@ -336,7 +358,7 @@ describe Facet::Document::List, tags: "db" do
       names.should eq(["a", "b"])
     end
     # rejects __gte with an unregistered currency prefix (422)
-    with_temp_doctype("typedmoneyunknownccy") do |db, domain, doctype|
+    with_typed_doctype do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       create_typed_doc(db, domain, doctype, %({"price": #{money_json("100", "USD")}, "name": "a"}))
 
@@ -351,7 +373,7 @@ describe Facet::Document::List, tags: "db" do
     # that contract.
 
     # filters boolean field by __eq with a string value
-    with_temp_doctype("typedbooleq") do |db, domain, doctype|
+    with_typed_doctype do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       create_typed_doc(db, domain, doctype, %({"active":true,"name":"on"}))
       create_typed_doc(db, domain, doctype, %({"active":false,"name":"off"}))
@@ -361,7 +383,7 @@ describe Facet::Document::List, tags: "db" do
       r.items.map(&.content["name"].as_s).sort!.should eq(["on"])
     end
     # filters boolean field by __ne with a string value (includes null rows)
-    with_temp_doctype("typedboolne") do |db, domain, doctype|
+    with_typed_doctype do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       create_typed_doc(db, domain, doctype, %({"active":true,"name":"on"}))
       create_typed_doc(db, domain, doctype, %({"active":false,"name":"off"}))
@@ -373,7 +395,7 @@ describe Facet::Document::List, tags: "db" do
     # ── String field: text comparison is correct (regression guard) ──────
 
     # filters string field by __eq
-    with_temp_doctype("typedstreq") do |db, domain, doctype|
+    with_typed_doctype do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       create_typed_doc(db, domain, doctype, %({"name":"Alice"}))
       create_typed_doc(db, domain, doctype, %({"name":"Bob"}))
@@ -382,7 +404,7 @@ describe Facet::Document::List, tags: "db" do
       r.items.map(&.content["name"].as_s).should eq(["Alice"])
     end
     # filters string field by __match (escaped substring ILIKE)
-    with_temp_doctype("typedstrmatch") do |db, domain, doctype|
+    with_typed_doctype do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       create_typed_doc(db, domain, doctype, %({"name":"Alice"}))
       create_typed_doc(db, domain, doctype, %({"name":"Charlie"}))
@@ -392,7 +414,7 @@ describe Facet::Document::List, tags: "db" do
       r.items.map(&.content["name"].as_s).sort!.should eq(["Alice", "Charlie"])
     end
     # filters string field by __starts_with (escaped prefix ILIKE)
-    with_temp_doctype("typedstrstarts") do |db, domain, doctype|
+    with_typed_doctype do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       create_typed_doc(db, domain, doctype, %({"name":"Alice"}))
       create_typed_doc(db, domain, doctype, %({"name":"Charlie"}))
@@ -402,7 +424,7 @@ describe Facet::Document::List, tags: "db" do
       r.items.map(&.content["name"].as_s).should eq(["Alice"])
     end
     # treats a literal % in a __match value as a literal, not a wildcard
-    with_temp_doctype("typedstrpct") do |db, domain, doctype|
+    with_typed_doctype do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       create_typed_doc(db, domain, doctype, %({"name":"50%off"}))
       create_typed_doc(db, domain, doctype, %({"name":"Alice"}))
@@ -412,7 +434,7 @@ describe Facet::Document::List, tags: "db" do
       r.items.map(&.content["name"].as_s).should eq(["50%off"])
     end
     # filters string field by __ne
-    with_temp_doctype("typedstrne") do |db, domain, doctype|
+    with_typed_doctype do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       create_typed_doc(db, domain, doctype, %({"name":"Alice"}))
       create_typed_doc(db, domain, doctype, %({"name":"Bob"}))
@@ -471,7 +493,7 @@ describe Facet::Document::List, tags: "db" do
     # still binds correctly; the LHS cast is selected from the doctype.
 
     # filters integer field by __gt with an Int64 value
-    with_temp_doctype("typedgtint") do |db, domain, doctype|
+    with_typed_doctype do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       [5, 10, 20, 100, 200].each do |n|
         create_typed_doc(db, domain, doctype, %({"age":#{n},"name":"u#{n}"}))
@@ -488,7 +510,7 @@ describe Facet::Document::List, tags: "db" do
     # lexicographic text ordering.
 
     # sorts integer fields ascending numerically
-    with_temp_doctype("typedsortintasc") do |db, domain, doctype|
+    with_typed_doctype do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       [5, 200, 10, 20, 100].each do |n|
         create_typed_doc(db, domain, doctype, %({"age":#{n},"name":"u#{n}"}))
@@ -498,7 +520,7 @@ describe Facet::Document::List, tags: "db" do
       r.items.map(&.content["age"].as_i).should eq([5, 10, 20, 100, 200])
     end
     # sorts integer fields descending numerically
-    with_temp_doctype("typedsortintdesc") do |db, domain, doctype|
+    with_typed_doctype do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       [5, 200, 10, 20, 100].each do |n|
         create_typed_doc(db, domain, doctype, %({"age":#{n},"name":"u#{n}"}))
@@ -508,7 +530,7 @@ describe Facet::Document::List, tags: "db" do
       r.items.map(&.content["age"].as_i).should eq([200, 100, 20, 10, 5])
     end
     # sorts money fields ascending numerically
-    with_temp_doctype("typedsortmoneyasc") do |db, domain, doctype|
+    with_typed_doctype do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       [{"price": money("1000", "USD"), "name": "a"},
        {"price": money("9.99", "USD"), "name": "b"},
@@ -521,7 +543,7 @@ describe Facet::Document::List, tags: "db" do
       r.items.map(&.content.["price"].["value"].as_s.to_f).should eq([9.99, 100.0, 199.99, 1000.0])
     end
     # sorts money fields descending numerically
-    with_temp_doctype("typedsortmoneydesc") do |db, domain, doctype|
+    with_typed_doctype do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       [{"price": money("1000", "USD"), "name": "a"},
        {"price": money("9.99", "USD"), "name": "b"},
@@ -543,7 +565,7 @@ describe Facet::Document::List, tags: "db" do
     # existing NULL-tolerance and unifies filter behaviour with it.
 
     # does not 500 when an integer field holds a non-numeric value and a __gt filter is applied
-    with_temp_doctype("typedmalformedgt") do |db, domain, doctype|
+    with_typed_doctype do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       create_typed_doc(db, domain, doctype, %({"age":10,"name":"ok1"}))
       create_typed_doc(db, domain, doctype, %({"age":100,"name":"ok2"}))
@@ -573,7 +595,7 @@ describe Facet::Document::List, tags: "db" do
     # `invalid input syntax for type numeric`.
 
     # does not 500 when a money field is missing its value member
-    with_temp_doctype("typedmalformedmoney1") do |db, domain, doctype|
+    with_typed_doctype do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       create_typed_doc(db, domain, doctype, %({"price": #{money_json("100", "USD")}, "name": "ok1"}))
       create_typed_doc(db, domain, doctype, %({"price": #{money_json("250", "USD")}, "name": "ok2"}))
@@ -593,7 +615,7 @@ describe Facet::Document::List, tags: "db" do
       names.should eq(["ok1", "ok2"])
     end
     # does not 500 when a money field holds a blank value string
-    with_temp_doctype("typedmalformedmoney2") do |db, domain, doctype|
+    with_typed_doctype do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       create_typed_doc(db, domain, doctype, %({"price": #{money_json("100", "USD")}, "name": "ok1"}))
 
@@ -612,7 +634,7 @@ describe Facet::Document::List, tags: "db" do
       names.should eq(["ok1"])
     end
     # does not 500 when a money field holds a non-numeric value string
-    with_temp_doctype("typedmalformedmoney3") do |db, domain, doctype|
+    with_typed_doctype do |db, domain, doctype|
       make_typed_doctype(db, domain, doctype)
       create_typed_doc(db, domain, doctype, %({"price": #{money_json("100", "USD")}, "name": "ok1"}))
 

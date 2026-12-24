@@ -48,14 +48,13 @@ end
 # Helper: create a minimal core.DocType document and return its ID
 def create_test_doctype_id : String
   with_db do |db|
-    # Re-ensure the core doctypes (truncated by before_each) so that the
-    # core.DocumentView definition and the core.DocType definition (with
-    # children.document_view) exist. Idempotent within a single test.
-    %w[core.DocType core.Domain core.DocumentView].each do |dir|
-      domain, doctype = dir.split(".", 2)
-      Facet::Doctype::Seed.ensure_doctype(db, domain, doctype)
-    end
-    Facet::Doctype::DefinitionStore.cache.clear
+    # Re-seed the core definitions (core.DocType, core.Domain,
+    # core.DocumentView) and their seed documents — including the seeded
+    # DocumentView templates. `restore_seeded_baseline` copies the snapshot
+    # back in a few milliseconds; calling `Seed.ensure_doctype` for the three
+    # directories re-ran the full create pipeline for every seeded view on
+    # every call.
+    restore_seeded_baseline(db)
     doctype_name = "TView#{unique_suffix(8)}"
     defn = Facet::Doctype::DoctypeDefinition.new(
       doctype: doctype_name,

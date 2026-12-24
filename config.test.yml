@@ -260,3 +260,6 @@ assistant:
   # explicit retention window to `AssistantUsagePrune.prune`.
   usage_retention_days: 0
   usage_prune_cron: "30 4 * * *"
+  # Providers are mock servers here; a failed turn must not wait through
+  # exponential backoff retries.
+  max_retries: 0

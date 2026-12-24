@@ -4,12 +4,11 @@
 require "../spec_helper"
 require "../support/webhook_helper"
 
-# Unit specs for the B-76 target gate. IP literals use local parsing.
-# Hostname examples use the fake resolver except the separate real-DNS example.
-# No example uses PostgreSQL, Redis, or outbound HTTP. The real resolver can
-# use network DNS. No redirect is followed in this file.
-# The address classifier through the public gate covers every resolved-form
-# family the deny-list covers, as literals except for the real-DNS example.
+# Unit specs for the B-76 target gate. IP literals use local parsing and
+# hostname examples install a fake resolver (the suite default resolves
+# nothing). No example uses PostgreSQL, Redis, outbound HTTP, or network DNS.
+# No redirect is followed in this file. The address classifier through the
+# public gate covers every resolved-form family the deny-list covers.
 private def target_rejected?(url : String) : Bool
   with_webhook_config_raw([] of String, Facet::Config::WebhookConfig.new(allow_insecure_urls: true)) do
     Facet::Webhook::TargetCheck.check(url) == Facet::Webhook::TargetCheck::PRIVATE_TARGET_MESSAGE
@@ -344,11 +343,11 @@ module Facet
       end
     end
 
-    describe "address classification with real DNS" do
+    describe "address classification with resolved hostnames" do
       it "judges a hostname by its resolved addresses" do
-        # `localhost` resolves to loopback in every environment.
-        # Classification: real DNS and possible network DNS; no PostgreSQL or real Redis.
-        target_rejected?("http://localhost/hook").should be_true
+        with_fake_resolver({"localhost" => ["127.0.0.1"]}) do
+          target_rejected?("http://localhost/hook").should be_true
+        end
       end
     end
   end

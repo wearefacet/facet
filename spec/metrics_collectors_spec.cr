@@ -44,15 +44,7 @@ private def metrics_collector_token(account_id : String) : String
 end
 
 private def metrics_collector_config_with_event_url(original : Facet::Config, url : String) : Facet::Config
-  Facet::Config.new(
-    artifact_grant_secret: original.artifact_grant_secret,
-    artifact: original.artifact,
-    secrets: original.secrets,
-    database: original.database,
-    domains: original.domains,
-    event: Facet::Event::Config.new(url: url),
-    cache: Facet::Config::CacheConfig.new(staleness_ttl_s: 0),
-  )
+  original.with(event: Facet::Event::Config.new(url: url))
 end
 
 describe "Facet::MetricsCollectors", tags: ["db", "redis"] do

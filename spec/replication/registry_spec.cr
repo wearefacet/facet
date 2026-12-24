@@ -405,24 +405,26 @@ module Facet::Replication
       # rebuilds on read when the staleness bound expires (fanout lost)
       with_db do |db|
         setup_replicate_pair(db)
-        registry = Registry.new(domain_enabled: ->(_d : String) { true })
-        registry.build(db)
-        registry.bindings_for("identity.Person").size.should eq(1)
-
-        # The consumer doctype's replicate field is removed while Redis is
-        # down: the fanout never fires, so `mark_stale` never runs. The
-        # next `build` would return zero bindings.
-        remove_replicate_field(db)
-
         with_cache_ttl(1) do
-          # Inside the bound the cached binding still serves.
-          registry.bindings_for("identity.Person").size.should eq(1)
+          clock = SpecCacheClock.new
+          with_cache_clock(clock) do
+            registry = Registry.new(domain_enabled: ->(_d : String) { true })
+            registry.build(db)
+            registry.bindings_for("identity.Person").size.should eq(1)
 
-          # Past the bound the next read rebuilds from the DB and observes
-          # the removal — the bound caps the outage window instead of
-          # letting the stale binding persist until restart.
-          assert_eventually(timeout: 4.0, interval: 0.05) do
-            registry.bindings_for("identity.Person").empty?
+            # The consumer doctype's replicate field is removed while Redis is
+            # down: the fanout never fires, so `mark_stale` never runs. The
+            # next `build` would return zero bindings.
+            remove_replicate_field(db)
+
+            # Inside the bound the cached binding still serves.
+            registry.bindings_for("identity.Person").size.should eq(1)
+
+            # Past the bound the next read rebuilds from the DB and observes
+            # the removal — the bound caps the outage window instead of
+            # letting the stale binding persist until restart.
+            clock.advance(2.seconds)
+            registry.bindings_for("identity.Person").should be_empty
           end
         end
       end

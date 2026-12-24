@@ -21,7 +21,7 @@ HTTPTest.init
 # its own `session_revoked` LoginEvent, mirroring the single-session route.
 private def sessions_bulk_revoke_reset_scenario : Nil
   with_db do |db|
-    db.exec(SeededBaseline::TRUNCATE_SQL)
+    SeededBaseline.clear(db)
   end
   reset_spec_caches
   Facet::MetricsCollectors.reset!

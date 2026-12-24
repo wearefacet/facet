@@ -131,7 +131,7 @@ describe OpenTelemetry::BatchExporter do
     )
 
     batch.trace([telemetry_exporter_trace, telemetry_exporter_trace, telemetry_exporter_trace])
-    sleep 300.milliseconds
+    wait_for(timeout: 2.0, interval: 0.01) { capture.batches.size >= 2 }.should be_truthy
 
     capture.batches.map(&.size).should eq([2, 1])
     batch.dropped_count.should eq(0)

@@ -119,30 +119,32 @@ module Facet
         restore_seeded_baseline(db)
         seed_webhook_source(db)
 
-        mgr = Webhook::Manager.new(
-          config: Facet::Config.instance,
-          service_id: "test-ttl",
-          event_manager: StubEventManager.new,
-        )
-        # Build the registry fresh (no webhooks yet — the snapshot stamp
-        # starts here).
-        mgr.build(db)
-        mgr.registry.stale?.should be_false
-
-        # A webhook lands in the DB while Redis is down: no fanout fires,
-        # so `mark_registry_stale` never runs. No bound account/role — the
-        # registry indexes the binding regardless; the handler resolves
-        # enqueue-time RBAC per event.
-        create_bound_webhook(db, "wh-ttl", "sales.Invoice", nil, nil)
-
         with_cache_ttl(1) do
-          # Inside the bound the stale snapshot still serves.
-          mgr.registry.webhooks_for("sales.Invoice").should be_empty
+          clock = SpecCacheClock.new
+          with_cache_clock(clock) do
+            mgr = Webhook::Manager.new(
+              config: Facet::Config.instance,
+              service_id: "test-ttl",
+              event_manager: StubEventManager.new,
+            )
+            # Build the registry fresh (no webhooks yet — the snapshot stamp
+            # starts here).
+            mgr.build(db)
+            mgr.registry.stale?.should be_false
 
-          # Past the bound the next read rebuilds from the DB and the
-          # binding resolves without any invalidation.
-          assert_eventually(timeout: 4.0, interval: 0.05) do
-            !mgr.registry.webhooks_for("sales.Invoice").empty?
+            # A webhook lands in the DB while Redis is down: no fanout fires,
+            # so `mark_registry_stale` never runs. No bound account/role — the
+            # registry indexes the binding regardless; the handler resolves
+            # enqueue-time RBAC per event.
+            create_bound_webhook(db, "wh-ttl", "sales.Invoice", nil, nil)
+
+            # Inside the bound the stale snapshot still serves.
+            mgr.registry.webhooks_for("sales.Invoice").should be_empty
+
+            # Past the bound the next read rebuilds from the DB and the
+            # binding resolves without any invalidation.
+            clock.advance(2.seconds)
+            mgr.registry.webhooks_for("sales.Invoice").should_not be_empty
           end
         end
       end

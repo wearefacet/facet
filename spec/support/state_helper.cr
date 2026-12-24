@@ -30,16 +30,14 @@ def reset_spec_state(*, redis : Bool = false) : Nil
   redis_cleanup if redis
 end
 
-# Truncates every seeded-baseline table and clears the matching caches.
+# Clears every seeded-baseline table and clears the matching caches.
 def reset_spec_tables : Nil
-  with_db do |db|
-    db.exec("TRUNCATE #{SeededBaseline::TABLES.join(", ")} RESTART IDENTITY CASCADE")
-  end
+  with_db { |db| SeededBaseline.clear(db) }
   reset_spec_caches
 end
 
-# Truncates the notifications queue between inlined scenarios.
+# Clears the notifications queue between inlined scenarios.
 def reset_notification_scenario! : Nil
   reset_spec_state
-  with_db(&.exec("TRUNCATE notifications"))
+  with_db(&.exec("DELETE FROM notifications"))
 end

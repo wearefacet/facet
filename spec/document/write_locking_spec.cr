@@ -48,29 +48,53 @@ end
 private def write_lock_during_slow_migration(
   doctype : String,
   id : String,
-  &block : DB::Connection -> T
-) : {String, T} forall T
+  &block : DB::Connection -> WriteLockOutcome
+) : {String, WriteLockOutcome}
   with_db do |admin|
-    admin.exec("CREATE OR REPLACE FUNCTION spec_write_lock_slow_migration() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN PERFORM pg_sleep(0.6); RETURN NEW; END $f$")
-    admin.exec("CREATE TRIGGER aaa_spec_write_lock_slow_migration BEFORE INSERT ON mutations FOR EACH ROW WHEN (NEW.cause_kind = 'migration') EXECUTE FUNCTION spec_write_lock_slow_migration()")
+    suffix = unique_suffix
+    function = "spec_write_lock_slow_migration_#{suffix}"
+    trigger = "aaa_spec_write_lock_slow_migration_#{suffix}"
+    # The migration's snapshot insert waits on a transaction advisory lock
+    # instead of sleeping for a fixed time. The gate owner commits once the
+    # concurrent write is queued behind the migration's row lock, so the
+    # ordering is the same without paying 0.8 s of real sleeps per scenario.
+    admin.exec("CREATE OR REPLACE FUNCTION #{function}() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN PERFORM pg_advisory_xact_lock(#{WRITE_LOCK_GATE_KEY}); RETURN NEW; END $f$")
+    admin.exec("CREATE TRIGGER #{trigger} BEFORE INSERT ON mutations FOR EACH ROW WHEN (NEW.cause_kind = 'migration') EXECUTE FUNCTION #{function}()")
+    gate_pool, gate = write_lock_checkout_gate
+    migrated = Channel(String).new(1)
+    write_outcome = Channel(WriteLockOutcome).new(1)
     begin
-      migrated = Channel(String).new(1)
       spawn do
         state = begin
           Facet::Database.with_db(:read_write) do |db|
-            result = Facet::Document::Read.call(db, WRITE_LOCK_DOMAIN, doctype, id, Facet::RBAC::AuthContext.system)
-            result.is_a?(Facet::ServiceError) ? "error: #{result.message}" : "ok"
+            db.exec("SELECT set_config('application_name', $1, false)", "write-lock-migration")
+            begin
+              result = Facet::Document::Read.call(db, WRITE_LOCK_DOMAIN, doctype, id, Facet::RBAC::AuthContext.system)
+              result.is_a?(Facet::ServiceError) ? "error: #{result.message}" : "ok"
+            ensure
+              write_lock_reset_worker_connection(db)
+            end
           end
         rescue ex
           "exception: #{ex.class}: #{ex.message}"
         end
         migrated.send(state)
       end
-      sleep 200.milliseconds
-      main_result = block.call(admin)
-      {migrated.receive, main_result}
+      write_lock_wait_for_waiter(admin, "write-lock-migration", migrated, "the migration trigger gate", wait_event: "advisory")
+
+      write_lock_spawn("write-lock-direct", write_outcome) do |conn|
+        block.call(conn)
+      end
+      write_lock_wait_for_waiter(admin, "write-lock-direct", write_outcome, "the direct write lock")
+
+      gate.exec("COMMIT")
+      {migrated.receive, write_lock_receive(write_outcome, "the direct write")}
     ensure
-      admin.exec("DROP TRIGGER IF EXISTS aaa_spec_write_lock_slow_migration ON mutations")
+      (gate.exec("ROLLBACK") rescue nil)
+      gate.close
+      gate_pool.close
+      admin.exec("DROP TRIGGER IF EXISTS #{trigger} ON mutations")
+      admin.exec("DROP FUNCTION IF EXISTS #{function}()")
     end
   end
 end
@@ -228,10 +252,10 @@ end
 private def write_lock_wait_for_waiter(
   db : DB::Connection,
   app_name : String,
-  done : Channel(WriteLockOutcome),
+  done : Channel(T),
   description : String,
   wait_event : String? = nil,
-) : Nil
+) : Nil forall T
   deadline = Time.utc + WRITE_LOCK_WAIT_TIMEOUT
   loop do
     return if write_lock_waiting?(db, app_name, wait_event)

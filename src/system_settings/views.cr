@@ -120,7 +120,7 @@ module Facet
         api_key = Facet::SystemSettings.reveal_secret(db, "assistant.api_key") ||
                   file.api_key
 
-        Facet::Assistant::Config.new(
+        file.with(
           name: str(values, "assistant.name") || file.name,
           api_endpoint: str(values, "assistant.api_endpoint") || file.api_endpoint,
           api_key: api_key,
@@ -130,15 +130,6 @@ module Facet
           temperature: float(values, "assistant.temperature") || file.temperature,
           max_history: int(values, "assistant.max_history") || file.max_history,
           auto_execute_tools: bool_or_file(values, "assistant.auto_execute_tools", file.auto_execute_tools?),
-          # Wire-compat knob for the configured provider — file-only. The
-          # settings document carries no path for it; the estimate keeps
-          # billing honest when an operator turns it off.
-          include_usage: file.include_usage?,
-          cancel_ttl_seconds: file.cancel_ttl_seconds,
-          turn_timeout_seconds: file.turn_timeout_seconds,
-          turn_sweep_cron: file.turn_sweep_cron,
-          usage_retention_days: file.usage_retention_days,
-          usage_prune_cron: file.usage_prune_cron,
         )
       end
 

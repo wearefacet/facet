@@ -96,6 +96,7 @@ def with_replication_manager(& : Facet::Replication::Manager ->)
     config: Facet::Config.instance,
     service_id: "repl-refresh-test-#{Facet::Util::ScriptHelpers.ulid.tr("-", "")[0..6]}",
     domain_enabled: ->(_d : String) { true },
+    subscriber_sync_interval: 50.milliseconds,
   )
 
   Facet::Database.with_db do |db|

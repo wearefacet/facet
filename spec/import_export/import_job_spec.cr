@@ -281,14 +281,8 @@ describe Facet::Document::ImportJob, tags: "db" do
     it "refuses imports above the row limit and accepts a file at the limit" do
       # fails a staged import above the limit with the limit named, before any row is written
       original = Facet::Config.instance
-      Facet::Config.instance = Facet::Config.new(
-        artifact_grant_secret: original.artifact_grant_secret,
-        secrets: original.secrets,
+      Facet::Config.instance = original.with(
         import_export: Facet::Config::ImportExportConfig.new(max_import_rows: 2),
-        # The suite runs with the staleness bound disabled; a swap that
-        # defaulted it to 300 would let the process caches rebuild from
-        # the truncated projections mid-suite.
-        cache: Facet::Config::CacheConfig.new(staleness_ttl_s: 0),
       )
       begin
         with_temp_doctype("jimpcap") do |db, domain, dt|
@@ -342,11 +336,8 @@ describe Facet::Document::ImportJob, tags: "db" do
       # imports a file at the limit unchanged
       jimp_reset
       original = Facet::Config.instance
-      Facet::Config.instance = Facet::Config.new(
-        artifact_grant_secret: original.artifact_grant_secret,
-        secrets: original.secrets,
+      Facet::Config.instance = original.with(
         import_export: Facet::Config::ImportExportConfig.new(max_import_rows: 2),
-        cache: Facet::Config::CacheConfig.new(staleness_ttl_s: 0),
       )
       begin
         with_temp_doctype("jimpcapok") do |db, domain, dt|

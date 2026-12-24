@@ -150,11 +150,8 @@ describe Facet::ImportExport::Routes, tags: "db" do
 
     it "fast-fails an over-row-cap file before a job or artifact exists" do
       original = Facet::Config.instance
-      Facet::Config.instance = Facet::Config.new(
-        artifact_grant_secret: original.artifact_grant_secret,
-        secrets: original.secrets,
+      Facet::Config.instance = original.with(
         import_export: Facet::Config::ImportExportConfig.new(max_import_rows: 2),
-        cache: Facet::Config::CacheConfig.new(staleness_ttl_s: 0),
       )
       begin
         install_enqueue_only_manager

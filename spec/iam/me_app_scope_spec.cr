@@ -29,7 +29,7 @@ HTTPTest.init
 # `assistant_enabled` flag.
 private def me_app_scope_reset_scenario : Nil
   with_db do |db|
-    db.exec(SeededBaseline::TRUNCATE_SQL)
+    SeededBaseline.clear(db)
   end
   reset_spec_caches
   Facet::OAuth::OriginCache.reset

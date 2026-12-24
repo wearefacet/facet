@@ -256,31 +256,33 @@ describe "OAuth::Cors", tags: ["db", "redis"] do
       # bound so the currency hydration they trigger cannot fire a rebuild
       # (with_cache_ttl re-stamps the registry at entry).
       with_cache_ttl(3) do
-        with_db do |db|
-          # Warm the cache under the bound: the snapshot stamp starts here.
-          create_test_app(db, "ttl-app",
-            redirect_uris: ["https://ttl.example.com/cb"],
-            allowed_origins: ["https://ttl.example.com"])
+        clock = SpecCacheClock.new
+        with_cache_clock(clock) do
+          with_db do |db|
+            # Warm the cache under the bound: the snapshot stamp starts here.
+            create_test_app(db, "ttl-app",
+              redirect_uris: ["https://ttl.example.com/cb"],
+              allowed_origins: ["https://ttl.example.com"])
+            Facet::OAuth::OriginCache.origin_allowed?("https://ttl.example.com").should be_true
+
+            # A new app lands in the DB while Redis is down: no fanout fires,
+            # so `mark_stale` never runs.
+            create_test_app(db, "ttl-app-2",
+              redirect_uris: ["https://after.example.com/cb"],
+              allowed_origins: ["https://after.example.com"])
+          end
+
+          # Inside the bound the warm snapshot still serves — the new origin
+          # stays invisible.
+          Facet::OAuth::OriginCache.origin_allowed?("https://after.example.com").should be_false
+
+          # Past the bound the next read rebuilds from the DB and the origin
+          # resolves without any invalidation — the bound caps the outage
+          # window instead of letting the stale data persist until restart.
+          clock.advance(4.seconds)
+          Facet::OAuth::OriginCache.origin_allowed?("https://after.example.com").should be_true
           Facet::OAuth::OriginCache.origin_allowed?("https://ttl.example.com").should be_true
-
-          # A new app lands in the DB while Redis is down: no fanout fires,
-          # so `mark_stale` never runs.
-          create_test_app(db, "ttl-app-2",
-            redirect_uris: ["https://after.example.com/cb"],
-            allowed_origins: ["https://after.example.com"])
         end
-
-        # Inside the bound the warm snapshot still serves — the new origin
-        # stays invisible.
-        Facet::OAuth::OriginCache.origin_allowed?("https://after.example.com").should be_false
-
-        # Past the bound the next read rebuilds from the DB and the origin
-        # resolves without any invalidation — the bound caps the outage
-        # window instead of letting the stale data persist until restart.
-        assert_eventually(timeout: 8.0, interval: 0.05) do
-          Facet::OAuth::OriginCache.origin_allowed?("https://after.example.com")
-        end
-        Facet::OAuth::OriginCache.origin_allowed?("https://ttl.example.com").should be_true
       end
     end
   end

@@ -87,7 +87,7 @@ end
 # Restores the pre-example state between inlined scenarios of a merged example.
 private def assistant_reset_scenario : Nil
   with_db do |db|
-    db.exec(SeededBaseline::TRUNCATE_SQL)
+    SeededBaseline.clear(db)
     reset_spec_caches
     Facet::Doctype::Seed.ensure_doctype(db, "core", "SystemSettings")
   end
@@ -97,7 +97,7 @@ end
 # Restores the HTTP-route before_each state between inlined scenarios.
 private def assistant_http_reset_scenario : Nil
   with_db do |db|
-    db.exec(SeededBaseline::TRUNCATE_SQL)
+    SeededBaseline.clear(db)
     reset_spec_caches
     %w[core.DocType core.Domain core.SystemSettings].each do |dir|
       domain, doctype = dir.split(".", 2)

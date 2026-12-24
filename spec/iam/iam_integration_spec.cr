@@ -702,11 +702,7 @@ describe "IAM HTTP Integration", tags: ["db", "redis"] do
     original_config = Facet::Config.instance
     proxy = RedisProxy.new(original_config.event.url)
     proxied_url = proxy.start
-    Facet::Config.instance = Facet::Config.new(
-      host: original_config.host,
-      base_url: original_config.base_url,
-      artifact_base_url: original_config.artifact_base_url,
-      artifact_grant_secret: original_config.artifact_grant_secret,
+    Facet::Config.instance = original_config.with(
       event: Facet::Event::Config.new(
         url: proxied_url,
         partitions: original_config.event.partitions,

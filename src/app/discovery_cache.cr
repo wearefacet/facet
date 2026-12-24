@@ -113,10 +113,10 @@ module Facet
             etag: Digest::SHA256.hexdigest(body)[0, 32],
             usable: true,
             generation: generation,
-            built_at: Time.instant,
+            built_at: Util::CacheFreshness.now,
           )
         else
-          Entry.new(body: "", etag: "", usable: false, generation: generation, built_at: Time.instant)
+          Entry.new(body: "", etag: "", usable: false, generation: generation, built_at: Util::CacheFreshness.now)
         end
       end
 

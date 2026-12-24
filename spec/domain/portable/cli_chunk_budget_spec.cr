@@ -6,21 +6,13 @@ require "json"
 
 require "../../../src/domain/portable/cli"
 
-private def run_chunk_cli_child(args : Array(String)) : {Int32, String}
-  stdout_io = IO::Memory.new
-  stderr_io = IO::Memory.new
-  status = Process.run(
-    Process.executable_path.not_nil!,
-    ["--example", ".run_import"],
-    env: {"FACET_CLI_CHUNK_ARGS" => args.to_json},
-    output: stdout_io,
-    error: stderr_io,
-  )
-  {status.exit_code, stderr_io.to_s}
-end
-
 if child_args = ENV["FACET_CLI_CHUNK_ARGS"]?
-  exit Facet::Domain::Portable::CLI.run_import(Array(String).from_json(child_args))
+  # `Process.exit` skips the spec runner's `at_exit` hook that would
+  # otherwise rebuild the shared template database in the child.
+  child_exit_status = Facet::Domain::Portable::CLI.run_import(Array(String).from_json(child_args))
+  STDOUT.flush
+  STDERR.flush
+  Process.exit(child_exit_status)
 end
 
 describe "portable CLI chunk budgets" do
@@ -35,7 +27,7 @@ describe "portable CLI chunk budgets" do
     ]
 
     cases.each do |args, message|
-      code, stderr = run_chunk_cli_child(args)
+      code, _stdout, stderr = run_spec_child(".run_import", {"FACET_CLI_CHUNK_ARGS" => args.to_json})
       code.should eq(1), "args=#{args} stderr=#{stderr}"
       stderr.should contain(message)
       stderr.should_not contain("Unhandled exception")

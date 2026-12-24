@@ -247,7 +247,7 @@ end
 
 private def worker_reset_scenario : Nil
   with_db do |db|
-    db.exec(SeededBaseline::TRUNCATE_SQL)
+    SeededBaseline.clear(db)
     db.exec("DELETE FROM background_jobs")
     db.exec("DELETE FROM webhook_calls")
   end

@@ -149,10 +149,14 @@ module Facet::Assistant::DomainBuilder
       # projections — so those meta-doctypes must exist. Re-ensure
       # (idempotent) just the doctypes the tools touch.
       with_db do |db|
-        %w[core.DocType core.Domain core.DocumentView core.CollectionView].each do |dir|
+        %w[core.DocType core.DocumentView core.CollectionView].each do |dir|
           domain, doctype = dir.split(".", 2)
-          Facet::Doctype::Seed.ensure_doctype(db, domain, doctype)
+          Facet::Doctype::Seed.ensure_doctype_definition(db, domain, doctype)
         end
+        # The domain-builder tools need the seeded `core.Domain` documents
+        # (the `core` draft row in particular); its definition is seeded here
+        # with them.
+        Facet::Doctype::Seed.ensure_doctype(db, "core", "Domain")
         Facet::Doctype::DefinitionStore.cache.clear
       end
       Facet::Event::Publisher.flush

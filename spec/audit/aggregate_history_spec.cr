@@ -16,29 +16,43 @@ HIST_DOMAIN = "histagg"
 # Namespaced so the helpers stay collision-free with the other spec files
 # compiled into the same binary.
 module AggHistory
+  # The parent/child doctype triplet is reused across the scenarios. Each
+  # scenario works on its own parent document and filters the audit feed by
+  # `doc_id`, so it needs a fresh document, not a fresh definition. Rebuilding
+  # the three doctypes (and their managed indexes) for every scenario cost
+  # ~800 ms in this example.
+  PARENT  = "HistParent"
+  CHILD_A = "HistChildA"
+  CHILD_B = "HistChildB"
+
   # Registers one parent doctype with two child relationships (two distinct
   # child doctypes, so the per-doctype branch walk is exercised) plus a
   # `mine` named scope on both children (`owner_id` $self — the $mine grant
   # shape). Returns `{parent, child_a, child_b}` doctype names.
   def self.register_pair(db) : {String, String, String}
-    ensure_domain(db, HIST_DOMAIN)
-    # Register the core/iam doctype set: the children declare an `owner_id`
-    # reference targeting iam.Account, whose definition must exist for the
-    # authoring-time reference check.
-    restore_seeded_baseline(db)
-    parent = "P#{unique_suffix}"
-    child_a = "Ca#{unique_suffix}"
-    child_b = "Cb#{unique_suffix}"
+    parent = PARENT
+    child_a = CHILD_A
+    child_b = CHILD_B
+    parent_id = "#{HIST_DOMAIN}.#{parent}"
 
-    child_fields = %({"name": {"type": "string"}, "owner_id": {"type": "reference", "doctype": "iam.Account"}})
-    child_scopes = %({"mine": {"where": {"owner_id": "$self"}}})
+    unless db.query_one?(
+             "SELECT 1 FROM projections WHERE domain = 'core' AND doc_type = 'DocType' AND id = $1 AND deleted_at IS NULL",
+             parent_id, as: Int32)
+      ensure_domain(db, HIST_DOMAIN)
+      # Register the core/iam doctype set: the children declare an `owner_id`
+      # reference targeting iam.Account, whose definition must exist for the
+      # authoring-time reference check.
+      restore_seeded_baseline(db)
+      child_fields = %({"name": {"type": "string"}, "owner_id": {"type": "reference", "doctype": "iam.Account"}})
+      child_scopes = %({"mine": {"where": {"owner_id": "$self"}}})
 
-    parent_defn = %({"doctype": "#{parent}", "domain": "#{HIST_DOMAIN}", "aggregate_root": true, "display_name": "{{ name }}", "fields": {"name": {"type": "string"}}, "children": {"items": {"doctype": "#{child_a}", "collection": true}, "notes": {"doctype": "#{child_b}", "collection": true}}})
-    child_a_defn = %({"doctype": "#{child_a}", "domain": "#{HIST_DOMAIN}", "aggregate_root": false, "member_of": "#{parent}", "display_name": "{{ name }}", "fields": #{child_fields}, "scopes": #{child_scopes}})
-    child_b_defn = %({"doctype": "#{child_b}", "domain": "#{HIST_DOMAIN}", "aggregate_root": false, "member_of": "#{parent}", "display_name": "{{ name }}", "fields": #{child_fields}, "scopes": #{child_scopes}})
-    create_doctype_service(db, parent_defn)
-    create_doctype_service(db, child_a_defn)
-    create_doctype_service(db, child_b_defn)
+      parent_defn = %({"doctype": "#{parent}", "domain": "#{HIST_DOMAIN}", "aggregate_root": true, "display_name": "{{ name }}", "fields": {"name": {"type": "string"}}, "children": {"items": {"doctype": "#{child_a}", "collection": true}, "notes": {"doctype": "#{child_b}", "collection": true}}})
+      child_a_defn = %({"doctype": "#{child_a}", "domain": "#{HIST_DOMAIN}", "aggregate_root": false, "member_of": "#{parent}", "display_name": "{{ name }}", "fields": #{child_fields}, "scopes": #{child_scopes}})
+      child_b_defn = %({"doctype": "#{child_b}", "domain": "#{HIST_DOMAIN}", "aggregate_root": false, "member_of": "#{parent}", "display_name": "{{ name }}", "fields": #{child_fields}, "scopes": #{child_scopes}})
+      create_doctype_service(db, parent_defn)
+      create_doctype_service(db, child_a_defn)
+      create_doctype_service(db, child_b_defn)
+    end
     {parent, child_a, child_b}
   end
 

@@ -61,23 +61,11 @@ private def run_through_gate(path : String) : {response: HTTP::Client::Response,
 end
 
 # Builds a minimal valid config. The gate reads only the `domains` section.
-private def gate_config(domains : Facet::Config::DomainsConfig) : Facet::Config
-  Facet::Config.new(
-    artifact_grant_secret: "test-secret",
-    host: "localhost:3000",
-    domains: domains,
-    secrets: Facet::Secrets::Config.new(
-      # The secret store needs a valid 32-byte key.
-      master_key: "j6v38U28kkx2TJnNc1azCe1PMsUt8IGoGV7GLRv1exk="
-    ),
-  )
-end
-
 # Installs a test config. It restores the previous config after the block.
 private def with_gate_config(domains : Facet::Config::DomainsConfig, &)
   original = Facet::Config.instance
   begin
-    Facet::Config.instance = gate_config(domains)
+    Facet::Config.instance = original.with(domains: domains)
     yield
   ensure
     Facet::Config.instance = original

@@ -205,6 +205,7 @@ module Facet
         # fiber touches both.
         @checkpoint_at : Time::Instant = Time.instant - 2.seconds
         @checkpoint_size : Int32 = 0
+        @checkpoint_interval : Time::Span
 
         def initialize(
           @conversation_id : String,
@@ -214,6 +215,7 @@ module Facet
           @tool_registrar : Proc(Agent, Nil) = ->(_agent : Agent) { },
           @argument_tools : Set(String) = Set(String).new,
           @turn_token : String? = nil,
+          @checkpoint_interval : Time::Span = CHECKPOINT_INTERVAL,
         )
         end
 
@@ -626,7 +628,7 @@ module Facet
 
           snapshot = turn_messages_from_boundary(agent, pre_ask_size)
           return if snapshot.size <= @checkpoint_size
-          return if (Time.instant - @checkpoint_at) < CHECKPOINT_INTERVAL
+          return if (Time.instant - @checkpoint_at) < @checkpoint_interval
 
           last = snapshot.last
           return if last.role.assistant? && last.has_tool_calls?

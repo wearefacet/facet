@@ -9,6 +9,7 @@
 # starts fresh with default values.
 
 require "./lsn"
+require "./doctype/doctype_definition"
 
 module Facet
   module Database
@@ -50,9 +51,9 @@ class Fiber
   property db_ro : Facet::Database::Pin?
   property db_rw : Facet::Database::Pin?
 
-  # Request cache for doctype definitions (raw JSON, avoids
-  # requiring Doctype::DoctypeDefinition at load time).
-  property definition_cache : Hash(String, JSON::Any)?
+  # Request cache for parsed doctype definitions (a keyed nil is a cached
+  # miss).
+  property definition_cache : Hash(String, Facet::Doctype::DoctypeDefinition?)?
 
   # Auth context for the current request.
   property auth_context : Facet::RBAC::AuthContext?

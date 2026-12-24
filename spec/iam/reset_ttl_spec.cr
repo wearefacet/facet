@@ -20,9 +20,7 @@ require "../../src/iam"
 # the block would be unreadable outside it.
 private def with_short_reset_ttl(&)
   original = Facet::Config.instance
-  Facet::Config.instance = Facet::Config.new(
-    artifact_grant_secret: original.artifact_grant_secret,
-    secrets: original.secrets,
+  Facet::Config.instance = original.with(
     iam: Facet::Config::IAMConfig.new(change_password_expiration: 2),
   )
   yield

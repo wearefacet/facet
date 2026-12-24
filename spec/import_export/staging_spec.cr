@@ -224,11 +224,8 @@ describe Facet::ImportExport::Staging do
 
       # refuses an over-row-cap file before artifacts and removes every temp file
       original = Facet::Config.instance
-      Facet::Config.instance = Facet::Config.new(
-        artifact_grant_secret: original.artifact_grant_secret,
-        secrets: original.secrets,
+      Facet::Config.instance = original.with(
         import_export: Facet::Config::ImportExportConfig.new(max_import_rows: 2),
-        cache: Facet::Config::CacheConfig.new(staleness_ttl_s: 0),
       )
       begin
         with_temp_doctype("stagecap") do |db, domain, dt|

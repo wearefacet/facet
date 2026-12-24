@@ -344,8 +344,7 @@ end
 # the spec keypair trusted, and restores the original after.
 private def with_pkg_http_registry(registry_url : String, &)
   original = Facet::Config.instance
-  Facet::Config.instance = Facet::Config.new(
-    artifact_grant_secret: "test-secret",
+  Facet::Config.instance = original.with(
     packages: Facet::Config::PackagesConfig.new(
       registry_url: registry_url,
       trusted_keys: [PKG_HTTP_PUBLIC_KEY],
@@ -361,8 +360,7 @@ end
 # concern route answers `404` — and restores the original after.
 private def without_pkg_registry(&)
   original = Facet::Config.instance
-  Facet::Config.instance = Facet::Config.new(
-    artifact_grant_secret: "test-secret",
+  Facet::Config.instance = original.with(
     packages: Facet::Config::PackagesConfig.new(
       trusted_keys: [PKG_HTTP_PUBLIC_KEY],
     ),

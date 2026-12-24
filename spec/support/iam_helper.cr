@@ -38,14 +38,18 @@ end
 # documents (including `iam.Roles.anonymous`); specs that only need
 # admin/editor/viewer rows can use the lighter `seed_test_roles`.
 def ensure_seed_roles_with_dependencies(db) : Nil
+  return if SeededBaseline.restore_seed_dependencies(db)
+
   %w[
-    core.DocType core.Domain core.Comment core.Attachment
+    core.DocType core.Comment core.Attachment
     core.DocumentView core.Currency core.DomainGrant core.Webhook
     core.SchematicLayout
   ].each do |dir|
     domain, doctype = dir.split(".", 2)
-    Facet::Doctype::Seed.ensure_doctype(db, domain, doctype)
+    Facet::Doctype::Seed.ensure_doctype_definition(db, domain, doctype)
   end
+  # The `core.Domain` seed documents create the core, iam and app domain rows.
+  Facet::Doctype::Seed.ensure_doctype(db, "core", "Domain")
   Facet::Doctype::Seed.ensure_doctype(db, "iam", "Roles")
 end
 
@@ -153,14 +157,7 @@ def with_invite_cooldown(cfg : Facet::Config, seconds : Int32) : Facet::Config
     password_reset_cooldown_seconds: iam.password_reset_cooldown_seconds,
     secure_cookies: iam.secure_cookies,
   )
-  Facet::Config.new(
-    iam: new_iam,
-    host: cfg.host,
-    base_url: cfg.base_url,
-    artifact_grant_secret: cfg.artifact_grant_secret,
-    mail: cfg.mail,
-    secrets: cfg.secrets,
-  )
+  cfg.with(iam: new_iam)
 end
 
 # Returns a copy of `cfg` with `iam.password_reset_cooldown_seconds` set to
@@ -177,14 +174,7 @@ def with_password_reset_cooldown(cfg : Facet::Config, seconds : Int32) : Facet::
     password_reset_cooldown_seconds: seconds,
     secure_cookies: iam.secure_cookies,
   )
-  Facet::Config.new(
-    iam: new_iam,
-    host: cfg.host,
-    base_url: cfg.base_url,
-    artifact_grant_secret: cfg.artifact_grant_secret,
-    mail: cfg.mail,
-    secrets: cfg.secrets,
-  )
+  cfg.with(iam: new_iam)
 end
 
 # All LoginEvent names currently in the projections table.

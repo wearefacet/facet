@@ -34,7 +34,28 @@ module SeededBaseline
   # CASCADE, exactly as the spec hook does.
   TABLES = %w[mutations projections agent_conversations agent_turns assistant_usage account_settings secret_staging oauth_clients]
 
-  TRUNCATE_SQL = "TRUNCATE #{TABLES.join(", ")} RESTART IDENTITY CASCADE"
+  # Deleting small tables in one simple-query round trip is much faster than
+  # TRUNCATE (`projections` has many indexes and FK children); the tables use
+  # opaque text ids, so there is no sequence to restart.
+  CLEAR_SQL = TABLES.map { |table| "DELETE FROM #{table}" }.join("; ")
+
+  # Clears every table the per-example cleanup covers.
+  def self.clear(db : DB::Database) : Nil
+    db.using_connection { |conn| clear(conn) }
+  end
+
+  def self.clear(db : DB::Connection) : Nil
+    exec_script(db, CLEAR_SQL)
+  end
+
+  # The doctypes `ensure_seed_roles_with_dependencies` registers: the core
+  # definitions every IAM role scope needs plus the production role set.
+  SEED_DEPENDENCY_DOCTYPES = %w[
+    core.DocType core.Domain core.Comment core.Attachment core.DocumentView
+    core.Currency core.DomainGrant core.Webhook core.SchematicLayout iam.Roles
+  ]
+
+  private SEED_DEPENDENCY_IDS_SQL = SEED_DEPENDENCY_DOCTYPES.map { |id| "'#{id}'" }.join(", ")
 
   # Copies the worker database's seeded baseline into snapshot tables.
   # Runs once per suite, before any example can truncate the corpus.
@@ -78,17 +99,64 @@ module SeededBaseline
 
     Facet::Database.with_transaction(db, ignore_if_set: true) do |conn|
       conn.exec("SET harness.bypass_projection_triggers = 'baseline_restore'")
+      conn.exec("SET harness.explicit_mutation_idx = 'baseline_restore'")
       begin
-        TABLES.each do |table|
-          conn.exec("INSERT INTO #{table} SELECT * FROM spec_baseline_#{table} ON CONFLICT DO NOTHING")
-        end
+        inserts = TABLES.map { |table| "INSERT INTO #{table} SELECT * FROM spec_baseline_#{table} ON CONFLICT DO NOTHING" }
+        exec_script(conn, inserts.join(";\n"))
       ensure
         conn.exec("RESET harness.bypass_projection_triggers")
+        conn.exec("RESET harness.explicit_mutation_idx")
       end
     end
 
     # The restore bypasses the seed's per-doctype cache invalidations.
     Facet::Doctype::DefinitionStore.cache.clear
+  end
+
+  # Restores the seeded definitions and role documents that
+  # `ensure_seed_roles_with_dependencies` needs. Returns false when the
+  # database has no snapshot (a scratch database), so the caller falls back to
+  # the seed helpers.
+  def self.restore_seed_dependencies(db : DB::Connection) : Bool
+    return false unless snapshot_present?(db)
+
+    Facet::Database.with_transaction(db, ignore_if_set: true) do |conn|
+      conn.exec("SET harness.bypass_projection_triggers = 'baseline_restore'")
+      conn.exec("SET harness.explicit_mutation_idx = 'baseline_restore'")
+      begin
+        exec_script(conn, <<-SQL)
+          INSERT INTO mutations SELECT * FROM spec_baseline_mutations
+          WHERE (domain = 'core' AND doc_type = 'DocType' AND doc_id IN (#{SEED_DEPENDENCY_IDS_SQL}))
+             OR (domain = 'core' AND doc_type = 'Domain')
+             OR (domain = 'iam' AND doc_type = 'Roles')
+          ON CONFLICT DO NOTHING;
+          INSERT INTO projections SELECT * FROM spec_baseline_projections
+          WHERE (domain = 'core' AND doc_type = 'DocType' AND id IN (#{SEED_DEPENDENCY_IDS_SQL}))
+             OR (domain = 'core' AND doc_type = 'Domain')
+             OR (domain = 'iam' AND doc_type = 'Roles')
+          ON CONFLICT DO NOTHING
+          SQL
+      ensure
+        conn.exec("RESET harness.bypass_projection_triggers")
+        conn.exec("RESET harness.explicit_mutation_idx")
+      end
+    end
+
+    Facet::Doctype::DefinitionStore.cache.clear
+    true
+  end
+
+  # Runs a semicolon-separated script in one simple-query round trip when the
+  # driver supports it (`PG::Connection#exec_all`).
+  def self.exec_script(conn : DB::Connection, sql : String) : Nil
+    if pg = conn.as?(PG::Connection)
+      pg.exec_all(sql)
+    else
+      sql.split(';').each do |statement|
+        stripped = statement.strip
+        conn.exec(stripped) unless stripped.empty?
+      end
+    end
   end
 end
 

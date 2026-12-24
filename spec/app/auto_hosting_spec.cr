@@ -14,15 +14,7 @@ private def with_app_hosting(yaml_text : String, &)
   original = Facet::Config.instance
   yaml = YAML.parse(yaml_text)
   app_hosting = Facet::App::Address.parse_config(yaml["app_hosting"]?)
-  Facet::Config.instance = Facet::Config.new(
-    host: original.host,
-    base_url: original.base_url,
-    artifact_base_url: original.artifact_base_url,
-    artifact_grant_secret: original.artifact_grant_secret,
-    secrets: original.secrets,
-    cache: Facet::Config::CacheConfig.new(staleness_ttl_s: 0),
-    app_hosting: app_hosting,
-  )
+  Facet::Config.instance = original.with(app_hosting: app_hosting)
   begin
     yield
   ensure
@@ -43,15 +35,7 @@ describe "automatic app addresses (app_hosting.domains)", tags: "db" do
     original = Facet::Config.instance
     yaml = YAML.parse(%({"app_hosting": {"domains": ["https://*.apps.example.test"]}}))
     app_hosting = Facet::App::Address.parse_config(yaml["app_hosting"]?)
-    Facet::Config.instance = Facet::Config.new(
-      host: original.host,
-      base_url: original.base_url,
-      artifact_base_url: original.artifact_base_url,
-      artifact_grant_secret: original.artifact_grant_secret,
-      secrets: original.secrets,
-      cache: Facet::Config::CacheConfig.new(staleness_ttl_s: 0),
-      app_hosting: app_hosting,
-    )
+    Facet::Config.instance = original.with(app_hosting: app_hosting)
     begin
       app_id = with_db do |db|
         result = Facet::Document::Create.call(
@@ -81,15 +65,7 @@ describe "automatic app addresses (app_hosting.domains)", tags: "db" do
       YAML
     )
     app_hosting = Facet::App::Address.parse_config(yaml["app_hosting"]?)
-    Facet::Config.instance = Facet::Config.new(
-      host: original.host,
-      base_url: original.base_url,
-      artifact_base_url: original.artifact_base_url,
-      artifact_grant_secret: original.artifact_grant_secret,
-      secrets: original.secrets,
-      cache: Facet::Config::CacheConfig.new(staleness_ttl_s: 0),
-      app_hosting: app_hosting,
-    )
+    Facet::Config.instance = original.with(app_hosting: app_hosting)
     begin
       with_db do |db|
         reserved = Facet::Document::Create.call(
@@ -198,15 +174,7 @@ describe "automatic app addresses (app_hosting.domains)", tags: "db" do
       YAML
     )
     app_hosting = Facet::App::Address.parse_config(yaml["app_hosting"]?)
-    Facet::Config.instance = Facet::Config.new(
-      host: original.host,
-      base_url: original.base_url,
-      artifact_base_url: original.artifact_base_url,
-      artifact_grant_secret: original.artifact_grant_secret,
-      secrets: original.secrets,
-      cache: Facet::Config::CacheConfig.new(staleness_ttl_s: 0),
-      app_hosting: app_hosting,
-    )
+    Facet::Config.instance = original.with(app_hosting: app_hosting)
     begin
       with_db do |db|
         ["foo", "foo-app"].each do |slug|

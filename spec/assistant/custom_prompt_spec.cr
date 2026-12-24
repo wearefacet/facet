@@ -29,10 +29,8 @@ end
 # process caches keep the suite's disabled staleness bound.
 def with_file_prompt(prompt : String?, &)
   original = Facet::Config.instance
-  Facet::Config.instance = Facet::Config.new(
-    artifact_grant_secret: "test-secret",
+  Facet::Config.instance = original.with(
     secrets: Facet::Secrets::Config.new(master_key: PROMPT_SPEC_MASTER_KEY),
-    cache: Facet::Config::CacheConfig.new(staleness_ttl_s: 0),
     assistant: Facet::Assistant::Config.new(system_prompt: prompt),
   )
   yield

@@ -165,16 +165,7 @@ private def with_artifact_routes_upload_limit(limit : Int64, &)
     storage: original.artifact.storage,
     max_upload_bytes: limit,
   )
-  Facet::Config.instance = Facet::Config.new(
-    host: original.host,
-    base_url: original.base_url,
-    artifact_base_url: original.artifact_base_url,
-    artifact_grant_secret: original.artifact_grant_secret,
-    artifact: artifact,
-    event: original.event,
-    iam: original.iam,
-    cache: original.cache,
-  )
+  Facet::Config.instance = original.with(artifact: artifact)
   yield
 ensure
   Facet::Config.instance = original.not_nil!

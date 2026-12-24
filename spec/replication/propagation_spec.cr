@@ -75,6 +75,7 @@ def with_propagation_manager(& : Facet::Replication::Manager ->)
     config: Facet::Config.instance,
     service_id: "prop-repl-#{Facet::Util::ScriptHelpers.ulid.tr("-", "")[0..6]}",
     domain_enabled: ->(_d : String) { true },
+    subscriber_sync_interval: 50.milliseconds,
   )
   with_db { |db| manager.start(db) }
   Facet::Replication::Manager.instance = manager

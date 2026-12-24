@@ -33,8 +33,7 @@ describe Facet::Util::CacheFreshness do
     it "reads the bound from cache.staleness_ttl_s" do
       original = Facet::Config.instance
       begin
-        Facet::Config.instance = Facet::Config.new(
-          artifact_grant_secret: original.artifact_grant_secret,
+        Facet::Config.instance = original.with(
           cache: Facet::Config::CacheConfig.new(staleness_ttl_s: 45),
         )
         Facet::Util::CacheFreshness.configured_ttl.should eq(45.seconds)
@@ -48,8 +47,7 @@ describe Facet::Util::CacheFreshness do
     it "applies the configured bound and never expires when disabled" do
       original = Facet::Config.instance
       begin
-        Facet::Config.instance = Facet::Config.new(
-          artifact_grant_secret: original.artifact_grant_secret,
+        Facet::Config.instance = original.with(
           cache: Facet::Config::CacheConfig.new(staleness_ttl_s: 1),
         )
         # Missing stamp → expired under an enabled bound.

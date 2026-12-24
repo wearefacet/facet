@@ -90,7 +90,7 @@ module Facet
         @@mutex.synchronize do
           current = @@entry
           next current if current && !Util::CacheFreshness.expired?(current.built_at)
-          fresh = Entry.new(rebuild, Time.instant)
+          fresh = Entry.new(rebuild, Util::CacheFreshness.now)
           @@entry = fresh
           fresh
         end

@@ -58,9 +58,12 @@ private def cv_gate_field(type : String, filters : Array(String)? = nil) : JSON:
   JSON::Any.new(raw)
 end
 
+# Built once per field shape: the scenarios only attach views to a parent,
+# so rebuilding ~45 doctypes (and their managed indexes) dominated the example.
+private CV_GATE_PARENT_CACHE = {} of String => String
+
 private def cv_gate_parent_doctype(name : String, fields : Hash(String, JSON::Any)) : String
-  with_db do |db|
-    restore_seeded_baseline(db)
+  CV_GATE_PARENT_CACHE[fields.to_json] ||= with_db do |db|
     defn = Facet::Doctype::DoctypeDefinition.from_json(cv_gate_doctype_raw(name, fields).to_json)
     result = Facet::Document::Create.call(db, "core", "DocType", defn.to_json, Facet::RBAC::AuthContext.system)
     case result
@@ -108,9 +111,10 @@ end
 # shape a child's standalone listing runs the gate against. The parent
 # doctype itself never needs to exist: the gate reads only the child's
 # definition, and composition reciprocity is a Check/publish concern.
+private CV_GATE_CHILD_CACHE = {} of String => String
+
 private def cv_gate_child_doctype(name : String, host : String, fields : Hash(String, JSON::Any)) : String
-  with_db do |db|
-    restore_seeded_baseline(db)
+  CV_GATE_CHILD_CACHE["#{host}:#{fields.to_json}"] ||= with_db do |db|
     fields_json = {} of String => JSON::Any
     fields.each { |k, v| fields_json[k] = v }
     raw = JSON::Any.new({
@@ -177,6 +181,9 @@ describe "CollectionView config write gate", tags: "db" do
   cv_grid_replica_fields["client_name"] = JSON.parse(%({"type": "string", "replicate": {"via": "client", "field": "name"}}))
 
   it "validates kanban, calendar, table and grid CollectionView configs on create and update" do
+    # `restore_seeded_baseline` is additive and idempotent; the helpers used
+    # to repeat the same 56-row insert for every scenario.
+    with_db { |db| restore_seeded_baseline(db) }
     parent_id = cv_gate_parent_doctype("CvGateKanbanMode", cv_fields)
     config = JSON.parse(%({"kanban": {"mode": "bogus"}}))
     cv_gate_expect_422(cv_gate_create(parent_id, "kanban", config), "config.kanban.mode")

@@ -108,10 +108,7 @@ def with_pkg_registry(
     registry_signature_max_bytes: signature_max_bytes,
     registry_readme_max_bytes: readme_max_bytes,
   )
-  Facet::Config.instance = Facet::Config.new(
-    artifact_grant_secret: "test-secret",
-    packages: packages_config,
-  )
+  Facet::Config.instance = original.with(packages: packages_config)
   yield
 ensure
   Facet::Config.instance = original if original

@@ -1050,21 +1050,24 @@ describe "GET /Api/iam/apps/:slug/discovery", tags: ["db", "redis"] do
         grants: [oauth_grant("crm.Contact", [oauth_action("read", required: true)])])
 
       with_cache_ttl(1) do
-        build = -> { Facet::App::DiscoveryCache.build_entry(db, app_id, role_id) }
+        clock = SpecCacheClock.new
+        with_cache_clock(clock) do
+          build = -> { Facet::App::DiscoveryCache.build_entry(db, app_id, role_id) }
 
-        e1 = Facet::App::DiscoveryCache.fetch(app_id, role_id, &build)
-        e2 = Facet::App::DiscoveryCache.fetch(app_id, role_id, &build)
-        e2.built_at.should eq(e1.built_at) # served, not rebuilt
+          e1 = Facet::App::DiscoveryCache.fetch(app_id, role_id, &build)
+          e2 = Facet::App::DiscoveryCache.fetch(app_id, role_id, &build)
+          e2.built_at.should eq(e1.built_at) # served, not rebuilt
 
-        # The fanout is missed: the app is disabled behind the cache.
-        db.exec("UPDATE projections SET content = jsonb_set(content, '{status}', '\"disabled\"') WHERE id = $1", app_id)
-        e3 = Facet::App::DiscoveryCache.fetch(app_id, role_id, &build)
-        e3.built_at.should eq(e1.built_at) # still inside the bound
+          # The fanout is missed: the app is disabled behind the cache.
+          db.exec("UPDATE projections SET content = jsonb_set(content, '{status}', '\"disabled\"') WHERE id = $1", app_id)
+          e3 = Facet::App::DiscoveryCache.fetch(app_id, role_id, &build)
+          e3.built_at.should eq(e1.built_at) # still inside the bound
 
-        sleep 1.2.seconds
-        e4 = Facet::App::DiscoveryCache.fetch(app_id, role_id, &build)
-        e4.built_at.should_not eq(e1.built_at) # the bound expired — rebuilt
-        e4.usable.should be_false              # the rebuild sees the disabled app
+          clock.advance(2.seconds)
+          e4 = Facet::App::DiscoveryCache.fetch(app_id, role_id, &build)
+          e4.built_at.should_not eq(e1.built_at) # the bound expired — rebuilt
+          e4.usable.should be_false              # the rebuild sees the disabled app
+        end
       end
     end
 
@@ -1131,7 +1134,7 @@ end
 
 private def discovery_reset_scenario : Nil
   with_db do |db|
-    db.exec(SeededBaseline::TRUNCATE_SQL)
+    SeededBaseline.clear(db)
   end
   reset_spec_caches
   Facet::App::DiscoveryCache.reset

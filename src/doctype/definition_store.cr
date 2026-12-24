@@ -31,10 +31,10 @@ module Facet
     class RequestDefinitionCache
       include DefinitionCache
 
-      private def cache_store : Hash(String, JSON::Any)
+      private def cache_store : Hash(String, DoctypeDefinition?)
         cache = Fiber.current.definition_cache
         if cache.nil?
-          cache = {} of String => JSON::Any
+          cache = {} of String => DoctypeDefinition?
           Fiber.current.definition_cache = cache
         end
         cache
@@ -42,15 +42,11 @@ module Facet
 
       def fetch(doctype_id : String, & : -> DoctypeDefinition?) : DoctypeDefinition?
         store = cache_store
-        raw = store[doctype_id]?
-        if raw
-          parse_definition(raw)
-        elsif store.has_key?(doctype_id)
-          # Cached as nil (key present, value nil)
-          nil
+        if store.has_key?(doctype_id)
+          store[doctype_id]
         else
           value = yield
-          store[doctype_id] = value ? JSON.parse(value.to_json) : JSON::Any.new({} of String => JSON::Any)
+          store[doctype_id] = value
           value
         end
       end
@@ -61,12 +57,6 @@ module Facet
 
       def clear_key(doctype_id : String) : Nil
         Fiber.current.definition_cache.try(&.delete(doctype_id))
-      end
-
-      private def parse_definition(raw : JSON::Any) : DoctypeDefinition?
-        Doctype::DoctypeDefinition.from_json(raw)
-      rescue JSON::ParseException
-        nil
       end
     end
 
@@ -86,7 +76,7 @@ module Facet
       DEFAULT_HIT_CAPACITY  = 1024
       DEFAULT_MISS_CAPACITY =  256
 
-      @hits : Util::BoundedCache(String, JSON::Any)
+      @hits : Util::BoundedCache(String, DoctypeDefinition)
       @misses : Util::BoundedCache(String, Bool)
       @mutex : Mutex
 
@@ -96,7 +86,7 @@ module Facet
         clock : Proc(Time::Instant) = -> { Time.instant },
       )
         ttl = -> { Util::CacheFreshness.configured_ttl }
-        @hits = Util::BoundedCache(String, JSON::Any).new(
+        @hits = Util::BoundedCache(String, DoctypeDefinition).new(
           max_entries: hit_capacity, ttl: ttl, clock: clock
         )
         @misses = Util::BoundedCache(String, Bool).new(
@@ -108,15 +98,15 @@ module Facet
       def fetch(doctype_id : String, & : -> DoctypeDefinition?) : DoctypeDefinition?
         # The load stays under the mutex so concurrent misses load only once.
         @mutex.synchronize do
-          if raw = @hits.get(doctype_id)
-            next parse_definition(raw)
+          if hit = @hits.get(doctype_id)
+            next hit
           end
           next nil if @misses.get(doctype_id)
 
           loaded = yield
           if loaded
             @misses.delete(doctype_id)
-            @hits.put(doctype_id, JSON.parse(loaded.to_json))
+            @hits.put(doctype_id, loaded)
           else
             @hits.delete(doctype_id)
             @misses.put(doctype_id, true)
@@ -143,12 +133,6 @@ module Facet
         @mutex.synchronize do
           @hits.sweep_expired + @misses.sweep_expired
         end
-      end
-
-      private def parse_definition(raw : JSON::Any) : DoctypeDefinition?
-        Doctype::DoctypeDefinition.from_json(raw)
-      rescue JSON::ParseException
-        nil
       end
     end
 

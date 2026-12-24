@@ -13,25 +13,6 @@ require "../../src/cli/parse"
 # child's exit code and stderr. The child is selected by an environment
 # variable, the same trick `spec/support` helpers use for fork-based checks.
 
-# Runs this spec file in a child process with `FACET_PARSE_CHILD` set to
-# *case_name*, and returns `{exit_code, stdout, stderr}`.
-#
-# `Process.executable_path` is the compiled spec binary, not `crystal`, so
-# the child runs the binary directly. `--example` narrows it to this
-# describe block, so the child never re-enters the child-only `case` twice.
-private def run_parse_child(case_name : String) : {Int32, String, String}
-  stdout_io = IO::Memory.new
-  stderr_io = IO::Memory.new
-  status = Process.run(
-    Process.executable_path.not_nil!,
-    ["--example", ".parse_options"],
-    env: {"FACET_PARSE_CHILD" => case_name},
-    output: stdout_io,
-    error: stderr_io,
-  )
-  {status.exit_code, stdout_io.to_s, stderr_io.to_s}
-end
-
 # The child half. Never runs in the normal suite (the env var is absent).
 case ENV["FACET_PARSE_CHILD"]?
 when "unknown"
@@ -53,14 +34,22 @@ when "positional"
   end
   STDOUT.puts "positional=#{positional.join(",")}"
   STDOUT.flush
-  exit 0
+  # `Process.exit` skips the spec runner's `at_exit` hook that would
+  # otherwise rebuild the shared template database in the child.
+  Process.exit(0)
 end
 
 describe Facet::CLI do
   describe ".parse_options" do
     it "refuses invalid options and returns positionals on a healthy parse" do
+      results = run_spec_children(".parse_options", [
+        {"FACET_PARSE_CHILD" => "unknown"},
+        {"FACET_PARSE_CHILD" => "missing_value"},
+        {"FACET_PARSE_CHILD" => "positional"},
+      ])
+
       # refuses an unknown option with one line and the usage block, exit 1
-      code, _stdout, stderr = run_parse_child("unknown")
+      code, _stdout, stderr = results[0]
       code.should eq(1)
       stderr.should contain("Error: unknown or incomplete option '--nope'.")
       stderr.should contain("Usage: facet demo [options]")
@@ -70,14 +59,14 @@ describe Facet::CLI do
       stderr.should_not contain("from ")
 
       # refuses an option missing its value the same way
-      code2, _stdout2, stderr2 = run_parse_child("missing_value")
+      code2, _stdout2, stderr2 = results[1]
       code2.should eq(1)
       stderr2.should contain("Error: unknown or incomplete option '--workers'.")
       stderr2.should contain("Usage: facet demo [options]")
       stderr2.should_not contain("MissingOption")
 
       # returns the positional arguments on a healthy parse
-      code3, stdout3, _stderr3 = run_parse_child("positional")
+      code3, stdout3, _stderr3 = results[2]
       code3.should eq(0)
       stdout3.should contain("positional=crm.Company")
     end

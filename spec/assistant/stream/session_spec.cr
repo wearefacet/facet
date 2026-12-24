@@ -70,6 +70,12 @@ class MockLLMServer
 
   def initialize(@mode : Mode = Mode::Happy)
     @server = HTTP::Server.new do |ctx|
+      # Close after each response. On a reused keep-alive connection the
+      # chunked terminator is a second small write; Nagle waits for the
+      # client's delayed ACK and adds ~40 ms to every provider call (the
+      # tool-loop cap test makes 100 of them). Closing the socket avoids
+      # the wait without changing the SSE body the client reads.
+      ctx.response.headers["Connection"] = "close"
       handle(ctx)
     end
     address = @server.bind_tcp(0)
@@ -255,9 +261,9 @@ class MockLLMServer
 
   # Iteration 1 answers with a tool-call stream (a complete exchange
   # commits to the history); iteration 2 sleeps past the session's
-  # 2s checkpoint throttle, streams one content chunk, then blocks on
-  # the gate. While the gate holds, the spec observes the checkpoint of
-  # the committed first iteration in the running row.
+  # checkpoint interval, streams one content chunk, then blocks on the
+  # gate. While the gate holds, the spec observes the checkpoint of the
+  # committed first iteration in the running row.
   private def stream_checkpoint(ctx : HTTP::Server::Context) : Nil
     ctx.request.body.try(&.gets_to_end)
     @checkpoint_requests += 1
@@ -267,7 +273,7 @@ class MockLLMServer
     if @checkpoint_requests == 1
       write_tool_call_stream(ctx, "call_1")
     else
-      sleep 2.2.seconds
+      sleep 100.milliseconds
       content = {
         choices: [{
           delta: {content: "Working"},
@@ -1298,6 +1304,7 @@ describe Facet::Assistant::Stream::Session, tags: ["db", "redis"] do
             conversation_id: conversation_id,
             content: "What is the weather in Paris?",
             tool_registrar: registrar,
+            checkpoint_interval: 50.milliseconds,
           )
 
           gate = Channel(Nil).new
@@ -1311,9 +1318,9 @@ describe Facet::Assistant::Stream::Session, tags: ["db", "redis"] do
 
           # Iteration 1 committed (tool result in the history) and
           # iteration 2's first content chunk arrived (after the mock's
-          # 2.2s delay, so the checkpoint throttle window has passed) —
-          # the checkpoint of the committed exchange must be in the
-          # running row now.
+          # 100ms delay, so the checkpoint interval has passed) — the
+          # checkpoint of the committed exchange must be in the running
+          # row now.
           checkpointed = wait_for(10.0) do
             turn = Facet::Assistant::Turn.list(db, conversation_id).first
             turn.status == "running" && turn.response_messages.as_a.size == 2

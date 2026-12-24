@@ -30,8 +30,7 @@ PKG_SIG_FOREIGN_KEY = <<-PEM
 # restores the original after.
 def with_pkg_trusted_key(&)
   original = Facet::Config.instance
-  Facet::Config.instance = Facet::Config.new(
-    artifact_grant_secret: "test-secret",
+  Facet::Config.instance = original.with(
     packages: Facet::Config::PackagesConfig.new(trusted_keys: [PKG_SIG_PUBLIC_KEY]),
   )
   yield
@@ -41,10 +40,7 @@ end
 
 def with_pkg_no_trusted_keys(&)
   original = Facet::Config.instance
-  Facet::Config.instance = Facet::Config.new(
-    artifact_grant_secret: "test-secret",
-    packages: Facet::Config::PackagesConfig.new,
-  )
+  Facet::Config.instance = original.with(packages: Facet::Config::PackagesConfig.new)
   yield
 ensure
   Facet::Config.instance = original if original

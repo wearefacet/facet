@@ -75,10 +75,10 @@ describe Facet::Cron::IamRedisIndexReconcile, tags: "redis" do
       account_id: "account_123", active_role: "iam.Roles.admin")
     account_key = "account_sessions:account_123"
     with_redis do |redis|
-      redis.expire("session:#{old_id}", 1)
+      redis.pexpire("session:#{old_id}", 1)
       mb_persist(redis, account_key)
     end
-    sleep 1.1.seconds
+    sleep 20.milliseconds
 
     mb_cron_reconcile.should eq(1)
     mb_cron_members(account_key).should eq([live_id])

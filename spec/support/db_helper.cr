@@ -40,10 +40,16 @@ def db_open : DB::Database
   DB.open(ENV.fetch("DATABASE_URL") { abort("DATABASE_URL is required") })
 end
 
-# Truncates the mutations and projections tables for a clean slate.
-# Uses CASCADE and RESTART IDENTITY to reset sequences.
+# Clears the mutations and projections tables for a clean slate.
+#
+# DELETE is much faster than TRUNCATE here: `projections` carries the
+# managed indexes and FK children, so TRUNCATE has to open a new relfilenode
+# for every index. The FK children (`secrets`, `auth_state`, `document_links`)
+# cascade on DELETE just as TRUNCATE ... CASCADE clears them, and the tables
+# use opaque text ids, so there is no sequence to restart. One simple-query
+# round trip runs both statements.
 def db_truncate_mutations : Nil
-  with_db { |db| db.exec("TRUNCATE mutations, projections RESTART IDENTITY CASCADE") }
+  with_db { |db| SeededBaseline.exec_script(db, "DELETE FROM mutations; DELETE FROM projections") }
 end
 
 # Builds an admin URL pointing to the postgres database for management ops.

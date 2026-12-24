@@ -123,7 +123,7 @@ module Facet
       @@pinned = pinned
       @@secret_pinned = secret_pinned
       @@stale = false
-      @@refreshed_at = Time.instant
+      @@refreshed_at = Util::CacheFreshness.now
       Log.debug { "System settings cache refreshed (#{pinned.size} pinned paths)" }
     end
 

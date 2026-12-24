@@ -97,7 +97,7 @@ end
 # Clean slate between inlined scenarios of a merged example.
 private def regression_reset_scenario : Nil
   with_db do |db|
-    db.exec(SeededBaseline::TRUNCATE_SQL)
+    SeededBaseline.clear(db)
   end
   reset_spec_caches
   regression_setup

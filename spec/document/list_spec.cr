@@ -53,6 +53,22 @@ private def parent_filter_create_child(db : DB::Connection, domain : String, chi
   )).projection
 end
 
+# Inserts *count* fixture rows straight into `projections`. The count and
+# sum cap examples only need 1,000+ rows for `Document::List` to read;
+# creating them through `Document::Create` costs ~1.9 s per loop and covers
+# no behaviour these scenarios assert. The projection trigger runs on
+# `mutations` inserts, not direct projection inserts, and these doctypes
+# declare no search template, reference, or links, so the row shape is the
+# same as a pipeline create.
+private def bulk_insert_fixture_rows(db : DB::Connection, domain : String, doctype : String, count : Int, content_expr : String) : Nil
+  db.exec(
+    "INSERT INTO projections (domain, doc_type, id, content, version, links, meta, state, updated_at, created_at) " \
+    "SELECT $1, $2, 'bulk-' || lpad(g::text, 6, '0'), #{content_expr}, 1, '[]'::jsonb, '{}'::jsonb, 'bulk', now(), now() " \
+    "FROM generate_series(1, $3) AS g",
+    domain, doctype, count,
+  )
+end
+
 describe Facet::Document::List, tags: "db" do
   it "covers list filters, pagination, aggregates, sorting, search, migration, trash, and parent filters" do
     # aggregate:count returns an empty items array with the capped total
@@ -250,9 +266,7 @@ describe Facet::Document::List, tags: "db" do
       # count=1000, more=true. At the List layer we assert the raw cap:
       # `total` is 1001 — the cap protects PostgreSQL from full-table scans
       # but still signals "max reached" to callers.
-      1001.times do |i|
-        expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"name": "u#{i}"}), Facet::RBAC::AuthContext.system))
-      end
+      bulk_insert_fixture_rows(db, domain, doctype, 1001, "jsonb_build_object('name', 'u' || g)")
 
       result = Facet::Document::List.call(db, domain, doctype, auth_context: Facet::RBAC::AuthContext.system, aggregate: "count")
       r = result.as(Facet::Document::List::Result)
@@ -464,9 +478,7 @@ describe Facet::Document::List, tags: "db" do
 
       # COUNT_CAP + 2 rows: the count subquery reads COUNT_CAP + 1 of them,
       # which is enough to know the cap was hit.
-      (Facet::Document::List::COUNT_CAP + 2).times do |i|
-        expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"name": "u#{i}"}), Facet::RBAC::AuthContext.system))
-      end
+      bulk_insert_fixture_rows(db, domain, doctype, Facet::Document::List::COUNT_CAP + 2, "jsonb_build_object('name', 'u' || g)")
 
       page1 = Facet::Document::List.call(db, domain, doctype, page: 1, items_per_page: 10, auth_context: Facet::RBAC::AuthContext.system)
       p1 = page1.as(Facet::Document::List::Result)
@@ -1474,9 +1486,7 @@ describe Facet::Document::List, tags: "db" do
       # 1001 rows × 2 = 2002 — beyond the count cap. The sum must cover
       # every matching row; runaway cost is bounded by the global
       # statement_timeout, not a row cap.
-      1001.times do
-        expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"qty": 2}), Facet::RBAC::AuthContext.system))
-      end
+      bulk_insert_fixture_rows(db, domain, doctype, 1001, "jsonb_build_object('qty', 2)")
 
       result = Facet::Document::List.call(db, domain, doctype, page: 3, items_per_page: 5, auth_context: Facet::RBAC::AuthContext.system, aggregate: "sum", field: "qty")
       result.should be_a(Facet::Document::List::AggregateResult)

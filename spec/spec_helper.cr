@@ -463,6 +463,7 @@ end
 module ManagedIndexBaseline
   @@index_names = Set(String).new
   @@statistics_names = Set(String).new
+  @@seen_ddl_ops = 0
 
   # Records the managed indexes and statistics objects present at suite
   # start. Called once, in `before_suite`.
@@ -475,6 +476,7 @@ module ManagedIndexBaseline
       "SELECT stxname FROM pg_statistic_ext WHERE stxrelid = 'projections'::regclass AND stxname LIKE 'idx_env_%'",
       as: String,
     ).to_set
+    @@seen_ddl_ops = Facet::Index::Manager.managed_ddl_ops
   end
 
   def self.index_names : Set(String)
@@ -484,6 +486,14 @@ module ManagedIndexBaseline
   def self.statistics_names : Set(String)
     @@statistics_names
   end
+
+  def self.seen_ddl_ops : Int32
+    @@seen_ddl_ops
+  end
+
+  def self.seen_ddl_ops=(value : Int32) : Nil
+    @@seen_ddl_ops = value
+  end
 end
 
 # Drops the managed indexes and statistics objects created after the suite
@@ -492,6 +502,10 @@ end
 # dropped index left marked `active` would make `sync` skip re-creating it.
 private def reset_managed_indexes(db : DB::Database) : Nil
   SpecResourceCleanupProbe.record_index_reset
+  current_ops = Facet::Index::Manager.managed_ddl_ops
+  return if current_ops == ManagedIndexBaseline.seen_ddl_ops
+  ManagedIndexBaseline.seen_ddl_ops = current_ops
+
   baseline_indexes = ManagedIndexBaseline.index_names
   baseline_stats = ManagedIndexBaseline.statistics_names
 
@@ -533,7 +547,7 @@ private def truncate_with_retry(max_attempts : Int = 5) : Nil
   attempts = 0
   loop do
     SpecResourceCleanupProbe.record_truncate
-    db.exec(SeededBaseline::TRUNCATE_SQL)
+    SeededBaseline.clear(db)
     return
   rescue ex : PQ::PQError
     # SQLSTATE lives in the field tagged `:code`. 40P01 = deadlock_detected.
@@ -606,6 +620,7 @@ end
 # ── Load shared spec support ────────────────────────────────────────────────
 require "./support/db_helper"
 require "./support/io_helper"
+require "./support/subprocess_helper"
 require "./support/cache_freshness_helper"
 require "./support/doctype_helper"
 require "./support/seeded_baseline_helper"
@@ -626,3 +641,11 @@ require "./support/oauth_helper"
 require "./support/system_settings_helper"
 require "./support/secrets_helper"
 require "./support/log_capture"
+require "./support/dns_free_resolver_helper"
+
+# The suite never resolves DNS. Hostname allowlist entries still pass the
+# target gate, and IP literals are answered from their text, but every other
+# hostname is unresolved. Specs that exercise a resolved hostname swap the
+# resolver with `with_fake_resolver` (spec/support/webhook_helper.cr). A real
+# lookup is environment-dependent and a cold NXDOMAIN costs seconds.
+SpecDnsFreeResolver.install

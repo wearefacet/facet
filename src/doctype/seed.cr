@@ -91,6 +91,18 @@ module Facet
       # (mirrors the pass-two `DOCUMENT_SEED_HOIST`).
       private DEFINITION_SEED_HOIST = ["core.DocType"]
 
+      # Memoized canonical definition JSON per seed directory. The seed corpus
+      # is embedded at compile time and never changes at runtime, so parsing
+      # the definition file, injecting the script, deriving field operators
+      # and normalizing through `DoctypeDefinition` happens once per
+      # directory per process.
+      private CANONICAL_DEFINITION_CACHE = {} of String => String?
+
+      # Memoized parsed definition for a canonical seed content — nil when the
+      # seed is not a parseable `DoctypeDefinition` (e.g. `core.Domain`'s
+      # `any` field type). Keyed by the canonical content string.
+      private PARSED_DEFINITION_CACHE = {} of String => Doctype::DoctypeDefinition?
+
       # Directories whose seed *documents* are skipped. Definitions still
       # seed — only the bulky per-document pass is cut. Empty by default
       # (the full corpus); the test suite pins `core.Currency` here: money
@@ -287,11 +299,7 @@ module Facet
         # pass hoists `core.DocType` ahead of every sibling, so no other
         # row reaches the fallback.)
         parsed_content = JSON.parse(content)
-        seed_defn = begin
-          Doctype::DoctypeDefinition.from_json(content)
-        rescue ArgumentError
-          nil
-        end
+        seed_defn = parsed_seed_definition(content)
         fallback_defn = doctype_id == "core.DocType" ? seed_defn : nil
 
         Database.with_transaction(db, ignore_if_set: true) do |txn|
@@ -313,19 +321,34 @@ module Facet
         DefinitionStore.invalidate(doctype_id)
 
         # Sync indexes when the seeded content parses as a definition.
-        sync_seed_indexes(db, content)
+        sync_seed_indexes(db, content, seed_defn)
 
         doctype_id
+      end
+
+      # Parses a canonical seed content as a `DoctypeDefinition`, memoized by
+      # content. Unparseable seeds (e.g. `core.Domain`'s `any` field type) cache
+      # as nil.
+      private def self.parsed_seed_definition(content : String) : Doctype::DoctypeDefinition?
+        PARSED_DEFINITION_CACHE.fetch(content) do
+          begin
+            Doctype::DoctypeDefinition.from_json(content)
+          rescue ArgumentError
+            nil
+          end
+        end
       end
 
       # Syncs indexes for a seed definition's content. Unparseable seeds
       # (e.g. `core.Domain`'s `any` field type) carry no indexable shape —
       # skipped, the same fallback the create path has always taken.
-      private def self.sync_seed_indexes(db : DB::Connection, content : String) : Nil
-        defn = Doctype::DoctypeDefinition.from_json(content)
-        Index::Manager.sync(db, defn)
-      rescue ArgumentError
-        # Not a doctype definition — skip index sync
+      private def self.sync_seed_indexes(
+        db : DB::Connection,
+        content : String,
+        defn : Doctype::DoctypeDefinition? = nil,
+      ) : Nil
+        parsed = defn || parsed_seed_definition(content)
+        Index::Manager.sync(db, parsed) if parsed
       end
 
       # Applies one seed directory's definition to an existing doctype.
@@ -616,6 +639,10 @@ module Facet
       # injected, and the derived per-field `operators` applied. Shared by
       # the create path (raw insert) and both update paths.
       private def self.canonical_definition(dir : String) : String?
+        CANONICAL_DEFINITION_CACHE.fetch(dir) { compute_canonical_definition(dir) }
+      end
+
+      private def self.compute_canonical_definition(dir : String) : String?
         defn_path = definition_file(dir)
         return nil if defn_path.nil?
         defn_raw = parse_content(defn_path)

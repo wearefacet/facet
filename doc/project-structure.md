@@ -1087,7 +1087,7 @@ facet/
 │   │   ├── http_helper.cr                 # HTTPTest — HTTP request helpers
 │   │   ├── http_helpers.cr                # bearer_headers / with_xrw header helpers
 │   │   ├── iam_helper.cr                  # IAM test accounts (ensure_iam_account, create_test_account)
-│   │   ├── io_helper.cr                   # silence_stdout
+│   │   ├── io_helper.cr                   # silence_stdout, capture_stdout, quiet spec output
 │   │   ├── log_capture.cr                 # SpecLogCapture — log assertions
 │   │   ├── money_helper.cr                # money / money_json JSON builders
 │   │   ├── oauth_helper.cr                # Shared OAuth spec builders (create_test_app/role, oauth_grant/action/perm, s256_challenge, make_authorize_params, sign_app_token)

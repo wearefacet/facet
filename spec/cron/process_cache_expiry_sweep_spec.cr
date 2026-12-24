@@ -10,12 +10,7 @@ require "../support/oidc_cache_helper"
 
 private def with_process_cache_spec_ttl(seconds : Int32, &) : Nil
   original = Facet::Config.instance
-  Facet::Config.instance = Facet::Config.new(
-    artifact_grant_secret: original.artifact_grant_secret,
-    event: original.event,
-    domains: original.domains,
-    secrets: original.secrets,
-    database: original.database,
+  Facet::Config.instance = original.with(
     cache: Facet::Config::CacheConfig.new(staleness_ttl_s: seconds),
   )
   yield

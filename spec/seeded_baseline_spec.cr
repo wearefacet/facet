@@ -12,7 +12,7 @@ require "./support/seeded_baseline_helper"
 describe "SeededBaseline", tags: "db" do
   it "restores every baseline row after a truncate" do
     with_db do |db|
-      db.exec(SeededBaseline::TRUNCATE_SQL)
+      SeededBaseline.clear(db)
       restore_seeded_baseline(db)
 
       counts = db.query_one("(

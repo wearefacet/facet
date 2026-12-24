@@ -155,7 +155,7 @@ module Facet
           end
         end
 
-        @mutex.synchronize { @hooks = rebuilt; @schedule_hooks = rebuilt_schedule; @stale = false; @built_at = Time.instant; @generation += 1 }
+        @mutex.synchronize { @hooks = rebuilt; @schedule_hooks = rebuilt_schedule; @stale = false; @built_at = Util::CacheFreshness.now; @generation += 1 }
 
         Log.debug do
           total = rebuilt.values.sum(&.size)

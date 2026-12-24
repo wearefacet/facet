@@ -34,8 +34,7 @@ def with_notification_config(
   &block
 )
   original = Facet::Config.instance
-  Facet::Config.instance = Facet::Config.new(
-    artifact_grant_secret: "test-secret",
+  Facet::Config.instance = original.with(
     notifications: Facet::Config::NotificationsConfig.new(
       enabled: enabled,
       digest_min_age_s: digest_min_age_s,

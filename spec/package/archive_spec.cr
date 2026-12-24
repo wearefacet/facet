@@ -35,8 +35,7 @@ module Facet
       &
     ) : Nil
       original = Facet::Config.instance
-      Facet::Config.instance = Facet::Config.new(
-        artifact_grant_secret: "test-secret",
+      Facet::Config.instance = original.with(
         packages: Facet::Config::PackagesConfig.new(
           max_bytes: max_bytes,
           max_entries: max_entries,

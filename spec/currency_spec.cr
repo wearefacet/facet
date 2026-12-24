@@ -130,18 +130,21 @@ module Facet
         Facet::Util::Currency.registered?("TTL").should be_false
 
         with_cache_ttl(1) do
-          # Re-stamp freshness here — the seed stamp predates the document
-          # setup, and the bound below must count from this moment.
-          Facet::Currency::Registry.mark_fresh
+          clock = SpecCacheClock.new
+          with_cache_clock(clock) do
+            # Re-stamp freshness here — the seed stamp predates the document
+            # setup, and the bound below must count from this moment.
+            Facet::Currency::Registry.mark_fresh
 
-          # Inside the bound the in-memory registration still serves.
-          Facet::Util::Currency.registered?("TTL").should be_false
-
-          # Past the bound ensure_fresh rebuilds from the DB even though
-          # the stale flag is clear — the bound caps a lost fanout.
-          assert_eventually(timeout: 4.0, interval: 0.05) do
+            # Inside the bound the in-memory registration still serves.
             Facet::Currency::Registry.ensure_fresh(db)
-            Facet::Util::Currency.registered?("TTL")
+            Facet::Util::Currency.registered?("TTL").should be_false
+
+            # Past the bound ensure_fresh rebuilds from the DB even though
+            # the stale flag is clear — the bound caps a lost fanout.
+            clock.advance(2.seconds)
+            Facet::Currency::Registry.ensure_fresh(db)
+            Facet::Util::Currency.registered?("TTL").should be_true
           end
         end
       end

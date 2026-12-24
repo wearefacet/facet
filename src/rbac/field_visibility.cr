@@ -52,16 +52,16 @@ module Facet
         content_h = content.as_h?
         return content if content_h.nil?
 
+        # System and Preview see everything raw (nil tags).
+        tags = visible_tags_for(auth_context, definition)
+        return content if tags.nil?
         masked = {} of String => JSON::Any
         content_h.each do |key, value|
           field_def = definition.fields[key]?
-          if field_def.nil?
-            # Unknown content key: System and Preview keep it raw; Real
-            # principals get it omitted (fail closed).
-            masked[key] = value unless real?(auth_context)
-            next
-          end
-          masked_value = mask_field(value, field_def, auth_context, definition)
+          # Unknown content key: a Real principal gets it omitted (fail
+          # closed against historical or junk fields).
+          next if field_def.nil?
+          masked_value = mask_field(value, field_def, tags, definition)
           masked[key] = masked_value unless masked_value.nil?
         end
         JSON::Any.new(masked)
@@ -177,11 +177,11 @@ module Facet
       private def self.mask_field(
         value : JSON::Any,
         field_def : Doctype::FieldDefinition,
-        auth_context : AuthContext,
+        tags : Set(String),
         definition : Doctype::DoctypeDefinition,
       ) : JSON::Any?
-        return nil unless field_visible?(auth_context, definition, field_def)
-        mask_nested(value, field_def, auth_context, definition)
+        return nil unless field_visible?(field_def, tags)
+        mask_nested(value, field_def, tags, definition)
       end
 
       # Recurses into a visible field's structural children: object
@@ -191,7 +191,7 @@ module Facet
       private def self.mask_nested(
         value : JSON::Any,
         field_def : Doctype::FieldDefinition,
-        auth_context : AuthContext,
+        tags : Set(String),
         definition : Doctype::DoctypeDefinition,
       ) : JSON::Any
         if props = field_def.properties
@@ -199,11 +199,8 @@ module Facet
             masked_h = {} of String => JSON::Any
             value_h.each do |key, child_value|
               child_def = props[key]?
-              if child_def.nil?
-                masked_h[key] = child_value unless real?(auth_context)
-                next
-              end
-              masked_child = mask_field(child_value, child_def, auth_context, definition)
+              next if child_def.nil?
+              masked_child = mask_field(child_value, child_def, tags, definition)
               masked_h[key] = masked_child unless masked_child.nil?
             end
             return JSON::Any.new(masked_h)
@@ -215,7 +212,7 @@ module Facet
           if value_arr = value.as_a?
             masked_arr = [] of JSON::Any
             value_arr.each do |item|
-              masked_item = mask_field(item, items, auth_context, definition)
+              masked_item = mask_field(item, items, tags, definition)
               masked_arr << masked_item unless masked_item.nil?
             end
             return JSON::Any.new(masked_arr)
@@ -227,7 +224,7 @@ module Facet
           if value_h = value.as_h?
             masked_h = {} of String => JSON::Any
             value_h.each do |key, child_value|
-              masked_child = mask_field(child_value, dict_value, auth_context, definition)
+              masked_child = mask_field(child_value, dict_value, tags, definition)
               masked_h[key] = masked_child unless masked_child.nil?
             end
             return JSON::Any.new(masked_h)
@@ -280,10 +277,6 @@ module Facet
             end
           end
         end
-      end
-
-      private def self.real?(auth_context : AuthContext) : Bool
-        auth_context.principal.is_a?(Principal::Real)
       end
 
       # System and Preview keep their bypasses on every surface — reads

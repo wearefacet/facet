@@ -10,16 +10,11 @@ CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 # file scope: a `def` cannot be declared inside the spec DSL's describe
 # blocks.
 def known_hosts_config : Facet::Config
-  Facet::Config.new(
+  Facet::Config.instance.with(
     host: "https://facet.example.tld:3443",
     base_url: "https://facet.example.tld:3443",
     artifact_base_url: "https://artifact.example.tld",
     artifact_grant_secret: "test-grant-secret",
-    secrets: Facet::Secrets::Config.new(master_key: TEST_MASTER_KEY),
-    # Keep the suite posture (bound disabled) — a swap that defaulted it
-    # to 300 would let the process caches rebuild from the truncated
-    # projections mid-suite.
-    cache: Facet::Config::CacheConfig.new(staleness_ttl_s: 0),
   )
 end
 

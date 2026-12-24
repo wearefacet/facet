@@ -150,7 +150,7 @@ module Facet
           (rebuilt[source_doctype] ||= [] of Binding) << binding
         end
 
-        @mutex.synchronize { @webhooks = rebuilt; @stale = false; @built_at = Time.instant }
+        @mutex.synchronize { @webhooks = rebuilt; @stale = false; @built_at = Util::CacheFreshness.now }
 
         Log.debug do
           total = rebuilt.values.sum(&.size)

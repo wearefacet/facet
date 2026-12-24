@@ -7,7 +7,7 @@
 require "json"
 require "socket"
 require "../../src/iam/oidc/discovery"
-require "../../src/webhook/target_check"
+require "./dns_free_resolver_helper"
 
 # Installs a fake OIDC fetcher that serves a fixed discovery document and
 # JWKS, counting requests per URL in `calls`.
@@ -42,13 +42,11 @@ def install_oidc_cache_spec_fetcher(calls : Hash(String, Int32)) : Nil
   end
 end
 
-# Restores the real OIDC fetcher and resolver.
+# Restores the default OIDC fetcher and the suite DNS-free resolver.
 def reset_oidc_cache_spec : Nil
   Facet::IAM::OIDC::Fetcher.reset!
   Facet::IAM::OIDC::Discovery.configure
-  Facet::Webhook::TargetCheck.resolver = ->(host : String) do
-    Facet::Webhook::TargetCheck.resolve_real(host)
-  end
+  SpecDnsFreeResolver.install
   nil
 end
 

@@ -57,7 +57,7 @@ module Facet
       # from the mark, not from the process start.
       def self.mark_fresh : Nil
         @@stale = false
-        @@refreshed_at = Time.instant
+        @@refreshed_at = Util::CacheFreshness.now
       end
 
       # Rebuilds the registry when it is stale, or when the last refresh is
@@ -88,7 +88,7 @@ module Facet
         Util::Currency.reset!
         Util::Currency.register(currencies)
         @@stale = false
-        @@refreshed_at = Time.instant
+        @@refreshed_at = Util::CacheFreshness.now
         Log.debug { "Currency registry refreshed: #{currencies.size} currencies" }
       end
     end

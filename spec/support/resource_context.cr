@@ -17,6 +17,8 @@ module SpecResourceContext
     getter? suite : Bool
 
     @active = false
+    @database_allowed : Bool
+    @redis_allowed : Bool
 
     def initialize(@example : Spec::Example)
       example = @example.as(Spec::Example)
@@ -24,6 +26,8 @@ module SpecResourceContext
       @location = "#{example.file}:#{example.line}"
       @all_tags = example.all_tags.dup
       @suite = false
+      @database_allowed = @all_tags.includes?("db") || @all_tags.includes?("db_no_cleanup")
+      @redis_allowed = @all_tags.includes?("redis")
     end
 
     private def initialize(
@@ -33,6 +37,8 @@ module SpecResourceContext
       @example : Spec::Example? = nil,
       @suite : Bool = false,
     )
+      @database_allowed = @all_tags.includes?("db") || @all_tags.includes?("db_no_cleanup")
+      @redis_allowed = @all_tags.includes?("redis")
     end
 
     # Build the explicit suite context without exposing arbitrary tag construction.
@@ -54,11 +60,11 @@ module SpecResourceContext
     end
 
     def database_allowed? : Bool
-      @all_tags.includes?("db") || @all_tags.includes?("db_no_cleanup")
+      @database_allowed
     end
 
     def redis_allowed? : Bool
-      @all_tags.includes?("redis")
+      @redis_allowed
     end
 
     def database_cleanup? : Bool

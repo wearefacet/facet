@@ -37,46 +37,13 @@ describe "IAM credential revocation on password write", tags: ["db", "redis"] do
       original = Facet::Config.instance
       proxy = RedisProxy.new(original.event.url)
       proxied_url = proxy.start
-      Facet::Config.instance = Facet::Config.new(
-        snapshot_every: original.snapshot_every,
-        iam: original.iam,
+      Facet::Config.instance = original.with(
         event: Facet::Event::Config.new(
           url: proxied_url,
           partitions: original.event.partitions,
           maxlen: original.event.maxlen,
           stream: original.event.stream,
         ),
-        host: original.host,
-        base_url: original.base_url,
-        artifact_base_url: original.artifact_base_url,
-        artifact_grant_secret: original.artifact_grant_secret,
-        artifact_grant_secret_previous: original.artifact_grant_secret_previous,
-        artifact: original.artifact,
-        domains: original.domains,
-        mail: original.mail,
-        assistant: original.assistant,
-        lua: original.lua,
-        hooks: original.hooks,
-        mcp: original.mcp,
-        sidecar: original.sidecar,
-        tombstone: original.tombstone,
-        mutations: original.mutations,
-        cache: original.cache,
-        websocket: original.websocket,
-        jobs: original.jobs,
-        webhook: original.webhook,
-        secrets: original.secrets,
-        import_export: original.import_export,
-        memory: original.memory,
-        dev: original.dev,
-        database: original.database,
-        logs: original.logs,
-        localization: original.localization,
-        write_limiter: original.write_limiter,
-        notifications: original.notifications,
-        packages: original.packages,
-        app_hosting: original.app_hosting,
-        trusted_proxies: original.trusted_proxies,
       )
       begin
         proxy.pause
