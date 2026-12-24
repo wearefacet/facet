@@ -192,9 +192,9 @@ module Facet
           # The `!env?` collapse renders an unset variable as an explicit
           # YAML null (the key is present, the value nil) — read with the
           # nil-safe casts or a disabled assistant fails the boot.
-          api_endpoint: yaml_str(raw, "api_endpoint", "https://api.openai.com/v1"),
+          api_endpoint: yaml_str(raw["api_endpoint"]?, "https://api.openai.com/v1"),
           api_key: raw["api_key"]?.try(&.as_s?),
-          model: yaml_str(raw, "model", "gpt-4o"),
+          model: yaml_str(raw["model"]?, "gpt-4o"),
           system_prompt: raw["system_prompt"]?.try(&.as_s?),
           max_history: raw["max_history"]?.try(&.as_i?),
           max_tokens: raw["max_tokens"]?.try(&.as_i?),
@@ -203,23 +203,23 @@ module Facet
           # `!= false` keeps an explicit `false` settable — a plain `|| true`
           # collapse would read it back as `true`.
           include_usage: raw["include_usage"]?.try(&.as_bool?) != false,
-          cancel_ttl_seconds: yaml_int(raw, "cancel_ttl_seconds", 15),
-          turn_timeout_seconds: yaml_int(raw, "turn_timeout_seconds", 900),
-          turn_sweep_cron: yaml_str(raw, "turn_sweep_cron", "*/5 * * * *"),
-          usage_retention_days: yaml_int(raw, "usage_retention_days", 0),
-          usage_prune_cron: yaml_str(raw, "usage_prune_cron", "30 4 * * *"),
-          max_retries: yaml_int(raw, "max_retries", 2),
-          retry_base_delay_ms: yaml_int(raw, "retry_base_delay_ms", 1000),
-          retry_max_delay_ms: yaml_int(raw, "retry_max_delay_ms", 30_000),
+          cancel_ttl_seconds: yaml_int(raw["cancel_ttl_seconds"]?, 15),
+          turn_timeout_seconds: yaml_int(raw["turn_timeout_seconds"]?, 900),
+          turn_sweep_cron: yaml_str(raw["turn_sweep_cron"]?, "*/5 * * * *"),
+          usage_retention_days: yaml_int(raw["usage_retention_days"]?, 0),
+          usage_prune_cron: yaml_str(raw["usage_prune_cron"]?, "30 4 * * *"),
+          max_retries: yaml_int(raw["max_retries"]?, 2),
+          retry_base_delay_ms: yaml_int(raw["retry_base_delay_ms"]?, 1000),
+          retry_max_delay_ms: yaml_int(raw["retry_max_delay_ms"]?, 30_000),
         )
       end
 
-      private def self.yaml_int(raw : YAML::Any, key : String, default : Int32) : Int32
-        raw[key]?.try(&.as_i) || default
+      private def self.yaml_int(value : YAML::Any?, default : Int32) : Int32
+        value.try(&.as_i) || default
       end
 
-      private def self.yaml_str(raw : YAML::Any, key : String, default : String) : String
-        raw[key]?.try(&.as_s?) || default
+      private def self.yaml_str(value : YAML::Any?, default : String) : String
+        value.try(&.as_s?) || default
       end
     end
   end

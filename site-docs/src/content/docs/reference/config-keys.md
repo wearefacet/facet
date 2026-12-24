@@ -57,9 +57,12 @@ The loaders read the keys below:
 | assistant | `cancel_ttl_seconds` | integer | 15 | TTL of the Redis cancel key for a streaming turn. |
 | assistant | `include_usage` | boolean | true | Ask the provider for token counts on streamed turns; turn off for a provider that rejects the field. |
 | assistant | `max_history` | integer | — | Conversation turns kept in history; empty means unlimited. |
+| assistant | `max_retries` | integer | 2 | Provider attempts retried on a transient failure; 0 disables retries. |
 | assistant | `max_tokens` | integer | — | Completion token cap; empty means no cap. |
 | assistant | `model` | string | "gpt-4o" | Model identifier. |
 | assistant | `name` | string | "Assistant" | Display name shown on every assistant surface. |
+| assistant | `retry_base_delay_ms` | integer | 1000 | Initial exponential-backoff delay between retries, in milliseconds. |
+| assistant | `retry_max_delay_ms` | integer | 30000 | Maximum exponential-backoff delay between retries, in milliseconds. |
 | assistant | `system_prompt` | string | — | Default persona prompt. |
 | assistant | `temperature` | number | — | Sampling temperature, 0.0 to 2.0. |
 | assistant | `turn_sweep_cron` | string | "*/5 * * * *" | Schedule of the stale-turn sweep. |

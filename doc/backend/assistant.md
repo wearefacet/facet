@@ -161,8 +161,10 @@ for the row schema and the status table.
 
 **Transient retries.** agent-cr retries a model call that fails
 transiently before any output streamed — a connect failure, a
-408/409/429/5xx, a stream error of that shape — up to 2 attempts with
-jittered backoff, honouring `Retry-After`. The session stays unaware of
+408/409/429/5xx, a stream error of that shape — up to `assistant.max_retries`
+retries (default 2), with jittered exponential backoff from
+`assistant.retry_base_delay_ms` (default 1000) capped at
+`assistant.retry_max_delay_ms` (default 30000), honouring `Retry-After`. The session stays unaware of
 the attempts: a retried call just delays the first chunk. Once output
 streamed, nothing is retried, so the truncation and error classes below
 keep their meaning.
