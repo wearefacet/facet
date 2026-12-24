@@ -74,20 +74,33 @@ module SeededBaseline
     ) == 1
   end
 
+  # Runs *block* in a transaction with both harness GUCs armed and resets them
+  # in an `ensure`. The GUCs are set at session scope, NOT with `SET LOCAL`: a
+  # restore inside a caller's outer transaction would otherwise keep the
+  # bypass armed until that transaction ends and silently swallow every later
+  # projection upsert in the example (observed: `Draft.create` failed with
+  # `DB::NoResultsError`). `harness.bypass_projection_triggers` must be set
+  # while the baseline `mutations` rows go back in, or the projection upsert
+  # trigger re-fires on all 72 rows.
+  private def self.with_bypass_gucs(db : DB::Connection, &)
+    Facet::Database.with_transaction(db, ignore_if_set: true) do |conn|
+      conn.exec("SET harness.bypass_projection_triggers = 'baseline_restore'")
+      conn.exec("SET harness.explicit_mutation_idx = 'baseline_restore'")
+      begin
+        yield conn
+      ensure
+        conn.exec("RESET harness.bypass_projection_triggers")
+        conn.exec("RESET harness.explicit_mutation_idx")
+      end
+    end
+  end
+
   # Restores the seeded baseline on *db*. Additive and idempotent, exactly
   # like `Seed.seed`: baseline rows are inserted with `ON CONFLICT DO
   # NOTHING` and example-created rows are left alone. The per-example
   # TRUNCATE hook provides the clean slate; when the helper runs mid-example
   # (after `ensure_domain`, account fixtures, ...), earlier fixture rows
   # must survive — the seed preserved them, and so does the restore.
-  #
-  # `harness.bypass_projection_triggers` must be set while the baseline
-  # `mutations` rows go back in, or the projection upsert trigger re-fires
-  # on all 72 rows. The GUC is set at session scope and reset in an `ensure`,
-  # NOT with `SET LOCAL`: a restore inside a caller's outer transaction
-  # would otherwise keep the bypass armed until that outer transaction ends
-  # and silently swallow every later projection upsert in the example
-  # (observed: `Draft.create` failed with `DB::NoResultsError`).
   #
   # Falls back to the real seed on databases without a snapshot (e.g. a
   # scratch database a spec repointed `DATABASE_URL` at).
@@ -97,16 +110,9 @@ module SeededBaseline
       return
     end
 
-    Facet::Database.with_transaction(db, ignore_if_set: true) do |conn|
-      conn.exec("SET harness.bypass_projection_triggers = 'baseline_restore'")
-      conn.exec("SET harness.explicit_mutation_idx = 'baseline_restore'")
-      begin
-        inserts = TABLES.map { |table| "INSERT INTO #{table} SELECT * FROM spec_baseline_#{table} ON CONFLICT DO NOTHING" }
-        exec_script(conn, inserts.join(";\n"))
-      ensure
-        conn.exec("RESET harness.bypass_projection_triggers")
-        conn.exec("RESET harness.explicit_mutation_idx")
-      end
+    with_bypass_gucs(db) do |conn|
+      inserts = TABLES.map { |table| "INSERT INTO #{table} SELECT * FROM spec_baseline_#{table} ON CONFLICT DO NOTHING" }
+      exec_script(conn, inserts.join(";\n"))
     end
 
     # The restore bypasses the seed's per-doctype cache invalidations.
@@ -120,26 +126,19 @@ module SeededBaseline
   def self.restore_seed_dependencies(db : DB::Connection) : Bool
     return false unless snapshot_present?(db)
 
-    Facet::Database.with_transaction(db, ignore_if_set: true) do |conn|
-      conn.exec("SET harness.bypass_projection_triggers = 'baseline_restore'")
-      conn.exec("SET harness.explicit_mutation_idx = 'baseline_restore'")
-      begin
-        exec_script(conn, <<-SQL)
-          INSERT INTO mutations SELECT * FROM spec_baseline_mutations
-          WHERE (domain = 'core' AND doc_type = 'DocType' AND doc_id IN (#{SEED_DEPENDENCY_IDS_SQL}))
-             OR (domain = 'core' AND doc_type = 'Domain')
-             OR (domain = 'iam' AND doc_type = 'Roles')
-          ON CONFLICT DO NOTHING;
-          INSERT INTO projections SELECT * FROM spec_baseline_projections
-          WHERE (domain = 'core' AND doc_type = 'DocType' AND id IN (#{SEED_DEPENDENCY_IDS_SQL}))
-             OR (domain = 'core' AND doc_type = 'Domain')
-             OR (domain = 'iam' AND doc_type = 'Roles')
-          ON CONFLICT DO NOTHING
-          SQL
-      ensure
-        conn.exec("RESET harness.bypass_projection_triggers")
-        conn.exec("RESET harness.explicit_mutation_idx")
-      end
+    with_bypass_gucs(db) do |conn|
+      exec_script(conn, <<-SQL)
+        INSERT INTO mutations SELECT * FROM spec_baseline_mutations
+        WHERE (domain = 'core' AND doc_type = 'DocType' AND doc_id IN (#{SEED_DEPENDENCY_IDS_SQL}))
+           OR (domain = 'core' AND doc_type = 'Domain')
+           OR (domain = 'iam' AND doc_type = 'Roles')
+        ON CONFLICT DO NOTHING;
+        INSERT INTO projections SELECT * FROM spec_baseline_projections
+        WHERE (domain = 'core' AND doc_type = 'DocType' AND id IN (#{SEED_DEPENDENCY_IDS_SQL}))
+           OR (domain = 'core' AND doc_type = 'Domain')
+           OR (domain = 'iam' AND doc_type = 'Roles')
+        ON CONFLICT DO NOTHING
+        SQL
     end
 
     Facet::Doctype::DefinitionStore.cache.clear

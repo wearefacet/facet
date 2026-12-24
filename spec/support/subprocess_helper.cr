@@ -8,6 +8,14 @@
 # binary startup overlaps, and each captures to temp files — a pipe buffer
 # can fill and deadlock a chatty child.
 
+# Exits a spec child without running the suite's `at_exit` hook, which would
+# otherwise rebuild the shared template database in the child.
+def exit_spec_child(child_exit_status : Int32) : NoReturn
+  STDOUT.flush
+  STDERR.flush
+  Process.exit(child_exit_status)
+end
+
 # Runs this spec binary in one child process per env map, each filtered to
 # *example*. Returns `{exit_code, stdout, stderr}` in the order of *envs*.
 def run_spec_children(

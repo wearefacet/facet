@@ -7,12 +7,7 @@ require "json"
 require "../../../src/domain/portable/cli"
 
 if child_args = ENV["FACET_CLI_CHUNK_ARGS"]?
-  # `Process.exit` skips the spec runner's `at_exit` hook that would
-  # otherwise rebuild the shared template database in the child.
-  child_exit_status = Facet::Domain::Portable::CLI.run_import(Array(String).from_json(child_args))
-  STDOUT.flush
-  STDERR.flush
-  Process.exit(child_exit_status)
+  exit_spec_child(Facet::Domain::Portable::CLI.run_import(Array(String).from_json(child_args)))
 end
 
 describe "portable CLI chunk budgets" do

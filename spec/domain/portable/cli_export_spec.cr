@@ -23,13 +23,8 @@ require "../../../src/mutation/client"
 if child_args = ENV["FACET_CLI_EXPORT_CHILD"]?
   # Child process: the CLI runs before any example, so it needs an explicit
   # resource context. The parent owns the worker database via DATABASE_URL.
-  # `Process.exit` skips the spec runner's `at_exit` hook that would
-  # otherwise rebuild the shared template database in every child.
   SpecResourceContext.suite do
-    child_exit_status = Facet::Domain::Portable::CLI.run_export(Array(String).from_json(child_args))
-    STDOUT.flush
-    STDERR.flush
-    Process.exit(child_exit_status)
+    exit_spec_child(Facet::Domain::Portable::CLI.run_export(Array(String).from_json(child_args)))
   end
 end
 

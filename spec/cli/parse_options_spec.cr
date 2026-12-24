@@ -33,10 +33,7 @@ when "positional"
     parser.on("--flag", "A flag") { }
   end
   STDOUT.puts "positional=#{positional.join(",")}"
-  STDOUT.flush
-  # `Process.exit` skips the spec runner's `at_exit` hook that would
-  # otherwise rebuild the shared template database in the child.
-  Process.exit(0)
+  exit_spec_child(0)
 end
 
 describe Facet::CLI do

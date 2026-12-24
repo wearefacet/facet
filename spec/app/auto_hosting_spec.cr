@@ -32,11 +32,7 @@ describe "automatic app addresses (app_hosting.domains)", tags: "db" do
   end
 
   it "derives the default host from the slug for an active deployable app" do
-    original = Facet::Config.instance
-    yaml = YAML.parse(%({"app_hosting": {"domains": ["https://*.apps.example.test"]}}))
-    app_hosting = Facet::App::Address.parse_config(yaml["app_hosting"]?)
-    Facet::Config.instance = original.with(app_hosting: app_hosting)
-    begin
+    with_app_hosting("app_hosting:\n  domains:\n    - \"https://*.apps.example.test\"\n") do
       app_id = with_db do |db|
         result = Facet::Document::Create.call(
           db, "app", "App",
@@ -48,25 +44,17 @@ describe "automatic app addresses (app_hosting.domains)", tags: "db" do
       Facet::App::Hosting::HostCache.reset
       Facet::App::Hosting::HostCache.app_for_host("medtech.apps.example.test").should eq(app_id)
       Facet::App::Hosting::HostCache.app_for_host("other.apps.example.test").should be_nil
-    ensure
-      Facet::Config.instance = original
-      Facet::App::Hosting::HostCache.reset
     end
   end
 
   it "reserves wildcard names for custom hosts unless listed as an exception" do
-    original = Facet::Config.instance
-    yaml = YAML.parse(<<-YAML
+    with_app_hosting(<<-YAML) do
       app_hosting:
         domains:
           - url: "https://*.apps.example.test"
             exceptions:
               - "custom.apps.example.test"
       YAML
-    )
-    app_hosting = Facet::App::Address.parse_config(yaml["app_hosting"]?)
-    Facet::Config.instance = original.with(app_hosting: app_hosting)
-    begin
       with_db do |db|
         reserved = Facet::Document::Create.call(
           db, "app", "App",
@@ -83,9 +71,6 @@ describe "automatic app addresses (app_hosting.domains)", tags: "db" do
         )
         expect_create_success(allowed)
       end
-    ensure
-      Facet::Config.instance = original
-      Facet::App::Hosting::HostCache.reset
     end
   end
 
@@ -165,17 +150,12 @@ describe "automatic app addresses (app_hosting.domains)", tags: "db" do
   end
 
   it "drops an ambiguous host when wildcard templates overlap" do
-    original = Facet::Config.instance
-    yaml = YAML.parse(<<-YAML
+    with_app_hosting(<<-YAML) do
       app_hosting:
         domains:
           - "https://*.example.test"
           - "https://*-app.example.test"
       YAML
-    )
-    app_hosting = Facet::App::Address.parse_config(yaml["app_hosting"]?)
-    Facet::Config.instance = original.with(app_hosting: app_hosting)
-    begin
       with_db do |db|
         ["foo", "foo-app"].each do |slug|
           result = Facet::Document::Create.call(
@@ -191,9 +171,6 @@ describe "automatic app addresses (app_hosting.domains)", tags: "db" do
       # and `foo-app` (first template): fail closed.
       Facet::App::Hosting::HostCache.app_for_host("foo-app.example.test").should be_nil
       Facet::App::Hosting::HostCache.app_for_host("foo.example.test").should_not be_nil
-    ensure
-      Facet::Config.instance = original
-      Facet::App::Hosting::HostCache.reset
     end
   end
 end

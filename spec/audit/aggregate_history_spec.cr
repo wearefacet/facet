@@ -30,10 +30,7 @@ module AggHistory
   # `mine` named scope on both children (`owner_id` $self — the $mine grant
   # shape). Returns `{parent, child_a, child_b}` doctype names.
   def self.register_pair(db) : {String, String, String}
-    parent = PARENT
-    child_a = CHILD_A
-    child_b = CHILD_B
-    parent_id = "#{HIST_DOMAIN}.#{parent}"
+    parent_id = "#{HIST_DOMAIN}.#{PARENT}"
 
     unless db.query_one?(
              "SELECT 1 FROM projections WHERE domain = 'core' AND doc_type = 'DocType' AND id = $1 AND deleted_at IS NULL",
@@ -46,14 +43,14 @@ module AggHistory
       child_fields = %({"name": {"type": "string"}, "owner_id": {"type": "reference", "doctype": "iam.Account"}})
       child_scopes = %({"mine": {"where": {"owner_id": "$self"}}})
 
-      parent_defn = %({"doctype": "#{parent}", "domain": "#{HIST_DOMAIN}", "aggregate_root": true, "display_name": "{{ name }}", "fields": {"name": {"type": "string"}}, "children": {"items": {"doctype": "#{child_a}", "collection": true}, "notes": {"doctype": "#{child_b}", "collection": true}}})
-      child_a_defn = %({"doctype": "#{child_a}", "domain": "#{HIST_DOMAIN}", "aggregate_root": false, "member_of": "#{parent}", "display_name": "{{ name }}", "fields": #{child_fields}, "scopes": #{child_scopes}})
-      child_b_defn = %({"doctype": "#{child_b}", "domain": "#{HIST_DOMAIN}", "aggregate_root": false, "member_of": "#{parent}", "display_name": "{{ name }}", "fields": #{child_fields}, "scopes": #{child_scopes}})
+      parent_defn = %({"doctype": "#{PARENT}", "domain": "#{HIST_DOMAIN}", "aggregate_root": true, "display_name": "{{ name }}", "fields": {"name": {"type": "string"}}, "children": {"items": {"doctype": "#{CHILD_A}", "collection": true}, "notes": {"doctype": "#{CHILD_B}", "collection": true}}})
+      child_a_defn = %({"doctype": "#{CHILD_A}", "domain": "#{HIST_DOMAIN}", "aggregate_root": false, "member_of": "#{PARENT}", "display_name": "{{ name }}", "fields": #{child_fields}, "scopes": #{child_scopes}})
+      child_b_defn = %({"doctype": "#{CHILD_B}", "domain": "#{HIST_DOMAIN}", "aggregate_root": false, "member_of": "#{PARENT}", "display_name": "{{ name }}", "fields": #{child_fields}, "scopes": #{child_scopes}})
       create_doctype_service(db, parent_defn)
       create_doctype_service(db, child_a_defn)
       create_doctype_service(db, child_b_defn)
     end
-    {parent, child_a, child_b}
+    {PARENT, CHILD_A, CHILD_B}
   end
 
   # Creates a parent document. Returns the create result.
