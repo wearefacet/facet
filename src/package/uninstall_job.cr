@@ -9,6 +9,7 @@ require "../error"
 require "../rbac"
 require "../rbac/write_enforcer"
 require "../jobs/handler"
+require "../jobs/expected_failure"
 require "../import_export/caller_context"
 require "../import_export/job_outcome"
 require "./records"
@@ -39,7 +40,7 @@ module Facet
     # result carrying the refusal's structured details. There is no
     # artifact to lose — the record's own surfaces list drives the
     # teardown.
-    class UninstallJob < Jobs::Handler
+    class UninstallJob < Jobs::ExpectedFailureHandler
       KIND = "package_uninstall"
 
       def self.default_max_attempts : Int32
@@ -51,35 +52,18 @@ module Facet
 
       Log = ::Log.for("facet.package.uninstall_job")
 
-      record ExpectedFailure, message : String, details : Array(Facet::ValidationError)? = nil
-
-      private def expected_result(details : Array(Facet::ValidationError)?) : JSON::Any
-        body = {"expected" => JSON::Any.new(true)} of String => JSON::Any
-        body["details"] = JSON.parse(details.to_json) if details && !details.empty?
-        JSON.parse(body.to_json)
-      end
-
       def execute(job : Jobs::Job) : Jobs::Handler::Result
         payload = Payload.from_json(job.payload.to_json)
 
         Database.with_db(:read_write) do |db|
-          auth_context = rebuild_context(db, payload)
+          auth_context = payload.rebuild_context(db)
           outcome = apply(db, payload, auth_context)
 
           case outcome
           in Uninstall::Result
-            emit_success(db, payload, job.id, outcome)
-            Jobs::Handler::Result.new(
-              status: Jobs::Handler::Kind::Succeeded,
-              result: result_json(payload, outcome),
-            )
-          in ExpectedFailure
-            emit_failure(db, payload, job.id, outcome)
-            Jobs::Handler::Result.new(
-              status: Jobs::Handler::Kind::Failed,
-              error: outcome.message,
-              result: expected_result(outcome.details),
-            )
+            succeed(result_json(payload, outcome)) { emit_success(db, payload, job.id, outcome) }
+          in Jobs::ExpectedFailure
+            fail(outcome) { |failure| emit_failure(db, payload, job.id, failure) }
           end
         end
       end
@@ -88,6 +72,7 @@ module Facet
 
       class Payload
         include JSON::Serializable
+        include ImportExport::CallerContext::PayloadFields
 
         getter package_name : String
         getter account_id : String
@@ -96,16 +81,7 @@ module Facet
         getter api_key_id : String?
       end
 
-      # ── Execution-time context and gate ─────────────────────────────
-
-      private def rebuild_context(db : DB::Connection, payload : Payload) : RBAC::AuthContext
-        ImportExport::CallerContext.rebuild(db, ImportExport::CallerContext::Caller.new(
-          account_id: payload.account_id,
-          role_id: payload.role_id,
-          app_id: payload.app_id,
-          api_key_id: payload.api_key_id,
-        ))
-      end
+      # ── Execution-time gate ──────────────────────────────────────────
 
       # An uninstall drops domains and deletes templates — the strongest
       # of the package gates. The app gate runs only when the record
@@ -140,15 +116,15 @@ module Facet
         db : DB::Connection,
         payload : Payload,
         auth_context : RBAC::AuthContext,
-      ) : Uninstall::Result | ExpectedFailure
+      ) : Uninstall::Result | Jobs::ExpectedFailure
         if gate_message = denied_message(db, auth_context, payload)
-          return ExpectedFailure.new(gate_message)
+          return Jobs::ExpectedFailure.new(gate_message)
         end
 
         result = Uninstall.call(db, payload.package_name, payload.account_id)
         case result
         in Facet::ServiceError
-          ExpectedFailure.new(result.message, result.details)
+          Jobs::ExpectedFailure.new(result.message, result.details)
         in Uninstall::Result
           result
         end
@@ -175,11 +151,8 @@ module Facet
         job_id : String,
         outcome : Uninstall::Result,
       ) : Nil
-        detail = {
-          "id"      => JSON::Any.new(job_id),
-          "name"    => JSON::Any.new(payload.package_name),
-          "domains" => JSON::Any.new(outcome.domains_dropped),
-        } of String => JSON::Any
+        detail = detail_hash(payload, job_id)
+        detail["domains"] = JSON::Any.new(outcome.domains_dropped)
 
         ImportExport::JobOutcome.emit(
           db,
@@ -209,16 +182,9 @@ module Facet
         db : DB::Connection,
         payload : Payload,
         job_id : String,
-        failure : ExpectedFailure,
+        failure : Jobs::ExpectedFailure,
       ) : Nil
-        detail = {
-          "id"    => JSON::Any.new(job_id),
-          "name"  => JSON::Any.new(payload.package_name),
-          "error" => JSON::Any.new(failure.message),
-        } of String => JSON::Any
-        if details = failure.details
-          detail["details"] = JSON.parse(details.to_json) unless details.empty?
-        end
+        detail = failure.merge_into(detail_hash(payload, job_id))
 
         ImportExport::JobOutcome.emit(
           db,
@@ -236,13 +202,20 @@ module Facet
               "job_id"  => job_id,
               "package" => payload.package_name,
               "error"   => failure.message,
-              "details" => failure.details.try(&.empty?) ? nil : failure.details,
+              "details" => failure.details_json,
               "status"  => "/Api/core/Package/install/#{job_id}",
             }.to_json),
           },
           notification_doc_type: "InstalledPackage",
           notification_doc_id: "core.InstalledPackage.#{payload.package_name}",
         )
+      end
+
+      private def detail_hash(payload : Payload, job_id : String) : Hash(String, JSON::Any)
+        {
+          "id"   => JSON::Any.new(job_id),
+          "name" => JSON::Any.new(payload.package_name),
+        } of String => JSON::Any
       end
     end
   end

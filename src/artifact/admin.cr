@@ -7,6 +7,7 @@ require "../rbac"
 require "../error"
 require "../util/filter_clauses"
 require "../util/filter_set"
+require "../util/filter_grammar"
 require "../util/keyset_cursor"
 require "../util/pagination"
 require "./store"
@@ -114,7 +115,7 @@ module Facet
         where_result = begin
           build_where(filters)
         rescue ex : Util::FilterClauses::FilterGrammarError
-          return filter_grammar_error(ex.filter_key, ex.reason, ex.message.to_s)
+          return Util::FilterGrammar.service_error(ex.filter_key, ex.reason, ex.message.to_s)
         end
         where_sql, params = where_result
         order_sql = build_order_sql(sort)
@@ -349,14 +350,6 @@ module Facet
         Facet::ServiceError.new(status, message)
       end
 
-      # Builds the 422 in the audit and index list shape: the message carries
-      # the human text; the structured detail carries the filter key and
-      # the reason code.
-      private def self.filter_grammar_error(key : String, reason : String, message : String) : Facet::ServiceError
-        Facet::ServiceError.new(422, message,
-          details: [Facet::ValidationError.new(field: key, code: reason, message: message)])
-      end
-
       private def self.artifact_exists?(db : DB::Connection, id : String) : Bool
         !db.query_one?("SELECT 1 FROM artifacts WHERE id = $1", id, as: Int32).nil?
       end
@@ -367,10 +360,7 @@ module Facet
       # is live-only; an applicable `deleted__eq` clause REPLACES it —
       # ANDing both would contradict every request away.
       private def self.build_where(filters : Hash(String, JSON::Any)) : {String, Array(::DB::Any)}
-        if filters.size > Util::FilterSet::MAX_FILTERS
-          raise Util::FilterClauses::FilterGrammarError.new("filters", "too_many_filters",
-            "Too many filters: #{filters.size} (maximum #{Util::FilterSet::MAX_FILTERS})")
-        end
+        Util::FilterGrammar.check_count!(filters)
 
         clauses = [] of String
         params = [] of ::DB::Any

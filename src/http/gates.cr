@@ -115,7 +115,7 @@ module Facet
 
         raw = case capped = parse_body_capped(env, max_body_bytes || BodyLimit::LIST_JSON_BYTES)
               when Facet::ServiceError
-                Responders.error_response(env, capped.status, capped.message)
+                Responders.write_service_error(env, capped)
                 return nil
               else
                 capped
@@ -127,21 +127,13 @@ module Facet
           return nil
         end
 
-        parsed = begin
-          JSON.parse(raw)
-        rescue
-          Responders.error_response(env, 422, "Invalid JSON body")
-          return nil
-        end
-        unless parsed.as_h?
-          Responders.error_response(env, 422, "Invalid JSON body — the QUERY body must be a JSON object")
-          return nil
-        end
+        parsed = parse_json_object_body(env, raw,
+          non_object_message: "Invalid JSON body — the QUERY body must be a JSON object") || return nil
 
         block.call(parsed)
         result = ListRequest.from_json(parsed, strict: true, admitted_keys: admitted_keys)
         if result.is_a?(Facet::ServiceError)
-          Responders.error_response(env, result.status, result.message)
+          Responders.write_service_error(env, result)
           return nil
         end
         result
@@ -176,7 +168,7 @@ module Facet
       ) : ListRequest?
         result = ListRequest.from_request(env, strict, extra_query_keys, admitted_body_keys, admitted_query_keys, max_body_bytes)
         if result.is_a?(Facet::ServiceError)
-          Responders.error_response(env, result.status, result.message)
+          Responders.write_service_error(env, result)
           return nil
         end
         result
@@ -201,7 +193,7 @@ module Facet
 
         raw = case capped = parse_body_capped(env, max_bytes)
               when Facet::ServiceError
-                Responders.error_response(env, capped.status, capped.message)
+                Responders.write_service_error(env, capped)
                 return nil
               else
                 capped
@@ -213,17 +205,8 @@ module Facet
           return nil
         end
 
-        parsed = begin
-          JSON.parse(raw)
-        rescue
-          Responders.error_response(env, 422, "Invalid JSON body")
-          return nil
-        end
-        unless parsed.as_h?
-          Responders.error_response(env, 422, "Invalid JSON body — the QUERY body must be a JSON object")
-          return nil
-        end
-        parsed
+        parse_json_object_body(env, raw,
+          non_object_message: "Invalid JSON body — the QUERY body must be a JSON object")
       end
 
       # True when the Content-Type header names a JSON media type:
@@ -493,27 +476,63 @@ module Facet
         nil
       end
 
+      # Parses a JSON request body as a `JSON::Any`. Writes the error
+      # response and returns nil when the body is malformed. Shared by the
+      # body-consuming routes; the status, error prefix, and detail flag
+      # keep each route's existing wording.
+      def parse_json_body_value(
+        env,
+        body : String,
+        *,
+        status : Int32 = 422,
+        parse_error_prefix : String = "Invalid JSON body",
+        include_parse_detail : Bool = false,
+      ) : JSON::Any?
+        JSON.parse(body)
+      rescue ex : JSON::Error
+        message = include_parse_detail ? "#{parse_error_prefix}: #{ex.message}" : parse_error_prefix
+        Responders.error_response(env, status, message)
+        nil
+      end
+
+      # Parses a request body that must be a JSON object. Writes the error
+      # response and returns nil when the body is malformed or is not an
+      # object. Use with `|| next`.
+      def parse_json_object_body(
+        env,
+        body : String,
+        *,
+        status : Int32 = 422,
+        non_object_message : String = "Invalid JSON body — the request body must be a JSON object",
+        parse_error_prefix : String = "Invalid JSON body",
+        include_parse_detail : Bool = false,
+      ) : JSON::Any?
+        parsed = parse_json_body_value(env, body,
+          status: status,
+          parse_error_prefix: parse_error_prefix,
+          include_parse_detail: include_parse_detail)
+        return nil if parsed.nil?
+        return parsed if parsed.as_h?
+        Responders.error_response(env, status, non_object_message)
+        nil
+      end
+
       # Parses a JSON request body as a `JSON::Any`. Writes the 422 error
       # response and returns nil when the body is malformed. Use with
       # `|| next`.
       def parse_json_body(env, body : String) : JSON::Any?
-        JSON.parse(body)
-      rescue ex : JSON::Error
-        Responders.error_response(env, 422, "Invalid JSON: #{ex.message}")
-        nil
+        parse_json_body_value(env, body, parse_error_prefix: "Invalid JSON", include_parse_detail: true)
       end
 
       # Parses a request body that must be a JSON object. Writes the 422
       # error response and returns nil when the body is malformed or is not
       # an object. Use with `|| next`.
       def parse_json_object(env, body : String) : Hash(String, JSON::Any)?
-        JSON.parse(body).as_h? || begin
-          Responders.error_response(env, 422, "Request body must be a JSON object")
-          nil
-        end
-      rescue ex : JSON::Error
-        Responders.error_response(env, 422, "Invalid JSON: #{ex.message}")
-        nil
+        parsed = parse_json_object_body(env, body,
+          parse_error_prefix: "Invalid JSON",
+          include_parse_detail: true,
+          non_object_message: "Request body must be a JSON object") || return nil
+        parsed.as_h
       end
 
       # ── Auth context extraction ─────────────────────────────────────────

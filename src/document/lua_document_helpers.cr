@@ -10,6 +10,7 @@ require "./update"
 require "./delete"
 require "./list"
 require "../rbac"
+require "../util/qualified_ref"
 
 module Facet
   module Document
@@ -447,12 +448,7 @@ module Facet
         registration_domain : String,
         doc_type_arg : String,
       ) : {String, String}
-        parts = doc_type_arg.split('.', 2)
-        if parts.size == 2
-          {parts[0], parts[1]}
-        else
-          {registration_domain, doc_type_arg}
-        end
+        Util::QualifiedRef.split_doctype?(doc_type_arg) || {registration_domain, doc_type_arg}
       end
 
       # Resolves the doctype argument of a write (`document.create` / `update`
@@ -471,11 +467,12 @@ module Facet
         doc_type_arg : String,
         service_errors : Array(Facet::ServiceError)?,
       ) : String
-        parts = doc_type_arg.split('.', 2)
-        return doc_type_arg if parts.size == 1
-        return parts[1] if parts[0] == registration_domain
+        split = Util::QualifiedRef.split_doctype?(doc_type_arg)
+        return doc_type_arg unless split
+        domain, doctype = split
+        return doctype if domain == registration_domain
 
-        message = "Document writes take a bare same-domain doctype name: '#{doc_type_arg}' names domain '#{parts[0]}', but this script writes in its own domain '#{registration_domain}'"
+        message = "Document writes take a bare same-domain doctype name: '#{doc_type_arg}' names domain '#{domain}', but this script writes in its own domain '#{registration_domain}'"
         service_errors.try(&.push(Facet::ServiceError.new(422, message)))
         raise message
       end

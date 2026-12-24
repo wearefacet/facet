@@ -105,5 +105,86 @@ module Facet
         previous[b.size]
       end
     end
+
+    # Shared optional-attribute parsers for the definition grammar. A
+    # caller `extend StrictJson` to read attributes with one doctrine:
+    # absent key → nil, wrong type → `DefinitionError` (422), never a
+    # silent drop or a raw cast exception (B-12, B-37). A string value of
+    # `""` is an absent value and reads as nil.
+    module StrictJson
+      extend self
+
+      # Reads an optional string attribute. `label` prefixes the error
+      # message; nil keeps the bare `'key' must be ...` wording.
+      def optional_string(raw : JSON::Any | Hash(String, JSON::Any), key : String, label : String? = nil) : String?
+        value = raw[key]?
+        return nil if value.nil?
+        unless text = value.as_s?
+          raise type_error(label, key, "be a string", value)
+        end
+        text.empty? ? nil : text
+      end
+
+      # Same doctrine for booleans. The nil check is explicit because
+      # `false` is falsey in Crystal.
+      def optional_bool(raw : JSON::Any | Hash(String, JSON::Any), key : String, label : String? = nil) : Bool?
+        value = raw[key]?
+        return nil if value.nil?
+        flag = value.as_bool?
+        if flag.nil?
+          raise type_error(label, key, "be a boolean", value)
+        end
+        flag
+      end
+
+      def optional_int(raw : JSON::Any | Hash(String, JSON::Any), key : String, label : String? = nil) : Int64?
+        value = raw[key]?
+        return nil if value.nil?
+        unless number = value.as_i64?
+          raise type_error(label, key, "be an integer", value)
+        end
+        number
+      end
+
+      def optional_string_array(raw : JSON::Any | Hash(String, JSON::Any), key : String, label : String? = nil) : Array(String)?
+        value = raw[key]?
+        return nil if value.nil?
+        unless arr = value.as_a?
+          raise type_error(label, key, "be an array of strings", value)
+        end
+        arr.map do |entry|
+          unless text = entry.as_s?
+            raise type_error(label, key, "contain only strings", entry)
+          end
+          text
+        end
+      end
+
+      def optional_object(raw : JSON::Any | Hash(String, JSON::Any), key : String, label : String? = nil) : Hash(String, JSON::Any)?
+        value = raw[key]?
+        return nil if value.nil?
+        unless obj = value.as_h?
+          raise type_error(label, key, "be an object", value)
+        end
+        obj
+      end
+
+      # Reads a JSON object at `raw`, raising `DefinitionError` when it is
+      # not an object. When `known` is given, rejects keys outside it
+      # (B-13) — the shared shape guard of every definition parser.
+      def require_object(raw : JSON::Any, label : String, known : Indexable(String)? = nil) : Hash(String, JSON::Any)
+        h = raw.as_h?
+        unless h
+          raise DefinitionError.new("#{label} must be a JSON object (got #{StrictKeys.json_kind(raw)})")
+        end
+        StrictKeys.reject_unknown!(h, known, label) if known
+        h
+      end
+
+      private def type_error(label : String?, key : String, expected : String, value : JSON::Any) : DefinitionError
+        prefix = label ? "#{label}: " : ""
+        DefinitionError.new("#{prefix}'#{key}' must #{expected} (got #{StrictKeys.json_kind(value)})")
+      end
+    end
   end
 end

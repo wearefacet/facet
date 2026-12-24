@@ -10,6 +10,7 @@ require "../../database"
 require "../../doctype/definition_store"
 require "../../doctype/doctype_definition"
 require "../../error"
+require "../../util/qualified_ref"
 require "./archive"
 require "./batch_budget"
 require "./spool_document_source"
@@ -287,7 +288,7 @@ module Facet
         # dedicated `role_templates/` section carries the governing
         # templates — the same double-ship rule the document reader applies).
         private def self.captures_documents?(qualified_doctype : String) : Bool
-          domain_segment, _, _ = qualified_doctype.partition('.')
+          domain_segment, _ = Util::QualifiedRef.split_doctype(qualified_doctype)
           return false if domain_segment == "core"
           return false if qualified_doctype == "iam.RoleTemplate"
           true
@@ -304,7 +305,7 @@ module Facet
           limits : BatchBudget::Limits,
           & : Array(Archive::DocumentEntry) ->
         ) : Nil
-          domain_segment, _, doctype_segment = qualified_doctype.partition('.')
+          domain_segment, doctype_segment = Util::QualifiedRef.split_doctype(qualified_doctype)
           params = [domain_segment, doctype_segment] of ::DB::Any
           rows = [] of Archive::DocumentEntry
           accumulator = limits.accumulator("portable export")
@@ -512,7 +513,7 @@ module Facet
           lines.any? do |line|
             on_path = line.as_h?.try(&.["on"]?).try(&.as_s?)
             next false unless on_path
-            on_path.partition('.')[0] == source_domain
+            Util::QualifiedRef.domain_of(on_path) == source_domain
           end
         end
 

@@ -72,7 +72,7 @@ module Facet
           # in-process registry.
           Currency::Registry.ensure_fresh(db)
 
-          auth_context = rebuild_context(db, payload)
+          auth_context = payload.rebuild_context(db)
           authorization_fingerprint = HTTP::Caching.export_artifact_fingerprint(
             db, auth_context, payload.domain, payload.doc_type,
           )
@@ -113,6 +113,7 @@ module Facet
       # timezone (a load failure fails the job loud).
       class Payload
         include JSON::Serializable
+        include ImportExport::CallerContext::PayloadFields
 
         getter domain : String
         getter doc_type : String
@@ -132,20 +133,6 @@ module Facet
         def view_export? : Bool
           !columns.nil?
         end
-      end
-
-      # ── Execution-time context ───────────────────────────────────────
-
-      # Rebuilds the caller's `AuthContext` when the job runs — live role,
-      # app, and grant reads shared with the import handler through
-      # `ImportExport::CallerContext`.
-      private def rebuild_context(db : DB::Connection, payload : Payload) : RBAC::AuthContext
-        ImportExport::CallerContext.rebuild(db, ImportExport::CallerContext::Caller.new(
-          account_id: payload.account_id,
-          role_id: payload.role_id,
-          app_id: payload.app_id,
-          api_key_id: payload.api_key_id,
-        ))
       end
 
       # ── Outcome assembly ─────────────────────────────────────────────

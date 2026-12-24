@@ -8,9 +8,9 @@ require "../database"
 require "../error"
 require "../rbac"
 require "../rbac/write_enforcer"
-require "../artifact/store"
-require "../artifact/uploader"
 require "../jobs/handler"
+require "../jobs/expected_failure"
+require "../import_export/artifacts"
 require "../import_export/caller_context"
 require "../import_export/job_outcome"
 require "./archive"
@@ -50,7 +50,7 @@ module Facet
     # details — `{expected: true, details: [...]}`; the status route
     # drops the `expected` marker before it answers. A crash-class
     # failure (vanished artifact, database error) raises `Jobs::JobError`.
-    class UpgradeJob < Jobs::Handler
+    class UpgradeJob < Jobs::ExpectedFailureHandler
       KIND = "package_upgrade"
 
       def self.default_max_attempts : Int32
@@ -62,21 +62,15 @@ module Facet
 
       Log = ::Log.for("facet.package.upgrade_job")
 
-      record ExpectedFailure, message : String, details : Array(Facet::ValidationError)? = nil
-
-      private def expected_result(details : Array(Facet::ValidationError)?) : JSON::Any
-        body = {"expected" => JSON::Any.new(true)} of String => JSON::Any
-        body["details"] = JSON.parse(details.to_json) if details && !details.empty?
-        JSON.parse(body.to_json)
-      end
-
       def execute(job : Jobs::Job) : Jobs::Handler::Result
         payload = Payload.from_json(job.payload.to_json)
 
         Database.with_db(:read_write) do |db|
-          auth_context = rebuild_context(db, payload)
+          auth_context = payload.rebuild_context(db)
 
-          package_path = spool_package(db, payload)
+          package_path = ImportExport::Artifacts.spool(
+            db, payload.package_artifact_id, prefix: "facet-package-upgrade", label: "Package"
+          )
           begin
             outcome = apply_package(db, payload, auth_context, package_path)
           ensure
@@ -85,18 +79,9 @@ module Facet
 
           case outcome
           in Upgrade::Result
-            emit_success(db, payload, job.id, outcome)
-            Jobs::Handler::Result.new(
-              status: Jobs::Handler::Kind::Succeeded,
-              result: result_json(payload, outcome),
-            )
-          in ExpectedFailure
-            emit_failure(db, payload, job.id, outcome)
-            Jobs::Handler::Result.new(
-              status: Jobs::Handler::Kind::Failed,
-              error: outcome.message,
-              result: expected_result(outcome.details),
-            )
+            succeed(result_json(payload, outcome)) { emit_success(db, payload, job.id, outcome) }
+          in Jobs::ExpectedFailure
+            fail(outcome) { |failure| emit_failure(db, payload, job.id, failure) }
           end
         end
       end
@@ -105,6 +90,7 @@ module Facet
 
       class Payload
         include JSON::Serializable
+        include ImportExport::CallerContext::PayloadFields
 
         getter package_artifact_id : String
         getter package_name : String
@@ -116,16 +102,7 @@ module Facet
         getter api_key_id : String?
       end
 
-      # ── Execution-time context and gate ─────────────────────────────
-
-      private def rebuild_context(db : DB::Connection, payload : Payload) : RBAC::AuthContext
-        ImportExport::CallerContext.rebuild(db, ImportExport::CallerContext::Caller.new(
-          account_id: payload.account_id,
-          role_id: payload.role_id,
-          app_id: payload.app_id,
-          api_key_id: payload.api_key_id,
-        ))
-      end
+      # ── Execution-time gate ──────────────────────────────────────────
 
       # The same gate decision the enqueue route holds: existing surfaces
       # need `update`, new surfaces need `create`.
@@ -146,19 +123,19 @@ module Facet
         payload : Payload,
         auth_context : RBAC::AuthContext,
         package_path : String,
-      ) : Upgrade::Result | ExpectedFailure
+      ) : Upgrade::Result | Jobs::ExpectedFailure
         envelope = read_envelope(package_path)
-        return envelope if envelope.is_a?(ExpectedFailure)
+        return envelope if envelope.is_a?(Jobs::ExpectedFailure)
 
         begin
           if gate_message = denied_message(db, auth_context, envelope)
-            return ExpectedFailure.new(gate_message)
+            return Jobs::ExpectedFailure.new(gate_message)
           end
 
           result = Upgrade.call(db, envelope, payload.account_id, payload.allow_partial?, caller: auth_context)
           case result
           in Facet::ServiceError
-            ExpectedFailure.new(result.message, result.details)
+            Jobs::ExpectedFailure.new(result.message, result.details)
           in Upgrade::Result
             result
           end
@@ -167,30 +144,12 @@ module Facet
         end
       end
 
-      private def read_envelope(package_path : String) : Archive::Envelope | ExpectedFailure
+      private def read_envelope(package_path : String) : Archive::Envelope | Jobs::ExpectedFailure
         begin
           Archive.read(package_path)
         rescue ex : Error
-          ExpectedFailure.new("Unreadable package: #{ex.message}")
+          Jobs::ExpectedFailure.new("Unreadable package: #{ex.message}")
         end
-      end
-
-      # ── Artifact reads ───────────────────────────────────────────────
-
-      private def spool_package(db : DB::Connection, payload : Payload) : String
-        artifact = Artifact::Store.find_artifact(db, payload.package_artifact_id)
-        raise Jobs::JobError.new("Package artifact #{payload.package_artifact_id} is gone") if artifact.nil? || artifact.deleted_at
-
-        path = File.tempname("facet-package-upgrade")
-        io = Artifact::Uploader.open(artifact.path)
-        begin
-          File.open(path, "wb") do |f|
-            IO.copy(io, f)
-          end
-        ensure
-          io.close
-        end
-        path
       end
 
       # ── Outcome assembly ─────────────────────────────────────────────
@@ -258,13 +217,9 @@ module Facet
         db : DB::Connection,
         payload : Payload,
         job_id : String,
-        failure : ExpectedFailure,
+        failure : Jobs::ExpectedFailure,
       ) : Nil
-        detail = detail_hash(payload, job_id)
-        detail["error"] = JSON::Any.new(failure.message)
-        if details = failure.details
-          detail["details"] = JSON.parse(details.to_json) unless details.empty?
-        end
+        detail = failure.merge_into(detail_hash(payload, job_id))
 
         ImportExport::JobOutcome.emit(
           db,
@@ -283,7 +238,7 @@ module Facet
               "package" => payload.package_name,
               "version" => payload.package_version,
               "error"   => failure.message,
-              "details" => failure.details.try(&.empty?) ? nil : failure.details,
+              "details" => failure.details_json,
               "status"  => "/Api/core/Package/install/#{job_id}",
             }.to_json),
           },

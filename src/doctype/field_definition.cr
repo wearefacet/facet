@@ -18,6 +18,8 @@ module Facet
     # When `type` is omitted but `doctype` is present, the field is
     # implicitly a `Reference`.
     class FieldDefinition
+      extend StrictJson
+
       # ── Identity / type ────────────────────────────────────────────────
 
       # The field type. If `nil` and `doctype` is set, treated as Reference.
@@ -301,13 +303,7 @@ module Facet
       # callers outside a definition body omit it.
       def self.from_json(raw : JSON::Any, path : String? = nil) : self
         label = field_label(path)
-        raw_h = raw.as_h?
-        unless raw_h
-          raise DefinitionError.new(
-            "#{label} must be a JSON object (got #{StrictKeys.json_kind(raw)})"
-          )
-        end
-        StrictKeys.reject_unknown!(raw_h, KNOWN_KEYS, label)
+        require_object(raw, label, KNOWN_KEYS)
 
         type_str = parse_type_name(raw, label)
         doctype_str = optional_string(raw, "doctype", label)
@@ -356,74 +352,6 @@ module Facet
           properties: raw["properties"]?.try { |v| parse_properties(v, path, label) },
           dictionary_value: dict_value_def
         )
-      end
-
-      # Reads an optional string attribute on a field. The same doctrine as
-      # the definition-level parser: absent key → nil, empty string → nil
-      # (an empty value is an absent value), wrong type → 422 naming the
-      # field path — never a silent drop (B-37).
-      private def self.optional_string(raw : JSON::Any, key : String, label : String) : String?
-        value = raw[key]?
-        return nil if value.nil?
-        unless text = value.as_s?
-          raise DefinitionError.new("#{label}: '#{key}' must be a string (got #{StrictKeys.json_kind(value)})")
-        end
-        text.empty? ? nil : text
-      end
-
-      # Same doctrine for booleans: absent → nil, wrong type → 422. The
-      # nil check must be explicit — truthiness (`unless flag = ...`)
-      # would also fire on a legitimate `false`, which is falsey in
-      # Crystal. The raising `as_bool` used here previously escaped as a
-      # 500.
-      private def self.optional_bool(raw : JSON::Any, key : String, label : String) : Bool?
-        value = raw[key]?
-        return nil if value.nil?
-        flag = value.as_bool?
-        if flag.nil?
-          raise DefinitionError.new("#{label}: '#{key}' must be a boolean (got #{StrictKeys.json_kind(value)})")
-        end
-        flag
-      end
-
-      # Same doctrine for integers: absent → nil, wrong type → 422. The
-      # raising `as_i64` used here previously escaped as a 500.
-      private def self.optional_int(raw : JSON::Any, key : String, label : String) : Int64?
-        value = raw[key]?
-        return nil if value.nil?
-        unless number = value.as_i64?
-          raise DefinitionError.new("#{label}: '#{key}' must be an integer (got #{StrictKeys.json_kind(value)})")
-        end
-        number
-      end
-
-      # Same doctrine for string arrays: absent → nil, non-array or a
-      # non-string entry → 422. The raising `as_a` / `as_s` used here
-      # previously escaped as a 500.
-      private def self.optional_string_array(raw : JSON::Any, key : String, label : String) : Array(String)?
-        value = raw[key]?
-        return nil if value.nil?
-        unless arr = value.as_a?
-          raise DefinitionError.new("#{label}: '#{key}' must be an array of strings (got #{StrictKeys.json_kind(value)})")
-        end
-        arr.map do |entry|
-          unless text = entry.as_s?
-            raise DefinitionError.new("#{label}: '#{key}' must contain only strings (got #{StrictKeys.json_kind(entry)})")
-          end
-          text
-        end
-      end
-
-      # Same doctrine for object attributes (`filter`): absent → nil,
-      # non-object → 422. The raising `as_h` used here previously escaped
-      # as a 500.
-      private def self.optional_object(raw : JSON::Any, key : String, label : String) : Hash(String, JSON::Any)?
-        value = raw[key]?
-        return nil if value.nil?
-        unless obj = value.as_h?
-          raise DefinitionError.new("#{label}: '#{key}' must be an object (got #{StrictKeys.json_kind(value)})")
-        end
-        obj
       end
 
       # Renders the bare field path as the location a field-level error

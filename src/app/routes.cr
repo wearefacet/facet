@@ -53,7 +53,7 @@ module Facet
 
           case result
           in Facet::ServiceError
-            HTTP::Helpers.error_response(env, result.status, result.message)
+            HTTP::Helpers.write_service_error(env, result)
           in ApiKeys::Issued
             HTTP::Helpers.write_json(env, 201, {
               id:                 result.id,
@@ -84,7 +84,7 @@ module Facet
 
           case result
           in Facet::ServiceError
-            HTTP::Helpers.error_response(env, result.status, result.message)
+            HTTP::Helpers.write_service_error(env, result)
           in Nil
             HTTP::Helpers.write_json(env, 200, {active: false})
           in ApiKeys::Active
@@ -121,7 +121,7 @@ module Facet
 
           case result
           in Facet::ServiceError
-            HTTP::Helpers.error_response(env, result.status, result.message)
+            HTTP::Helpers.write_service_error(env, result)
           in Bool
             HTTP::Helpers.write_json(env, 200, {revoked: result})
           end

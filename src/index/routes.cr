@@ -64,7 +64,7 @@ module Facet
         parsed = HTTP::Helpers.query_body_json(env) || return
         result = HTTP::ListRequest.from_json(parsed, strict: true)
         if result.is_a?(Facet::ServiceError)
-          HTTP::Helpers.error_response(env, result.status, result.message)
+          HTTP::Helpers.write_service_error(env, result)
           return
         end
         render_list(env, result)
@@ -99,7 +99,7 @@ module Facet
             meta: {count: count, more: result.more},
           }.to_json
         in Facet::ServiceError
-          HTTP::Helpers.error_response(env, result.status, result.message)
+          HTTP::Helpers.write_service_error(env, result)
         end
       end
 

@@ -16,6 +16,8 @@ module Facet
     # The relationship name (the key in the `sidecars` map) is used for
     # HTTP routing — e.g. `/Api/crm/Contact/:id/comments/:sidecar_id`.
     struct SidecarRef
+      extend StrictJson
+
       # The target sidecar doctype, always qualified (e.g. `"core.Comment"`).
       getter doctype : String
 
@@ -53,13 +55,7 @@ module Facet
       # definition body omit it.
       def self.from_json(raw : JSON::Any, path : String? = nil) : self
         label = path || "sidecar entry"
-        h = raw.as_h?
-        unless h
-          raise DefinitionError.new(
-            "#{label} must be a JSON object (got #{StrictKeys.json_kind(raw)})"
-          )
-        end
-        StrictKeys.reject_unknown!(h, KNOWN_KEYS, label)
+        h = require_object(raw, label, KNOWN_KEYS)
 
         doctype_raw = h["doctype"]?
         if doctype_raw.nil?
@@ -78,28 +74,6 @@ module Facet
         order_val = optional_int(h, "order", label) || 0
         label_val = optional_string(h, "label", label)
         new(doctype: doctype_val, column: column_val, order: order_val.to_i32, label: label_val)
-      end
-
-      # Same doctrine as the field parser: absent or empty string → nil,
-      # wrong type → 422. The raising `as_s` / `as_i` casts used here
-      # previously escaped as a 500, and an empty `column` bypassed the
-      # `target` default instead of meaning "no override".
-      private def self.optional_string(h : Hash(String, JSON::Any), key : String, label : String) : String?
-        value = h[key]?
-        return nil if value.nil?
-        unless text = value.as_s?
-          raise DefinitionError.new("#{label}: '#{key}' must be a string (got #{StrictKeys.json_kind(value)})")
-        end
-        text.empty? ? nil : text
-      end
-
-      private def self.optional_int(h : Hash(String, JSON::Any), key : String, label : String) : Int64?
-        value = h[key]?
-        return nil if value.nil?
-        unless number = value.as_i64?
-          raise DefinitionError.new("#{label}: '#{key}' must be an integer (got #{StrictKeys.json_kind(value)})")
-        end
-        number
       end
 
       # Serialise to JSON. `order` and `label` are emitted only when set —

@@ -33,6 +33,8 @@ module Facet
     # - `actions` cannot be named `"validate"`, `"create"`, or `"update"`
     #   (these are reserved).
     struct DoctypeDefinition
+      extend StrictJson
+
       # ── Identity ──────────────────────────────────────────────────────
 
       # The doctype name, always CamelCase (e.g. `"WorkOrder"`).
@@ -251,14 +253,7 @@ module Facet
         # shape (array, scalar, null) answers a 422 naming the got-type —
         # `JSON::Any#[]?` would otherwise raise a bare `RuntimeError` and
         # surface as an HTTP 500.
-        raw_h = raw.as_h?
-        unless raw_h
-          raise DefinitionError.new(
-            "doctype definition must be a JSON object (got #{json_kind(raw)})"
-          )
-        end
-
-        StrictKeys.reject_unknown!(raw_h, KNOWN_KEYS, "doctype definition")
+        require_object(raw, "doctype definition", KNOWN_KEYS)
 
         doctype_val = parse_identity(raw)
         domain_val = parse_domain(raw)
@@ -396,36 +391,6 @@ module Facet
       # renders the got-type with the same wording.
       private def self.json_kind(value : JSON::Any) : String
         StrictKeys.json_kind(value)
-      end
-
-      # Reads an optional string property. The canonical optional-text
-      # parser for the definition grammar: absent key → nil, empty string →
-      # nil (an empty value is an absent value — the same doctrine as
-      # `label`, so no consumer ever has to handle "" beside nil), raises
-      # when present but not a string — a wrong-typed value must answer
-      # 422, never silently drop (same contract as `parse_search` /
-      # `parse_color`).
-      private def self.optional_string(raw : JSON::Any, key : String) : String?
-        value = raw[key]?
-        return nil if value.nil?
-        unless text = value.as_s?
-          raise DefinitionError.new("'#{key}' must be a string (got #{json_kind(value)})")
-        end
-        return nil if text.empty?
-        text
-      end
-
-      # Same contract as `optional_string` for boolean properties. The nil
-      # check must be explicit — truthiness (`unless flag = ...`) would also
-      # fire on a legitimate `false`, which is falsey in Crystal.
-      private def self.optional_bool(raw : JSON::Any, key : String) : Bool?
-        value = raw[key]?
-        return nil if value.nil?
-        flag = value.as_bool?
-        if flag.nil?
-          raise DefinitionError.new("'#{key}' must be a boolean (got #{json_kind(value)})")
-        end
-        flag
       end
 
       # Shared map-parsing shape for `fields`, `children`, `sidecars`, and

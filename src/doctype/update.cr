@@ -7,6 +7,7 @@ require "pg"
 require "../database"
 require "../mutation"
 require "../index"
+require "../util/qualified_ref"
 require "./doctype_definition"
 require "./definition_store"
 require "./structure"
@@ -102,8 +103,7 @@ module Facet
         target_deleted : Bool,
       ) : Result | Facet::ServiceError
         Facet::Telemetry.trace "doctype.update" do |span|
-          domain = doctype_id.split('.')[0]
-          dtype = doctype_id.split('.')[1]
+          domain, dtype = Util::QualifiedRef.split_doctype(doctype_id)
           span["domain"] = domain
           span["doc_type"] = dtype
 

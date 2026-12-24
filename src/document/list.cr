@@ -599,7 +599,7 @@ module Facet
         # holds the folded display_name (the write-path fallback, B-115) and
         # the bare `search` filter is pulled out and re-added as a search /
         # display_name / id contains probe so the picker keeps working there.
-        leaks = shared_column_leaks(definition, auth_context)
+        leaks = RBAC::FieldVisibility.shared_column_leaks(definition, auth_context)
         filters_for_compile : Hash(String, JSON::Any) = filters
         search_fallback : JSON::Any? = nil
         leaked_search : JSON::Any? = nil
@@ -1207,7 +1207,7 @@ module Facet
         auth_context : RBAC::AuthContext,
         definition : Doctype::DoctypeDefinition,
       ) : Array(Mutation::Client::Projection)
-        leaks = shared_column_leaks(definition, auth_context)
+        leaks = RBAC::FieldVisibility.shared_column_leaks(definition, auth_context)
         resolver = DisplayName::DatabaseReferenceResolver.new(db)
         items.map do |item|
           masked_content = RBAC::ReadEnforcer.mask_content(item.content, auth_context, definition)
@@ -1242,15 +1242,6 @@ module Facet
           created_by: item.created_by,
           last_updated_by: item.last_updated_by,
         )
-      end
-
-      # Returns whether the doctype's shared `display_name` / `search` columns
-      # expose hidden tagged fields to this caller.
-      private def self.shared_column_leaks(
-        definition : Doctype::DoctypeDefinition,
-        auth_context : RBAC::AuthContext,
-      ) : NamedTuple(display_name: Bool, search: Bool)
-        Doctype::Validation.shared_column_leaks(definition, RBAC::FieldVisibility.visible_tags_for(auth_context, definition))
       end
 
       # Applies the field-level read mask to each item. Extracted so `call`

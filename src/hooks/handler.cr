@@ -8,6 +8,7 @@ require "../database"
 require "../event/publisher"
 require "../rbac"
 require "../grants"
+require "../util/qualified_ref"
 require "./registry"
 require "./executor"
 
@@ -315,12 +316,9 @@ module Facet
       end
 
       private def parse_qualified(qualified : String) : {String?, String?}
-        parts = qualified.split('.', 2)
-        if parts.size == 2
-          {parts[0], parts[1]}
-        else
-          {nil, nil}
-        end
+        split = Util::QualifiedRef.split_doctype?(qualified)
+        return {nil, nil} unless split
+        {split[0], split[1]}
       end
     end
   end

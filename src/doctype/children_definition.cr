@@ -24,6 +24,8 @@ module Facet
     # The relationship name (the key in the `children` map) is used for
     # HTTP routing — e.g. `/Api/hr/Employee/:id/career_events/:child_id`.
     struct ChildrenDefinition
+      extend StrictJson
+
       # The target doctype for this child relationship (e.g. `"CareerEvent"`).
       getter doctype : String
 
@@ -53,13 +55,7 @@ module Facet
       # a definition body omit it.
       def self.from_json(raw : JSON::Any, path : String? = nil) : self
         label = path || "children entry"
-        h = raw.as_h?
-        unless h
-          raise DefinitionError.new(
-            "#{label} must be a JSON object (got #{StrictKeys.json_kind(raw)})"
-          )
-        end
-        StrictKeys.reject_unknown!(h, KNOWN_KEYS, label)
+        h = require_object(raw, label, KNOWN_KEYS)
 
         doctype_raw = h["doctype"]?
         if doctype_raw.nil?
@@ -81,28 +77,6 @@ module Facet
           collection: optional_bool(h, "collection", label) != false,
           description: optional_string(h, "description", label)
         )
-      end
-
-      # Same doctrine as the field parser: absent or empty string → nil,
-      # wrong type → 422. The raising `as_bool` / `as_s` casts used here
-      # previously escaped as a 500.
-      private def self.optional_bool(h : Hash(String, JSON::Any), key : String, label : String) : Bool?
-        value = h[key]?
-        return nil if value.nil?
-        flag = value.as_bool?
-        if flag.nil?
-          raise DefinitionError.new("#{label}: '#{key}' must be a boolean (got #{StrictKeys.json_kind(value)})")
-        end
-        flag
-      end
-
-      private def self.optional_string(h : Hash(String, JSON::Any), key : String, label : String) : String?
-        value = h[key]?
-        return nil if value.nil?
-        unless text = value.as_s?
-          raise DefinitionError.new("#{label}: '#{key}' must be a string (got #{StrictKeys.json_kind(value)})")
-        end
-        text.empty? ? nil : text
       end
 
       # Serialise to JSON.

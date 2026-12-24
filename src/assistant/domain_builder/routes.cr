@@ -234,7 +234,7 @@ module Facet
             env.response.status_code = 201
             env.response.print({data: Facet::Assistant::Conversation.api_hash(record)}.to_json)
           when Facet::ServiceError
-            Facet::HTTP::Helpers.error_response(env, result.status, result.message)
+            Facet::HTTP::Helpers.write_service_error(env, result)
           else
             # Unreachable — the transaction's result union narrows above.
             Facet::HTTP::Helpers.error_response(env, 500, "Unexpected result type")

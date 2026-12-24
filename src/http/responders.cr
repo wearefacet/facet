@@ -256,6 +256,13 @@ module Facet
         ""
       end
 
+      # Writes a `Facet::ServiceError` as its JSON error response. A thin
+      # adapter over `error_response` that carries the error's optional
+      # `details` and `meta`, so every route renders the same error shape.
+      def write_service_error(env, error : Facet::ServiceError) : String
+        error_response(env, error.status, error.message, error.details, error.meta)
+      end
+
       # Sets the status, prints any payload as JSON, and returns an empty
       # string for the route value (same convention as `error_response`:
       # the body must already be on the response). A pre-rendered JSON
@@ -395,7 +402,7 @@ module Facet
           resolve_updated_doctype_projection(env, result.mutation_id, db)
         in Facet::ServiceError
           env.response.headers["X-Document-Deleted"] = "true" if result.status == 410
-          error_response(env, result.status, result.message, result.details, result.meta)
+          write_service_error(env, result)
         end
       end
 
@@ -541,7 +548,7 @@ module Facet
             meta: {count: count, more: result.more},
           }.to_json
         in Facet::ServiceError
-          error_response(env, result.status, result.message)
+          write_service_error(env, result)
         end
       end
 
@@ -592,7 +599,7 @@ module Facet
             end,
           }.to_json
         in Facet::ServiceError
-          error_response(env, result.status, result.message)
+          write_service_error(env, result)
         end
       end
 

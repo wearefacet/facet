@@ -7,11 +7,13 @@ require "../config"
 require "../database"
 require "../http/helpers"
 require "../jobs/manager"
+require "../jobs/route_support"
 require "../rbac"
 require "../rbac/write_enforcer"
 require "../replication/backfill_job"
 require "../util/script_helpers"
 require "../util/pagination"
+require "../util/qualified_ref"
 require "./ahead_migration_job"
 require "./reproject_cancel"
 require "./reproject_job"
@@ -48,6 +50,8 @@ module Facet
     # It refuses a doctype with no replicate field (`422`) — a no-op job is
     # never queued.
     module MaintenanceRoutes
+      extend Jobs::RouteSupport
+
       # The job kinds this surface owns, for the jobs-list filter.
       JOB_KINDS = [ReprojectJob::KIND, AheadMigrationJob::KIND, Replication::BackfillJob::KIND]
 
@@ -86,7 +90,7 @@ module Facet
         return error(env, 422, "Maintenance is not available in preview mode") if auth.preview?
 
         qualified = env.params.url["id"]
-        parts = split_qualified(qualified)
+        parts = Util::QualifiedRef.split_doctype?(qualified)
         return error(env, 422, "Invalid doctype id '#{qualified}' (expected 'domain.Doctype')") if parts.nil?
         domain = parts[0]
         doc_type = parts[1]
@@ -102,7 +106,7 @@ module Facet
           job_enqueued?(db, kind, domain, doc_type)
         end
         case checked
-        in Facet::ServiceError then return error(env, checked.status, checked.message)
+        in Facet::ServiceError then return error(env, checked)
         in Bool                then return error(env, 409, "#{job_label(kind)} for #{qualified} is already pending or running — wait for it to finish or read the jobs list") if checked
         end
 
@@ -120,11 +124,7 @@ module Facet
           payload = merge_payload(payload, run_id, definition_state)
         end
         job_id = enqueue_job(kind, payload)
-
-        HTTP::Helpers.write_json(env, 202, {
-          job_id:     job_id,
-          status_url: "/Api/core/DocType/#{qualified}/maintenance_jobs",
-        })
+        enqueue_body(env, job_id, "/Api/core/DocType/#{qualified}/maintenance_jobs")
       end
 
       # The human label the 409 dedupe message names. The raw kind is an
@@ -182,33 +182,6 @@ module Facet
           kind, domain, doc_type, as: Int32) ? true : false
       end
 
-      # Enqueues through the jobs manager when the subsystem is up and
-      # falls back to a direct row insert in enqueue-only mode — the same
-      # shim the import/export routes run. `max_attempts: 1`: a job runs
-      # once, the operator fixes the input and submits again.
-      private def self.enqueue_job(kind : String, payload : JSON::Any) : String
-        lease_ttl_s = Config.instance.jobs.long_lease_ttl_s
-
-        if mgr = Jobs::Manager.instance
-          mgr.enqueue(kind, payload,
-            max_attempts: 1,
-            backoff: [] of Int32,
-            lease_ttl_s: lease_ttl_s,
-          )
-        else
-          Database.with_db do |db|
-            id = Util::ScriptHelpers.ulid
-            Jobs::Queries.insert(
-              db, id, kind, payload,
-              max_attempts: 1,
-              backoff: [] of Int32,
-              lease_ttl_s: lease_ttl_s,
-            )
-            id
-          end
-        end
-      end
-
       # The payload: coordinates and identity references only. `role_id` is
       # the enqueuer's qualified `iam.Roles` reference — display data for
       # the jobs table, never re-resolved for authorization.
@@ -250,7 +223,7 @@ module Facet
       private def self.handle_status(env)
         auth = HTTP::Helpers.auth_context(env)
         qualified = env.params.url["id"]
-        parts = split_qualified(qualified)
+        parts = Util::QualifiedRef.split_doctype?(qualified)
         return error(env, 422, "Invalid doctype id '#{qualified}' (expected 'domain.Doctype')") if parts.nil?
         domain = parts[0]
         doc_type = parts[1]
@@ -269,7 +242,7 @@ module Facet
             defn.replicated_field_names.size,
           )
         end
-        return error(env, result.status, result.message) if result.is_a?(Facet::ServiceError)
+        return error(env, result) if result.is_a?(Facet::ServiceError)
 
         HTTP::Helpers.write_json(env, 200, {
           doctype_id:        qualified,
@@ -317,7 +290,7 @@ module Facet
       private def self.handle_jobs(env)
         auth = HTTP::Helpers.auth_context(env)
         qualified = env.params.url["id"]
-        parts = split_qualified(qualified)
+        parts = Util::QualifiedRef.split_doctype?(qualified)
         return error(env, 422, "Invalid doctype id '#{qualified}' (expected 'domain.Doctype')") if parts.nil?
         domain = parts[0]
         doc_type = parts[1]
@@ -332,7 +305,7 @@ module Facet
         gate = Database.with_db(:read_only) do |db|
           enqueue_gate(db, qualified, auth)
         end
-        return error(env, gate.status, gate.message) if gate.is_a?(Facet::ServiceError)
+        return error(env, gate) if gate.is_a?(Facet::ServiceError)
 
         rows = Database.with_db(:read_only) do |db|
           fetch_jobs(db, domain, doc_type, items, offset)
@@ -438,14 +411,6 @@ module Facet
 
       # ── Shared helpers ──────────────────────────────────────────────────
 
-      # Splits a qualified doctype id into its domain and doctype parts.
-      # Returns `nil` when the id carries no dot or starts with one.
-      private def self.split_qualified(qualified : String) : {String, String}?
-        dot = qualified.index('.')
-        return nil if dot.nil? || dot.zero?
-        {qualified[0...dot], qualified[(dot + 1)..]}
-      end
-
       # Page/items from the query string. `items` caps at 100; a
       # non-numeric or non-positive value answers `422` through the `nil`
       # return.
@@ -455,10 +420,6 @@ module Facet
         return nil if page.nil? || items.nil? || page < 1 || items < 1
 
         {page, Math.min(items, 100)}
-      end
-
-      private def self.error(env, status : Int32, message : String)
-        HTTP::Helpers.error_response(env, status, message)
       end
     end
   end

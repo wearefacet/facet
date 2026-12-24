@@ -5,6 +5,7 @@ require "json"
 require "pg"
 require "../util/cache_freshness"
 require "../util/bounded_cache"
+require "../util/qualified_ref"
 require "./doctype_definition"
 require "../mutation/client"
 require "../error"
@@ -219,6 +220,39 @@ module Facet
         fetch(db, doctype_id) || Facet::ServiceError.new(status, message || "Unknown doctype: #{doctype_id}")
       end
 
+      # Resolves a caller-supplied qualified doctype (`domain.Doctype`) to its
+      # parts and definition. Returns the shared `400` for a malformed name
+      # and `404` for an unknown doctype.
+      def self.resolve_qualified(
+        db : DB::Connection,
+        qualified_doctype : String,
+      ) : {String, String, DoctypeDefinition} | Facet::ServiceError
+        split = Util::QualifiedRef.split_doctype?(qualified_doctype)
+        return invalid_qualified_error(qualified_doctype) unless split
+        domain, doc_type = split
+
+        defn = fetch(db, qualified_doctype)
+        return not_found_error(qualified_doctype) unless defn
+        {domain, doc_type, defn}
+      end
+
+      # Same as `resolve_qualified`, but fetches the definition and its row
+      # state in one uncached read (the drift anchor `Doctype::Reproject`
+      # needs).
+      def self.resolve_qualified_with_state(
+        db : DB::Connection,
+        qualified_doctype : String,
+      ) : {String, String, DoctypeDefinition, String} | Facet::ServiceError
+        split = Util::QualifiedRef.split_doctype?(qualified_doctype)
+        return invalid_qualified_error(qualified_doctype) unless split
+        domain, doc_type = split
+
+        fetched = fetch_with_state(db, qualified_doctype)
+        return not_found_error(qualified_doctype) unless fetched
+        defn, state = fetched
+        {domain, doc_type, defn, state}
+      end
+
       # Fetches a definition bypassing all caches (for doctype updates
       # that need to see the latest persisted state).
       def self.fetch_uncached(
@@ -345,6 +379,14 @@ module Facet
       end
 
       # ── Private ──────────────────────────────────────────────────────
+
+      private def self.invalid_qualified_error(qualified_doctype : String) : Facet::ServiceError
+        Facet::ServiceError.new(400, "Invalid qualified doctype '#{qualified_doctype}' (expected 'domain.Doctype')")
+      end
+
+      private def self.not_found_error(qualified_doctype : String) : Facet::ServiceError
+        Facet::ServiceError.new(404, "Doctype #{qualified_doctype} not found")
+      end
 
       # Loads a doctype definition from the database.
       private def self.load_from_db(

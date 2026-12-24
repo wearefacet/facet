@@ -108,14 +108,11 @@ module Facet
         body = Helpers.require_body(env)
         return Helpers.error_response(env, 422, "Request body is required") if body.nil?
 
-        parsed = begin
-          JSON.parse(body)
-        rescue ex : JSON::ParseException
-          return Helpers.error_response(env, 422, "Invalid JSON body: #{ex.message}")
-        end
-
-        obj = parsed.as_h?
-        return Helpers.error_response(env, 422, "Request body must be a JSON object") if obj.nil?
+        parsed = Helpers.parse_json_object_body(env, body,
+          include_parse_detail: true,
+          non_object_message: "Request body must be a JSON object")
+        return "" if parsed.nil?
+        obj = parsed.as_h? || return ""
 
         domain = obj["domain"]?.try(&.as_s?)
         doctype = obj["doctype"]?.try(&.as_s?)

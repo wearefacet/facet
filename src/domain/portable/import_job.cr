@@ -6,9 +6,9 @@ require "log"
 require "../../database"
 require "../../rbac"
 require "../../util/projections"
-require "../../artifact/store"
-require "../../artifact/uploader"
 require "../../jobs/handler"
+require "../../jobs/expected_failure"
+require "../../import_export/artifacts"
 require "../../import_export/caller_context"
 require "../../import_export/job_outcome"
 require "./archive"
@@ -48,7 +48,7 @@ module Facet
       # status route drops the `expected` marker before it answers and
       # surfaces `details`. A crash-class failure (vanished artifact,
       # database error) raises `Jobs::JobError` or propagates.
-      class ImportJob < Jobs::Handler
+      class ImportJob < Jobs::ExpectedFailureHandler
         KIND = "domain_import"
 
         # A job runs once — no automatic retry, per the import/export design.
@@ -65,21 +65,8 @@ module Facet
         Log = ::Log.for("facet.domain.portable.import_job")
 
         # One expected failure: a deterministic user-facing rejection.
-        # The transaction rolled back — nothing was imported. `details`
-        # carries the structured `ValidationError`s when the refusal has
-        # them (a schema or authoring gate names each offending field);
-        # the status route surfaces them next to the message.
-        record ExpectedFailure, message : String, details : Array(Facet::ValidationError)? = nil
-
-        # The expected-failure result: the `expected` marker the wait mode
-        # maps to a `422`, plus the structured `details` for the status
-        # route. The marker is internal — the status route drops it.
-        private def expected_result(details : Array(Facet::ValidationError)?) : JSON::Any
-          body = {"expected" => JSON::Any.new(true)} of String => JSON::Any
-          body["details"] = JSON.parse(details.to_json) if details && !details.empty?
-          JSON.parse(body.to_json)
-        end
-
+        # The transaction rolled back — nothing was imported.
+        #
         # Executes one claimed import row. Expected failures return a
         # `Failed` result. An unexpected exception propagates and the
         # worker turns it into a `Failed` result (the handler contract).
@@ -87,26 +74,18 @@ module Facet
           payload = Payload.from_json(job.payload.to_json)
 
           Database.with_db(:read_write) do |db|
-            auth_context = rebuild_context(db, payload)
-
-            bundle_path = spool_bundle(db, payload)
+            auth_context = payload.rebuild_context(db)
+            bundle_path = ImportExport::Artifacts.spool(
+              db, payload.bundle_artifact_id, prefix: "facet-domain-import", label: "Import bundle"
+            )
             begin
               outcome = apply_bundle(db, payload, auth_context, bundle_path)
 
               case outcome
               in Import::Result
-                emit_success(db, payload, job.id, outcome)
-                Jobs::Handler::Result.new(
-                  status: Jobs::Handler::Kind::Succeeded,
-                  result: result_json(outcome),
-                )
-              in ExpectedFailure
-                emit_failure(db, payload, job.id, outcome)
-                Jobs::Handler::Result.new(
-                  status: Jobs::Handler::Kind::Failed,
-                  error: outcome.message,
-                  result: expected_result(outcome.details),
-                )
+                succeed(result_json(outcome)) { emit_success(db, payload, job.id, outcome) }
+              in Jobs::ExpectedFailure
+                fail(outcome) { |failure| emit_failure(db, payload, job.id, failure) }
               end
             ensure
               File.delete?(bundle_path)
@@ -122,6 +101,7 @@ module Facet
         # branch instead of the fresh-create branch.
         class Payload
           include JSON::Serializable
+          include ImportExport::CallerContext::PayloadFields
 
           getter bundle_artifact_id : String
           getter source_domain : String
@@ -133,16 +113,7 @@ module Facet
           getter api_key_id : String?
         end
 
-        # ── Execution-time context and gate ─────────────────────────────
-
-        private def rebuild_context(db : DB::Connection, payload : Payload) : RBAC::AuthContext
-          ImportExport::CallerContext.rebuild(db, ImportExport::CallerContext::Caller.new(
-            account_id: payload.account_id,
-            role_id: payload.role_id,
-            app_id: payload.app_id,
-            api_key_id: payload.api_key_id,
-          ))
-        end
+        # ── Execution-time gate ─────────────────────────────────────────
 
         # The write gate re-runs at execution time against the resolved
         # target: update permission on the existing `core.Domain`
@@ -173,13 +144,13 @@ module Facet
           payload : Payload,
           auth_context : RBAC::AuthContext,
           bundle_path : String,
-        ) : Import::Result | ExpectedFailure
+        ) : Import::Result | Jobs::ExpectedFailure
           bundle = read_bundle(bundle_path)
-          return bundle if bundle.is_a?(ExpectedFailure)
+          return bundle if bundle.is_a?(Jobs::ExpectedFailure)
 
           begin
             unless bundle.documents.empty?
-              return ExpectedFailure.new(
+              return Jobs::ExpectedFailure.new(
                 "Bundle carries document data — import over HTTP is definition-only"
               )
             end
@@ -187,16 +158,16 @@ module Facet
             target = payload.into || bundle.source_domain
             target_exists = Util::Projections.exists?(db, "core", "Domain", target)
             gate_message = denied_write_message(db, auth_context, target, target_exists && payload.merge?)
-            return ExpectedFailure.new(gate_message) if gate_message
+            return Jobs::ExpectedFailure.new(gate_message) if gate_message
 
             if preflight = Import.authorization_error(db, bundle, target, target_exists && payload.merge?, auth_context)
-              return ExpectedFailure.new(preflight.message, preflight.details)
+              return Jobs::ExpectedFailure.new(preflight.message, preflight.details)
             end
 
             result = Import.call(db, bundle, merge: payload.merge?, into: payload.into)
             case result
             in Facet::ServiceError
-              ExpectedFailure.new(result.message, result.details)
+              Jobs::ExpectedFailure.new(result.message, result.details)
             in Import::Result
               result
             end
@@ -205,39 +176,11 @@ module Facet
           end
         end
 
-        private def read_bundle(bundle_path : String) : Archive::Bundle | ExpectedFailure
+        private def read_bundle(bundle_path : String) : Archive::Bundle | Jobs::ExpectedFailure
           begin
             Archive.read(bundle_path)
           rescue ex : Archive::Error
-            ExpectedFailure.new("Unreadable bundle: #{ex.message}")
-          end
-        end
-
-        # ── Artifact reads ───────────────────────────────────────────────
-
-        # Spools the stored bundle bytes to a fresh temp file. The
-        # extension-less name lets `Archive.read` sniff the container by
-        # magic bytes — the enqueue route accepts both zip and tarball.
-        # A missing or pruned artifact is a crash-class defect (the
-        # grace window outlives the job's queue wait by far).
-        private def spool_bundle(db : DB::Connection, payload : Payload) : String
-          artifact = Artifact::Store.find_artifact(db, payload.bundle_artifact_id)
-          raise Jobs::JobError.new("Import bundle artifact #{payload.bundle_artifact_id} is gone") if artifact.nil? || artifact.deleted_at
-
-          path = File.tempname("facet-domain-import")
-          begin
-            io = Artifact::Uploader.open(artifact.path)
-            begin
-              File.open(path, "wb") do |file|
-                IO.copy(io, file)
-              end
-            ensure
-              io.close
-            end
-            path
-          rescue ex
-            File.delete?(path)
-            raise ex
+            Jobs::ExpectedFailure.new("Unreadable bundle: #{ex.message}")
           end
         end
 
@@ -315,14 +258,10 @@ module Facet
           db : DB::Connection,
           payload : Payload,
           job_id : String,
-          failure : ExpectedFailure,
+          failure : Jobs::ExpectedFailure,
         ) : Nil
           target = failure_target(payload)
-          detail = detail_hash(payload, job_id, target)
-          detail["error"] = JSON::Any.new(failure.message)
-          if details = failure.details
-            detail["details"] = JSON.parse(details.to_json) unless details.empty?
-          end
+          detail = failure.merge_into(detail_hash(payload, job_id, target))
 
           ImportExport::JobOutcome.emit(
             db,
@@ -340,7 +279,7 @@ module Facet
                 "job_id"  => job_id,
                 "domain"  => target,
                 "error"   => failure.message,
-                "details" => failure.details.try(&.empty?) ? nil : failure.details,
+                "details" => failure.details_json,
                 "status"  => "/Api/core/Domain/import_export/#{job_id}",
               }.to_json),
             },

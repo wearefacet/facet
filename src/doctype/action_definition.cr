@@ -33,6 +33,8 @@ module Facet
     # Lua script stays the owner of the domain logic; this only stops a call
     # that cannot legitimately run (B-323).
     struct ActionDefinition
+      extend StrictJson
+
       # Argument definitions for preflight validation.
       getter args : Hash(String, ActionArgDefinition) = {} of String => ActionArgDefinition
 
@@ -104,13 +106,7 @@ module Facet
       # definition body omit it.
       def self.from_json(raw : JSON::Any, path : String? = nil) : self
         label = path || "action definition"
-        h = raw.as_h?
-        unless h
-          raise DefinitionError.new(
-            "#{label} must be a JSON object (got #{StrictKeys.json_kind(raw)})"
-          )
-        end
-        StrictKeys.reject_unknown!(h, KNOWN_KEYS, label)
+        h = require_object(raw, label, KNOWN_KEYS)
 
         args_val = {} of String => ActionArgDefinition
         if args_raw = h["args"]?
@@ -137,18 +133,6 @@ module Facet
         states_val = parse_states(h["states"]?, label)
 
         new(args: args_val, event_name: event_name_val, description: description_val, states: states_val)
-      end
-
-      # Same optional-text doctrine as the field parser: absent or empty →
-      # nil, wrong type → 422. The raising `as_s` used for `event_name`
-      # previously escaped as a 500.
-      private def self.optional_string(h : Hash(String, JSON::Any), key : String, label : String) : String?
-        value = h[key]?
-        return nil if value.nil?
-        unless text = value.as_s?
-          raise DefinitionError.new("#{label}: '#{key}' must be a string (got #{StrictKeys.json_kind(value)})")
-        end
-        text.empty? ? nil : text
       end
 
       # Parses the optional `states` gate. The value must be an object keyed
@@ -250,6 +234,8 @@ module Facet
     # type, required, default, enum values, min/max constraints, and
     # reference target information.
     struct ActionArgDefinition
+      extend StrictJson
+
       # The expected type of the argument — an instance of a FieldType subclass.
       getter type : FieldType
 
@@ -303,13 +289,7 @@ module Facet
       # a definition body omit it.
       def self.from_json(raw : JSON::Any, path : String? = nil) : self
         label = path || "action argument definition"
-        h = raw.as_h?
-        unless h
-          raise DefinitionError.new(
-            "#{label} must be a JSON object (got #{StrictKeys.json_kind(raw)})"
-          )
-        end
-        StrictKeys.reject_unknown!(h, KNOWN_KEYS, label)
+        h = require_object(raw, label, KNOWN_KEYS)
 
         type_raw = h["type"]?
         if type_raw.nil?
@@ -332,52 +312,6 @@ module Facet
           doctype: optional_string(h, "doctype", label),
           collection: optional_bool(h, "collection", label) || false
         )
-      end
-
-      # Same doctrine as the field parser: absent or empty string → nil,
-      # wrong type → 422 — for strings, booleans, integers, and string
-      # arrays alike. The raising `as_bool` / `as_i64` / `as_a` / `as_s`
-      # casts used here previously escaped as a 500.
-      private def self.optional_string(h : Hash(String, JSON::Any), key : String, label : String) : String?
-        value = h[key]?
-        return nil if value.nil?
-        unless text = value.as_s?
-          raise DefinitionError.new("#{label}: '#{key}' must be a string (got #{StrictKeys.json_kind(value)})")
-        end
-        text.empty? ? nil : text
-      end
-
-      private def self.optional_bool(h : Hash(String, JSON::Any), key : String, label : String) : Bool?
-        value = h[key]?
-        return nil if value.nil?
-        flag = value.as_bool?
-        if flag.nil?
-          raise DefinitionError.new("#{label}: '#{key}' must be a boolean (got #{StrictKeys.json_kind(value)})")
-        end
-        flag
-      end
-
-      private def self.optional_int(h : Hash(String, JSON::Any), key : String, label : String) : Int64?
-        value = h[key]?
-        return nil if value.nil?
-        unless number = value.as_i64?
-          raise DefinitionError.new("#{label}: '#{key}' must be an integer (got #{StrictKeys.json_kind(value)})")
-        end
-        number
-      end
-
-      private def self.optional_string_array(h : Hash(String, JSON::Any), key : String, label : String) : Array(String)?
-        value = h[key]?
-        return nil if value.nil?
-        unless arr = value.as_a?
-          raise DefinitionError.new("#{label}: '#{key}' must be an array of strings (got #{StrictKeys.json_kind(value)})")
-        end
-        arr.map do |entry|
-          unless text = entry.as_s?
-            raise DefinitionError.new("#{label}: '#{key}' must contain only strings (got #{StrictKeys.json_kind(entry)})")
-          end
-          text
-        end
       end
 
       # Parse from a raw JSON string.

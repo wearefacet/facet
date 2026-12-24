@@ -78,7 +78,7 @@ module Facet
           env.response.status_code = 201
           {data: result.projection.content, meta: HTTP::Helpers.document_meta(result.projection, mutation_id: result.mutation_id)}.to_json
         in Facet::ServiceError
-          HTTP::Helpers.error_response(env, result.status, result.message)
+          HTTP::Helpers.write_service_error(env, result)
         end
       end
 
@@ -102,7 +102,7 @@ module Facet
           env.response.status_code = 201
           {data: result.projection.content, meta: HTTP::Helpers.document_meta(result.projection, mutation_id: result.mutation_id)}.to_json
         in Facet::ServiceError
-          HTTP::Helpers.error_response(env, result.status, result.message)
+          HTTP::Helpers.write_service_error(env, result)
         end
       end
 
@@ -144,7 +144,7 @@ module Facet
           total = result.domain_issues.size + result.doctypes.sum(&.issues.size)
           {data: {domain: result.domain, issue_count: total, domain_issues: domain_issues_json, doctypes: doctypes_json}}.to_json
         in Facet::ServiceError
-          HTTP::Helpers.error_response(env, result.status, result.message)
+          HTTP::Helpers.write_service_error(env, result)
         end
       end
 
@@ -242,7 +242,7 @@ module Facet
             end,
           }}.to_json
         in Facet::ServiceError
-          HTTP::Helpers.error_response(env, publish_result.status, publish_result.message)
+          HTTP::Helpers.write_service_error(env, publish_result)
         end
       end
 
@@ -279,7 +279,7 @@ module Facet
           env.response.content_type = "application/json"
           {data: {domain: result.domain, deleted: true}}.to_json
         in Facet::ServiceError
-          HTTP::Helpers.error_response(env, result.status, result.message)
+          HTTP::Helpers.write_service_error(env, result)
         end
       end
 
@@ -364,7 +364,7 @@ module Facet
           env.response.status_code = 201
           {data: {token: result.token, preview_domain: draft_id, expires_at: result.expires_at}}.to_json
         in Facet::ServiceError
-          HTTP::Helpers.error_response(env, result.status, result.message)
+          HTTP::Helpers.write_service_error(env, result)
         end
       end
     end

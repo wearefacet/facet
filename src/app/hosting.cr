@@ -10,6 +10,7 @@ require "../config"
 require "../database"
 require "../artifact/store"
 require "../artifact/uploader"
+require "../util/invalidate_only_cache"
 require "../util/script_helpers"
 
 module Facet
@@ -87,23 +88,84 @@ module Facet
       # mutation published while Redis was down) is bounded by
       # `cache.staleness_ttl_s` — see `Util::CacheFreshness`.
       module HostCache
-        # One immutable snapshot: the rebuilt mapping plus the monotonic
-        # stamp of the rebuild. One reference read carries the data and its
-        # age, so the lock-free fast path never tears.
-        private record Entry, data : Hash(String, String), built_at : Time::Instant
+        # Rebuilds the `host → app_id` snapshot from the live `app.App`
+        # projections.
+        private class Cache < Util::InvalidateOnlyCache(Hash(String, String))
+          protected def rebuild : Hash(String, String)
+            rebuilt = {} of String => String
+            conflicts = Set(String).new
+            app_hosting = Facet::Config.instance.app_hosting
+            Database.with_db(:read_only) do |db|
+              db.query(
+                <<-SQL
+                  SELECT id, content->>'host', content->>'slug', content->>'no_asset'
+                  FROM projections
+                  WHERE domain = 'app' AND doc_type = 'App'
+                    AND content->>'status' = 'active'
+                    AND deleted_at IS NULL
+                SQL
+              ) do |rs|
+                rs.each do
+                  id = rs.read(String)
+                  host = rs.read(String?)
+                  slug = rs.read(String?)
+                  no_asset = rs.read(String?) == "true"
 
-        @@entry : Entry? = nil
-        @@mutex = Mutex.new
+                  if host && !host.empty?
+                    bind_host(rebuilt, conflicts, host.downcase, id)
+                  end
+
+                  if !no_asset && slug && app_hosting.enabled?
+                    app_hosting.hosts_for(slug).each do |auto_host|
+                      bind_host(rebuilt, conflicts, auto_host, id)
+                    end
+                  end
+                end
+              end
+            end
+            conflicts.each do |host|
+              rebuilt.delete(host)
+            end
+            unless conflicts.empty?
+              ambiguous = conflicts.to_a.sort.join(",")
+              Log.warn { "App host cache dropped #{conflicts.size} ambiguous host(s): #{ambiguous}" }
+            end
+            Log.debug { "App host cache rebuilt (#{rebuilt.size} hosts)" }
+            rebuilt
+          rescue ex : Exception
+            Log.error { "App host cache rebuild failed: #{ex.message}; serving empty cache" }
+            {} of String => String
+          end
+
+          # Binds one host to one app. A host claimed by two different apps is
+          # ambiguous and is removed after the rebuild — fail closed rather than
+          # serve the wrong build.
+          private def bind_host(
+            rebuilt : Hash(String, String),
+            conflicts : Set(String),
+            host : String,
+            app_id : String,
+          ) : Nil
+            existing = rebuilt[host]?
+            if existing && existing != app_id
+              conflicts << host
+            else
+              rebuilt[host] = app_id
+            end
+          end
+        end
+
+        @@cache = Cache.new
 
         # Returns the app id bound to this (lowercase, port-less) hostname,
         # or nil when no active app claims it.
         def self.app_for_host(host : String) : String?
-          entry.data[host]?
+          @@cache.fetch[host]?
         end
 
         # Marks the cache stale so the next read rebuilds from the DB.
         def self.mark_stale : Nil
-          @@mutex.synchronize { @@entry = nil }
+          @@cache.mark_stale
           Log.debug { "App host cache marked stale" }
         end
 
@@ -111,85 +173,6 @@ module Facet
         # specs that mutate `app.App` rows without a running event fanout.
         def self.reset : Nil
           mark_stale
-        end
-
-        # Returns the current entry, rebuilding when it is absent or past
-        # the staleness bound. The warm path is lock-free; rebuilds happen
-        # under the mutex and may be duplicated under contention, which is
-        # safe (idempotent DB reads, same values).
-        private def self.entry : Entry
-          current = @@entry
-          return current if current && !Util::CacheFreshness.expired?(current.built_at)
-          @@mutex.synchronize do
-            current = @@entry
-            next current if current && !Util::CacheFreshness.expired?(current.built_at)
-            fresh = Entry.new(rebuild, Util::CacheFreshness.now)
-            @@entry = fresh
-            fresh
-          end
-        end
-
-        private def self.rebuild : Hash(String, String)
-          rebuilt = {} of String => String
-          conflicts = Set(String).new
-          app_hosting = Facet::Config.instance.app_hosting
-          Database.with_db(:read_only) do |db|
-            db.query(
-              <<-SQL
-                SELECT id, content->>'host', content->>'slug', content->>'no_asset'
-                FROM projections
-                WHERE domain = 'app' AND doc_type = 'App'
-                  AND content->>'status' = 'active'
-                  AND deleted_at IS NULL
-              SQL
-            ) do |rs|
-              rs.each do
-                id = rs.read(String)
-                host = rs.read(String?)
-                slug = rs.read(String?)
-                no_asset = rs.read(String?) == "true"
-
-                if host && !host.empty?
-                  bind_host(rebuilt, conflicts, host.downcase, id)
-                end
-
-                if !no_asset && slug && app_hosting.enabled?
-                  app_hosting.hosts_for(slug).each do |auto_host|
-                    bind_host(rebuilt, conflicts, auto_host, id)
-                  end
-                end
-              end
-            end
-          end
-          conflicts.each do |host|
-            rebuilt.delete(host)
-          end
-          unless conflicts.empty?
-            ambiguous = conflicts.to_a.sort.join(",")
-            Log.warn { "App host cache dropped #{conflicts.size} ambiguous host(s): #{ambiguous}" }
-          end
-          Log.debug { "App host cache rebuilt (#{rebuilt.size} hosts)" }
-          rebuilt
-        rescue ex : Exception
-          Log.error { "App host cache rebuild failed: #{ex.message}; serving empty cache" }
-          {} of String => String
-        end
-
-        # Binds one host to one app. A host claimed by two different apps is
-        # ambiguous and is removed after the rebuild — fail closed rather than
-        # serve the wrong build.
-        private def self.bind_host(
-          rebuilt : Hash(String, String),
-          conflicts : Set(String),
-          host : String,
-          app_id : String,
-        ) : Nil
-          existing = rebuilt[host]?
-          if existing && existing != app_id
-            conflicts << host
-          else
-            rebuilt[host] = app_id
-          end
         end
       end
 

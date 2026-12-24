@@ -231,6 +231,49 @@ module Facet
       end
     end
 
+    # Shared base for the text field types (`string`, `longtext`). Both
+    # validate a JSON string against the declared `min` / `max` length
+    # bounds and `pattern` regex, with the same error wording — the
+    # declared-but-inert constraint class B-57.
+    abstract class TextType < FieldType
+      def validate(
+        value : JSON::Any,
+        field_definition : FieldDefinition,
+        path : String,
+        errors : Array(ValidationError),
+      ) : Nil
+        s = require_string(value, path, errors)
+        return if s.nil?
+
+        if min = field_definition.min
+          if s.size < min
+            errors << ValidationError.new(
+              field: path,
+              message: "must be at least #{min} characters",
+              code: "out_of_range",
+              params: {"value" => s, "min" => min.to_s},
+            )
+          end
+        end
+
+        if max = field_definition.max
+          if s.size > max
+            errors << ValidationError.new(
+              field: path,
+              message: "must be at most #{max} characters",
+              code: "out_of_range",
+              params: {"value" => s, "max" => max.to_s},
+            )
+          end
+        end
+
+        pattern_str = field_definition.pattern
+        return if pattern_str.nil?
+
+        validate_pattern(field_definition, path, s, errors, pattern_str)
+      end
+    end
+
     # Shared scaffold for the two range field types (`period`,
     # `dateperiod`). Both store a `{start, end}` JSON object with both
     # bounds required, and both declare the same `equality` + `interval`

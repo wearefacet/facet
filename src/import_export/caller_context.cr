@@ -32,6 +32,20 @@ module Facet
         app_id : String?,
         api_key_id : String?
 
+      # The identity fields every job payload that rebuilds a caller carries.
+      # A payload class includes this module so `rebuild_context` needs no
+      # per-handler copy.
+      module PayloadFields
+        abstract def account_id : String
+        abstract def role_id : String?
+        abstract def app_id : String?
+        abstract def api_key_id : String?
+
+        def rebuild_context(db : DB::Connection) : RBAC::AuthContext
+          ImportExport::CallerContext.rebuild(db, account_id, role_id, app_id, api_key_id)
+        end
+      end
+
       # Rebuilds the stored identity into a live authorization context. An
       # identity without a role, app, or API key is refused unless its
       # account id is the system account. The check fails closed: a stored
@@ -50,6 +64,17 @@ module Facet
         IAM::LivePrincipal.auth_context!(db, caller.account_id, role_id, caller.app_id, caller.api_key_id)
       rescue ex : IAM::LivePrincipal::Invalid
         raise Jobs::JobError.new("Import/export #{ex.message}")
+      end
+
+      # Rebuilds the caller carried by a job payload.
+      def self.rebuild(
+        db : DB::Connection,
+        account_id : String,
+        role_id : String?,
+        app_id : String?,
+        api_key_id : String?,
+      ) : RBAC::AuthContext
+        rebuild(db, Caller.new(account_id: account_id, role_id: role_id, app_id: app_id, api_key_id: api_key_id))
       end
 
       # The role reference a job payload carries for a real caller: the

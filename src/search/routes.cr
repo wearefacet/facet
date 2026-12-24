@@ -42,7 +42,7 @@ module Facet
         body : JSON::Any? = nil
         raw = HTTP::Helpers.parse_body(env)
         unless raw.nil? || raw.empty?
-          body = parse_get_body(env, raw) || return
+          body = HTTP::Helpers.parse_json_object_body(env, raw) || return
         end
 
         query_term = env.params.query["q"]?
@@ -66,22 +66,6 @@ module Facet
       private def self.cursor_from_json(raw : JSON::Any?) : String?
         return nil if raw.nil? || raw.raw.nil?
         raw.as_s? || raise Util::KeysetCursor::InvalidCursor.new("Invalid cursor")
-      end
-
-      # Parses a GET request body that must be a JSON object. Returns nil
-      # after writing the 422 error response.
-      private def self.parse_get_body(env, raw : String) : JSON::Any?
-        parsed = begin
-          JSON.parse(raw)
-        rescue
-          HTTP::Helpers.error_response(env, 422, "Invalid JSON body")
-          return nil
-        end
-        unless parsed.as_h?
-          HTTP::Helpers.error_response(env, 422, "Invalid JSON body — the request body must be a JSON object")
-          return nil
-        end
-        parsed
       end
 
       private def self.render(env, raw_term : String, cursor : String?, app_wide : Bool)

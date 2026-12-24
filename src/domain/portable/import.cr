@@ -22,6 +22,7 @@ require "../../rbac"
 require "../../event"
 require "../../error"
 require "../../util/script_helpers"
+require "../../util/qualified_ref"
 require "../../document/projection_gucs"
 require "../../document/display_name"
 require "../../document/unique_constraint"
@@ -359,7 +360,7 @@ module Facet
           documents.each_doctype do |source_qualified|
             target_qualified = Portable::Rewrite.leading_segment(source_qualified, rewrite_map)
             next if checked.includes?(target_qualified)
-            domain_segment, _, doctype_segment = target_qualified.partition('.')
+            domain_segment, doctype_segment = Util::QualifiedRef.split_doctype(target_qualified)
             documents.each_document(source_qualified) do |doc|
               next if checked.includes?(target_qualified)
               target_id = Portable::Rewrite.leading_segment(doc.id, rewrite_map)
@@ -1450,7 +1451,7 @@ module Facet
           source_file : String? = nil,
           actioner_id : String = ACTIONER_ID,
         ) : String
-          domain_segment, _, doctype_segment = target_qualified.partition('.')
+          domain_segment, doctype_segment = Util::QualifiedRef.split_doctype(target_qualified)
           # Authoring gate (B-277) — the same validators the document
           # pipeline runs on the RBAC-relevant doctypes. Runs before the
           # unique-constraint check, the same order `Document::Create`
@@ -2126,7 +2127,7 @@ module Facet
           target_qualified : String,
           doc_id : String,
         ) : Bool
-          domain_segment, _, doctype_segment = target_qualified.partition('.')
+          domain_segment, doctype_segment = Util::QualifiedRef.split_doctype(target_qualified)
           Util::Projections.exists?(db, domain_segment, doctype_segment, doc_id)
         end
 

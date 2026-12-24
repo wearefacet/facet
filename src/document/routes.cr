@@ -130,7 +130,7 @@ module Facet
 
         parsed = Facet::Artifact::Multipart.parse(env)
         if parsed.is_a?(Facet::ServiceError)
-          return HTTP::Helpers.error_response(env, parsed.status, parsed.message)
+          return HTTP::Helpers.write_service_error(env, parsed)
         end
 
         begin
@@ -154,7 +154,7 @@ module Facet
               Facet::Document::Create.call(db, domain, doc_type, uploaded.to_json, auth_ctx, doc_id: doc_id)
             end
           rescue ex : Facet::Artifact::Multipart::UploadFailed
-            return HTTP::Helpers.error_response(env, ex.error.status, ex.error.message)
+            return HTTP::Helpers.write_service_error(env, ex.error)
           end
           Event::Publisher.flush
           HTTP::Helpers.write_result(env, result, 201)
@@ -218,7 +218,7 @@ module Facet
       private def self.strict_list_request(env) : Facet::HTTP::ListRequest?
         result = Facet::HTTP::ListRequest.from_request(env, strict: true)
         if result.is_a?(Facet::ServiceError)
-          HTTP::Helpers.error_response(env, result.status, result.message)
+          HTTP::Helpers.write_service_error(env, result)
           return nil
         end
         result
@@ -228,7 +228,7 @@ module Facet
         parsed = HTTP::Helpers.query_body_json(env) || return nil
         result = Facet::HTTP::ListRequest.from_json(parsed, strict: true)
         if result.is_a?(Facet::ServiceError)
-          HTTP::Helpers.error_response(env, result.status, result.message)
+          HTTP::Helpers.write_service_error(env, result)
           return nil
         end
         result
@@ -335,7 +335,7 @@ module Facet
           HTTP::Helpers.set_etag_header(env, collection_tag)
           {data: {value: result.value}, meta: {count: result.count, more: false, has_next_page: false}}.to_json
         in Facet::ServiceError
-          HTTP::Helpers.error_response(env, result.status, result.message)
+          HTTP::Helpers.write_service_error(env, result)
         end
       end
 
@@ -344,17 +344,17 @@ module Facet
         sel = if raw.nil? || raw.empty?
                 query_req = HTTP::ListRequest.from_query(env.params.query)
                 if query_req.is_a?(Facet::ServiceError)
-                  return HTTP::Helpers.error_response(env, query_req.status, query_req.message)
+                  return HTTP::Helpers.write_service_error(env, query_req)
                 end
                 query_req.select
               else
                 body_req = HTTP::ListRequest.from_json(raw)
                 if body_req.is_a?(Facet::ServiceError)
-                  return HTTP::Helpers.error_response(env, body_req.status, body_req.message)
+                  return HTTP::Helpers.write_service_error(env, body_req)
                 end
                 query_req = HTTP::ListRequest.from_query(env.params.query)
                 if query_req.is_a?(Facet::ServiceError)
-                  return HTTP::Helpers.error_response(env, query_req.status, query_req.message)
+                  return HTTP::Helpers.write_service_error(env, query_req)
                 end
                 query_req.select || body_req.select
               end
@@ -405,7 +405,7 @@ module Facet
         if multipart?(env)
           parsed = Facet::Artifact::Multipart.parse(env)
           if parsed.is_a?(Facet::ServiceError)
-            return HTTP::Helpers.error_response(env, parsed.status, parsed.message)
+            return HTTP::Helpers.write_service_error(env, parsed)
           end
 
           begin
@@ -426,7 +426,7 @@ module Facet
                 Facet::Document::Update.call(db, domain, doc_type, doc_id, uploaded.to_json, auth_ctx)
               end
             rescue ex : Facet::Artifact::Multipart::UploadFailed
-              return HTTP::Helpers.error_response(env, ex.error.status, ex.error.message)
+              return HTTP::Helpers.write_service_error(env, ex.error)
             end
             Event::Publisher.flush
             return HTTP::Helpers.write_result(env, result)
@@ -467,10 +467,7 @@ module Facet
       # malformed body answers 400 at the earliest parse point — never the
       # 5xx an unguarded parse raised. Returns nil after writing the error.
       private def self.parse_create_body(env, body : String) : JSON::Any?
-        JSON.parse(body)
-      rescue ex : JSON::ParseException
-        HTTP::Helpers.error_response(env, 400, "Invalid JSON body: #{ex.message}")
-        nil
+        HTTP::Helpers.parse_json_body_value(env, body, status: 400, include_parse_detail: true)
       end
 
       # Returns true when the request body is `multipart/form-data` — the

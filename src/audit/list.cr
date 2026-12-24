@@ -5,8 +5,10 @@ require "json"
 require "pg"
 require "../util/filter_clauses"
 require "../util/filter_set"
+require "../util/filter_grammar"
 require "../util/pagination"
 require "../util/time_helper"
+require "../util/qualified_ref"
 require "../rbac"
 require "../doctype/definition_store"
 require "../error"
@@ -180,7 +182,7 @@ module Facet
             build_plain_query(domain, doc_type, doc_id, filters, sort, exclusions)
           end
         rescue ex : Util::FilterClauses::FilterGrammarError
-          return filter_grammar_error(ex.filter_key, ex.reason, ex.message.to_s)
+          return Util::FilterGrammar.service_error(ex.filter_key, ex.reason, ex.message.to_s)
         end
 
         # Count matching mutations, capped: read `COUNT_CAP + 1` rows so the
@@ -225,61 +227,60 @@ module Facet
       # timestamp bound would read as "the whole log matched" on a
       # forensics surface.
       private def self.validate_filters(filters : Hash(String, JSON::Any)) : Facet::ServiceError?
-        if filters.size > Util::FilterSet::MAX_FILTERS
-          return filter_grammar_error("filters", "too_many_filters",
-            "Too many filters: #{filters.size} (maximum #{Util::FilterSet::MAX_FILTERS})")
+        if error = Util::FilterGrammar.count_error(filters)
+          return error
         end
 
         filters.each do |key, value|
-          field, op = Util::FilterSet.parse_filter_key(key)
+          field, _op = Util::FilterSet.parse_filter_key(key)
 
-          unless FILTERABLE_FIELDS.includes?(field)
-            return filter_grammar_error(key, "unknown_filter_field",
-              "Unknown filter field '#{field}' (filterable: #{FILTERABLE_FIELDS.join(", ")})")
+          if error = Util::FilterGrammar.key_error(key, FILTERABLE_FIELDS, ->(f : String) { allowed_operators_for(f) })
+            return error
           end
 
-          op_suffix = op.empty? ? "eq" : op
-          allowed = case field
-                    when "emitted_at"                   then EMITTED_AT_OPERATORS
-                    when "domain", "doc_type", "doc_id" then PIN_OPERATORS
-                    else                                     EQUALITY_OPERATORS
-                    end
-          unless allowed.includes?(op_suffix)
-            return filter_grammar_error(key, "unsupported_filter_operator",
-              "Filter operator '#{op_suffix}' is not served for field '#{field}' (allowed: #{allowed.sort.join(", ")})")
-          end
-
-          raw = value.raw
-
-          if field == "emitted_at"
-            # A served `emitted_at` bound must resolve: a value that is none of
-            # ISO-8601, a calendar date or a relative date would silently drop
-            # the clause.
-            unless raw.is_a?(String) && Util::TimeHelper.resolve_bound_with_date(raw)
-              return filter_grammar_error(key, "unparseable_filter_value",
-                "Filter '#{key}' expects #{EMITTED_AT_VALUE_SHAPE}, got '#{raw}'")
-            end
-          elsif !raw.is_a?(String)
-            # Every other filterable column is text. A non-string value — a
-            # nested object, an array, a number — would compile to no clause
-            # and drop the filter silently, so the query would read as "the
-            # whole log matched". Refuse it, and point at the flat-key form:
-            # the shape a caller reaches for when it nests the operator.
-            return filter_grammar_error(key, "invalid_filter_value",
-              "Filter '#{key}' expects a string value; put the operator in the key " \
-              "(for example `#{field}__gte`) and pass the value as a plain string")
+          if error = filter_value_error(key, field, value)
+            return error
           end
         end
 
         nil
       end
 
-      # Builds the 422 in the document list's shape: the message carries
-      # the human text; the structured detail carries the filter key and
-      # the reason code.
-      private def self.filter_grammar_error(key : String, reason : String, message : String) : Facet::ServiceError
-        Facet::ServiceError.new(422, message,
-          details: [Facet::ValidationError.new(field: key, code: reason, message: message)])
+      # The operator set a filterable column serves.
+      private def self.allowed_operators_for(field : String) : Array(String)
+        case field
+        when "emitted_at"                   then EMITTED_AT_OPERATORS
+        when "domain", "doc_type", "doc_id" then PIN_OPERATORS
+        else                                     EQUALITY_OPERATORS
+        end
+      end
+
+      # Value-shape checks that run after a served key: an `emitted_at` bound
+      # must resolve to one of the accepted shapes; every other filterable
+      # column is text. A non-string value — a nested object, an array, a
+      # number — would compile to no clause and drop the filter silently, so
+      # the query would read as "the whole log matched". Refuse it, and point
+      # at the flat-key form: the shape a caller reaches for when it nests the
+      # operator.
+      private def self.filter_value_error(
+        key : String,
+        field : String,
+        value : JSON::Any,
+      ) : Facet::ServiceError?
+        raw = value.raw
+
+        if field == "emitted_at"
+          unless raw.is_a?(String) && Util::TimeHelper.resolve_bound_with_date(raw)
+            return Util::FilterGrammar.service_error(key, "unparseable_filter_value",
+              "Filter '#{key}' expects #{EMITTED_AT_VALUE_SHAPE}, got '#{raw}'")
+          end
+        elsif !raw.is_a?(String)
+          return Util::FilterGrammar.service_error(key, "invalid_filter_value",
+            "Filter '#{key}' expects a string value; put the operator in the key " \
+            "(for example `#{field}__gte`) and pass the value as a plain string")
+        end
+
+        nil
       end
 
       # ── Query shape ─────────────────────────────────────────────────
@@ -768,14 +769,15 @@ module Facet
         return [] of {String, ::DB::Any} unless raw.is_a?(String)
         return [] of {String, ::DB::Any} unless op == "eq"
 
-        dot = raw.index('.')
-        unless dot
+        split = Util::QualifiedRef.split_doctype?(raw)
+        unless split
           return [{"#{qual}doc_type = $#{param_idx + 1}", raw}] of {String, ::DB::Any}
         end
+        domain, doc_type = split
 
         [
-          {"#{qual}domain = $#{param_idx + 1}", raw[0...dot]},
-          {"#{qual}doc_type = $#{param_idx + 2}", raw[(dot + 1)..]},
+          {"#{qual}domain = $#{param_idx + 1}", domain},
+          {"#{qual}doc_type = $#{param_idx + 2}", doc_type},
         ] of {String, ::DB::Any}
       end
 

@@ -7,6 +7,7 @@ require "../doctype/doctype_definition"
 require "../doctype/definition_store"
 require "../error"
 require "../validation_error"
+require "../util/qualified_ref"
 require "./list"
 
 module Facet
@@ -92,9 +93,9 @@ module Facet
         value = doc_hash[field_name]?
         return if value.nil? || value.raw.nil?
 
-        parts = target_doctype.split('.', 2)
-        return unless parts.size == 2
-        target_domain, target_doctype_name = parts
+        split = Util::QualifiedRef.split_doctype?(target_doctype)
+        return unless split
+        target_domain, target_doctype_name = split
 
         # Verify the target doctype exists — if it is not registered,
         # the reference cannot be resolved and the value is rejected.

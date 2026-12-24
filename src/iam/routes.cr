@@ -110,7 +110,7 @@ module Facet
         in Facet::IAM::Login::PasswordChangeRequired
           Facet::HTTP::Helpers.write_json(env, 200, {must_change_password: true, change_token: result.change_token})
         in Facet::ServiceError
-          error_response(env, result)
+          Facet::HTTP::Helpers.write_service_error(env, result)
         end
       end
 
@@ -134,7 +134,7 @@ module Facet
         in Facet::IAM::Challenge::TokensEmitted
           emit_http_response(env, result.result, result.result.cookie)
         in Facet::ServiceError
-          error_response(env, result)
+          Facet::HTTP::Helpers.write_service_error(env, result)
         end
       end
 
@@ -179,7 +179,7 @@ module Facet
         in Facet::IAM::Refresh::TokensEmitted
           emit_http_response(env, result.result, cookie)
         in Facet::ServiceError
-          error_response(env, result)
+          Facet::HTTP::Helpers.write_service_error(env, result)
         end
       end
 
@@ -640,7 +640,7 @@ module Facet
 
         case result
         in Facet::ServiceError
-          error_response(env, result)
+          Facet::HTTP::Helpers.write_service_error(env, result)
         in Facet::IAM::ApiKey::Created
           Facet::HTTP::Helpers.write_json(env, 201, {
             id:             result.id,
@@ -794,7 +794,7 @@ module Facet
         in Facet::IAM::Invite::Generated
           Facet::HTTP::Helpers.write_json(env, 200, {temporary_password: result.password})
         in Facet::ServiceError
-          error_response(env, result)
+          Facet::HTTP::Helpers.write_service_error(env, result)
         end
       end
 
@@ -819,7 +819,7 @@ module Facet
         in Facet::IAM::Invite::InviteSent
           Facet::HTTP::Helpers.write_json(env, 200, {ok: true, first_invite: result.first_invite})
         in Facet::ServiceError
-          error_response(env, result)
+          Facet::HTTP::Helpers.write_service_error(env, result)
         end
       end
 
@@ -941,7 +941,7 @@ module Facet
         in Facet::IAM::MFA::SetupResult
           Facet::HTTP::Helpers.write_json(env, 200, {secret: result.secret, otpauth_uri: result.otpauth_uri})
         in Facet::ServiceError
-          error_response(env, result)
+          Facet::HTTP::Helpers.write_service_error(env, result)
         end
       end
 
@@ -964,7 +964,7 @@ module Facet
           Facet::HTTP::Helpers.write_json(env, 200,
             {ok: true, mfa_enabled: true, backup_codes: result.backup_codes})
         in Facet::ServiceError
-          error_response(env, result)
+          Facet::HTTP::Helpers.write_service_error(env, result)
         end
       end
 
@@ -989,7 +989,7 @@ module Facet
         in Facet::IAM::Enroll::TokensEmitted
           emit_http_response(env, result.result, result.result.cookie, result.backup_codes)
         in Facet::ServiceError
-          error_response(env, result)
+          Facet::HTTP::Helpers.write_service_error(env, result)
         end
       end
 
@@ -1015,7 +1015,7 @@ module Facet
         in Nil
           Facet::HTTP::Helpers.write_json(env, 200, {ok: true})
         in Facet::ServiceError
-          error_response(env, result)
+          Facet::HTTP::Helpers.write_service_error(env, result)
         end
       end
 
@@ -1258,7 +1258,7 @@ module Facet
           # Unreachable — confirm never returns Requested.
           Facet::HTTP::Helpers.error_response(env, 500, "Unexpected response")
         in Facet::ServiceError
-          error_response(env, result)
+          Facet::HTTP::Helpers.write_service_error(env, result)
         end
       end
 
@@ -1459,7 +1459,7 @@ module Facet
         end
         return true if result.nil?
 
-        error_response(env, result)
+        Facet::HTTP::Helpers.write_service_error(env, result)
         false
       end
 
@@ -1615,13 +1615,6 @@ module Facet
           return ref if content.as_h["name"]?.try(&.as_s?) == role_name
         end
         nil
-      end
-
-      # Writes a `Facet::ServiceError` as its JSON error response. A thin
-      # adapter over `HTTP::Helpers.error_response` that carries the
-      # error's `details` and `meta`.
-      private def self.error_response(env, result : Facet::ServiceError) : Nil
-        Facet::HTTP::Helpers.error_response(env, result.status, result.message, result.details, result.meta)
       end
 
       # Extracts the session_id from the access token.

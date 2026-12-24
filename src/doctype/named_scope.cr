@@ -28,6 +28,8 @@ module Facet
     # system-managed parent linkage stored at `meta->>'parent_id'`. This is
     # the same convention context sets use (see `RBAC::ContextResolver`).
     struct NamedScope
+      extend StrictJson
+
       getter name : String
       getter where : Hash(String, String | Array(String))
       getter description : String?
@@ -76,18 +78,6 @@ module Facet
 
         description = optional_string(h, "description", "Named scope '#{name}'")
         new(name: name, where: where_map, description: description)
-      end
-
-      # Same doctrine as the field parser: absent or empty → nil, wrong
-      # type → 422 naming the scope. The silent drop on a wrong type
-      # previously lost the description without a word.
-      private def self.optional_string(h : Hash(String, JSON::Any), key : String, label : String) : String?
-        value = h[key]?
-        return nil if value.nil?
-        unless text = value.as_s?
-          raise DefinitionError.new("#{label}: '#{key}' must be a string (got #{StrictKeys.json_kind(value)})")
-        end
-        text.empty? ? nil : text
       end
 
       # A `where` value accepts JSON scalars — string, number, boolean —

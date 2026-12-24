@@ -79,13 +79,9 @@ module Facet
           span["qualified_doctype"] = qualified_doctype
           span["batch_size"] = batch_size.to_s
 
-          dot = qualified_doctype.index('.')
-          return Facet::ServiceError.new(400, "Invalid qualified doctype '#{qualified_doctype}' (expected 'domain.Doctype')") unless dot && dot > 0
-          domain = qualified_doctype[0...dot]
-          doc_type = qualified_doctype[(dot + 1)..]
-
-          defn = DefinitionStore.fetch(db, qualified_doctype)
-          return Facet::ServiceError.new(404, "Doctype #{qualified_doctype} not found") unless defn
+          resolved = DefinitionStore.resolve_qualified(db, qualified_doctype)
+          return resolved if resolved.is_a?(Facet::ServiceError)
+          domain, doc_type, defn = resolved
 
           total = count_ahead(db, domain, doc_type, defn.schema_version)
           span["total"] = total.to_s
@@ -180,14 +176,8 @@ module Facet
         id : String,
       ) : Symbol
         Database.with_transaction(db, ignore_if_set: true) do |txn|
-          locked = txn.query_one?(
-            "SELECT id FROM projections WHERE domain = $1 AND doc_type = $2 AND id = $3 AND deleted_at IS NULL FOR UPDATE",
-            domain, doc_type, id,
-            as: String,
-          )
-          next :skipped if locked.nil?
-
-          cur = Mutation::Client.fetch_projection(txn, domain, doc_type, id)
+          cur = Document::Migrate.lock_projection(txn, domain, doc_type, id)
+          next :skipped if cur.nil?
 
           # Optimistic re-check under the lock: a concurrent write that
           # landed between the scan and the lock may have migrated the row.
@@ -199,24 +189,9 @@ module Facet
           # retry. On success the migrated document persists with clean
           # meta; on failure nothing is written and the stored marker
           # survives untouched.
-          cleared = Document::Migrate.migration_blocked?(cur) ? cur.with_meta(strip_marker(cur.meta)) : cur
-
-          result = Document::Migrate.call(txn, defn, cleared)
-          case result
-          in Document::Migrate::Result then :migrated
-          in Facet::ServiceError       then :failed
-          end
+          cleared = Document::Migrate.migration_blocked?(cur) ? cur.with_meta(Document::Migrate.strip_marker(cur.meta)) : cur
+          Document::Migrate.run_outcome(txn, defn, cleared)
         end
-      end
-
-      # Returns a copy of *meta* without the `migration_error` key.
-      private def self.strip_marker(meta : JSON::Any) : JSON::Any
-        h = meta.as_h?
-        return meta if h.nil?
-
-        new_h = h.dup
-        new_h.delete("migration_error")
-        JSON::Any.new(new_h)
       end
 
       Log = ::Log.for("facet.doctype.ahead_migration")

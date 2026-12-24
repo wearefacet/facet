@@ -8,6 +8,7 @@ require "./active_role"
 require "./visible_tags"
 require "../doctype/doctype_definition"
 require "../doctype/field_path"
+require "../doctype/validation"
 require "../mutation/json_diff"
 
 module Facet
@@ -144,6 +145,15 @@ module Facet
       ) : Set(String)?
         return nil if bypass?(auth_context)
         auth_context.principal.as(Principal::Real).active_role.tags_for(definition.domain, [definition.doctype])
+      end
+
+      # Whether the doctype's shared `display_name` / `search` columns expose
+      # hidden tagged fields to this caller.
+      def self.shared_column_leaks(
+        definition : Doctype::DoctypeDefinition,
+        auth_context : AuthContext,
+      ) : NamedTuple(display_name: Bool, search: Bool)
+        Doctype::Validation.shared_column_leaks(definition, visible_tags_for(auth_context, definition))
       end
 
       def self.field_visible?(

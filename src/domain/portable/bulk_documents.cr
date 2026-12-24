@@ -9,6 +9,7 @@ require "../../doctype/doctype_definition"
 require "../../error"
 require "../../util/script_helpers"
 require "../../util/pg_error"
+require "../../util/qualified_ref"
 require "../../index/naming"
 require "../../mutation/provenance"
 require "../../write_limiter"
@@ -126,29 +127,6 @@ module Facet
           defn : Doctype::DoctypeDefinition?,
           content : JSON::Any,
           mutation_id : String
-
-        # Records every reference a render dereferences instead of
-        # querying — the first pass of the chunk's two-pass render. The
-        # recorded tokens are resolved in one batched query per doctype,
-        # and the second pass renders from that map.
-        private class RecordingResolver < Templating::ReferenceResolver
-          getter tokens = Set({String, String}).new
-
-          def resolve(qualified_target_doctype : String, doc_id : String) : String?
-            @tokens << {qualified_target_doctype, doc_id}
-            nil
-          end
-        end
-
-        # Serves pre-resolved labels from the chunk's batched prefetch.
-        private class MapResolver < Templating::ReferenceResolver
-          def initialize(@map : Hash(String, String))
-          end
-
-          def resolve(qualified_target_doctype : String, doc_id : String) : String?
-            @map["#{qualified_target_doctype}\x1f#{doc_id}"]?
-          end
-        end
 
         # Runs the two-phase import of `bundle`'s documents onto
         # `target_domain`. `existing` states whether the target domain
@@ -495,7 +473,7 @@ module Facet
 
             # The chunk's reference labels resolve in one query per
             # target doctype — never one per row.
-            resolver = MapResolver.new(prefetch_display_names(txn, tokens))
+            resolver = Document::DisplayName::MapResolver.new(Document::DisplayName.prefetch(txn, tokens))
 
             insert_prepared_chunk(txn, prepared, resolver, limits)
             prepared.each { |_| count_mutation(txn) }
@@ -549,7 +527,7 @@ module Facet
                 Database.with_transaction(txn) do |sp|
                   tokens = Set({String, String}).new
                   prepared = prepare_row(sp, row, tokens)
-                  resolver = MapResolver.new(prefetch_display_names(sp, tokens))
+                  resolver = Document::DisplayName::MapResolver.new(Document::DisplayName.prefetch(sp, tokens))
                   insert_prepared_chunk(sp, [prepared], resolver, limits)
                 end
               rescue ex : PQ::PQError
@@ -617,66 +595,13 @@ module Facet
             content = Import.validate_document_schema!(txn, defn, row.target_qualified, row.target_id, row.content, row.source_label)
             Import.validate_secret_shapes!(defn, row.target_qualified, row.target_id, content, row.source_label)
             content = Replication::SyncPull.call(txn, defn, content)
-            recorder = RecordingResolver.new
+            recorder = Document::DisplayName::RecordingResolver.new
             display = Document::DisplayName.compute(defn, content, recorder)
             Document::Search.compute(defn, content, recorder, display)
             tokens.concat(recorder.tokens)
           end
 
           PreparedRow.new(row: row, defn: defn, content: content, mutation_id: Util::ScriptHelpers.ulid)
-        end
-
-        # Resolves the chunk's recorded reference tokens against the
-        # database in one query per target doctype — the batched form of
-        # `DatabaseReferenceResolver`'s per-row lookup, including its
-        # opaque-id fallback (the projection id may be the qualified value
-        # itself, or the bare id with the `{domain}.{Doctype}.` prefix
-        # stripped). Returns the map `MapResolver` serves from.
-        private def self.prefetch_display_names(
-          txn : DB::Connection,
-          tokens : Set({String, String}),
-        ) : Hash(String, String)
-          map = {} of String => String
-          return map if tokens.empty?
-
-          tokens.group_by(&.[0]).each do |qualified, pairs|
-            dot = qualified.index('.')
-            next unless dot && dot > 0
-            domain = qualified[0...dot]
-            doctype = qualified[(dot + 1)..]
-
-            candidates = Set(String).new
-            lookup = {} of String => Array({String, String})
-            pairs.each do |(_, doc_id)|
-              [doc_id, opaque_id(doc_id, qualified)].each do |candidate|
-                candidates << candidate
-                (lookup[candidate] ||= [] of {String, String}) << {qualified, doc_id}
-              end
-            end
-
-            txn.query(
-              "SELECT id, display_name FROM projections " \
-              "WHERE domain = $1 AND doc_type = $2 AND id = ANY($3)",
-              domain, doctype, candidates.to_a,
-            ) do |rs|
-              rs.each do
-                id = rs.read(String)
-                label = rs.read(String?)
-                next unless label
-                lookup[id]?.try do |hits|
-                  hits.each { |(q, d)| map["#{q}\x1f#{d}"] = label }
-                end
-              end
-            end
-          end
-          map
-        end
-
-        # The opaque form of a reference value — the qualified value with
-        # its `{domain}.{Doctype}.` prefix stripped, when it carries one.
-        private def self.opaque_id(doc_id : String, qualified_doctype : String) : String
-          prefix = "#{qualified_doctype}."
-          doc_id.starts_with?(prefix) ? doc_id[prefix.size..] : doc_id
         end
 
         # Writes one prepared chunk as a single set-based statement: the
@@ -732,7 +657,7 @@ module Facet
             links_values << links
           end
 
-          domain, _, doc_type = prepared.first.row.target_qualified.partition('.')
+          domain, doc_type = Util::QualifiedRef.split_doctype(prepared.first.row.target_qualified)
           txn.exec(
             <<-SQL,
               INSERT INTO mutations (
@@ -810,7 +735,7 @@ module Facet
         private def self.unique_field_for_constraint(db : DB::Connection, row : PendingRow, constraint : String) : String?
           defn = Doctype::DefinitionStore.fetch(db, row.target_qualified)
           return nil unless defn
-          domain, _, doc_type = row.target_qualified.partition('.')
+          domain, doc_type = Util::QualifiedRef.split_doctype(row.target_qualified)
           unique_paths(defn).each do |path|
             return path if Index::Naming.index_name(domain, doc_type, path, "unique_btree") == constraint
           end
@@ -818,7 +743,7 @@ module Facet
         end
 
         private def self.domain_of(chunk : Array(PendingRow)) : String
-          chunk.first.target_qualified.partition('.')[0]
+          Util::QualifiedRef.domain_of(chunk.first.target_qualified)
         end
 
         private def self.failure_prefix(rows_in_chunk : Int32) : String
@@ -860,7 +785,7 @@ module Facet
         private def self.existing_ids(db : DB::Connection, target_qualified : String, ids : Array(String)) : Set(String)
           existing = Set(String).new
           return existing if ids.empty?
-          domain, _, doc_type = target_qualified.partition('.')
+          domain, doc_type = Util::QualifiedRef.split_doctype(target_qualified)
           db.query(
             "SELECT id FROM projections WHERE domain = $1 AND doc_type = $2 AND id = ANY($3) AND deleted_at IS NULL",
             domain, doc_type, ids,

@@ -13,6 +13,7 @@ require "../artifact/refs"
 require "../artifact/store"
 require "../artifact/upload_grants"
 require "./errors"
+require "./args"
 require "./discover"
 
 module Facet
@@ -96,7 +97,7 @@ module Facet
         filename = Discover.string_arg(args, "filename")
         max = ::Facet::Config.instance.artifact.max_upload_bytes
 
-        if size = optional_int_arg(args, "size_bytes")
+        if size = Args.optional_int(args, "size_bytes")
           if size > max
             raise InvalidParams.new(
               "'size_bytes' (#{size}) exceeds the server cap of #{max} bytes — the upload would be rejected with 413",
@@ -172,7 +173,7 @@ module Facet
       # count over all references would leak unreadable cardinality.
       private def self.list_artifact_refs(ctx : Registry::Context, args : JSON::Any) : JSON::Any
         artifact_id = Discover.string_arg(args, "artifact_id")
-        cursor = optional_string_arg(args, "cursor")
+        cursor = Args.optional_string(args, "cursor")
 
         result = ::Facet::Artifact::Refs.call(
           ctx.db, ctx.auth_context, artifact_id,
@@ -208,26 +209,6 @@ module Facet
           "field"             => JSON::Any.new(item.field),
           "last_reference_at" => JSON::Any.new(item.last_reference_at.to_rfc3339),
         } of String => JSON::Any)
-      end
-
-      private def self.optional_string_arg(args : JSON::Any, key : String) : String?
-        value = args.as_h?.try(&.[key]?)
-        return nil if value.nil? || value.raw.nil?
-        value.as_s? || raise InvalidParams.new(
-          "Invalid argument '#{key}' (expected a string)",
-          data: AgentTools.invalid_params_data(key),
-        )
-      end
-
-      # Extracts an optional integer argument. Absent → nil; present but
-      # not an integer → `InvalidParams` naming the argument.
-      private def self.optional_int_arg(args : JSON::Any, key : String) : Int64?
-        value = args.as_h?.try(&.[key]?)
-        return nil if value.nil? || value.raw.nil?
-        value.as_i64? || raise InvalidParams.new(
-          "Invalid argument '#{key}' (expected an integer)",
-          data: AgentTools.invalid_params_data(key),
-        )
       end
     end
   end

@@ -9,6 +9,7 @@ require "../document/read"
 require "../document/backrefs"
 require "../mutation/client"
 require "../agent_tools"
+require "./args"
 require "./caps"
 require "./discover"
 require "./errors"
@@ -96,13 +97,13 @@ module Facet
       # ── Handlers ────────────────────────────────────────────────────────
 
       private def self.list_mutations(ctx : Registry::Context, args : JSON::Any) : JSON::Any
-        domain = optional_string(args, "domain")
-        doctype = optional_string(args, "doctype")
-        doc_id = optional_string(args, "doc_id")
-        filters = filters_arg(args)
-        sort = sort_arg(args)
-        page = page_arg(args)
-        items = items_arg(args)
+        domain = Args.optional_string(args, "domain")
+        doctype = Args.optional_string(args, "doctype")
+        doc_id = Args.optional_string(args, "doc_id")
+        filters = Args.filters(args)
+        sort = Args.sort(args, default: "-emitted_at")
+        page = Args.page(args)
+        items = Args.items(args)
 
         # Document mode requires all three pins; the global mode takes
         # domain/doctype as optional filters (validated by Audit::List).
@@ -137,15 +138,6 @@ module Facet
         in Facet::ServiceError
           raise AgentTools.service_error(result, context: "#{domain}.#{doctype}##{doc_id}")
         end
-      end
-
-      # Reads an optional string argument (JSON null counts as absent).
-      private def self.optional_string(args : JSON::Any, key : String) : String?
-        raw = args.as_h?.try(&.[key]?)
-        return nil if raw.nil? || raw.raw.nil?
-        str = raw.as_s?
-        raise InvalidParams.new("Argument '#{key}' must be a string", data: AgentTools.invalid_params_data(key)) unless str
-        str
       end
 
       private def self.get_links(ctx : Registry::Context, args : JSON::Any) : JSON::Any
@@ -183,7 +175,7 @@ module Facet
         domain = Discover.string_arg(args, "domain")
         doctype = Discover.string_arg(args, "doctype")
         doc_id = Discover.string_arg(args, "doc_id")
-        cursor = optional_string(args, "cursor")
+        cursor = Args.optional_string(args, "cursor")
 
         result = Document::Backrefs.call(
           ctx.db, ctx.auth_context, domain, doctype, doc_id,
@@ -219,49 +211,6 @@ module Facet
           "doc_type"     => JSON::Any.new(item.doc_type),
           "display_name" => item.display_name.nil? ? JSON::Any.new(nil) : JSON::Any.new(item.display_name),
         } of String => JSON::Any)
-      end
-
-      # ── Argument parsing ────────────────────────────────────────────────
-
-      private def self.filters_arg(args : JSON::Any) : Hash(String, JSON::Any)
-        raw = args.as_h?.try(&.["filters"]?)
-        return {} of String => JSON::Any if raw.nil? || raw.raw.nil?
-        obj = raw.as_h?
-        raise InvalidParams.new("Argument 'filters' must be an object", data: AgentTools.invalid_params_data("filters")) unless obj
-        obj
-      end
-
-      private def self.sort_arg(args : JSON::Any) : Array(String)
-        raw = args.as_h?.try(&.["sort"]?)
-        return ["-emitted_at"] if raw.nil? || raw.raw.nil?
-        arr = raw.as_a?
-        raise InvalidParams.new("Argument 'sort' must be an array of field names", data: AgentTools.invalid_params_data("sort")) unless arr
-        fields = arr.map do |v|
-          s = v.as_s?
-          raise InvalidParams.new("Argument 'sort' must contain only strings", data: AgentTools.invalid_params_data("sort")) unless s
-          s
-        end
-        return ["-emitted_at"] if fields.empty?
-        fields
-      end
-
-      private def self.page_arg(args : JSON::Any) : Int32
-        raw = args.as_h?.try(&.["page"]?)
-        return 1 if raw.nil? || raw.raw.nil?
-        n = Read.int_value(raw)
-        raise InvalidParams.new("Argument 'page' must be a positive integer", data: AgentTools.invalid_params_data("page")) unless n && n >= 1
-        n
-      end
-
-      # Clamps `items` to `mcp.max_result_rows` so a single call cannot pull
-      # more rows than the governance cap allows.
-      private def self.items_arg(args : JSON::Any) : Int32
-        raw = args.as_h?.try(&.["items"]?)
-        cap = Facet::Config.instance.mcp.max_result_rows
-        return cap if raw.nil? || raw.raw.nil?
-        n = Read.int_value(raw)
-        raise InvalidParams.new("Argument 'items' must be a positive integer", data: AgentTools.invalid_params_data("items")) unless n && n >= 1
-        Math.min(n, cap)
       end
 
       # Validates filter keys against `Audit::List`'s accepted column set

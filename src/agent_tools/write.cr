@@ -13,6 +13,7 @@ require "../event"
 require "../http/helpers"
 require "../mutation/client"
 require "../agent_tools"
+require "./args"
 require "./discover"
 require "./errors"
 require "./read"
@@ -129,7 +130,7 @@ module Facet
         domain = Discover.string_arg(args, "domain")
         doctype = Discover.string_arg(args, "doctype")
         content = content_arg(args, "content")
-        parent_id = Read.optional_string_arg(args, "parent_id")
+        parent_id = Args.optional_string(args, "parent_id")
 
         # Parent gate — the same one the nested REST route runs: a child
         # doctype (member_of) requires a readable parent; a root doctype

@@ -123,12 +123,12 @@ module Facet
         return unless HTTP::Helpers.require_csrf(env)
 
         if err = mutation_id_error(env.params.url["mutation_id"])
-          return HTTP::Helpers.error_response(env, err.status, err.message)
+          return HTTP::Helpers.write_service_error(env, err)
         end
         body = HTTP::Helpers.parse_body(env)
         scope = Rollback::Scope::Document
         if body && !body.empty?
-          parsed = parse_object_body(env, body) || return
+          parsed = HTTP::Helpers.parse_json_object_body(env, body) || return
           scope = scope_from_json(env, parsed)
           return if scope.nil?
         end
@@ -137,24 +137,6 @@ module Facet
         end
         Event::Publisher.flush
         HTTP::Helpers.write_audit_rollback_result(env, result)
-      end
-
-      # Parses a rollback request body as a JSON object. A scalar or array
-      # body answers `422` — the `#[]?` probes in the handlers would raise
-      # on the wrapped value and surface as a `500`. Returns `nil` after
-      # writing the error response.
-      private def self.parse_object_body(env, raw : String) : JSON::Any?
-        parsed = begin
-          JSON.parse(raw)
-        rescue
-          HTTP::Helpers.error_response(env, 422, "Invalid JSON body")
-          return nil
-        end
-        unless parsed.as_h?
-          HTTP::Helpers.error_response(env, 422, "Invalid JSON body — the request body must be a JSON object")
-          return nil
-        end
-        parsed
       end
 
       # Resolves the rollback `scope` (`"document"` | `"cluster"`) from a
@@ -230,13 +212,13 @@ module Facet
         return unless HTTP::Helpers.require_csrf(env)
 
         body = HTTP::Helpers.require_body(env) || return
-        parsed = parse_object_body(env, body) || return
+        parsed = HTTP::Helpers.parse_json_object_body(env, body) || return
         mutation_id = parsed["mutation_id"]?.try(&.as_s?)
         if mutation_id.nil?
           return HTTP::Helpers.error_response(env, 422, "Body must include 'mutation_id' field")
         end
         if err = mutation_id_error(mutation_id)
-          return HTTP::Helpers.error_response(env, err.status, err.message)
+          return HTTP::Helpers.write_service_error(env, err)
         end
         scope = scope_from_json(env, parsed)
         return if scope.nil?
@@ -337,13 +319,13 @@ module Facet
         return unless HTTP::Helpers.require_csrf(env)
 
         body = HTTP::Helpers.require_body(env) || return
-        parsed = parse_object_body(env, body) || return
+        parsed = HTTP::Helpers.parse_json_object_body(env, body) || return
         mutation_id = parsed["mutation_id"]?.try(&.as_s?)
         if mutation_id.nil?
           return HTTP::Helpers.error_response(env, 422, "Body must include 'mutation_id' field")
         end
         if err = mutation_id_error(mutation_id)
-          return HTTP::Helpers.error_response(env, err.status, err.message)
+          return HTTP::Helpers.write_service_error(env, err)
         end
         result = Database.with_transaction do |db|
           Facet::Audit::Rollback.call(db, mutation_id, HTTP::Helpers.auth_context(env),
