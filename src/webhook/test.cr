@@ -204,7 +204,7 @@ module Facet
       # same with a subclass; a module has no subclass to reach for). The
       # body delegates to the shared `Webhook::Transport`.
       protected def self.post(uri : URI, body : String, headers : ::HTTP::Headers) : ::HTTP::Client::Response
-        Transport.post(uri, body, headers)
+        Transport.post(uri, body, headers, MAX_RESPONSE_BODY_BYTES)
       end
 
       # Runs the POST and classifies a raised error. The dial-time gate can

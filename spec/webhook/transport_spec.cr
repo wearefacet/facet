@@ -56,5 +56,33 @@ module Facet
         server.close
       end
     end
+
+    it "caps a large response body while streaming" do
+      server = ::HTTP::Server.new do |ctx|
+        ctx.response.status_code = 200
+        ctx.response.content_type = "text/plain"
+        ctx.response.print("a" * 300_000)
+      end
+      port = server.bind_tcp("127.0.0.1", 0).port
+      spawn { server.listen }
+      begin
+        with_fake_resolver({"pinned.test" => ["127.0.0.1"]}) do
+          with_webhook_config_raw(["pinned.test"], Config::WebhookConfig.new(allow_insecure_urls: true)) do
+            response = Webhook::Transport.post(
+              URI.parse("http://pinned.test:#{port}/hook"),
+              "{}",
+              ::HTTP::Headers{"Content-Type" => "application/json"},
+            )
+            response.status_code.should eq(200)
+            response.body.should end_with(Webhook::Transport::TRUNCATION_MARKER)
+            response.body.bytesize.should eq(
+              Webhook::Transport::MAX_RESPONSE_BODY_BYTES + Webhook::Transport::TRUNCATION_MARKER.bytesize
+            )
+          end
+        end
+      ensure
+        server.close
+      end
+    end
   end
 end
