@@ -631,11 +631,12 @@ module Facet
       private def self.handle_create_key(env) : Nil
         body = guard(env) || return
         account_id = require_key_creation_account(env) || return
+        caller_role = caller_stored_role_id(env) || return
         parsed = Facet::HTTP::Helpers.parse_json_object(env, body) || return
 
         params = validate_key_params(env, parsed) || return
 
-        result = create_key_result(account_id, params[:role], params[:name], params[:expires_at])
+        result = create_key_result(account_id, params[:role], params[:name], params[:expires_at], caller_role)
         Event::Publisher.flush
 
         case result
@@ -690,9 +691,9 @@ module Facet
       # a role reference that is not qualified, a role the account does not
       # hold, a role that does not exist, or a role whose connectivity
       # excludes the `api` channel.
-      private def self.create_key_result(account_id : String, role : String, name : String, expires_at : String?) : Facet::IAM::ApiKey::Created | Facet::ServiceError
+      private def self.create_key_result(account_id : String, role : String, name : String, expires_at : String?, restrict_to_role : String? = nil) : Facet::IAM::ApiKey::Created | Facet::ServiceError
         Database.with_db do |db|
-          Facet::IAM::ApiKey.issue(db, account_id, role, name, expires_at, source: "http")
+          Facet::IAM::ApiKey.issue(db, account_id, role, name, expires_at, source: "http", restrict_to_role: restrict_to_role)
         end
       end
 
@@ -1513,6 +1514,20 @@ module Facet
 
         return nil unless require_live_password_session(env, account_id)
         account_id
+      end
+
+      # The caller's elected role as the qualified `iam.Roles.<name>` id —
+      # the form `api_keys.role_id` and the account `roles` array use. A
+      # synthetic marker role has no stored id and is refused.
+      private def self.caller_stored_role_id(env) : String?
+        context = Fiber.current.auth_context
+        principal = context.try(&.principal)
+        stored = principal.is_a?(Facet::RBAC::Principal::Real) ? principal.active_role.stored_role_id : nil
+        if stored.nil?
+          Facet::HTTP::Helpers.error_response(env, 403, "Forbidden")
+          return nil
+        end
+        stored
       end
 
       # Checks that the browser access token maps to a live Redis session
