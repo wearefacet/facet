@@ -29,10 +29,11 @@ def spawn_test_conversation(db, session_id : String)
   ).as(Facet::Assistant::Conversation::Result::Created).record
 end
 
-describe Facet::Assistant::Conversation do
+describe Facet::Assistant::Conversation, tags: "db" do
   describe ".create" do
-    it "persists a conversation with the conversation-stored prompt" do
+    it "creates conversations with explicit and default JSON fields" do
       with_db do |db|
+        # Original case: "persists a conversation with the conversation-stored prompt"
         result = Facet::Assistant::Conversation.create(
           db,
           session_id: "sess-001",
@@ -56,11 +57,8 @@ describe Facet::Assistant::Conversation do
         found = Facet::Assistant::Conversation.find(db, rec.id)
         found.should_not be_nil
         found.not_nil!.session_id.should eq("sess-001")
-      end
-    end
 
-    it "defaults context and enabled_tools to empty jsonb" do
-      with_db do |db|
+        # Original case: "defaults context and enabled_tools to empty jsonb"
         result = Facet::Assistant::Conversation.create(
           db,
           session_id: "sess-empty",
@@ -77,8 +75,9 @@ describe Facet::Assistant::Conversation do
   end
 
   describe ".set_archived" do
-    it "stamps archived_at, then clears it" do
+    it "sets and clears archive state and rejects an unknown id" do
       with_db do |db|
+        # Original case: "stamps archived_at, then clears it"
         conv = spawn_test_conversation(db, "sess-archive")
         conv.archived_at.should be_nil
 
@@ -91,19 +90,17 @@ describe Facet::Assistant::Conversation do
         cleared.should be_true
         live = Facet::Assistant::Conversation.find(db, conv.id).not_nil!
         live.archived_at.should be_nil
-      end
-    end
 
-    it "answers false for an unknown id" do
-      with_db do |db|
+        # Original case: "answers false for an unknown id"
         Facet::Assistant::Conversation.set_archived(db, "01NONEXISTENT0000000000000000", true).should be_false
       end
     end
   end
 
   describe ".list archive visibility" do
-    it "hides archived rows by default and shows them under archived__eq=true" do
+    it "applies archive visibility to lists and counts, and filters created_at by a relative date" do
       with_db do |db|
+        # hides archived rows by default and shows them under archived__eq=true
         live = spawn_test_conversation(db, "sess-vis-live")
         gone = spawn_test_conversation(db, "sess-vis-gone")
         Facet::Assistant::Conversation.set_archived(db, gone.id, true).should be_true
@@ -136,11 +133,9 @@ describe Facet::Assistant::Conversation do
           filters: {"archived__eq" => JSON::Any.new(false)},
         )
         explicit_live.map(&.id).should eq([live.id])
-      end
-    end
 
-    it "applies the archive visibility to the capped count" do
-      with_db do |db|
+        # applies the archive visibility to the capped count
+        db.exec("TRUNCATE agent_turns, agent_conversations RESTART IDENTITY CASCADE")
         live = spawn_test_conversation(db, "sess-count-live")
         gone = spawn_test_conversation(db, "sess-count-gone")
         Facet::Assistant::Conversation.set_archived(db, gone.id, true).should be_true
@@ -150,11 +145,9 @@ describe Facet::Assistant::Conversation do
           db, {"archived__eq" => JSON::Any.new(true)}, 0,
         ).should eq(1)
         live.id.should_not be_empty
-      end
-    end
 
-    it "filters created_at by a relative date" do
-      with_db do |db|
+        # filters created_at by a relative date
+        db.exec("TRUNCATE agent_turns, agent_conversations RESTART IDENTITY CASCADE")
         old = spawn_test_conversation(db, "sess-rel-old")
         db.exec("UPDATE agent_conversations SET created_at = now() - interval '2 days' WHERE id = $1", old.id)
         fresh = spawn_test_conversation(db, "sess-rel-fresh")
@@ -169,36 +162,32 @@ describe Facet::Assistant::Conversation do
   end
 
   describe ".set_title" do
-    it "stores the title in context under 'title'" do
+    it "stores a title once and ignores unknown ids" do
       with_db do |db|
+        # Original case: "stores the title in context under 'title'"
         conv = spawn_test_conversation(db, "sess-title")
         Facet::Assistant::Conversation.set_title(db, conv.id, "Hello there")
         found = Facet::Assistant::Conversation.find(db, conv.id).not_nil!
         found.context.as_h["title"].as_s.should eq("Hello there")
-      end
-    end
 
-    it "never overwrites an existing title" do
-      with_db do |db|
+        # Original case: "never overwrites an existing title"
         conv = spawn_test_conversation(db, "sess-title-guard")
         Facet::Assistant::Conversation.set_title(db, conv.id, "First")
         Facet::Assistant::Conversation.set_title(db, conv.id, "Second")
         found = Facet::Assistant::Conversation.find(db, conv.id).not_nil!
         found.context.as_h["title"].as_s.should eq("First")
-      end
-    end
 
-    it "is a no-op for an unknown id" do
-      with_db do |db|
+        # Original case: "is a no-op for an unknown id"
         Facet::Assistant::Conversation.set_title(db, "01NONEXISTENT0000000000000000", "x")
       end
     end
   end
 end
 
-describe Facet::Assistant::Turn do
-  it "assigns sequential idx within a conversation and lists turns in order" do
+describe Facet::Assistant::Turn, tags: "db" do
+  it "persists ordered turns, per-conversation idx values, and error state" do
     with_db do |db|
+      # Original case: "assigns sequential idx within a conversation and lists turns in order"
       conv = Facet::Assistant::Conversation.create(
         db, "sess-turns", "cache-turns", nil,
       ).as(Facet::Assistant::Conversation::Result::Created).record
@@ -224,11 +213,8 @@ describe Facet::Assistant::Turn do
       turns.first.request_messages.as_a.first["content"].as_s.should eq("hello")
       turns.last.response_messages.as_a.first["content"].as_s.should eq("more")
       turns.last.usage["prompt_tokens"].as_i.should eq(20)
-    end
-  end
 
-  it "computes idx per-conversation, not globally" do
-    with_db do |db|
+      # Original case: "computes idx per-conversation, not globally"
       a = Facet::Assistant::Conversation.create(
         db, "sess-a", "cache-a", nil,
       ).as(Facet::Assistant::Conversation::Result::Created).record
@@ -245,11 +231,8 @@ describe Facet::Assistant::Turn do
 
       ta.idx.should eq(1)
       tb.idx.should eq(1)
-    end
-  end
 
-  it "persists an error turn with finish_reason nil" do
-    with_db do |db|
+      # Original case: "persists an error turn with finish_reason nil"
       conv = Facet::Assistant::Conversation.create(
         db, "sess-touch", "cache-touch", nil,
       ).as(Facet::Assistant::Conversation::Result::Created).record
@@ -269,9 +252,10 @@ describe Facet::Assistant::Turn do
   end
 end
 
-describe "Facet::Assistant::Turn — status lifecycle" do
-  it "opens a running row and completes it to done" do
+describe "Facet::Assistant::Turn — status lifecycle", tags: "db" do
+  it "opens, completes, rejects concurrent opens, sweeps stale rows, applies side effects and persists tokens" do
     with_db do |db|
+      # opens a running row and completes it to done
       conv = spawn_test_conversation(db, "sess-lifecycle")
 
       opened = Facet::Assistant::Turn.open(
@@ -303,11 +287,9 @@ describe "Facet::Assistant::Turn — status lifecycle" do
       after.error.should be_nil
       after.usage["prompt_tokens"].as_i.should eq(3)
       Facet::Assistant::Turn.running_turn(db, conv.id).should be_nil
-    end
-  end
 
-  it "rejects a second open while one turn is running" do
-    with_db do |db|
+      # rejects a second open while one turn is running
+      db.exec("TRUNCATE agent_turns, agent_conversations RESTART IDENTITY CASCADE")
       conv = spawn_test_conversation(db, "sess-conflict")
 
       Facet::Assistant::Turn.open(
@@ -330,11 +312,9 @@ describe "Facet::Assistant::Turn — status lifecycle" do
         db, conv.id, messages_json([Agent::Message.user("third")]),
       )
       third.should be_a(Facet::Assistant::Turn::Result::Created)
-    end
-  end
 
-  it "sweeps stale running rows to error interrupted, and only those" do
-    with_db do |db|
+      # sweeps stale running rows to error interrupted, and only those
+      db.exec("TRUNCATE agent_turns, agent_conversations RESTART IDENTITY CASCADE")
       conv = spawn_test_conversation(db, "sess-sweep")
 
       stale = Facet::Assistant::Turn.open(
@@ -362,11 +342,10 @@ describe "Facet::Assistant::Turn — status lifecycle" do
 
       fresh_row = Facet::Assistant::Turn.list(db, other.id).first
       fresh_row.status.should eq("running")
-    end
-  end
 
-  it "touches the conversation updated_at on turn create" do
-    with_db do |db|
+      # applies turn create and open conversation side effects
+      db.exec("TRUNCATE agent_turns, agent_conversations RESTART IDENTITY CASCADE")
+      # Original case: "touches the conversation updated_at on turn create"
       conv = Facet::Assistant::Conversation.create(
         db, "sess-touch", "cache-touch", nil,
       ).as(Facet::Assistant::Conversation::Result::Created).record
@@ -384,11 +363,8 @@ describe "Facet::Assistant::Turn — status lifecycle" do
 
       after = Facet::Assistant::Conversation.find(db, conv.id).not_nil!
       after.updated_at.should be > conv.updated_at
-    end
-  end
 
-  it "unarchives an archived conversation on turn create" do
-    with_db do |db|
+      # Original case: "unarchives an archived conversation on turn create"
       conv = spawn_test_conversation(db, "sess-unarchive-create")
       Facet::Assistant::Conversation.set_archived(db, conv.id, true).should be_true
 
@@ -397,11 +373,8 @@ describe "Facet::Assistant::Turn — status lifecycle" do
       Facet::Assistant::Turn.create(db, conv.id, req, resp, usage_json(1, 1))
 
       Facet::Assistant::Conversation.find(db, conv.id).not_nil!.archived_at.should be_nil
-    end
-  end
 
-  it "unarchives an archived conversation on turn open" do
-    with_db do |db|
+      # Original case: "unarchives an archived conversation on turn open"
       conv = spawn_test_conversation(db, "sess-unarchive-open")
       Facet::Assistant::Conversation.set_archived(db, conv.id, true).should be_true
 
@@ -410,11 +383,8 @@ describe "Facet::Assistant::Turn — status lifecycle" do
       ).as(Facet::Assistant::Turn::Result::Created)
 
       Facet::Assistant::Conversation.find(db, conv.id).not_nil!.archived_at.should be_nil
-    end
-  end
 
-  it "keeps a live conversation live on turn create (no archive churn)" do
-    with_db do |db|
+      # Original case: "keeps a live conversation live on turn create (no archive churn)"
       conv = spawn_test_conversation(db, "sess-stay-live")
 
       req = messages_json([Agent::Message.user("hi")])
@@ -422,17 +392,16 @@ describe "Facet::Assistant::Turn — status lifecycle" do
       Facet::Assistant::Turn.create(db, conv.id, req, resp, usage_json(1, 1))
 
       Facet::Assistant::Conversation.find(db, conv.id).not_nil!.archived_at.should be_nil
-    end
-  end
 
-  it "persists the turn token on open and surfaces it on every reader" do
-    with_db do |db|
+      # persists stream tokens and leaves manual turn tokens nil
+      db.exec("TRUNCATE agent_turns, agent_conversations RESTART IDENTITY CASCADE")
+      # Original case: "persists the turn token on open and surfaces it on every reader"
       conv = spawn_test_conversation(db, "sess-token")
 
-      opened = Facet::Assistant::Turn.open(
+      token_opened = Facet::Assistant::Turn.open(
         db, conv.id, messages_json([Agent::Message.user("hi")]), "token-123",
       ).as(Facet::Assistant::Turn::Result::Created).record
-      opened.turn_token.should eq("token-123")
+      token_opened.turn_token.should eq("token-123")
 
       Facet::Assistant::Turn.running_turn(db, conv.id).not_nil!.turn_token.should eq("token-123")
       Facet::Assistant::Turn.list(db, conv.id).first.turn_token.should eq("token-123")
@@ -441,15 +410,12 @@ describe "Facet::Assistant::Turn — status lifecycle" do
       # The terminal row keeps its token — a client polling the catch-up
       # endpoint after completion still reads the same value.
       Facet::Assistant::Turn.complete(
-        db, turn_id: opened.id, response_messages_json: "[]",
+        db, turn_id: token_opened.id, response_messages_json: "[]",
         usage_json: usage_json(0, 0), status: "done", finish_reason: "stop",
       )
       Facet::Assistant::Turn.latest(db, conv.id).not_nil!.turn_token.should eq("token-123")
-    end
-  end
 
-  it "leaves the turn token nil for manual and terminal inserts" do
-    with_db do |db|
+      # Original case: "leaves the turn token nil for manual and terminal inserts"
       conv = spawn_test_conversation(db, "sess-token-nil")
 
       req = messages_json([Agent::Message.user("hi")])
@@ -461,8 +427,9 @@ describe "Facet::Assistant::Turn — status lifecycle" do
   end
 
   describe ".running?" do
-    it "tracks the running-turn lifecycle" do
+    it "tracks running state and answers false for an unknown conversation" do
       with_db do |db|
+        # Original case: "tracks the running-turn lifecycle"
         conv = spawn_test_conversation(db, "sess-running-q")
         Facet::Assistant::Turn.running?(db, conv.id).should be_false
 
@@ -476,11 +443,8 @@ describe "Facet::Assistant::Turn — status lifecycle" do
           usage_json: usage_json(0, 0), status: "done", finish_reason: "stop",
         )
         Facet::Assistant::Turn.running?(db, conv.id).should be_false
-      end
-    end
 
-    it "answers false for an unknown conversation" do
-      with_db do |db|
+        # Original case: "answers false for an unknown conversation"
         Facet::Assistant::Turn.running?(db, "01NONEXISTENT0000000000000000").should be_false
       end
     end
@@ -519,8 +483,9 @@ describe "Facet::Assistant::Turn — status lifecycle" do
   end
 
   describe ".checkpoint" do
-    it "persists the partial exchange into the running row" do
+    it "checkpoints running rows and preserves terminal rows" do
       with_db do |db|
+        # Original case: "persists the partial exchange into the running row"
         conv = spawn_test_conversation(db, "sess-checkpoint")
         turn_id = Facet::Assistant::Turn.open(
           db, conv.id, messages_json([Agent::Message.user("hi")]), "token-1",
@@ -536,11 +501,8 @@ describe "Facet::Assistant::Turn — status lifecycle" do
         row.status.should eq("running")
         row.response_messages.as_a.size.should eq(2)
         row.response_messages.as_a.last["role"].as_s.should eq("tool")
-      end
-    end
 
-    it "is a no-op once the row reached a terminal state" do
-      with_db do |db|
+        # Original case: "is a no-op once the row reached a terminal state"
         conv = spawn_test_conversation(db, "sess-checkpoint-done")
         turn_id = Facet::Assistant::Turn.open(
           db, conv.id, messages_json([Agent::Message.user("hi")]), "token-1",
@@ -578,9 +540,10 @@ describe "Facet::Assistant::Turn — status lifecycle" do
   end
 end
 
-describe Facet::Assistant::Resume do
-  it "reconstructs history by concatenating turns in idx order" do
+describe Facet::Assistant::Resume, tags: "db" do
+  it "reconstructs history, filters turn statuses, reports unknown ids and restores an Agent" do
     with_db do |db|
+      # reconstructs history by concatenating turns in idx order
       conv = Facet::Assistant::Conversation.create(
         db, "sess-resume", "cache-resume", "You are a test assistant.",
         context: %({"kind": "general-assistance"}),
@@ -616,20 +579,12 @@ describe Facet::Assistant::Resume do
       parsed["cache_key"].as_s.should eq("cache-resume")
       parsed["history"].as_a.size.should eq(4)
       parsed["enabled_tools"].as_a.map(&.as_s).should eq(["search"])
-    end
-  end
 
-  it "returns a 404 error for an unknown conversation" do
-    with_db do |db|
-      result = Facet::Assistant::Resume.call(db, "01NONEXISTENT0000000000000000")
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(404)
-    end
-  end
+      # returns a 404 error for an unknown conversation
+      unknown_result = Facet::Assistant::Resume.call(db, "01NONEXISTENT0000000000000000")
+      expect_service_error(unknown_result, 404)
 
-  it "replays done and cancelled turns, and skips running and error turns" do
-    with_db do |db|
+      # replays done and cancelled turns, and skips running and error turns
       conv = Facet::Assistant::Conversation.create(
         db, "sess-replay-filter", "cache-replay-filter", "sys",
       ).as(Facet::Assistant::Conversation::Result::Created).record
@@ -691,11 +646,8 @@ describe Facet::Assistant::Resume do
       session.history[3].content.should eq("partial")
       session.history[4].content.should eq("build it")
       session.history[6].tool_call_id.should eq("tc1")
-    end
-  end
 
-  it "restores an Agent via Agent#load from the reconstructed session_json" do
-    with_db do |db|
+      # restores an Agent via Agent#load from the reconstructed session_json
       conv = Facet::Assistant::Conversation.create(
         db, "sess-agentload", "cache-agentload", "sys",
       ).as(Facet::Assistant::Conversation::Result::Created).record

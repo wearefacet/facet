@@ -4,7 +4,7 @@
 require "../spec_helper"
 require "../../src/iam"
 
-describe Facet::IAM::Seed do
+describe Facet::IAM::Seed, tags: "db" do
   before_each do
     # The global per-test TRUNCATE wipes the seeded core doctypes
     # (`core.DocType`, `core.Domain`, `iam.Account`, `iam.Roles`).

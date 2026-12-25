@@ -39,18 +39,6 @@ SCHEDULE_SCRIPT_THAT_RAISES = <<-LUA
   return export
 LUA
 
-# Persists a `core.Domain` with the given `hooks` array (authoring-time
-# validation runs). Idempotent on the doc id. Draft when `draft: true`.
-def ensure_domain_with_schedule_hook(db, domain_id, hooks_json, draft = false)
-  body = %({"hooks": #{hooks_json}#{" , \"draft\": true" if draft}})
-  Facet::Mutation::Client.create(
-    db, "core", "Domain",
-    doc_id: domain_id,
-    content: body,
-    actioner_id: "system:test",
-  )
-end
-
 # A schedule-hook JSON entry with a 5-field cron expression. Returns the
 # JSON object for ONE hook; callers wrap it in an array when building the
 # `hooks` array on the domain content.
@@ -66,19 +54,6 @@ private def seed_note_doctype(db, owning_domain)
     doc_id: "#{owning_domain}.Note",
     content: %({"doctype": "Note", "domain": "#{owning_domain}", "fields": {"body": {"type": "string"}}}),
     actioner_id: "system:test",
-  )
-end
-
-# Returns the `body` field of every live Note in the owning domain.
-def note_bodies_in(db, owning_domain) : Array(String)
-  db.query_all(
-    <<-SQL,
-      SELECT content->>'body' FROM projections
-      WHERE domain=$1 AND doc_type='Note' AND deleted_at IS NULL
-        AND content ? 'body'
-    SQL
-    owning_domain,
-    as: String
   )
 end
 
@@ -113,14 +88,14 @@ module Facet::Hooks
   describe Scheduler do
     # ── Pure-logic (no Redis): bucket computation + draft gating ────────
 
-    describe "tick (pure logic)" do
+    describe "tick (pure logic)", tags: "db" do
       it "computes the fire bucket as the most recent cron instant at or before now" do
         # Seed in its own transaction so the scheduler — which opens its own
         # `Database.with_db` connection to fire the hook — sees the committed
         # doctype + domain. The scheduler's hook writes commit independently.
         with_db do |db|
           seed_core_schemas_for_scheduler(db)
-          ensure_domain_with_schedule_hook(
+          ensure_domain_with_hooks(
             db, "sales",
             "[#{schedule_hook_entry("minutely", SCHEDULE_SCRIPT_THAT_WRITES_MARKER, "* * * * *")}]",
           )
@@ -147,7 +122,7 @@ module Facet::Hooks
         Facet::Event::Publisher.flush
 
         with_db do |db|
-          bodies = note_bodies_in(db, "sales")
+          bodies = note_bodies(db, "sales")
           bodies.size.should eq(1)
           # `ctx.scheduled_at` is the cron bucket — `last(03:12:30)` for
           # `* * * * *` returns 03:11:00 (fire strictly before `now`).
@@ -185,7 +160,7 @@ module Facet::Hooks
       it "does not fire a schedule hook declared on a draft domain" do
         with_db do |db|
           seed_core_schemas_for_scheduler(db)
-          ensure_domain_with_schedule_hook(
+          ensure_domain_with_hooks(
             db, "draft",
             "[#{schedule_hook_entry("h", SCHEDULE_SCRIPT_THAT_WRITES_MARKER, "* * * * *")}]",
             draft: true,
@@ -209,13 +184,13 @@ module Facet::Hooks
 
         scheduler.tick(Time.utc)
 
-        with_db { |db| note_bodies_in(db, "draft").should be_empty }
+        with_db { |db| note_bodies(db, "draft").should be_empty }
       end
     end
 
     # ── Redis-backed: lease + double-fire prevention ──────────────────────
 
-    describe "lease (real Redis)" do
+    describe "lease (real Redis)", tags: ["db", "redis"] do
       before_each do
         with_scheduler_redis(&.flushdb)
       end
@@ -223,7 +198,7 @@ module Facet::Hooks
       it "fires the hook exactly once when a single instance is ticking" do
         with_db do |db|
           seed_core_schemas_for_scheduler(db)
-          ensure_domain_with_schedule_hook(
+          ensure_domain_with_hooks(
             db, "sales",
             "[#{schedule_hook_entry("minutely", SCHEDULE_SCRIPT_THAT_WRITES_MARKER, "* * * * *")}]",
           )
@@ -244,20 +219,20 @@ module Facet::Hooks
         scheduler.tick(pinned)
 
         with_db do |db|
-          bodies = note_bodies_in(db, "sales")
+          bodies = note_bodies(db, "sales")
           bodies.size.should eq(1)
           bodies.first.should contain("03:11:00")
         end
 
         # Reticking at the same clock must NOT refire — same bucket, lease held.
         scheduler.tick(pinned)
-        with_db { |db| note_bodies_in(db, "sales").size.should eq(1) }
+        with_db { |db| note_bodies(db, "sales").size.should eq(1) }
       end
 
       it "prevents two instances from firing the same bucket" do
         with_db do |db|
           seed_core_schemas_for_scheduler(db)
-          ensure_domain_with_schedule_hook(
+          ensure_domain_with_hooks(
             db, "sales",
             "[#{schedule_hook_entry("minutely", SCHEDULE_SCRIPT_THAT_WRITES_MARKER, "* * * * *")}]",
           )
@@ -283,13 +258,13 @@ module Facet::Hooks
         b.tick(pinned)
 
         # Exactly one marker — the lease blocked the loser.
-        with_db { |db| note_bodies_in(db, "sales").size.should eq(1) }
+        with_db { |db| note_bodies(db, "sales").size.should eq(1) }
       end
 
       it "advances to the next bucket on a fresh lease key" do
         with_db do |db|
           seed_core_schemas_for_scheduler(db)
-          ensure_domain_with_schedule_hook(
+          ensure_domain_with_hooks(
             db, "sales",
             "[#{schedule_hook_entry("minutely", SCHEDULE_SCRIPT_THAT_WRITES_MARKER, "* * * * *")}]",
           )
@@ -310,11 +285,11 @@ module Facet::Hooks
 
         first_bucket = Time.utc(2024, 1, 15, 3, 12, 30)
         scheduler.tick(first_bucket)
-        with_db { |db| note_bodies_in(db, "sales").size.should eq(1) }
+        with_db { |db| note_bodies(db, "sales").size.should eq(1) }
 
         # Same bucket, same instance — lease still held (within TTL).
         scheduler.tick(first_bucket)
-        with_db { |db| note_bodies_in(db, "sales").size.should eq(1) }
+        with_db { |db| note_bodies(db, "sales").size.should eq(1) }
 
         # Tick the next bucket. `last(3:13:30)` is 3:13:00 — a new bucket —
         # and the bucket unix second is part of the lease key. The third
@@ -322,13 +297,13 @@ module Facet::Hooks
         # TTL is not a factor; no wall-clock wait is needed.
         next_bucket = Time.utc(2024, 1, 15, 3, 13, 30)
         scheduler.tick(next_bucket)
-        with_db { |db| note_bodies_in(db, "sales").size.should eq(2) }
+        with_db { |db| note_bodies(db, "sales").size.should eq(2) }
       end
 
       it "keeps the lease held when the hook raises a Lua error" do
         with_db do |db|
           seed_core_schemas_for_scheduler(db)
-          ensure_domain_with_schedule_hook(
+          ensure_domain_with_hooks(
             db, "sales",
             "[#{schedule_hook_entry("bomb", SCHEDULE_SCRIPT_THAT_RAISES, "* * * * *")}]",
           )
@@ -351,12 +326,12 @@ module Facet::Hooks
         # First instance acquires the lease, then raises.
         a.tick(pinned)
         # No marker written — the script raised.
-        with_db { |db| note_bodies_in(db, "sales").should be_empty }
+        with_db { |db| note_bodies(db, "sales").should be_empty }
 
         # Second instance on the same bucket: lease still held (Lua error
         # did not release it), so no fire.
         b.tick(pinned)
-        with_db { |db| note_bodies_in(db, "sales").should be_empty }
+        with_db { |db| note_bodies(db, "sales").should be_empty }
       end
     end
   end

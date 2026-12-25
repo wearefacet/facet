@@ -8,34 +8,31 @@ describe Facet::Util::Sequence do
   # ── First identifier (current_value = nil) ──────────────────────────────
 
   describe ".next with nil (first value)" do
-    it "generates the very first identifier with counter starting at 1" do
+    it "generates first identifiers across time and digit templates" do
+      # Case: generates the very first identifier with counter starting at 1
       result = Facet::Util::Sequence.next("INV-{year}-####", nil)
       result.overflow?.should be_false
       result.value.not_nil!.starts_with?("INV-").should be_true
       result.value.not_nil!.should match(/INV-\d{4}-0001/)
-    end
 
-    it "fills {year}, {month}, {day} from current time, counter starts at 1" do
+      # Case: fills {year}, {month}, {day} from current time, counter starts at 1
       now = Time.utc
       result = Facet::Util::Sequence.next("DOC-{year}-{month}-{day}-##", nil)
       result.overflow?.should be_false
       expected = "DOC-#{now.year}-#{now.month.to_s.rjust(2, '0')}-#{now.day.to_s.rjust(2, '0')}-01"
       result.value.should eq(expected)
-    end
 
-    it "works with only digit groups (counter starts at 1)" do
+      # Case: works with only digit groups (counter starts at 1)
       result = Facet::Util::Sequence.next("###", nil)
       result.overflow?.should be_false
       result.value.should eq("001")
-    end
 
-    it "works with a single digit group" do
+      # Case: works with a single digit group
       result = Facet::Util::Sequence.next("#", nil)
       result.overflow?.should be_false
       result.value.should eq("1")
-    end
 
-    it "multiple digit groups: only the rightmost starts at 1" do
+      # Case: multiple digit groups: only the rightmost starts at 1
       result = Facet::Util::Sequence.next("####-####", nil)
       result.overflow?.should be_false
       result.value.should eq("0000-0001")
@@ -45,25 +42,23 @@ describe Facet::Util::Sequence do
   # ── Increment — single digit group ─────────────────────────────────────
 
   describe ".next with single digit group" do
-    it "increments the digit group" do
+    it "increments single digit groups across padding and width cases" do
+      # Case: increments the digit group
       result = Facet::Util::Sequence.next("INV-#", "INV-1")
       result.overflow?.should be_false
       result.value.should eq("INV-2")
-    end
 
-    it "handles zero-padding within the group" do
+      # Case: handles zero-padding within the group
       result = Facet::Util::Sequence.next("TKT-###", "TKT-005")
       result.overflow?.should be_false
       result.value.should eq("TKT-006")
-    end
 
-    it "increments from 9 to 10 preserving width" do
+      # Case: increments from 9 to 10 preserving width
       result = Facet::Util::Sequence.next("ID-###", "ID-009")
       result.overflow?.should be_false
       result.value.should eq("ID-010")
-    end
 
-    it "handles wide digit groups" do
+      # Case: handles wide digit groups
       result = Facet::Util::Sequence.next("BIG-######", "BIG-000099")
       result.overflow?.should be_false
       result.value.should eq("BIG-000100")
@@ -73,34 +68,32 @@ describe Facet::Util::Sequence do
   # ── Increment — multiple digit groups ───────────────────────────────────
 
   describe ".next with multiple digit groups" do
-    it "increments the rightmost group" do
+    it "increments single and mixed-width digit groups with carries" do
+      # Case: increments the rightmost group
+      # Case: handles the user's example from the issue (identical setup, action, and oracle)
       year = Time.utc.year
       result = Facet::Util::Sequence.next("INV-{year}-####-####", "INV-#{year}-0000-0001")
       result.overflow?.should be_false
       result.value.should eq("INV-#{year}-0000-0002")
-    end
 
-    it "carries to the left group when rightmost overflows" do
+      # Case: carries to the left group when rightmost overflows
       year = Time.utc.year
       result = Facet::Util::Sequence.next("INV-{year}-####-####", "INV-#{year}-0000-9999")
       result.overflow?.should be_false
       result.value.should eq("INV-#{year}-0001-0000")
-    end
 
-    it "carries across multiple groups" do
+      # Case: carries across multiple groups
       year = Time.utc.year
       result = Facet::Util::Sequence.next("INV-{year}-####-####", "INV-#{year}-0099-9999")
       result.overflow?.should be_false
       result.value.should eq("INV-#{year}-0100-0000")
-    end
 
-    it "works with mixed width groups" do
+      # works with mixed width groups
       result = Facet::Util::Sequence.next("TKT-####-#", "TKT-0000-1")
       result.overflow?.should be_false
       result.value.should eq("TKT-0000-2")
-    end
 
-    it "carries from a single-digit group to a wider left group" do
+      # carries from a single-digit group to a wider left group
       result = Facet::Util::Sequence.next("TKT-####-#", "TKT-0000-9")
       result.overflow?.should be_false
       result.value.should eq("TKT-0001-0")
@@ -110,21 +103,19 @@ describe Facet::Util::Sequence do
   # ── Time-variable rollover (variable ALWAYS reflects current time) ──────
 
   describe ".next time variable rollover" do
-    it "resets counter to 1 when year changes" do
+    it "resets on variable change and increments within the same period" do
       result = Facet::Util::Sequence.next("INV-{year}-####", "INV-2020-0099")
       result.overflow?.should be_false
       result.value.not_nil!.should start_with("INV-#{Time.utc.year}-0001")
-    end
 
-    it "continues incrementing within same year" do
+      # continues incrementing within same year
       now = Time.utc
       current = "INV-#{now.year}-0042"
       result = Facet::Util::Sequence.next("INV-{year}-####", current)
       result.overflow?.should be_false
       result.value.should eq("INV-#{now.year}-0043")
-    end
 
-    it "resets when month changes (day stays the same, counter resets)" do
+      # resets when month changes (day stays the same, counter resets)
       now = Time.utc
       past_month = now.month == 1 ? 12 : now.month - 1
       past_year = now.month == 1 ? now.year - 1 : now.year
@@ -133,9 +124,8 @@ describe Facet::Util::Sequence do
       result.overflow?.should be_false
       expected = "DOC-#{now.year}-#{now.month.to_s.rjust(2, '0')}-#{now.day.to_s.rjust(2, '0')}-0001"
       result.value.should eq(expected)
-    end
 
-    it "variable DID NOT change — normal increment (not reset)" do
+      # variable DID NOT change — normal increment (not reset)
       now = Time.utc
       current = "T-2023-06-01"
       result = Facet::Util::Sequence.next("T-{year}-{month}-##", current)
@@ -148,20 +138,19 @@ describe Facet::Util::Sequence do
   # ── Overflow ────────────────────────────────────────────────────────────
 
   describe ".next overflow" do
-    it "returns overflow: true when the leftmost digit group overflows" do
+    it "returns overflow when all digit groups are exhausted" do
+      # Case: returns overflow: true when the leftmost digit group overflows
       result = Facet::Util::Sequence.next("INV-#", "INV-9")
       result.overflow?.should be_true
       result.value.should be_nil
-    end
 
-    it "returns overflow: true when all groups are maxed" do
+      # Case: returns overflow: true when all groups are maxed
       year = Time.utc.year
       result = Facet::Util::Sequence.next("INV-{year}-####-####", "INV-#{year}-9999-9999")
       result.overflow?.should be_true
       result.value.should be_nil
-    end
 
-    it "returns overflow: true when the only group is maxed" do
+      # Case: returns overflow: true when the only group is maxed
       result = Facet::Util::Sequence.next("###", "999")
       result.overflow?.should be_true
       result.value.should be_nil
@@ -171,25 +160,22 @@ describe Facet::Util::Sequence do
   # ── Template validation (sad paths) ─────────────────────────────────────
 
   describe ".next template validation" do
-    it "raises on template with no digit group and names the counter rule" do
+    it "raises on invalid templates and names the counter rule" do
       expect_raises(ArgumentError, /must contain at least one '#' digit group \(the auto-increment counter\)/) do
         Facet::Util::Sequence.next("INV-{year}-STATIC", nil)
       end
-    end
 
-    it "points at the grammar doc when the template has no digit group" do
+      # points at the grammar doc when the template has no digit group
       expect_raises(ArgumentError, /doc\/backend\/util-sequence\.md/) do
         Facet::Util::Sequence.next("INV-{year}-STATIC", nil)
       end
-    end
 
-    it "raises on unknown variable and names the valid variables" do
+      # raises on unknown variable and names the valid variables
       expect_raises(ArgumentError, /Unknown variable \{foo\} \(valid variables: \{year\}, \{month\}, \{day\}\) in template/) do
         Facet::Util::Sequence.next("DOC-{foo}-#", nil)
       end
-    end
 
-    it "raises on unclosed brace" do
+      # raises on unclosed brace
       expect_raises(ArgumentError, /Unclosed/) do
         Facet::Util::Sequence.next("DOC-{year-#", nil)
       end
@@ -199,19 +185,17 @@ describe Facet::Util::Sequence do
   # ── current_value mismatch (sad paths) ─────────────────────────────────
 
   describe ".next value mismatch" do
-    it "raises when current_value does not match the template pattern" do
+    it "raises when current_value does not match the template" do
       expect_raises(ArgumentError, /does not match/) do
         Facet::Util::Sequence.next("INV-{year}-####", "INV-ABCD-1234")
       end
-    end
 
-    it "raises on wrong length current_value" do
+      # raises on wrong length current_value
       expect_raises(ArgumentError, /does not match/) do
         Facet::Util::Sequence.next("TKT-###", "TKT-12")
       end
-    end
 
-    it "raises on extra suffix" do
+      # raises on extra suffix
       expect_raises(ArgumentError, /does not match/) do
         Facet::Util::Sequence.next("TKT-###", "TKT-123-EXTRA")
       end
@@ -221,23 +205,15 @@ describe Facet::Util::Sequence do
   # ── Edge cases ──────────────────────────────────────────────────────────
 
   describe ".next edge cases" do
-    it "works with a template that is only digits (counter starts at 1)" do
+    it "handles leading and digit-only templates" do
       result = Facet::Util::Sequence.next("####", "0001")
       result.overflow?.should be_false
       result.value.should eq("0002")
-    end
 
-    it "works with digits at the start of the template" do
+      # works with digits at the start of the template
       result = Facet::Util::Sequence.next("##-TKT", "01-TKT")
       result.overflow?.should be_false
       result.value.should eq("02-TKT")
-    end
-
-    it "handles the user's example from the issue" do
-      year = Time.utc.year
-      result = Facet::Util::Sequence.next("INV-{year}-####-####", "INV-#{year}-0000-0001")
-      result.overflow?.should be_false
-      result.value.should eq("INV-#{year}-0000-0002")
     end
   end
 end

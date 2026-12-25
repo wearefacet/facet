@@ -17,12 +17,6 @@ require "../../src/doctype/seed"
 # built in memory like `install_spec.cr` does; the transport and HTTP
 # concerns live in `http_routes_spec.cr`.
 
-def pkg_up_reseed(db)
-  restore_seeded_baseline(db)
-  Facet::Doctype::Seed.ensure_doctype_definition(db, "core", "InstalledPackage")
-  Facet::Doctype::DefinitionStore.cache.clear
-end
-
 # A doctype content JSON for the fixture: `name` plus `schema_version`,
 # the migrations map, and the migration script when a bump is in play.
 def pkg_up_widget_content(schema_version : Int32) : String
@@ -230,11 +224,11 @@ end
 
 module Facet
   module Package
-    describe Upgrade do
+    describe Upgrade, tags: "db" do
       describe "plan" do
         it "answers the versions, surfaces, and an empty drift on a clean release" do
           with_db do |db|
-            pkg_up_reseed(db)
+            reseed_installed_package(db)
             Install.call(db, pkg_up_envelope("1.0.0", 1, with_gadget: true)).should be_a(Install::Result)
 
             plan = Upgrade.plan(db, pkg_up_envelope("2.0.0", 2, with_gadget: true))
@@ -252,7 +246,7 @@ module Facet
 
         it "accepts a multi-gap schema bump backed by a complete migration chain" do
           with_db do |db|
-            pkg_up_reseed(db)
+            reseed_installed_package(db)
             Install.call(db, pkg_up_envelope("1.0.0", 1)).should be_a(Install::Result)
 
             # Widget jumps schema_version 1 -> 3 with migrations for both
@@ -264,7 +258,7 @@ module Facet
 
         it "refuses a schema bump without the migration entries" do
           with_db do |db|
-            pkg_up_reseed(db)
+            reseed_installed_package(db)
             Install.call(db, pkg_up_envelope("1.0.0", 1)).should be_a(Install::Result)
 
             # schema_version 2 with no migrations: the same refusal the
@@ -309,7 +303,7 @@ module Facet
 
         it "refuses a release whose version is not strictly newer" do
           with_db do |db|
-            pkg_up_reseed(db)
+            reseed_installed_package(db)
             Install.call(db, pkg_up_envelope("1.0.0", 1)).should be_a(Install::Result)
 
             plan = Upgrade.plan(db, pkg_up_envelope("1.0.0", 1))
@@ -321,7 +315,7 @@ module Facet
 
         it "refuses a release whose migrates_from range excludes the installed version" do
           with_db do |db|
-            pkg_up_reseed(db)
+            reseed_installed_package(db)
             Install.call(db, pkg_up_envelope("1.0.0", 1)).should be_a(Install::Result)
 
             plan = Upgrade.plan(db, pkg_up_envelope("3.0.0", 1, migrates_from: ">=2.0.0"))
@@ -333,7 +327,7 @@ module Facet
 
         it "refuses a package name that is not installed" do
           with_db do |db|
-            pkg_up_reseed(db)
+            reseed_installed_package(db)
             manifest = Facet::Package::Manifest.parse(<<-YAML
               format: 1
               name: otherpkg
@@ -363,7 +357,7 @@ module Facet
 
         it "lists a doctype the release no longer carries as removed" do
           with_db do |db|
-            pkg_up_reseed(db)
+            reseed_installed_package(db)
             Install.call(db, pkg_up_envelope("1.0.0", 1, with_gadget: true)).should be_a(Install::Result)
 
             plan = Upgrade.plan(db, pkg_up_envelope("2.0.0", 1))
@@ -374,7 +368,7 @@ module Facet
 
         it "previews the role effect of a changed template" do
           with_db do |db|
-            pkg_up_reseed(db)
+            reseed_installed_package(db)
             Install.call(db, pkg_up_envelope("1.0.0", 1)).should be_a(Install::Result)
 
             plan = Upgrade.plan(db, pkg_up_envelope("2.0.0", 1, template_description: "template sales v2"))
@@ -385,7 +379,7 @@ module Facet
 
         it "reports a deleted surface as drift" do
           with_db do |db|
-            pkg_up_reseed(db)
+            reseed_installed_package(db)
             Install.call(db, pkg_up_envelope("1.0.0", 1)).should be_a(Install::Result)
 
             view_id = pkg_up_view_id(db, "pkgsrc").not_nil!
@@ -402,7 +396,7 @@ module Facet
 
         it "reports a modified surface as drift" do
           with_db do |db|
-            pkg_up_reseed(db)
+            reseed_installed_package(db)
             Install.call(db, pkg_up_envelope("1.0.0", 1)).should be_a(Install::Result)
 
             Facet::Document::Update.call(db, "iam", "RoleTemplate", "iam.RoleTemplate.sales",
@@ -419,7 +413,7 @@ module Facet
 
         it "lists a seed row the drifted doctype refuses as a seed conflict" do
           with_db do |db|
-            pkg_up_reseed(db)
+            reseed_installed_package(db)
             Install.call(db, pkg_up_envelope("1.0.0", 1, with_gadget: true)).should be_a(Install::Result)
 
             # The hand edit keeps the v1 field set; the v2 seed row
@@ -445,7 +439,7 @@ module Facet
       describe "call" do
         it "merges the release, refreshes the record, and reports the counters" do
           with_db do |db|
-            pkg_up_reseed(db)
+            reseed_installed_package(db)
             Install.call(db, pkg_up_envelope("1.0.0", 1, with_gadget: true)).should be_a(Install::Result)
 
             result = Upgrade.call(db, pkg_up_envelope("2.0.0", 2))
@@ -470,7 +464,7 @@ module Facet
 
         it "lands the bumped schema_version on the doctype" do
           with_db do |db|
-            pkg_up_reseed(db)
+            reseed_installed_package(db)
             Install.call(db, pkg_up_envelope("1.0.0", 1)).should be_a(Install::Result)
 
             Upgrade.call(db, pkg_up_envelope("2.0.0", 3)).should be_a(Upgrade::Result)
@@ -486,7 +480,7 @@ module Facet
 
         it "stamps the merge writes system:package, seeds system:import" do
           with_db do |db|
-            pkg_up_reseed(db)
+            reseed_installed_package(db)
             Install.call(db, pkg_up_envelope("1.0.0", 1)).should be_a(Install::Result)
 
             Upgrade.call(db, pkg_up_envelope("2.0.0", 2)).should be_a(Upgrade::Result)
@@ -503,7 +497,7 @@ module Facet
 
         it "refuses a drifted surface with 409 and writes nothing" do
           with_db do |db|
-            pkg_up_reseed(db)
+            reseed_installed_package(db)
             Install.call(db, pkg_up_envelope("1.0.0", 1)).should be_a(Install::Result)
 
             view_id = pkg_up_view_id(db, "pkgsrc").not_nil!
@@ -531,7 +525,7 @@ module Facet
 
         it "skips drifted surfaces under allow_partial and lands partially_upgraded" do
           with_db do |db|
-            pkg_up_reseed(db)
+            reseed_installed_package(db)
             Install.call(db, pkg_up_envelope("1.0.0", 1)).should be_a(Install::Result)
 
             view_id = pkg_up_view_id(db, "pkgsrc").not_nil!
@@ -563,7 +557,7 @@ module Facet
 
         it "leaves a modified template untouched under allow_partial" do
           with_db do |db|
-            pkg_up_reseed(db)
+            reseed_installed_package(db)
             Install.call(db, pkg_up_envelope("1.0.0", 1)).should be_a(Install::Result)
 
             Facet::Document::Update.call(db, "iam", "RoleTemplate", "iam.RoleTemplate.sales",
@@ -587,7 +581,7 @@ module Facet
 
         it "reconciles the domain document's hooks from the bundle (F4)" do
           with_db do |db|
-            pkg_up_reseed(db)
+            reseed_installed_package(db)
             Install.call(db, pkg_up_envelope("1.0.0", 1)).should be_a(Install::Result)
 
             # v2's domain.yml carries hooks — the reconcile stamps them on
@@ -627,7 +621,7 @@ module Facet
 
         it "lands every seed row when nothing drifts" do
           with_db do |db|
-            pkg_up_reseed(db)
+            reseed_installed_package(db)
             Install.call(db, pkg_up_envelope("1.0.0", 1, with_gadget: true)).should be_a(Install::Result)
 
             # The merge brings Widget to v2 before the seed phase, so
@@ -646,7 +640,7 @@ module Facet
 
         it "skips a refused seed row under allow_partial and keeps the drifted definition" do
           with_db do |db|
-            pkg_up_reseed(db)
+            reseed_installed_package(db)
             Install.call(db, pkg_up_envelope("1.0.0", 1, with_gadget: true)).should be_a(Install::Result)
 
             pkg_up_drift_widget(db)
@@ -682,7 +676,7 @@ module Facet
 
         it "refuses a caller with create but not update on an existing surface" do
           with_db do |db|
-            pkg_up_reseed(db)
+            reseed_installed_package(db)
             Install.call(db, pkg_up_envelope("1.0.0", 1)).should be_a(Install::Result)
 
             perms = [rbac_perm("create", "core.Domain"), rbac_perm("create", "iam.RoleTemplate")]
@@ -709,7 +703,7 @@ module Facet
 
         it "requires create for a surface the release adds" do
           with_db do |db|
-            pkg_up_reseed(db)
+            reseed_installed_package(db)
             Install.call(db, pkg_up_envelope("1.0.0", 1, with_template: false)).should be_a(Install::Result)
 
             perms = [rbac_perm("update", "core.Domain"), rbac_perm("update", "iam.RoleTemplate")]
@@ -730,7 +724,7 @@ module Facet
 
         it "refuses an app-scoped caller from applying packaged app changes" do
           with_db do |db|
-            pkg_up_reseed(db)
+            reseed_installed_package(db)
             Install.call(db, pkg_up_envelope("1.0.0", 1, with_app: true)).should be_a(Install::Result)
 
             perms = [
@@ -772,7 +766,7 @@ module Facet
 
         it "allows an operator caller to apply packaged app changes" do
           with_db do |db|
-            pkg_up_reseed(db)
+            reseed_installed_package(db)
             Install.call(db, pkg_up_envelope("1.0.0", 1, with_app: true)).should be_a(Install::Result)
 
             perms = [
@@ -808,7 +802,7 @@ module Facet
 
         it "refuses a caller holding only the domain and template surfaces when the release updates a doctype" do
           with_db do |db|
-            pkg_up_reseed(db)
+            reseed_installed_package(db)
             Install.call(db, pkg_up_envelope("1.0.0", 1)).should be_a(Install::Result)
 
             perms = [rbac_perm("update", "core.Domain"), rbac_perm("update", "iam.RoleTemplate")]
@@ -840,7 +834,7 @@ module Facet
 
         it "allows a caller holding update on the existing surfaces" do
           with_db do |db|
-            pkg_up_reseed(db)
+            reseed_installed_package(db)
             Install.call(db, pkg_up_envelope("1.0.0", 1)).should be_a(Install::Result)
 
             perms = [
@@ -871,7 +865,7 @@ module Facet
 
         it "refuses a caller without update on core.DocumentView" do
           with_db do |db|
-            pkg_up_reseed(db)
+            reseed_installed_package(db)
             Install.call(db, pkg_up_envelope("1.0.0", 1)).should be_a(Install::Result)
 
             perms = [
@@ -902,7 +896,7 @@ module Facet
 
         it "refuses a caller without create on core.DocType for a doctype the release adds" do
           with_db do |db|
-            pkg_up_reseed(db)
+            reseed_installed_package(db)
             Install.call(db, pkg_up_envelope("1.0.0", 1)).should be_a(Install::Result)
 
             perms = [
@@ -930,7 +924,7 @@ module Facet
 
         it "refuses a caller without create on a target doctype the seed rows land in" do
           with_db do |db|
-            pkg_up_reseed(db)
+            reseed_installed_package(db)
             Install.call(db, pkg_up_envelope("1.0.0", 1)).should be_a(Install::Result)
 
             perms = [
@@ -959,7 +953,7 @@ module Facet
 
         it "enforces the app grant ceiling on domain surfaces" do
           with_db do |db|
-            pkg_up_reseed(db)
+            reseed_installed_package(db)
             Install.call(db, pkg_up_envelope("1.0.0", 1)).should be_a(Install::Result)
 
             role = Facet::RBAC::ActiveRole.new(
@@ -995,7 +989,7 @@ module Facet
 
         it "refuses a caller below the role-authority ceiling of a template" do
           with_db do |db|
-            pkg_up_reseed(db)
+            reseed_installed_package(db)
             Install.call(db, pkg_up_envelope("1.0.0", 1)).should be_a(Install::Result)
 
             Facet::Document::Create.call(db, "iam", "Roles", %({

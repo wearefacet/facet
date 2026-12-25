@@ -9,14 +9,15 @@ require "../support/http_helpers"
 
 HTTPTest.init
 
-describe "GET /Api/core/DocType/:id/check" do
+describe "GET /Api/core/DocType/:id/check", tags: "db" do
   before_each do
     with_db do |db|
       ensure_domain(db, "orders")
     end
   end
 
-  it "returns 200 with an empty issues list for a doctype with no broken references" do
+  it "reports check issues, notices, reference errors and 404s across doctype definitions" do
+    # returns 200 with an empty issues list for a doctype with no broken references
     with_db do |db|
       defn = Facet::Doctype::DoctypeDefinition.from_json(%({
         "doctype": "Widget",
@@ -55,9 +56,13 @@ describe "GET /Api/core/DocType/:id/check" do
     body = JSON.parse(resp.body)
     body["data"]["doctype_id"].as_s.should eq("orders.Widget")
     body["data"]["issues"].as_a.should be_empty
-  end
 
-  it "returns a :view :info notice when the doctype has no collection views" do
+    reset_spec_state
+    with_db do |db|
+      ensure_domain(db, "orders")
+    end
+
+    # returns a :view :info notice when the doctype has no collection views
     with_db do |db|
       defn = Facet::Doctype::DoctypeDefinition.from_json(%({
         "doctype": "Viewless",
@@ -82,9 +87,13 @@ describe "GET /Api/core/DocType/:id/check" do
     notices.first["severity"].as_s.should eq("info")
     notices.first["category"].as_s.should eq("view")
     notices.first["message"].as_s.should contain("orders.Viewless")
-  end
 
-  it "returns 200 with :defaults findings when search and display_name are not declared" do
+    reset_spec_state
+    with_db do |db|
+      ensure_domain(db, "orders")
+    end
+
+    # returns 200 with :defaults findings when search and display_name are not declared
     # Written straight to the projection: the authoring gate refuses this
     # shape (B-296), and the check must still describe it for definitions
     # created before the gate existed.
@@ -118,9 +127,13 @@ describe "GET /Api/core/DocType/:id/check" do
     errors[0]["message"].as_s.should contain("No display_name and no search template")
     infos = defaults.select { |i| i["severity"].as_s == "info" }
     infos.size.should eq(1)
-  end
 
-  it "returns 200 with reference issues when the target doctype is not registered" do
+    reset_spec_state
+    with_db do |db|
+      ensure_domain(db, "orders")
+    end
+
+    # returns 200 with reference issues when the target doctype is not registered
     with_db do |db|
       defn = Facet::Doctype::DoctypeDefinition.from_json(%({
         "doctype": "Order",
@@ -143,16 +156,19 @@ describe "GET /Api/core/DocType/:id/check" do
     ref_issues.size.should eq(1)
     ref_issues[0]["field"].as_s.should eq("customer")
     ref_issues[0]["message"].as_s.should contain("identity.Person")
-  end
 
-  it "returns 404 for an unknown doctype" do
+    # returns 404 for an unknown doctype
     resp = call_api(HTTP::Request.new("GET", "/Api/core/DocType/orders.Nonexistent/check"))
     assert_http_status(resp, 404)
     body = JSON.parse(resp.body)
     body["error"].as_s.should contain("not found")
-  end
 
-  it "includes the field key only when a field is associated with the issue" do
+    reset_spec_state
+    with_db do |db|
+      ensure_domain(db, "orders")
+    end
+
+    # includes the field key only when a field is associated with the issue
     with_db do |db|
       defn = Facet::Doctype::DoctypeDefinition.from_json(%({
         "doctype": "Order",

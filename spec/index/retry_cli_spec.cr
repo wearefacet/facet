@@ -35,30 +35,7 @@ private def register_single_field_definition(db, domain : String, doctype : Stri
   Facet::Doctype::DefinitionStore.invalidate("#{domain}.#{doctype}")
 end
 
-# Captures everything the block prints on STDOUT through a temp-file
-# redirect. Mirrors `silence_stdout` in `spec/support/io_helper.cr` but
-# reads the bytes back instead of discarding them. Kept at file scope: a
-# `def` cannot be declared inside the spec DSL's describe blocks.
-private def capture_stdout(& : -> Nil) : String
-  STDOUT.flush
-  saved_fd = LibC.dup(STDOUT.fd)
-  raise IO::Error.new("dup(STDOUT.fd) failed") if saved_fd < 0
-
-  tmp = File.tempfile("retry_cli_stdout")
-  LibC.dup2(tmp.fd, STDOUT.fd)
-  begin
-    yield
-    STDOUT.flush
-  ensure
-    LibC.dup2(saved_fd, STDOUT.fd)
-    LibC.close(saved_fd)
-  end
-  content = File.read(tmp.path)
-  tmp.delete
-  content
-end
-
-describe Facet::Index::RetryCLI do
+describe Facet::Index::RetryCLI, tags: "db" do
   # The suite runs `Index::Manager` in synchronous mode, so the retried
   # CREATE runs inline (no `CONCURRENTLY`, no background fiber) — the
   # leftover pre-drop and the status flow stay identical.

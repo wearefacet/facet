@@ -106,7 +106,7 @@ describe "FACET_VERSION" do
   end
 end
 
-describe Facet::Domain::Portable::Export do
+describe Facet::Domain::Portable::Export, tags: "db" do
   it "decodes each source row once in one-row byte batches" do
     with_db do |db|
       portable_reseed_core(db)

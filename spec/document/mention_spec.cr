@@ -19,9 +19,9 @@ describe "Document::Mention" do
     )
   end
 
-  it "notifies a mention in any longtext field of any doctype" do
-    with_temp_doctype("mentions") do |db, domain, doctype|
-      ensure_domain(db, domain)
+  it "notifies mentions on any doctype and carries app origin for app-scoped writes", tags: "db" do
+    # notifies a mention in any longtext field of any doctype
+    with_temp_domain_doctype("mentions") do |db, domain, doctype|
       ensure_domain(db, "iam")
       db.exec("TRUNCATE notifications")
 
@@ -61,11 +61,10 @@ describe "Document::Mention" do
       row[0].should be_nil
       row[1]["origin"]?.should be_nil
     end
-  end
 
-  it "names the app on the origin when an app writes the mention" do
-    with_temp_doctype("mentionsapp") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    # names the app on the origin when an app writes the mention
+    reset_spec_state
+    with_temp_domain_doctype("mentionsapp") do |db, domain, doctype|
       ensure_domain(db, "iam")
       db.exec("TRUNCATE notifications")
 

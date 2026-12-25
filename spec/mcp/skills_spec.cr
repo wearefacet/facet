@@ -11,40 +11,6 @@ require "../support/http_helpers"
 
 HTTPTest.init
 
-# The MCP surface's skill loader (`read_skill`) end to end through the
-# JSON-RPC routes:
-# - `tools/list` appends the loader after the shared catalogue, its
-#   description enumerating the surface's corpus (discovery without an
-#   extra tool call).
-# - `tools/call` answers with the `{skill, title, body}` envelope.
-# - An unknown or surface-untagged name answers `not_found` whose data
-#   names the surface's available skills (discovery on error).
-# - The surface filter is hard end to end: the chat-only etiquette skill
-#   and the domain-builder corpus resolve to `not_found`, never to a body.
-private def sign_skills_token(account_id : String, role : String) : String
-  payload, _exp = Facet::IAM::JWT.build_access_payload(
-    account_id: account_id,
-    session_id: Random::Secure.hex(16),
-    role: role,
-    aud: Facet::MCP.resource_identifier(role),
-  )
-  Facet::IAM::JWT.sign(payload, Facet::IAM::TokenEmitter.signing_key, Facet::IAM::TokenEmitter.kid)
-end
-
-private def skills_mcp_request(role_slug : String, token : String, method : String, params : JSON::Any? = nil, id = 1) : HTTP::Client::Response
-  body = JSON::Any.new({
-    "jsonrpc" => JSON::Any.new("2.0"),
-    "id"      => JSON::Any.new(id.to_i64),
-    "method"  => JSON::Any.new(method),
-  } of String => JSON::Any)
-  if p = params
-    body.as_h["params"] = p
-  end
-  headers = bearer_headers(token)
-  headers["Content-Type"] = "application/json"
-  call_api(HTTP::Request.new("POST", "#{Facet::MCP::PATH_PREFIX}/#{role_slug}", headers: headers, body: body.to_json))
-end
-
 private def skills_call_params(name : String, arguments_json : String) : JSON::Any
   JSON::Any.new({
     "name"      => JSON::Any.new(name),
@@ -52,20 +18,7 @@ private def skills_call_params(name : String, arguments_json : String) : JSON::A
   } of String => JSON::Any)
 end
 
-private def mb22_skills_with_bytes(bytes : Int32, & : -> Nil) : Nil
-  original = Facet::Config.instance
-  begin
-    Facet::Config.instance = Facet::Config.new(
-      artifact_grant_secret: "test-secret",
-      mcp: Facet::Config::MCPConfig.new(max_response_bytes: bytes),
-    )
-    yield
-  ensure
-    Facet::Config.instance = original
-  end
-end
-
-describe "MCP read_skill" do
+describe "MCP read_skill", tags: "db" do
   before_each do
     with_db do |db|
       seed_iam_doctypes(db)
@@ -77,9 +30,9 @@ describe "MCP read_skill" do
   it "appends the skill loader to tools/list with the corpus in the description" do
     with_db do |db|
       account_id = create_test_account(db, roles: ["iam.Roles.editor"], default_role: "iam.Roles.editor")
-      token = sign_skills_token(account_id, "iam.Roles.editor")
+      token = sign_mcp_token(account_id, "iam.Roles.editor")
 
-      resp = skills_mcp_request("iam.Roles.editor", token, "tools/list")
+      resp = mcp_request("iam.Roles.editor", token, "tools/list")
       resp.status_code.should eq(200)
       tools = JSON.parse(resp.body)["result"]["tools"].as_a
       loader = tools.find { |t| t.as_h["name"].as_s == "read_skill" }
@@ -111,9 +64,9 @@ describe "MCP read_skill" do
   it "returns the skill envelope for a surface skill" do
     with_db do |db|
       account_id = create_test_account(db, roles: ["iam.Roles.editor"], default_role: "iam.Roles.editor")
-      token = sign_skills_token(account_id, "iam.Roles.editor")
+      token = sign_mcp_token(account_id, "iam.Roles.editor")
 
-      resp = skills_mcp_request("iam.Roles.editor", token, "tools/call",
+      resp = mcp_request("iam.Roles.editor", token, "tools/call",
         params: skills_call_params("read_skill", %({"name": "filter-grammar"})))
       resp.status_code.should eq(200)
       result = JSON.parse(resp.body)["result"]
@@ -133,9 +86,9 @@ describe "MCP read_skill" do
   it "renders not_found for an unknown skill" do
     with_db do |db|
       account_id = create_test_account(db, roles: ["iam.Roles.editor"], default_role: "iam.Roles.editor")
-      token = sign_skills_token(account_id, "iam.Roles.editor")
+      token = sign_mcp_token(account_id, "iam.Roles.editor")
 
-      resp = skills_mcp_request("iam.Roles.editor", token, "tools/call",
+      resp = mcp_request("iam.Roles.editor", token, "tools/call",
         params: skills_call_params("read_skill", %({"name": "nope"})))
       resp.status_code.should eq(200)
       body = JSON.parse(resp.body)
@@ -155,9 +108,9 @@ describe "MCP read_skill" do
   it "renders invalid_params when the name argument is missing" do
     with_db do |db|
       account_id = create_test_account(db, roles: ["iam.Roles.editor"], default_role: "iam.Roles.editor")
-      token = sign_skills_token(account_id, "iam.Roles.editor")
+      token = sign_mcp_token(account_id, "iam.Roles.editor")
 
-      resp = skills_mcp_request("iam.Roles.editor", token, "tools/call",
+      resp = mcp_request("iam.Roles.editor", token, "tools/call",
         params: skills_call_params("read_skill", %({})))
       resp.status_code.should eq(200)
       body = JSON.parse(resp.body)
@@ -170,9 +123,9 @@ describe "MCP read_skill" do
   it "keeps the chat-only etiquette skill unreachable from mcp" do
     with_db do |db|
       account_id = create_test_account(db, roles: ["iam.Roles.editor"], default_role: "iam.Roles.editor")
-      token = sign_skills_token(account_id, "iam.Roles.editor")
+      token = sign_mcp_token(account_id, "iam.Roles.editor")
 
-      resp = skills_mcp_request("iam.Roles.editor", token, "tools/call",
+      resp = mcp_request("iam.Roles.editor", token, "tools/call",
         params: skills_call_params("read_skill", %({"name": "chat-etiquette"})))
       resp.status_code.should eq(200)
       body = JSON.parse(resp.body)
@@ -184,9 +137,9 @@ describe "MCP read_skill" do
   it "keeps the domain-builder corpus unreachable from mcp" do
     with_db do |db|
       account_id = create_test_account(db, roles: ["iam.Roles.editor"], default_role: "iam.Roles.editor")
-      token = sign_skills_token(account_id, "iam.Roles.editor")
+      token = sign_mcp_token(account_id, "iam.Roles.editor")
 
-      resp = skills_mcp_request("iam.Roles.editor", token, "tools/call",
+      resp = mcp_request("iam.Roles.editor", token, "tools/call",
         params: skills_call_params("read_skill", %({"name": "doctype-anatomy"})))
       resp.status_code.should eq(200)
       body = JSON.parse(resp.body)
@@ -198,9 +151,9 @@ describe "MCP read_skill" do
   it "applies the central cap to the mounted skill tool" do
     with_db do |db|
       account_id = create_test_account(db, roles: ["iam.Roles.editor"], default_role: "iam.Roles.editor")
-      mb22_skills_with_bytes(512) do
-        token = sign_skills_token(account_id, "iam.Roles.editor")
-        resp = skills_mcp_request("iam.Roles.editor", token, "tools/call",
+      with_mcp_response_bytes(512) do
+        token = sign_mcp_token(account_id, "iam.Roles.editor")
+        resp = mcp_request("iam.Roles.editor", token, "tools/call",
           params: skills_call_params("read_skill", %({"name": "filter-grammar"})))
         resp.body.bytesize.should be <= 512
         body = JSON.parse(resp.body)

@@ -104,7 +104,7 @@ module Facet
               end
 
               loaded = yield || [] of Provider
-              @entry = Entry.new(loaded, Time.instant)
+              @entry = Entry.new(loaded, Util::CacheFreshness.now)
               loaded
             end
           end

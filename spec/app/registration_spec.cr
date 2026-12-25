@@ -74,7 +74,7 @@ def app_rbac_body
   })
 end
 
-describe "app.App registration (Phase 1)" do
+describe "app.App registration (Phase 1)", tags: "db" do
   # Re-register the meta `core.DocType`/`core.Domain` rows and the `app`
   # domain row + `app.App` doctype definition. The global per-example
   # TRUNCATE wipes projections, so the seeded doctype definitions are gone
@@ -254,9 +254,7 @@ describe "app.App registration (Phase 1)" do
           db, "app", "App", proj.id, %({"client_id": "ATTACKER_VALUE"}),
           Facet::RBAC::AuthContext.system,
         )
-        upd.should be_a(Facet::ServiceError)
-        err = upd.as(Facet::ServiceError)
-        err.status.should eq(422)
+        err = expect_service_error(upd, 422)
         err.details.should_not be_nil
         err.details.not_nil!.any? { |e| e.field == "client_id" && e.code == "read_only" }.should be_true
 
@@ -280,9 +278,7 @@ describe "app.App registration (Phase 1)" do
           db, "app", "App", proj.id, %({"slug": "renamed-#{unique_suffix}"}),
           Facet::RBAC::AuthContext.system,
         )
-        upd.should be_a(Facet::ServiceError)
-        err = upd.as(Facet::ServiceError)
-        err.status.should eq(422)
+        err = expect_service_error(upd, 422)
         err.message.should eq("Script validation failed")
         err.details.should_not be_nil
         err.details.not_nil!.any? { |e| e.code == "script" && e.message.includes?("slug is immutable") }.should be_true
@@ -325,9 +321,7 @@ describe "app.App registration (Phase 1)" do
           db, "app", "App", proj.id, %({"slug": "#{slug}", "status": "active"}),
           Facet::RBAC::AuthContext.system,
         )
-        upd.should be_a(Facet::ServiceError)
-        err = upd.as(Facet::ServiceError)
-        err.status.should eq(422)
+        err = expect_service_error(upd, 422)
         err.details.not_nil!.any? { |e| e.code == "script" && e.message.includes?("slug is immutable") }.should be_true
 
         # The stored value is unchanged.
@@ -522,7 +516,7 @@ def create_host_app(db, host : String?)
   Facet::Document::Create.call(db, "app", "App", body, Facet::RBAC::AuthContext.system)
 end
 
-describe "app.App host field (deployment serving)" do
+describe "app.App host field (deployment serving)", tags: "db" do
   before_each do
     with_db { |db| seed_app_doctypes(db) }
   end
@@ -613,7 +607,7 @@ describe "app.App host field (deployment serving)" do
   end
 end
 
-describe "app.App allowed_origins (CORS origin gate)" do
+describe "app.App allowed_origins (CORS origin gate)", tags: "db" do
   before_each do
     with_db { |db| seed_app_doctypes(db) }
   end
@@ -722,8 +716,7 @@ describe "app.App allowed_origins (CORS origin gate)" do
         db, "app", "App", proj.id,
         %({"host": "new.crm.example.com"}),
         Facet::RBAC::AuthContext.system)
-      moved.should be_a(Facet::ServiceError)
-      moved.as(Facet::ServiceError).status.should eq(422)
+      expect_service_error(moved, 422)
 
       together = Facet::Document::Update.call(
         db, "app", "App", proj.id,
@@ -799,7 +792,7 @@ describe "app.App allowed_origins (CORS origin gate)" do
   end
 end
 
-describe "app.App RBAC (standard create/update/delete/read model)" do
+describe "app.App RBAC (standard create/update/delete/read model)", tags: "db" do
   before_each do
     with_db { |db| seed_app_doctypes(db) }
   end
@@ -861,12 +854,10 @@ describe "app.App RBAC (standard create/update/delete/read model)" do
       upd = Facet::Document::Update.call(
         db, "app", "App", proj.id, %({"status": "active"}), viewer,
       )
-      upd.should be_a(Facet::ServiceError)
-      upd.as(Facet::ServiceError).status.should eq(403)
+      expect_service_error(upd, 403)
 
       del = Facet::Document::Delete.call(db, "app", "App", proj.id, viewer)
-      del.should be_a(Facet::ServiceError)
-      del.as(Facet::ServiceError).status.should eq(403)
+      expect_service_error(del, 403)
 
       # But the viewer CAN read apps (read is on *.*) — the registration
       # list is non-secret policy, so read access is allowed.
@@ -885,7 +876,7 @@ describe "app.App RBAC (standard create/update/delete/read model)" do
   end
 end
 
-describe "app.App assistant fields (chat package)" do
+describe "app.App assistant fields (chat package)", tags: "db" do
   before_each do
     with_db { |db| seed_app_doctypes(db) }
   end

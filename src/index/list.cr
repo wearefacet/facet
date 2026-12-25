@@ -7,6 +7,7 @@ require "../error"
 require "../rbac"
 require "../util/filter_clauses"
 require "../util/filter_set"
+require "../util/filter_grammar"
 require "../util/pagination"
 
 module Facet
@@ -87,7 +88,7 @@ module Facet
         where_result = begin
           build_where(filters)
         rescue ex : Util::FilterClauses::FilterGrammarError
-          return filter_grammar_error(ex.filter_key, ex.reason, ex.message.to_s)
+          return Util::FilterGrammar.service_error(ex.filter_key, ex.reason, ex.message.to_s)
         end
         where_sql, params = where_result
         order_sql = build_order_sql(sort)
@@ -129,36 +130,17 @@ module Facet
       # the allowed set. A known key with a malformed value stays lenient,
       # like the document list's scalar filters.
       private def self.validate_filters(filters : Hash(String, JSON::Any)) : Facet::ServiceError?
-        if filters.size > Util::FilterSet::MAX_FILTERS
-          return filter_grammar_error("filters", "too_many_filters",
-            "Too many filters: #{filters.size} (maximum #{Util::FilterSet::MAX_FILTERS})")
+        if error = Util::FilterGrammar.count_error(filters)
+          return error
         end
 
-        filters.each do |key, _value|
-          field, _op = Util::FilterSet.parse_filter_key(key)
-
-          unless FILTERABLE_FIELDS.includes?(field)
-            return filter_grammar_error(key, "unknown_filter_field",
-              "Unknown filter field '#{field}' (filterable: #{FILTERABLE_FIELDS.join(", ")})")
-          end
-
-          next unless key.includes?("__")
-          op_suffix = key.split("__", 2)[1]
-          unless FILTER_OPERATORS.includes?(op_suffix)
-            return filter_grammar_error(key, "unsupported_filter_operator",
-              "Filter operator '#{op_suffix}' is not served for field '#{field}' (allowed: #{FILTER_OPERATORS.sort.join(", ")})")
+        filters.each_key do |key|
+          if error = Util::FilterGrammar.key_error(key, FILTERABLE_FIELDS, ->(_f : String) { FILTER_OPERATORS })
+            return error
           end
         end
 
         nil
-      end
-
-      # Builds the 422 in the audit list's shape: the message carries the
-      # human text; the structured detail carries the filter key and the
-      # reason code.
-      private def self.filter_grammar_error(key : String, reason : String, message : String) : Facet::ServiceError
-        Facet::ServiceError.new(422, message,
-          details: [Facet::ValidationError.new(field: key, code: reason, message: message)])
       end
 
       # Builds the WHERE clause. `validate_filters` has already answered

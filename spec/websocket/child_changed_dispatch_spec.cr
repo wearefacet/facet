@@ -72,8 +72,8 @@ def setup_child_frame_pair(db) : {String, String, String, String}
   child = "C#{unique_suffix}"
   parent_defn = %({"doctype": "#{parent}", "domain": "#{CHILD_DOMAIN}", "aggregate_root": true, "search": "{{ display_name }}", "fields": {"name": {"type": "string"}}, "children": {"items": {"doctype": "#{child}", "collection": true}}})
   child_defn = %({"doctype": "#{child}", "domain": "#{CHILD_DOMAIN}", "aggregate_root": false, "member_of": "#{parent}", "fields": {"name": {"type": "string"}}})
-  expect_create_success(Facet::Document::Create.call(db, "core", "DocType", parent_defn, Facet::RBAC::AuthContext.system))
-  expect_create_success(Facet::Document::Create.call(db, "core", "DocType", child_defn, Facet::RBAC::AuthContext.system))
+  create_doctype_service(db, parent_defn)
+  create_doctype_service(db, child_defn)
 
   parent_res = expect_create_success(Facet::Document::Create.call(db, CHILD_DOMAIN, parent, %({"name": "root"}), Facet::RBAC::AuthContext.system))
   parent_id = parent_res.projection.id
@@ -97,13 +97,6 @@ def create_child_frame_role(db, role_id : String, grant : String) : Nil
   Facet::Mutation::Client.create(db, "iam", "Roles", doc_id: role_id, content: content, actioner_id: "system")
 end
 
-def child_frame_auth_context(db, role_id : String, account_id : String) : Facet::RBAC::AuthContext
-  role = Facet::RBAC::ActiveRole.from_projection_content(
-    Facet::Mutation::Client.fetch_content(db, "iam", "Roles", role_id)
-  )
-  Facet::RBAC::AuthContext.authenticated(account_id, role)
-end
-
 # Builds an aggregate child_changed frame in the wire shape the publisher
 # emits: keyed to the parent, with the child pointer in the payload.
 def child_changed_wire_message(domain, parent_doctype, parent_doc_id, child_doctype, child_doc_id) : Facet::Event::Message
@@ -115,7 +108,8 @@ end
 
 describe "WebSocket dispatch of aggregate child_changed frames" do
   describe "Manager#dispatch on a per-document parent channel" do
-    it "delivers to a connection whose role can read the child" do
+    it "delivers child_changed frames only to authorized roles and keeps the direct-deliver fast path", tags: "db" do
+      # delivers to a connection whose role can read the child
       with_db do |db|
         parent, child, parent_id, child_id = setup_child_frame_pair(db)
         # A child is reached through its parent: the role needs a read line on
@@ -123,7 +117,7 @@ describe "WebSocket dispatch of aggregate child_changed frames" do
         create_child_frame_role(db, "iam.Roles.frame_child_reader",
           %({"action": "read", "on": "#{CHILD_DOMAIN}.#{parent}"},
             {"action": "read", "on": "#{CHILD_DOMAIN}.#{child}"}))
-        auth = child_frame_auth_context(db, "iam.Roles.frame_child_reader", "account_child")
+        auth = auth_context_from_role_id(db, "iam.Roles.frame_child_reader", "account_child")
 
         fanout = ChildFrameFanout.new
         manager = Facet::Websocket::Manager.new(fanout)
@@ -138,16 +132,15 @@ describe "WebSocket dispatch of aggregate child_changed frames" do
         conn.delivered_messages.size.should eq(1)
         conn.delivered_messages[0].content["child"]["doc_id"].as_s.should eq(child_id)
       end
-    end
-
-    it "suppresses delivery to a connection whose role cannot read the child" do
+      # suppresses delivery to a connection whose role cannot read the child
+      reset_spec_state
       with_db do |db|
         parent, child, parent_id, child_id = setup_child_frame_pair(db)
         # The role reads the PARENT only — the frame names a child whose own
         # line is missing, so the parent chain gate refuses it (a child needs
         # its own read line too).
         create_child_frame_role(db, "iam.Roles.frame_parent_reader", %({"action": "read", "on": "#{CHILD_DOMAIN}.#{parent}"}))
-        auth = child_frame_auth_context(db, "iam.Roles.frame_parent_reader", "account_child")
+        auth = auth_context_from_role_id(db, "iam.Roles.frame_parent_reader", "account_child")
 
         fanout = ChildFrameFanout.new
         manager = Facet::Websocket::Manager.new(fanout)
@@ -164,6 +157,30 @@ describe "WebSocket dispatch of aggregate child_changed frames" do
         filtered.delivered_messages.size.should eq(0)
         allowed.delivered_messages.size.should eq(1)
       end
+
+      # keeps the direct-deliver fast path for non-aggregate per-document frames
+      reset_spec_state
+      with_db do |db|
+        parent, _, parent_id, _ = setup_child_frame_pair(db)
+        # A role that cannot read the CHILD — an ordinary parent update
+        # frame must still deliver (per-document channels check RBAC at
+        # subscribe time, not per emit).
+        create_child_frame_role(db, "iam.Roles.frame_parent_reader", %({"action": "read", "on": "#{CHILD_DOMAIN}.#{parent}"}))
+        auth = auth_context_from_role_id(db, "iam.Roles.frame_parent_reader", "account_child")
+
+        fanout = ChildFrameFanout.new
+        manager = Facet::Websocket::Manager.new(fanout)
+        conn = ChildFrameConnection.new(auth)
+        manager.register(conn, "fanout:#{CHILD_DOMAIN}.#{parent}:#{parent_id}")
+
+        ordinary = Facet::Event::Message.unpack(
+          %({"i":"m-3","c":{"id":"#{parent_id}"},"h":{"event":"updated","domain":"#{CHILD_DOMAIN}","doc_type":"#{parent}"}}),
+          channel: "fanout:#{CHILD_DOMAIN}.#{parent}:#{parent_id}",
+        )
+        manager.dispatch("fanout:#{CHILD_DOMAIN}.#{parent}:#{parent_id}", ordinary)
+
+        conn.delivered_messages.size.should eq(1)
+      end
     end
 
     it "drops a frame whose payload carries no child pointer" do
@@ -179,30 +196,6 @@ describe "WebSocket dispatch of aggregate child_changed frames" do
       manager.dispatch("fanout:#{CHILD_DOMAIN}.P1:p1", broken)
 
       conn.delivered_messages.size.should eq(0)
-    end
-
-    it "keeps the direct-deliver fast path for non-aggregate per-document frames" do
-      with_db do |db|
-        parent, _, parent_id, _ = setup_child_frame_pair(db)
-        # A role that cannot read the CHILD — an ordinary parent update
-        # frame must still deliver (per-document channels check RBAC at
-        # subscribe time, not per emit).
-        create_child_frame_role(db, "iam.Roles.frame_parent_reader", %({"action": "read", "on": "#{CHILD_DOMAIN}.#{parent}"}))
-        auth = child_frame_auth_context(db, "iam.Roles.frame_parent_reader", "account_child")
-
-        fanout = ChildFrameFanout.new
-        manager = Facet::Websocket::Manager.new(fanout)
-        conn = ChildFrameConnection.new(auth)
-        manager.register(conn, "fanout:#{CHILD_DOMAIN}.#{parent}:#{parent_id}")
-
-        ordinary = Facet::Event::Message.unpack(
-          %({"i":"m-3","c":{"id":"#{parent_id}"},"h":{"event":"updated","domain":"#{CHILD_DOMAIN}","doc_type":"#{parent}"}}),
-          channel: "fanout:#{CHILD_DOMAIN}.#{parent}:#{parent_id}",
-        )
-        manager.dispatch("fanout:#{CHILD_DOMAIN}.#{parent}:#{parent_id}", ordinary)
-
-        conn.delivered_messages.size.should eq(1)
-      end
     end
   end
 end

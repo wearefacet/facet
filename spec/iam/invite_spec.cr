@@ -18,24 +18,6 @@ end
 # Redirects STDOUT to a temp file for the duration of the block and returns
 # what was written. The DevAdapter prints emails to stdout, so this captures
 # the delivered email body.
-def capture_stdout(&) : String
-  STDOUT.flush
-  saved_fd = LibC.dup(STDOUT.fd)
-  path = File.tempname("spec_email", ".txt")
-  file = File.open(path, "w")
-  LibC.dup2(file.fd, STDOUT.fd)
-  begin
-    yield
-    STDOUT.flush
-  ensure
-    LibC.dup2(saved_fd, STDOUT.fd)
-    LibC.close(saved_fd)
-    file.close
-  end
-  body = File.read(path)
-  File.delete(path) rescue nil
-  body
-end
 
 # Extracts the raw invite token from a captured email link.
 def extract_link_token(email_body : String) : String
@@ -48,7 +30,7 @@ def account_field(db, account_id, field : String) : String?
   db.query_one?("SELECT content->>'#{field}' FROM projections WHERE id = $1", account_id, as: String)
 end
 
-describe Facet::IAM::Invite do
+describe Facet::IAM::Invite, tags: ["db", "redis"] do
   around_each do |example|
     redis_cleanup
     Facet::BaseEmail.reset_configuration!
@@ -62,57 +44,23 @@ describe Facet::IAM::Invite do
   # ── Temporary password ──────────────────────────────────────────────
 
   describe ".generate_temporary_password" do
-    it "returns a 16-character dashed password over the 30-symbol alphabet" do
+    it "generates a temporary password and stores its hash and audit event" do
       with_db do |db|
         account_id = create_test_account(db, email: "temp@example.com")
 
         result = Facet::IAM::Invite.generate_temporary_password(db, account_id)
         password = result.as(Facet::IAM::Invite::Generated).password
 
+        # returns a 16-character dashed password over the 30-symbol alphabet
         password.should match(/^[2-9A-HJKMNP-TV-Z]{4}(-[2-9A-HJKMNP-TV-Z]{4}){3}$/)
-      end
-    end
 
-    it "stores a hash that verifies against the returned plaintext" do
-      with_db do |db|
-        account_id = create_test_account(db, email: "temp@example.com")
-
-        result = Facet::IAM::Invite.generate_temporary_password(db, account_id)
-        password = result.as(Facet::IAM::Invite::Generated).password
-
+        # stores a hash that verifies against the returned plaintext
         Facet::Secrets.verify(db, "iam.Account.#{account_id}", "password", password).should be_true
-      end
-    end
 
-    it "forces a password change on next login" do
-      with_db do |db|
-        account_id = create_test_account(db, email: "temp@example.com")
-
-        Facet::IAM::Invite.generate_temporary_password(db, account_id)
-
+        # forces a password change on next login
         account_field(db, account_id, "must_change_pw").should eq("true")
-      end
-    end
 
-    it "clears any pending reset token" do
-      with_db do |db|
-        account_id = create_test_account(db, email: "temp@example.com")
-        Facet::IAM::Invite.send_invite(db, account_id)
-        reset_slot_exists?(db, account_id).should be_true
-
-        Facet::IAM::Invite.generate_temporary_password(db, account_id)
-
-        reset_slot_exists?(db, account_id).should be_false
-      end
-    end
-
-    it "never writes the plaintext password into a LoginEvent" do
-      with_db do |db|
-        account_id = create_test_account(db, email: "temp@example.com")
-
-        result = Facet::IAM::Invite.generate_temporary_password(db, account_id)
-        password = result.as(Facet::IAM::Invite::Generated).password
-
+        # never writes the plaintext password into a LoginEvent
         events = db.query_all(
           "SELECT content::text FROM projections WHERE domain = 'iam' AND doc_type = 'LoginEvent' AND deleted_at IS NULL",
           as: String
@@ -124,24 +72,19 @@ describe Facet::IAM::Invite do
       end
     end
 
-    it "rejects service accounts and disabled/suspended accounts" do
+    it "clears a pending reset token and regenerates a different password on the upsert path" do
       with_db do |db|
-        service_id = create_service_account(db, "svc@example.com")
-        disabled_id = create_test_account(db, email: "disabled@example.com", status: "disabled")
-        suspended_id = create_test_account(db, email: "suspended@example.com", status: "suspended")
-
-        [service_id, disabled_id, suspended_id].each do |account_id|
-          result = Facet::IAM::Invite.generate_temporary_password(db, account_id)
-          result.should be_a(Facet::ServiceError)
-          result.as(Facet::ServiceError).status.should eq(422)
-        end
-      end
-    end
-
-    it "regenerates a different password on a second call (upsert path)" do
-      with_db do |db|
+        # clears any pending reset token
         account_id = create_test_account(db, email: "temp@example.com")
+        Facet::IAM::Invite.send_invite(db, account_id)
+        reset_slot_exists?(db, account_id).should be_true
 
+        Facet::IAM::Invite.generate_temporary_password(db, account_id)
+
+        reset_slot_exists?(db, account_id).should be_false
+
+        # regenerates a different password on a second call (upsert path)
+        account_id = create_test_account(db, email: "regenerate@example.com")
         first = Facet::IAM::Invite.generate_temporary_password(db, account_id).as(Facet::IAM::Invite::Generated).password
         second = Facet::IAM::Invite.generate_temporary_password(db, account_id).as(Facet::IAM::Invite::Generated).password
 
@@ -151,36 +94,46 @@ describe Facet::IAM::Invite do
         Facet::Secrets.verify(db, "iam.Account.#{account_id}", "password", first).should be_false
       end
     end
+
+    it "rejects service accounts and disabled/suspended accounts" do
+      with_db do |db|
+        service_id = create_service_account(db, "svc@example.com")
+        disabled_id = create_test_account(db, email: "disabled@example.com", status: "disabled")
+        suspended_id = create_test_account(db, email: "suspended@example.com", status: "suspended")
+
+        [service_id, disabled_id, suspended_id].each do |account_id|
+          result = Facet::IAM::Invite.generate_temporary_password(db, account_id)
+          expect_service_error(result, 422)
+        end
+      end
+    end
   end
 
   # ── Invite link ─────────────────────────────────────────────────────
 
   describe ".send_invite" do
-    it "reports first_invite true when no password slot existed" do
+    it "reports first_invite for passwordless and password-backed accounts" do
       with_db do |db|
-        account_id = create_passwordless_account(db, "invite@example.com")
-
-        result = Facet::IAM::Invite.send_invite(db, account_id)
+        # reports first_invite true when no password slot existed
+        passwordless_id = create_passwordless_account(db, "first-invite@example.com")
+        result = Facet::IAM::Invite.send_invite(db, passwordless_id)
         result.as(Facet::IAM::Invite::InviteSent).first_invite.should be_true
-      end
-    end
 
-    it "reports first_invite false when a password slot exists" do
-      with_db do |db|
-        account_id = create_test_account(db, email: "invite@example.com")
-
+        # reports first_invite false when a password slot exists
+        account_id = create_test_account(db, email: "existing-invite@example.com")
         result = Facet::IAM::Invite.send_invite(db, account_id)
         result.as(Facet::IAM::Invite::InviteSent).first_invite.should be_false
       end
     end
 
-    it "stores only the digest on the reset slot and emails the raw token" do
+    it "stores the invite token digest and writes the email and audit event" do
       with_db do |db|
         account_id = create_test_account(db, email: "invite@example.com")
 
         body = capture_stdout { Facet::IAM::Invite.send_invite(db, account_id) }
         token = extract_link_token(body)
 
+        # stores only the digest on the reset slot and emails the raw token
         # The link is a fully-qualified URL over the configured base.
         body.should contain("/ResetPassword?token=#{token}")
 
@@ -193,20 +146,16 @@ describe Facet::IAM::Invite do
         row[1].should_not eq(token)
         # The digest matches the emailed raw token.
         Facet::Secrets.verify(db, "iam.Account.#{account_id}", "reset", token).should be_true
-      end
-    end
 
-    it "states the effective TTL in the email copy, not a hardcoded duration (B-90)" do
-      with_db do |db|
-        account_id = create_test_account(db, email: "validity@example.com")
-
-        body = capture_stdout { Facet::IAM::Invite.send_invite(db, account_id) }
-
+        # states the effective TTL in the email copy, not a hardcoded duration (B-90)
         # config.test.yml sets `iam.change_password_expiration: 3600` — the
         # email must render the TTL derived from that setting.
         expected = Facet::IAM::Helpers.link_validity_text(
           Facet::IAM::Config.change_password_expiration)
         body.should contain("expires in #{expected}.")
+
+        # writes an invite_sent LoginEvent
+        login_events(db).should contain("invite_sent")
       end
     end
 
@@ -226,41 +175,26 @@ describe Facet::IAM::Invite do
       end
     end
 
-    it "rejects service accounts and accepts suspended accounts" do
+    it "rejects disabled and service accounts and accepts suspended accounts" do
       with_db do |db|
-        service_id = create_service_account(db, "svc@example.com")
-        result = Facet::IAM::Invite.send_invite(db, service_id)
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(422)
-
-        suspended_id = create_test_account(db, email: "suspended@example.com", status: "suspended")
-        result2 = Facet::IAM::Invite.send_invite(db, suspended_id)
-        result2.should be_a(Facet::IAM::Invite::InviteSent)
-      end
-    end
-
-    it "rejects disabled accounts without writing a link or event" do
-      with_db do |db|
+        # rejects disabled accounts without writing a link or event
         account_id = create_test_account(db, email: "disabled-invite@example.com", status: "disabled")
 
         result = Facet::IAM::Invite.send_invite(db, account_id)
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(422)
+        err = expect_service_error(result, 422)
         err.message.should eq("Account is disabled")
 
         reset_slot_exists?(db, account_id).should be_false
         login_events(db).should_not contain("invite_sent")
-      end
-    end
 
-    it "writes an invite_sent LoginEvent" do
-      with_db do |db|
-        account_id = create_test_account(db, email: "invite@example.com")
+        # rejects service accounts and accepts suspended accounts
+        service_id = create_service_account(db, "svc@example.com")
+        result = Facet::IAM::Invite.send_invite(db, service_id)
+        expect_service_error(result, 422)
 
-        capture_stdout { Facet::IAM::Invite.send_invite(db, account_id) }
-
-        login_events(db).should contain("invite_sent")
+        suspended_id = create_test_account(db, email: "suspended@example.com", status: "suspended")
+        result2 = Facet::IAM::Invite.send_invite(db, suspended_id)
+        result2.should be_a(Facet::IAM::Invite::InviteSent)
       end
     end
   end
@@ -289,8 +223,7 @@ describe Facet::IAM::Invite do
         first_token = extract_link_token(first)
 
         second = Facet::IAM::Invite.send_invite(db, account_id)
-        second.should be_a(Facet::ServiceError)
-        second.as(Facet::ServiceError).status.should eq(429)
+        expect_service_error(second, 429)
 
         # The first link still works — a refused resend never rotates it.
         Facet::Secrets.verify(db, "iam.Account.#{account_id}", "reset", first_token).should be_true
@@ -357,8 +290,9 @@ describe Facet::IAM::Invite do
       end
     end
 
-    it "reports resend_available_at from the reset slot's set_at plus the cooldown" do
+    it "reports resend_available_at and returns an empty array for an empty id list" do
       with_db do |db|
+        # reports resend_available_at from the reset slot's set_at plus the cooldown
         account_id = create_passwordless_account(db, "resend@example.com")
         Facet::IAM::Invite.send_invite(db, account_id)
 
@@ -370,6 +304,9 @@ describe Facet::IAM::Invite do
         # No reset slot → nil (never invited).
         bare_id = create_passwordless_account(db, "bare2@example.com")
         Facet::IAM::Invite.credential_states(db, [bare_id]).first.resend_available_at.should be_nil
+
+        # returns an empty array for an empty id list
+        Facet::IAM::Invite.credential_states(db, [] of String).should be_empty
       end
     end
 
@@ -384,12 +321,6 @@ describe Facet::IAM::Invite do
 
         states = Facet::IAM::Invite.credential_states(db, [account_id])
         states.first.invite_pending.should be_false
-      end
-    end
-
-    it "returns an empty array for an empty id list" do
-      with_db do |db|
-        Facet::IAM::Invite.credential_states(db, [] of String).should be_empty
       end
     end
   end

@@ -12,7 +12,8 @@ describe Facet::Event::Message do
   }
 
   describe "pack/unpack roundtrip" do
-    it "pack and unpack a basic message" do
+    it "packs and unpacks content, headers, ids, and reply_to" do
+      # pack and unpack a basic message
       msg = Facet::Event::Message.new(
         content: payload,
         headers: headers.dup,
@@ -27,23 +28,20 @@ describe Facet::Event::Message do
       unpacked.headers.should eq(headers)
       unpacked.channel.should eq("test:channel:user.login")
       unpacked.consumer_group.should eq("test-group")
-    end
 
-    it "preserves id across pack/unpack" do
+      # preserves id across pack/unpack
       msg = Facet::Event::Message.new(content: payload, id: "custom-id-123")
       packed = msg.pack
       unpacked = Facet::Event::Message.unpack(packed)
       unpacked.id.should eq("custom-id-123")
-    end
 
-    it "handles nil reply_to" do
+      # handles nil reply_to
       msg = Facet::Event::Message.new(content: payload)
       packed = msg.pack
       unpacked = Facet::Event::Message.unpack(packed)
       unpacked.reply_to.should be_nil
-    end
 
-    it "handles present reply_to" do
+      # handles present reply_to
       msg = Facet::Event::Message.new(content: payload, reply_to: "reply:chan")
       packed = msg.pack
       unpacked = Facet::Event::Message.unpack(packed)

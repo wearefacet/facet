@@ -39,3 +39,16 @@ def pin_settings(db, patch : String) : Nil
   # No Redis fanout runs in the unit suite — invalidate like the subscriber.
   Facet::SystemSettings.mark_stale
 end
+
+# Pins a value on the singleton settings document and asserts the write
+# succeeded, then marks the process cache stale.
+def pin_setting(db, patch : String) : Nil
+  ensure_settings_doc(db)
+  result = Facet::Document::Update.call(
+    db, "core", "SystemSettings", Facet::SystemSettings::DOC_ID,
+    patch,
+    Facet::RBAC::AuthContext.system,
+  )
+  result.should be_a(Facet::Document::Update::Result)
+  Facet::SystemSettings.mark_stale
+end

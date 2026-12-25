@@ -79,15 +79,7 @@ private def b53_register_doctype(db, domain : String, doctype : String, script :
   expect_create_success(result)
 end
 
-# A real (non-system) principal built the way production builds one: the
-# account id plus the account's active role resolved from its projection.
-private def b53_auth_context(db, account_id : String) : Facet::RBAC::AuthContext
-  role_content = Facet::IAM::Helpers.find_role_content(db, "iam.Roles.admin").not_nil!
-  active_role = Facet::RBAC::ActiveRole.from_projection_content(role_content)
-  Facet::RBAC::AuthContext.authenticated(account_id, active_role)
-end
-
-describe "B-53 notification.send from a named action" do
+describe "B-53 notification.send from a named action", tags: "db" do
   before_each do
     # `notifications` is not in the global truncate list — clear it here to
     # keep count assertions honest.
@@ -98,7 +90,7 @@ describe "B-53 notification.send from a named action" do
     with_temp_doctype("notrest") do |db, domain, doctype|
       account_id = create_test_account(db, email: "b53-svc-#{unique_suffix}@example.com")
       b53_register_doctype(db, domain, doctype, b53_script_action_only)
-      auth = b53_auth_context(db, account_id)
+      auth = admin_role_context(db, account_id)
 
       proj = expect_create_success(
         Facet::Document::Create.call(db, domain, doctype, %({"email": "old@example.com"}), auth)
@@ -127,12 +119,12 @@ describe "B-53 notification.send from a named action" do
     end
   end
 
-  it "delivers the notification through the HTTP action route and the login read path" do
+  it "delivers the notification through the HTTP action route and the login read path", tags: "redis" do
     with_temp_doctype("notrest") do |db, domain, doctype|
       admin_email = "b53-admin-#{unique_suffix}@example.com"
       account_id = create_test_account(db, email: admin_email)
       b53_register_doctype(db, domain, doctype, b53_script_with_create_hook)
-      auth = b53_auth_context(db, account_id)
+      auth = admin_role_context(db, account_id)
 
       # Real login first — the JWT `sub` is the read identity the harness
       # queried with.

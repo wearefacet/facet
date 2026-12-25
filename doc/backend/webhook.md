@@ -115,7 +115,7 @@ The Lua lifecycle hooks (`script.lua`) enforce the authoring rules:
      `http://` target was the run-24 finding B-77). The rule rides the
      `util.valid_https_url` and `util.insecure_urls_allowed` bindings —
      the same Lua-hook pattern as the `iam.OIDCProvider` `issuer` rule
-     (which carves out loopback http instead of reading a config flag).
+     (which requires https unconditionally, with no config flag).
   2. **Host** (B-76): the host must resolve, and every resolved address
      must be public — the `util.safe_webhook_url` binding, backed by
      `Webhook::TargetCheck`. A host that resolves private (loopback,
@@ -129,10 +129,11 @@ The Lua lifecycle hooks (`script.lua`) enforce the authoring rules:
      at the dial. Crystal's `HTTP::Client`
      does not follow redirects — if redirect following is ever enabled
      for webhooks, every hop must re-run the gate. Resolution goes
-     through the `TargetCheck.resolver` proc (default: real `Addrinfo`
-     lookup); specs swap it via `with_fake_resolver`
-     (`spec/support/webhook_helper.cr`) so the suite stays
-     DNS-independent.
+     through the `TargetCheck.resolver` proc (production default: real
+     `Addrinfo` lookup). The spec suite installs a DNS-free resolver from
+     `spec_helper.cr`, and resolution-dependent specs swap it via
+     `with_fake_resolver` (`spec/support/webhook_helper.cr`) so the suite
+     stays DNS-independent.
 
 **Pinned dial (S9).** The gate runs once at check time and would leave a
 window if the transport resolved the host again at dial time: a rebinding

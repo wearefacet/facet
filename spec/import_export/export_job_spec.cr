@@ -13,25 +13,6 @@ require "../../src/import_export/export_job"
 
 # ── Spec helpers ─────────────────────────────────────────────────────────────
 
-private def create_job_doctype(
-  db : DB::Connection,
-  domain : String,
-  doctype : String,
-  fields : String,
-  scopes : String = "{}",
-) : Nil
-  ensure_domain(db, domain)
-  schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": #{fields}, "scopes": #{scopes}})
-  Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system)
-    .should be_a(Facet::Document::Create::Result)
-end
-
-private def create_job_doc(db : DB::Connection, domain : String, doctype : String, content : String) : String
-  result = Facet::Document::Create.call(db, domain, doctype, content, Facet::RBAC::AuthContext.system)
-  result.should be_a(Facet::Document::Create::Result)
-  result.as(Facet::Document::Create::Result).projection.id
-end
-
 # Creates one role under its named-id projection id `iam.Roles.<name>` —
 # the id `Document::Create` derives from `name`, and the only form
 # `IAM::Helpers.find_role_content` resolves. The raw `Mutation::Client`
@@ -51,29 +32,6 @@ private def create_role_for(
   })
   Facet::Mutation::Client.create(db, "iam", "Roles",
     doc_id: "iam.Roles.#{name}", content: content.to_json, actioner_id: "system")
-end
-
-# Creates one active `app.App` projection with a single required `read`
-# grant on *target* — the minimal live app fixture execution-time
-# revalidation reads.
-private def create_job_app(db : DB::Connection, app_id : String, target : String) : Nil
-  content = JSON::Any.new({
-    "slug"   => JSON::Any.new(app_id),
-    "name"   => JSON::Any.new("Export Job App"),
-    "status" => JSON::Any.new("active"),
-    "grants" => JSON::Any.new([
-      JSON::Any.new({
-        "target"  => JSON::Any.new(target),
-        "actions" => JSON::Any.new([
-          JSON::Any.new({
-            "name"     => JSON::Any.new("read"),
-            "required" => JSON::Any.new(true),
-          }),
-        ]),
-      }),
-    ]),
-  })
-  Facet::Mutation::Client.create(db, "app", "App", doc_id: app_id, content: content.to_json, actioner_id: "system")
 end
 
 # Replaces the role's permission list in place (raw diff, same convention
@@ -171,7 +129,7 @@ private def notification_rows(db : DB::Connection, account_id : String, kind : S
   )
 end
 
-describe Facet::Document::ExportJob do
+describe Facet::Document::ExportJob, tags: "db" do
   before_each do
     Facet::Config.reset!
     Facet::Config.instance
@@ -190,8 +148,8 @@ describe Facet::Document::ExportJob do
   describe "success outcome" do
     it "stores the artifact, records the result, and emits the completion event" do
       with_temp_doctype("expjob") do |db, domain, dt|
-        create_job_doctype(db, domain, dt, %({"label": {"type": "string"}}))
-        2.times { create_job_doc(db, domain, dt, %({"label": "x"})) }
+        create_doctype_with_scopes(db, domain, dt, %({"label": {"type": "string"}}))
+        2.times { create_doc_via_service(db, domain, dt, %({"label": "x"})) }
 
         # The seeding creates buffered fiber-local events; publish and
         # clear so the assertions below see only the job's own event.
@@ -236,8 +194,8 @@ describe Facet::Document::ExportJob do
 
     it "stores the export artifact ownerless so the generic gateway denies it" do
       with_temp_doctype("expjobown") do |db, domain, dt|
-        create_job_doctype(db, domain, dt, %({"label": {"type": "string"}}))
-        create_job_doc(db, domain, dt, %({"label": "x"}))
+        create_doctype_with_scopes(db, domain, dt, %({"label": {"type": "string"}}))
+        create_doc_via_service(db, domain, dt, %({"label": "x"}))
 
         create_role_for(db, "exp_job_own_role", [permission_json("read", "#{domain}.#{dt}")])
         create_account_projection(db, "exp_job_own_acct", ["iam.Roles.exp_job_own_role"])
@@ -272,8 +230,8 @@ describe Facet::Document::ExportJob do
       with_temp_doctype("expjobnotif") do |db, domain, dt|
         create_role_for(db, "exp_job_notify_role", [permission_json("read", "#{domain}.#{dt}")])
         create_account_projection(db, "exp_job_owner", ["iam.Roles.exp_job_notify_role"])
-        create_job_doctype(db, domain, dt, %({"label": {"type": "string"}}))
-        create_job_doc(db, domain, dt, %({"label": "x"}))
+        create_doctype_with_scopes(db, domain, dt, %({"label": {"type": "string"}}))
+        create_doc_via_service(db, domain, dt, %({"label": "x"}))
 
         job_id = enqueue_export_job(db, domain, dt, "json", "exp_job_owner", "iam.Roles.exp_job_notify_role")
         run_export_job(db, job_id)
@@ -296,9 +254,9 @@ describe Facet::Document::ExportJob do
   describe "view export payload" do
     it "runs the service with columns/sort/timezone and names the artifact .view.csv" do
       with_temp_doctype("expjobview") do |db, domain, dt|
-        create_job_doctype(db, domain, dt, %({"label": {"type": "string"}, "amount": {"type": "integer"}}))
-        create_job_doc(db, domain, dt, %({"label": "a", "amount": 2}))
-        create_job_doc(db, domain, dt, %({"label": "b", "amount": 1}))
+        create_doctype_with_scopes(db, domain, dt, %({"label": {"type": "string"}, "amount": {"type": "integer"}}))
+        create_doc_via_service(db, domain, dt, %({"label": "a", "amount": 2}))
+        create_doc_via_service(db, domain, dt, %({"label": "b", "amount": 1}))
 
         Facet::Event::Publisher.flush
         event_manager.clear!
@@ -326,8 +284,8 @@ describe Facet::Document::ExportJob do
 
     it "notifies with the view title and the view filename" do
       with_temp_doctype("expjobvnot") do |db, domain, dt|
-        create_job_doctype(db, domain, dt, %({"label": {"type": "string"}}))
-        create_job_doc(db, domain, dt, %({"label": "x"}))
+        create_doctype_with_scopes(db, domain, dt, %({"label": {"type": "string"}}))
+        create_doc_via_service(db, domain, dt, %({"label": "x"}))
         create_role_for(db, "exp_job_view_role", [permission_json("read", "#{domain}.#{dt}")])
         create_account_projection(db, "exp_job_view_owner", ["iam.Roles.exp_job_view_role"])
 
@@ -350,13 +308,13 @@ describe Facet::Document::ExportJob do
     it "recompiles the caller's scopes when the job runs, not when enqueued" do
       with_temp_doctype("expjobrbac") do |db, domain, dt|
         ensure_iam_account(db, "exp_job_rb_owner")
-        create_job_doctype(db, domain, dt,
+        create_doctype_with_scopes(db, domain, dt,
           %({"owner": {"type": "reference", "doctype": "iam.Account"}, "label": {"type": "string"}}),
           %({"mine": {"where": {"owner": "$self"}}}))
 
-        own_id = create_job_doc(db, domain, dt, %({"owner": "iam.Account.exp_job_rb_owner", "label": "a"}))
+        own_id = create_doc_via_service(db, domain, dt, %({"owner": "iam.Account.exp_job_rb_owner", "label": "a"}))
         ensure_iam_account(db, "exp_job_other")
-        create_job_doc(db, domain, dt, %({"owner": "iam.Account.exp_job_other", "label": "b"}))
+        create_doc_via_service(db, domain, dt, %({"owner": "iam.Account.exp_job_other", "label": "b"}))
 
         # The role starts with NO permissions — an enqueue-time compile
         # would have produced an empty export.
@@ -382,8 +340,8 @@ describe Facet::Document::ExportJob do
 
     it "aborts a queued export when the account is disabled before execution" do
       with_temp_doctype("expjoboff") do |db, domain, dt|
-        create_job_doctype(db, domain, dt, %({"label": {"type": "string"}}))
-        create_job_doc(db, domain, dt, %({"label": "x"}))
+        create_doctype_with_scopes(db, domain, dt, %({"label": {"type": "string"}}))
+        create_doc_via_service(db, domain, dt, %({"label": "x"}))
         create_role_for(db, "exp_job_off_role", [permission_json("read", "#{domain}.#{dt}")])
         create_account_projection(db, "exp_job_off_acct", ["iam.Roles.exp_job_off_role"])
         job_id = enqueue_export_job(db, domain, dt, "csv", "exp_job_off_acct", "iam.Roles.exp_job_off_role")
@@ -400,8 +358,8 @@ describe Facet::Document::ExportJob do
 
     it "aborts a queued export when the role is unassigned from the account" do
       with_temp_doctype("expjobrole") do |db, domain, dt|
-        create_job_doctype(db, domain, dt, %({"label": {"type": "string"}}))
-        create_job_doc(db, domain, dt, %({"label": "x"}))
+        create_doctype_with_scopes(db, domain, dt, %({"label": {"type": "string"}}))
+        create_doc_via_service(db, domain, dt, %({"label": "x"}))
         create_role_for(db, "exp_job_role_role", [permission_json("read", "#{domain}.#{dt}")])
         create_account_projection(db, "exp_job_role_acct", ["iam.Roles.exp_job_role_role"])
         job_id = enqueue_export_job(db, domain, dt, "csv", "exp_job_role_acct", "iam.Roles.exp_job_role_role")
@@ -418,8 +376,8 @@ describe Facet::Document::ExportJob do
 
     it "runs a queued export under a live API key and aborts after revocation" do
       with_temp_doctype("expjobkey") do |db, domain, dt|
-        create_job_doctype(db, domain, dt, %({"label": {"type": "string"}}))
-        create_job_doc(db, domain, dt, %({"label": "x"}))
+        create_doctype_with_scopes(db, domain, dt, %({"label": {"type": "string"}}))
+        create_doc_via_service(db, domain, dt, %({"label": "x"}))
         create_role_for(db, "exp_job_key_role", [permission_json("read", "#{domain}.#{dt}")], ["api"])
         create_account_projection(db, "exp_job_key_acct", ["iam.Roles.exp_job_key_role"])
         key = Facet::IAM::ApiKey.generate(db, "exp_job_key_acct", "iam.Roles.exp_job_key_role", "job key")
@@ -440,12 +398,12 @@ describe Facet::Document::ExportJob do
 
     it "runs a queued export under a live app grant and aborts after the app is disabled" do
       with_temp_doctype("expjobapp") do |db, domain, dt|
-        create_job_doctype(db, domain, dt, %({"label": {"type": "string"}}))
-        create_job_doc(db, domain, dt, %({"label": "x"}))
+        create_doctype_with_scopes(db, domain, dt, %({"label": {"type": "string"}}))
+        create_doc_via_service(db, domain, dt, %({"label": "x"}))
         create_role_for(db, "exp_job_app_role", [permission_json("read", "#{domain}.#{dt}")])
         create_account_projection(db, "exp_job_app_acct", ["iam.Roles.exp_job_app_role"])
         app_id = "exp_job_app"
-        create_job_app(db, app_id, "#{domain}.#{dt}")
+        create_active_app_with_read_grant(db, app_id, "#{domain}.#{dt}", "Export Job App")
 
         job_id = enqueue_export_job(db, domain, dt, "csv", "exp_job_app_acct", "iam.Roles.exp_job_app_role",
           app_id: app_id)
@@ -466,8 +424,8 @@ describe Facet::Document::ExportJob do
   describe "failure outcome" do
     it "emits export_failed with the error and no artifact" do
       with_temp_doctype("expjobfail") do |db, domain, dt|
-        create_job_doctype(db, domain, dt, %({"label": {"type": "string"}, "price": {"type": "money", "filters": ["comparison"]}}))
-        create_job_doc(db, domain, dt, %({"label": "x", "price": {"value": "1.0", "currency": "USD"}}))
+        create_doctype_with_scopes(db, domain, dt, %({"label": {"type": "string"}, "price": {"type": "money", "filters": ["comparison"]}}))
+        create_doc_via_service(db, domain, dt, %({"label": "x", "price": {"value": "1.0", "currency": "USD"}}))
 
         Facet::Event::Publisher.flush
         event_manager.clear!
@@ -494,7 +452,7 @@ describe Facet::Document::ExportJob do
 
     it "fails closed with a JobError for a role-less ghost account and emits no notification" do
       with_temp_doctype("expjobghost") do |db, domain, dt|
-        create_job_doctype(db, domain, dt, %({"label": {"type": "string"}, "price": {"type": "money", "filters": ["comparison"]}}))
+        create_doctype_with_scopes(db, domain, dt, %({"label": {"type": "string"}, "price": {"type": "money", "filters": ["comparison"]}}))
 
         job_id = enqueue_export_job(db, domain, dt, "csv", "exp_job_ghost", nil,
           filters: {"price__gte" => JSON::Any.new("XXX 1")})
@@ -509,8 +467,8 @@ describe Facet::Document::ExportJob do
 
     it "fails when the sort names an unknown field — never silently reorders (B-158)" do
       with_temp_doctype("expjobsort") do |db, domain, dt|
-        create_job_doctype(db, domain, dt, %({"label": {"type": "string"}, "amount": {"type": "integer"}}))
-        create_job_doc(db, domain, dt, %({"label": "x", "amount": 1}))
+        create_doctype_with_scopes(db, domain, dt, %({"label": {"type": "string"}, "amount": {"type": "integer"}}))
+        create_doc_via_service(db, domain, dt, %({"label": "x", "amount": 1}))
 
         Facet::Event::Publisher.flush
         event_manager.clear!
@@ -539,8 +497,8 @@ describe Facet::Document::ExportJob do
   describe "re-execution" do
     it "re-runs after a lease-sweep requeue and produces the same content" do
       with_temp_doctype("expjobre") do |db, domain, dt|
-        create_job_doctype(db, domain, dt, %({"label": {"type": "string"}}))
-        create_job_doc(db, domain, dt, %({"label": "x"}))
+        create_doctype_with_scopes(db, domain, dt, %({"label": {"type": "string"}}))
+        create_doc_via_service(db, domain, dt, %({"label": "x"}))
 
         job_id = enqueue_export_job(db, domain, dt, "csv", "system", nil)
         run_export_job(db, job_id)

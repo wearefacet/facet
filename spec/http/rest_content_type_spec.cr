@@ -53,7 +53,7 @@ describe "RestRoutes content-type gate" do
     end
   end
 
-  it "lets a body with no Content-Type header through the gate (flat-route tolerance)" do
+  it "lets a body with no Content-Type header through the gate (flat-route tolerance)", tags: "db" do
     # No Content-Type at all: the gate passes the body through to the
     # resolvers — an unknown path answers the resolver's 404, not 415.
     resp = call_api(HTTP::Request.new("POST", "/Api/no-such-domain/NoSuch/01AB/lines", body: "{\"qty\": 1}"))

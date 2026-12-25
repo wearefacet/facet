@@ -41,7 +41,9 @@ module Facet
     #
     # ## Cookie vs Bearer
     #
-    # The handler checks `auth_token` cookie first, then `Authorization: Bearer <token>`.
+    # The `Authorization` header (`Bearer` or `DPoP`) wins whenever it parses.
+    # The `auth_token` cookie is a fallback only when no `Authorization` header
+    # is present. A non-blank header that fails to parse fails closed (401).
     #
     # ## Missing credentials (anonymous fallback)
     #

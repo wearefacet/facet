@@ -39,19 +39,6 @@ private def create_budget_role(db, id : String, budget : Int64?) : Nil
 end
 
 # Creates a bare `iam.Account` projection holding the given role ids.
-private def create_budget_account(db, role_ids : Array(String)) : String
-  content : Hash(String, JSON::Any) = {
-    "roles" => JSON::Any.new(role_ids.map { |r| JSON::Any.new(r) }),
-  }
-  doc_id = Facet::Util::ScriptHelpers.ulid
-  Facet::Mutation::Client.create(
-    db, "iam", "Account",
-    doc_id: doc_id,
-    content: content.to_json,
-    actioner_id: "system",
-  )
-  doc_id
-end
 
 # One usage row for the account, `days_ago` inside or outside the window.
 private def record_usage(db, account_id : String, total : Int64, days_ago : Int32? = nil) : Nil
@@ -62,7 +49,7 @@ private def record_usage(db, account_id : String, total : Int64, days_ago : Int3
   )
 end
 
-describe Facet::Assistant::Limits do
+describe Facet::Assistant::Limits, tags: "db" do
   it "allows an account with no budget set (unlimited)" do
     with_db do |db|
       create_budget_role(db, "free", nil)

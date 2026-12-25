@@ -23,7 +23,7 @@ end
 
 # Builds a permission JSON hash. The `scope` argument is optional.
 module Facet::RBAC
-  describe "sidecar cross-domain nested grant" do
+  describe "sidecar cross-domain nested grant", tags: "db" do
     # Host identity is `hr.Employee`; sidecar identity is `core.Comment`.
     # The nested grant grammar is `hr.Employee.Comment`. Flat grants on the
     # sidecar doctype (`core.Comment`) do NOT authorise the nested route —

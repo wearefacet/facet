@@ -6,13 +6,13 @@ require "../../src/app/address"
 
 describe Facet::App::Address do
   describe ".valid_slug?" do
-    it "accepts a DNS-safe single label" do
+    it "accepts a DNS-safe single label and rejects labels DNS cannot use" do
+      # accepts a DNS-safe single label
       ["a", "medtech", "crm-portal", "app2", "a-b-c"].each do |slug|
         Facet::App::Address.valid_slug?(slug).should be_true
       end
-    end
 
-    it "rejects labels DNS cannot use" do
+      # rejects labels DNS cannot use
       ["", "-bad", "bad-", "bad_slug", "Bad", "a.b", "a" * 64].each do |slug|
         Facet::App::Address.valid_slug?(slug).should be_false
       end
@@ -20,7 +20,8 @@ describe Facet::App::Address do
   end
 
   describe ".parse_config" do
-    it "parses wildcard URL templates and optional exceptions" do
+    it "parses templates, keeps scheme and port, rejects invalid ones and encodes the payload" do
+      # parses wildcard URL templates and optional exceptions
       yaml = YAML.parse(<<-YAML
         app_hosting:
           domains:
@@ -42,9 +43,8 @@ describe Facet::App::Address do
       config.exception?("custom-app.example.tld").should be_true
       config.custom_host_reserved?("custom-app.example.tld").should be_false
       config.custom_host_reserved?("other-app.example.tld").should be_true
-    end
 
-    it "keeps the scheme and port in the derived origin" do
+      # keeps the scheme and port in the derived origin
       yaml = YAML.parse(<<-YAML
         app_hosting:
           domains:
@@ -53,9 +53,8 @@ describe Facet::App::Address do
       )
       config = Facet::App::Address.parse_config(yaml["app_hosting"]?)
       config.origins_for("medtech").should eq(["https://medtech.apps.localhost:3443"])
-    end
 
-    it "rejects invalid templates" do
+      # rejects invalid templates
       [
         "https://app-facet.domains.tld",
         "https://*.*.domains.tld",
@@ -69,9 +68,8 @@ describe Facet::App::Address do
           Facet::App::Address.parse_config(yaml["app_hosting"]?)
         end
       end
-    end
 
-    it "validates exceptions against their template" do
+      # validates exceptions against their template
       yaml = YAML.parse(<<-YAML
         app_hosting:
           domains:
@@ -83,9 +81,8 @@ describe Facet::App::Address do
       expect_raises(ArgumentError, /does not match/) do
         Facet::App::Address.parse_config(yaml["app_hosting"]?)
       end
-    end
 
-    it "encodes the templates for the session payload" do
+      # encodes the templates for the session payload
       yaml = YAML.parse(<<-YAML
         app_hosting:
           domains:

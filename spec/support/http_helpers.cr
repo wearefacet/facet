@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: BUSL-1.1
 # Copyright (c) 2026 Amplitude Solutions Ltd
 
+require "../../src/mcp"
+
 # ── Shared HTTP request helpers ──────────────────────────────────────────────
 #
 # Convenience functions for making HTTP requests through the Kemal test chain.
@@ -147,4 +149,48 @@ def create_child_doc_id_http(domain : String, root_doctype : String, root_id : S
   resp.status_code.should eq(201)
   body = parse_body(resp)
   body["meta"]["id"].as_s
+end
+
+# Creates a Person via HTTP and returns its meta.id.
+def create_person_http(full_name : String, email : String) : String
+  create_doc_id_http("identity", "Person", %({"full_name": "#{full_name}", "email": "#{email}", "date_of_birth": "1990-01-01"}))
+end
+
+# Signs an access token scoped to the MCP resource identifier for `role`.
+def sign_mcp_token(account_id : String, role : String) : String
+  payload, _exp = Facet::IAM::JWT.build_access_payload(
+    account_id: account_id,
+    session_id: Random::Secure.hex(16),
+    role: role,
+    aud: Facet::MCP.resource_identifier(role),
+  )
+  Facet::IAM::JWT.sign(payload, Facet::IAM::TokenEmitter.signing_key, Facet::IAM::TokenEmitter.kid)
+end
+
+# Sends a JSON-RPC request to the MCP endpoint for `role_slug`.
+def mcp_request(role_slug : String, token : String, method : String, params : JSON::Any? = nil, id = 1) : HTTP::Client::Response
+  body = JSON::Any.new({
+    "jsonrpc" => JSON::Any.new("2.0"),
+    "id"      => JSON::Any.new(id.to_i64),
+    "method"  => JSON::Any.new(method),
+  } of String => JSON::Any)
+  if p = params
+    body.as_h["params"] = p
+  end
+  headers = bearer_headers(token)
+  headers["Content-Type"] = "application/json"
+  call_api(HTTP::Request.new("POST", "#{Facet::MCP::PATH_PREFIX}/#{role_slug}", headers: headers, body: body.to_json))
+end
+
+# Runs the block with an MCP `max_response_bytes` cap.
+def with_mcp_response_bytes(bytes : Int32, & : -> Nil) : Nil
+  original = Facet::Config.instance
+  begin
+    Facet::Config.instance = original.with(
+      mcp: Facet::Config::MCPConfig.new(max_response_bytes: bytes),
+    )
+    yield
+  ensure
+    Facet::Config.instance = original
+  end
 end

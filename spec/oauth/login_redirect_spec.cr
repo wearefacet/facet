@@ -33,16 +33,10 @@ def oauth_authorize_unauthenticated(method : String, query_or_body : String) : H
 end
 
 describe "OAuth — unauthenticated authorize login redirect" do
-  around_each do |example|
-    Facet::HTTP::AuthHandler.enabled = true
-    begin
-      example.run
-    ensure
-      Facet::HTTP::AuthHandler.enabled = false
-    end
-  end
+  around_each { |example| with_http_auth_handler(example, redis: false) }
 
-  it "GET with no session → 302 to /Login with encoded redirectTo" do
+  it "GET and POST with no or invalid session redirect to /Login with encoded redirectTo" do
+    # GET with no session → 302 to /Login with encoded redirectTo
     query = URI::Params.encode({
       "response_type"         => "code",
       "client_id"             => "some-client",
@@ -62,9 +56,8 @@ describe "OAuth — unauthenticated authorize login redirect" do
     # The embedded target must round-trip to the original authorize URL.
     target = URI.parse(loc).query_params.fetch("redirectTo", "")
     target.should eq("/OAuth/authorize?#{query}")
-  end
 
-  it "POST with no session → 303 to /Login (re-issued as GET)" do
+    # POST with no session → 303 to /Login (re-issued as GET)
     body = URI::Params.encode({
       "response_type" => "code",
       "client_id"     => "some-client",
@@ -77,9 +70,8 @@ describe "OAuth — unauthenticated authorize login redirect" do
     location = resp.headers["Location"]?
     location.should_not be_nil
     location.not_nil!.should start_with("/Login?redirectTo=")
-  end
 
-  it "GET with an expired/garbage session token → 302 to /Login" do
+    # GET with an expired/garbage session token → 302 to /Login
     headers = HTTP::Headers{
       "Authorization" => "Bearer not-a-real-jwt",
       "Content-Type"  => "application/x-www-form-urlencoded",
@@ -89,10 +81,9 @@ describe "OAuth — unauthenticated authorize login redirect" do
     resp.headers["Location"].should start_with("/Login?redirectTo=")
   end
 
-  it "authenticated request → consent JSON, no redirect" do
+  it "authenticated request → consent JSON, no redirect", tags: ["db", "redis"] do
     with_db do |db|
-      seed_app_doctypes(db)
-      seed_iam_doctypes(db)
+      seed_app_iam_doctypes(db)
       _, client_id = create_test_app(db, "redirect-app",
         redirect_uris: ["https://app.example.com/cb"],
         grants: [oauth_grant("crm.Contact", [oauth_action("read", required: true)])])
@@ -142,12 +133,12 @@ module Facet
 end
 
 describe "OAuth — return_to guard (safe_return_to?)" do
-  it "accepts the authorize path with and without a query" do
+  it "accepts the authorize path with and without a query and rejects other targets" do
+    # accepts the authorize path with and without a query
     Facet::OAuth::Routes.guard("/OAuth/authorize").should be_true
     Facet::OAuth::Routes.guard("/OAuth/authorize?client_id=x&state=y").should be_true
-  end
 
-  it "rejects scheme-relative, absolute, and other-path targets" do
+    # rejects scheme-relative, absolute, and other-path targets
     Facet::OAuth::Routes.guard("//evil.com/OAuth/authorize").should be_false
     Facet::OAuth::Routes.guard("https://evil.com/OAuth/authorize").should be_false
     Facet::OAuth::Routes.guard("http://localhost:3443/OAuth/authorize").should be_false

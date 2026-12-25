@@ -30,18 +30,23 @@ private def mb41_generic_streams(channel : String, retention_seconds : Int64 = 6
   [Facet::Event::GenericStreamConfig.new(channel, retention_seconds)]
 end
 
+private def mb41_flush_trim_redis : Nil
+  with_event_redis(TEST_TRIM_REDIS_URL, &.flushdb)
+end
+
 module Facet
-  describe Cron::EventTrim do
+  describe Cron::EventTrim, tags: "redis" do
     before_each do
-      with_event_redis(TEST_TRIM_REDIS_URL, &.flushdb)
+      mb41_flush_trim_redis
     end
 
-    it "computes the MINID boundary from now and the retention window" do
+    it "computes boundaries, trims streams and holds at the slowest group" do
+      # computes the MINID boundary from now and the retention window
       now = Time.utc(2026, 1, 1, 12, 0, 0)
       Cron::EventTrim.min_id_for(now, 600).should eq("#{now.to_unix_ms - 600_000}-0")
-    end
 
-    it "trims a group-free stream freely to the window" do
+      # trims a group-free stream freely to the window
+      mb41_flush_trim_redis
       with_event_redis(TEST_TRIM_REDIS_URL) do |redis|
         key = "FACET:RESOURCE:sales:Invoice$0"
         now_ms = Time.utc.to_unix_ms
@@ -58,9 +63,9 @@ module Facet
         remaining = redis.xrange(key, "-", "+").as(Array)
         remaining.map { |entry| entry.as(Array)[0].as(String) }.should eq([new_id])
       end
-    end
 
-    it "trims a caught-up stream to the window and does not hold" do
+      # trims a caught-up stream to the window and does not hold
+      mb41_flush_trim_redis
       with_event_redis(TEST_TRIM_REDIS_URL) do |redis|
         key = "FACET:RESOURCE:sales:Invoice$0"
         now_ms = Time.utc.to_unix_ms
@@ -81,9 +86,9 @@ module Facet
         remaining = redis.xrange(key, "-", "+").as(Array)
         remaining.map { |entry| entry.as(Array)[0].as(String) }.should eq([new_id])
       end
-    end
 
-    it "holds the trim at a group behind the window and reports it" do
+      # holds the trim at a group behind the window and reports it
+      mb41_flush_trim_redis
       with_event_redis(TEST_TRIM_REDIS_URL) do |redis|
         key = "FACET:RESOURCE:sales:Invoice$0"
         now_ms = Time.utc.to_unix_ms
@@ -119,9 +124,9 @@ module Facet
         remaining = redis.xrange(key, "-", "+").as(Array)
         remaining.map { |entry| entry.as(Array)[0].as(String) }.should eq([ancient_id, old_id, new_id])
       end
-    end
 
-    it "keeps a same-millisecond burst above the held group's position" do
+      # keeps a same-millisecond burst above the held group's position
+      mb41_flush_trim_redis
       with_event_redis(TEST_TRIM_REDIS_URL) do |redis|
         key = "FACET:RESOURCE:sales:Invoice$0"
         now_ms = Time.utc.to_unix_ms
@@ -155,9 +160,9 @@ module Facet
         remaining = redis.xrange(key, "-", "+").as(Array)
         remaining.map { |entry| entry.as(Array)[0].as(String) }.should eq([held_id] + burst_ids)
       end
-    end
 
-    it "uses the lowest last-delivered-id across several groups" do
+      # uses the lowest last-delivered-id across several groups
+      mb41_flush_trim_redis
       with_event_redis(TEST_TRIM_REDIS_URL) do |redis|
         key = "FACET:RESOURCE:sales:Invoice$0"
         now_ms = Time.utc.to_unix_ms
@@ -179,9 +184,9 @@ module Facet
         result.held.first.group.should eq("cg:slow")
         result.held.first.held_id.should eq(a_id)
       end
-    end
 
-    it "keeps unread entries for a 0-0 group and reports the oldest entry age" do
+      # keeps unread entries for a 0-0 group and reports the oldest entry age
+      mb41_flush_trim_redis
       with_event_redis(TEST_TRIM_REDIS_URL) do |redis|
         key = "FACET:RESOURCE:sales:Invoice$0"
         now_ms = Time.utc.to_unix_ms
@@ -215,9 +220,9 @@ module Facet
         messages = read.as(Array)[0].as(Array)[1].as(Array)
         messages.map { |entry| entry.as(Array)[0].as(String) }.should eq([old_id])
       end
-    end
 
-    it "does not warn for a 0-0 group while its oldest entry is inside retention" do
+      # does not warn for a 0-0 group while its oldest entry is inside retention
+      mb41_flush_trim_redis
       with_event_redis(TEST_TRIM_REDIS_URL) do |redis|
         key = "FACET:RESOURCE:sales:Invoice$0"
         now_ms = Time.utc.to_unix_ms
@@ -232,9 +237,9 @@ module Facet
         remaining = redis.xrange(key, "-", "+").as(Array)
         remaining.map { |entry| entry.as(Array)[0].as(String) }.should eq([recent_id])
       end
-    end
 
-    it "leaves an empty caught-up 0-0 group silent" do
+      # leaves an empty caught-up 0-0 group silent
+      mb41_flush_trim_redis
       with_event_redis(TEST_TRIM_REDIS_URL) do |redis|
         key = "FACET:RESOURCE:sales:Invoice$0"
         redis.xgroup_create(key, "cg:empty", id: "$", mkstream: true)
@@ -246,9 +251,9 @@ module Facet
         result.held.should be_empty
         redis.xrange(key, "-", "+").as(Array).should be_empty
       end
-    end
 
-    it "does not warn when the pinning group is caught up (lag 0)" do
+      # does not warn when the pinning group is caught up (lag 0)
+      mb41_flush_trim_redis
       with_event_redis(TEST_TRIM_REDIS_URL) do |redis|
         key = "FACET:RESOURCE:sales:Invoice$0"
         now_ms = Time.utc.to_unix_ms
@@ -272,9 +277,9 @@ module Facet
         remaining = redis.xrange(key, "-", "+").as(Array)
         remaining.map { |entry| entry.as(Array)[0].as(String) }.should eq([mid_id])
       end
-    end
 
-    it "warns when the lag is unknown (an unread entry was deleted)" do
+      # warns when the lag is unknown (an unread entry was deleted)
+      mb41_flush_trim_redis
       with_event_redis(TEST_TRIM_REDIS_URL) do |redis|
         key = "FACET:RESOURCE:sales:Invoice$0"
         now_ms = Time.utc.to_unix_ms
@@ -294,9 +299,9 @@ module Facet
         result.held.first.group.should eq("cg:repl:sales")
         result.held.first.lag.should be_nil
       end
-    end
 
-    it "skips a non-stream key under the prefix and continues" do
+      # skips a non-stream key under the prefix and continues
+      mb41_flush_trim_redis
       with_event_redis(TEST_TRIM_REDIS_URL) do |redis|
         now_ms = Time.utc.to_unix_ms
         redis.set("FACET:RESOURCE:gone$0", "x")
@@ -309,17 +314,17 @@ module Facet
         result.trimmed.should eq(1)
         redis.xrange(key, "-", "+").as(Array).should be_empty
       end
-    end
 
-    it "finds nothing on an empty keyspace" do
+      # finds nothing on an empty keyspace
+      mb41_flush_trim_redis
       with_event_redis(TEST_TRIM_REDIS_URL) do |redis|
         result = Cron::EventTrim.trim(redis, time_boundary: "1-0", retention_seconds: 600)
         result.trimmed.should eq(0)
         result.held.should be_empty
       end
-    end
 
-    it "does not count a no-op trim on a stream with nothing older than the boundary" do
+      # does not count a no-op trim on a stream with nothing older than the boundary
+      mb41_flush_trim_redis
       with_event_redis(TEST_TRIM_REDIS_URL) do |redis|
         key = "FACET:RESOURCE:sales:Invoice$0"
         now_ms = Time.utc.to_unix_ms
@@ -334,9 +339,9 @@ module Facet
         remaining = redis.xrange(key, "-", "+").as(Array)
         remaining.map { |entry| entry.as(Array)[0].as(String) }.should eq([recent_id])
       end
-    end
 
-    it "counts only streams whose trim deleted at least one entry" do
+      # counts only streams whose trim deleted at least one entry
+      mb41_flush_trim_redis
       with_event_redis(TEST_TRIM_REDIS_URL) do |redis|
         now_ms = Time.utc.to_unix_ms
         old_key = "FACET:RESOURCE:sales:Invoice$0"
@@ -354,9 +359,9 @@ module Facet
         remaining = redis.xrange(recent_key, "-", "+").as(Array)
         remaining.map { |entry| entry.as(Array)[0].as(String) }.should eq([recent_id])
       end
-    end
 
-    it "trims old entries on a registered generic stream with its own window" do
+      # trims old entries on a registered generic stream with its own window
+      mb41_flush_trim_redis
       with_event_redis(TEST_TRIM_REDIS_URL) do |redis|
         key = "facet:spec:registered-retention"
         generic_streams = mb41_generic_streams(key)
@@ -379,9 +384,9 @@ module Facet
         remaining = redis.xrange(key, "-", "+").as(Array)
         remaining.map { |entry| entry.as(Array)[0].as(String) }.should eq([new_id])
       end
-    end
 
-    it "uses YAML registrations from an independent restarted config" do
+      # uses YAML registrations from an independent restarted config
+      mb41_flush_trim_redis
       with_event_redis(TEST_TRIM_REDIS_URL) do |redis|
         key = "facet:spec:restarted-config"
         unregistered = "facet:spec:restarted-unregistered"
@@ -420,9 +425,9 @@ module Facet
         end
         unregistered_ids.should eq([old_id])
       end
-    end
 
-    it "preserves unread entries and the group position on a registered generic stream" do
+      # preserves unread entries and the group position on a registered generic stream
+      mb41_flush_trim_redis
       with_event_redis(TEST_TRIM_REDIS_URL) do |redis|
         key = "facet:spec:registered-unread"
         generic_streams = mb41_generic_streams(key)
@@ -452,9 +457,9 @@ module Facet
         group = redis.xinfo_groups(key).as(Array).first
         Cron::EventLagCheck.parse_group(group)[2].should eq(delivered_id)
       end
-    end
 
-    it "keeps old entries readable when a zero group follows a stale read" do
+      # keeps old entries readable when a zero group follows a stale read
+      mb41_flush_trim_redis
       with_event_redis(TEST_TRIM_REDIS_URL) do |redis|
         key = "facet:spec:atomic-trim-race"
         generic_streams = mb41_generic_streams(key)
@@ -505,9 +510,9 @@ module Facet
         messages = read.as(Array)[0].as(Array)[1].as(Array)
         messages.map { |entry| entry.as(Array)[0].as(String) }.should eq([old_id, new_id])
       end
-    end
 
-    it "does not trim an unregistered key outside the resource prefix" do
+      # does not trim an unregistered key outside the resource prefix
+      mb41_flush_trim_redis
       with_event_redis(TEST_TRIM_REDIS_URL) do |redis|
         key = "facet:spec:unregistered-retention"
         now = Time.utc
@@ -526,9 +531,9 @@ module Facet
         remaining = redis.xrange(key, "-", "+").as(Array)
         remaining.map { |entry| entry.as(Array)[0].as(String) }.should eq([old_id])
       end
-    end
 
-    it "does nothing when the retention window is disabled" do
+      # does nothing when the retention window is disabled
+      mb41_flush_trim_redis
       with_event_redis(TEST_TRIM_REDIS_URL) do |redis|
         key = "FACET:RESOURCE:sales:Invoice$0"
         now_ms = Time.utc.to_unix_ms
@@ -544,9 +549,9 @@ module Facet
           remaining.map { |entry| entry.as(Array)[0].as(String) }.should eq([old_id])
         end
       end
-    end
 
-    it "uses the time boundary for a held nonzero id with millisecond 0" do
+      # uses the time boundary for a held nonzero id with millisecond 0
+      mb41_flush_trim_redis
       with_event_redis(TEST_TRIM_REDIS_URL) do |redis|
         key = "FACET:RESOURCE:sales:Invoice$0"
         now_ms = Time.utc.to_unix_ms
@@ -570,9 +575,9 @@ module Facet
         remaining = redis.xrange(key, "-", "+").as(Array)
         remaining.map { |entry| entry.as(Array)[0].as(String) }.should eq([untimestamped_id, unread_id])
       end
-    end
 
-    it "skips the warn for a 0-0 pin whose oldest entry has millisecond 0" do
+      # skips the warn for a 0-0 pin whose oldest entry has millisecond 0
+      mb41_flush_trim_redis
       with_event_redis(TEST_TRIM_REDIS_URL) do |redis|
         key = "FACET:RESOURCE:sales:Invoice$0"
         redis.xgroup_create(key, "cg:idle", id: "0", mkstream: true)

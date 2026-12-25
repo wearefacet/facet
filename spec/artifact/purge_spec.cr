@@ -39,18 +39,10 @@ require "json"
 
 DOMAIN_PURGE = "artpurge"
 
-def truncate_purge_tables
-  with_db &.exec("TRUNCATE mutations, projections, artifact_references, artifact_grants, artifact_owners, artifacts RESTART IDENTITY CASCADE")
-end
-
 # Re-registers the seeded doctype definitions after the per-example
 # TRUNCATE (the purge writes an `iam.ArtifactEvent` document through the
 # real mutation pipeline, which needs the definition in `core.DocType`
 # projections). Same pattern as the assistant specs.
-def seed_purge_doctypes(db)
-  restore_seeded_baseline(db)
-  Facet::Doctype::DefinitionStore.cache.clear
-end
 
 def setup_purge_upload_target(db)
   ensure_domain(db, DOMAIN_PURGE)
@@ -110,13 +102,14 @@ def purge_event_rows(db, artifact_id)
   )
 end
 
-describe Facet::Artifact::Purge do
-  before_each { truncate_purge_tables }
+describe Facet::Artifact::Purge, tags: "db" do
+  before_each { truncate_artifact_and_document_tables }
 
   describe ".destroy" do
-    it "purges the row, the object, and every child row, returning the cascade counts" do
+    it "purges artifacts with cascade counts, audit events, gating, and 404 handling" do
       with_db do |db|
-        seed_purge_doctypes(db)
+        # purges the row, the object, and every child row, returning the cascade counts
+        restore_seeded_baseline(db)
         res = upload_purge_fixture(db)
 
         # A second owner row + a reference row + a grant row, so the
@@ -152,12 +145,11 @@ describe Facet::Artifact::Purge do
         Facet::Artifact::Store.find_owner_rows(db, res.artifact_id).should be_empty
         db.query_one("SELECT COUNT(*) FROM artifact_references WHERE artifact_id = $1", res.artifact_id, as: Int64).should eq(0)
         db.query_one("SELECT COUNT(*) FROM artifact_grants WHERE artifact_id = $1", res.artifact_id, as: Int64).should eq(0)
-      end
-    end
 
-    it "writes an iam.ArtifactEvent with the content facts, counts, and actioner" do
-      with_db do |db|
-        seed_purge_doctypes(db)
+        # writes an iam.ArtifactEvent with the content facts, counts, and actioner
+        truncate_artifact_and_document_tables
+        reset_spec_caches
+        restore_seeded_baseline(db)
         res = upload_purge_fixture(db)
 
         operator = purge_role_context(db, "purge_op", "purge_op_role", true)
@@ -194,42 +186,38 @@ describe Facet::Artifact::Purge do
         # No `search` template: the fallback corpus is the folded
         # display_name (B-115).
         row[:search].should eq("a.txt")
-      end
-    end
 
-    it "omits details when no reason is supplied" do
-      with_db do |db|
-        seed_purge_doctypes(db)
+        # omits details when no reason is supplied
+        truncate_artifact_and_document_tables
+        reset_spec_caches
+        restore_seeded_baseline(db)
         res = upload_purge_fixture(db)
 
         Facet::Artifact::Purge.destroy(db, Facet::RBAC::AuthContext.system, res.artifact_id, nil).should be_a(Facet::Artifact::Purge::Result)
         event = purge_event_rows(db, res.artifact_id).first
         event["details"]?.should be_nil
-      end
-    end
 
-    it "purges a tombstoned artifact" do
-      with_db do |db|
-        seed_purge_doctypes(db)
+        # purges a tombstoned artifact
+        truncate_artifact_and_document_tables
+        reset_spec_caches
+        restore_seeded_baseline(db)
         res = upload_purge_fixture(db)
         Facet::Artifact::Prune.soft_delete(db, res.artifact_id)
 
         Facet::Artifact::Purge.destroy(db, Facet::RBAC::AuthContext.system, res.artifact_id, nil).should be_a(Facet::Artifact::Purge::Result)
         Facet::Artifact::Store.find_artifact(db, res.artifact_id).should be_nil
         Facet::Artifact::Uploader.exists?(res.path).should be_false
-      end
-    end
 
-    it "answers 404 for an unknown artifact" do
-      with_db do |db|
+        # answers 404 for an unknown artifact
+        truncate_artifact_and_document_tables
+        reset_spec_caches
         result = Facet::Artifact::Purge.destroy(db, Facet::RBAC::AuthContext.system, "01UNKNOWNARTIFACT0000000", nil)
         result.as(Facet::ServiceError).status.should eq(404)
-      end
-    end
 
-    it "answers 403 without the purge *.* action and leaves the artifact alive" do
-      with_db do |db|
-        seed_purge_doctypes(db)
+        # answers 403 without the purge *.* action and leaves the artifact alive
+        truncate_artifact_and_document_tables
+        reset_spec_caches
+        restore_seeded_baseline(db)
         res = upload_purge_fixture(db)
 
         plain = purge_role_context(db, "plain_op", "plain_op_role", false)
@@ -238,35 +226,32 @@ describe Facet::Artifact::Purge do
 
         Facet::Artifact::Store.find_artifact(db, res.artifact_id).should_not be_nil
         purge_event_rows(db, res.artifact_id).should be_empty
-      end
-    end
 
-    it "purges when the caller holds the purge *.* action" do
-      with_db do |db|
-        seed_purge_doctypes(db)
+        # purges when the caller holds the purge *.* action
+        truncate_artifact_and_document_tables
+        reset_spec_caches
+        restore_seeded_baseline(db)
         res = upload_purge_fixture(db)
 
         operator = purge_role_context(db, "purge_op2", "purge_op2_role", true)
         Facet::Artifact::Purge.destroy(db, operator, res.artifact_id, nil).should be_a(Facet::Artifact::Purge::Result)
         Facet::Artifact::Store.find_artifact(db, res.artifact_id).should be_nil
-      end
-    end
 
-    it "denies a caller holding only a scoped purge *.* action" do
-      with_db do |db|
-        seed_purge_doctypes(db)
+        # denies a caller holding only a scoped purge *.* action
+        truncate_artifact_and_document_tables
+        reset_spec_caches
+        restore_seeded_baseline(db)
         res = upload_purge_fixture(db)
 
         operator = purge_role_context(db, "purge_op_scoped", "purge_op_scoped_role", true, "$mine")
         result = Facet::Artifact::Purge.destroy(db, operator, res.artifact_id, nil)
         result.as(Facet::ServiceError).status.should eq(403)
         Facet::Artifact::Store.find_artifact(db, res.artifact_id).should_not be_nil
-      end
-    end
 
-    it "denies an app-scoped caller carrying the purge *.* action" do
-      with_db do |db|
-        seed_purge_doctypes(db)
+        # denies an app-scoped caller carrying the purge *.* action
+        truncate_artifact_and_document_tables
+        reset_spec_caches
+        restore_seeded_baseline(db)
         res = upload_purge_fixture(db)
 
         role = Facet::RBAC::ActiveRole.new(
@@ -287,7 +272,7 @@ describe Facet::Artifact::Purge do
   describe ".destroy_system" do
     it "purges without a gate and attributes the event to system" do
       with_db do |db|
-        seed_purge_doctypes(db)
+        restore_seeded_baseline(db)
         res = upload_purge_fixture(db)
 
         Facet::Artifact::Purge.destroy_system(db, res.artifact_id).should be_a(Facet::Artifact::Purge::Result)
@@ -304,7 +289,7 @@ describe Facet::Artifact::Purge do
 
   it "a signed URL minted before the purge stops verifying" do
     with_db do |db|
-      seed_purge_doctypes(db)
+      restore_seeded_baseline(db)
       res = upload_purge_fixture(db)
 
       signed = Facet::Artifact::Grants.mint_ephemeral(db, Facet::RBAC::AuthContext.system, res.artifact_id)

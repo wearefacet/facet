@@ -15,43 +15,38 @@ module Facet
       describe "#validate" do
         fd = FieldDefinition.new(type: IntegerType.new)
 
-        it "passes for integer values" do
+        it "checks each numeric input by case" do
+          # passes for integer values
           errors = [] of Facet::ValidationError
           subject.validate(JSON::Any.new(42_i64), fd, "age", errors)
           errors.should be_empty
-        end
 
-        it "rejects float values" do
+          # rejects float values
           errors = [] of Facet::ValidationError
           subject.validate(JSON::Any.new(3.14_f64), fd, "age", errors)
           errors.map(&.message).should eq(["must be an integer"])
-        end
 
-        it "rejects string values" do
+          # rejects string values
           errors = [] of Facet::ValidationError
           subject.validate(JSON::Any.new("42"), fd, "age", errors)
           errors.map(&.message).should eq(["must be an integer"])
-        end
 
-        it "rejects boolean values" do
+          # rejects boolean values
           errors = [] of Facet::ValidationError
           subject.validate(JSON::Any.new(true), fd, "active", errors)
           errors.map(&.message).should eq(["must be an integer"])
-        end
 
-        it "rejects null values" do
+          # rejects null values
           errors = [] of Facet::ValidationError
           subject.validate(JSON::Any.new(nil), fd, "age", errors)
           errors.map(&.message).should eq(["must be an integer"])
-        end
 
-        it "passes for zero" do
+          # passes for zero
           errors = [] of Facet::ValidationError
           subject.validate(JSON::Any.new(0_i64), fd, "count", errors)
           errors.should be_empty
-        end
 
-        it "passes for negative integers" do
+          # passes for negative integers
           errors = [] of Facet::ValidationError
           subject.validate(JSON::Any.new(-1_i64), fd, "offset", errors)
           errors.should be_empty

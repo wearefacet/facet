@@ -17,12 +17,8 @@ require "../support/agent_tools_helper"
 # - Bad args → InvalidParams with the action's arg diagnostics.
 # - RBAC denial on a missing named-action permission → RbacDenied.
 # - `call_action` is visible only when the role holds a named-action grant.
-describe "AgentTools::CallAction" do
-  before_each do
-    with_db do |db|
-      seed_iam_doctypes(db)
-    end
-  end
+describe "AgentTools::CallAction", tags: "db" do
+  before_each_seed_iam
 
   it "executes a named action and returns the updated document" do
     with_db do |db|

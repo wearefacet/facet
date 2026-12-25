@@ -4,6 +4,7 @@
 require "log"
 require "db"
 require "../event"
+require "../util/qualified_ref"
 
 module Facet
   # Shared lifecycle scaffold for the three event-driven subsystem managers:
@@ -118,12 +119,8 @@ module Facet
       # which becomes the stream key `FACET:RESOURCE:identity:Person`. The
       # rule is identical for the three subsystems.
       protected def source_resource_type(source_doctype : String) : String
-        parts = source_doctype.split('.', 2)
-        if parts.size == 2
-          "#{parts[0]}:#{parts[1]}"
-        else
-          source_doctype
-        end
+        split = Util::QualifiedRef.split_doctype?(source_doctype)
+        split ? "#{split[0]}:#{split[1]}" : source_doctype
       end
     end
   end

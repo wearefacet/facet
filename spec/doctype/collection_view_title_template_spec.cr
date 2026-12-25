@@ -39,54 +39,46 @@ private def validate(template : String?, fields : Hash(String, String) = {"name"
 end
 
 describe "Facet::Doctype::CollectionView::TitleTemplate" do
-  it "passes a nil template" do
+  it "passes valid templates and reports template errors for bad syntax and unknown roots" do
+    # passes a nil template
     validate(nil).should be_empty
-  end
 
-  it "passes a blank template" do
+    # passes a blank template
     validate("   ").should be_empty
-  end
 
-  it "passes a template whose roots are declared fields" do
+    # passes a template whose roots are declared fields
     validate("{{ name }} — {{ amount }}").should be_empty
-  end
 
-  it "passes dotted paths over declared object fields" do
+    # passes dotted paths over declared object fields
     validate("{{ address.city }}", {"address" => "object"}).should be_empty
-  end
 
-  it "passes the reserved content root" do
+    # passes the reserved content root
     validate("{{ content.name }}").should be_empty
-  end
 
-  it "passes the system timestamp roots" do
+    # passes the system timestamp roots
     validate("{{ created_at }} {{ updated_at }}").should be_empty
-  end
 
-  it "rejects a template with a syntax error" do
+    # rejects a template with a syntax error
     errors = validate("{% if name %}")
     errors.size.should eq(1)
     errors[0].field.should eq("config.calendar.title_template")
     errors[0].code.should eq("template")
-  end
 
-  it "rejects an unknown root" do
+    # rejects an unknown root
     errors = validate("{{ ghost }}")
     errors.size.should eq(1)
     errors[0].field.should eq("config.calendar.title_template")
     errors[0].code.should eq("template")
     errors[0].message.should contain("ghost")
-  end
 
-  it "rejects the display_name root with its own message" do
+    # rejects the display_name root with its own message
     errors = validate("{{ display_name }}")
     errors.size.should eq(1)
     errors[0].code.should eq("template")
     errors[0].message.should contain("display_name")
     errors[0].message.should contain("falls back")
-  end
 
-  it "rejects every unknown root of a multi-root template" do
+    # rejects every unknown root of a multi-root template
     errors = validate("{{ name }} {{ ghost }} {{ phantom }}")
     errors.map(&.message).join(" ").should contain("ghost")
     errors.map(&.message).join(" ").should contain("phantom")

@@ -202,10 +202,11 @@ export function removePendingDevice(instanceUrl: string): void {
 
 /**
  * Resolves the bearer token for one command run. `FACET_TOKEN` wins over
- * stored sessions, and a stored session wins over a stored API key. A stored
- * session near expiry is refreshed first — never eagerly, because the server
- * enforces a refresh floor. A stored API key comes from the project's
- * `.facet.local.json` for the target instance (`dev-key` / `apikey --set`).
+ * stored credentials, and the project's stored API key (`.facet.local.json`,
+ * from `dev-key` / `apikey --set`) wins over the stored CLI login session —
+ * the session is app-scoped and cannot deploy. A stored session near expiry
+ * is refreshed first — never eagerly, because the server enforces a refresh
+ * floor.
  */
 export async function currentToken(
 	instanceUrl: string,
@@ -217,13 +218,13 @@ export async function currentToken(
 		return { token: envToken, source: 'env' };
 	}
 
+	const storedKey = projectRoot === undefined ? undefined : readStoredKey(projectRoot, instanceUrl);
+	if (storedKey !== undefined) {
+		return { token: storedKey.key, source: 'apikey' };
+	}
+
 	const session = readSession(instanceUrl);
 	if (session === undefined) {
-		const storedKey =
-			projectRoot === undefined ? undefined : readStoredKey(projectRoot, instanceUrl);
-		if (storedKey !== undefined) {
-			return { token: storedKey.key, source: 'apikey' };
-		}
 		throw new AuthError(noSessionMessage(instanceUrl));
 	}
 	if (isExpiringSoon(session)) {

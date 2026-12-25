@@ -3,7 +3,9 @@
 
 require "json"
 require "pg"
+require "set"
 require "../util/string_util"
+require "../util/qualified_ref"
 require "../templating"
 
 module Facet
@@ -57,10 +59,9 @@ module Facet
         # qualified value, then fall back to the opaque id (the qualified
         # value with its `{domain}.{Doctype}.` prefix stripped).
         def resolve(qualified_target_doctype : String, doc_id : String) : String?
-          dot = qualified_target_doctype.index('.')
-          return nil unless dot && dot > 0
-          domain = qualified_target_doctype[0...dot]
-          doctype = qualified_target_doctype[(dot + 1)..]
+          split = Util::QualifiedRef.split_doctype?(qualified_target_doctype)
+          return nil unless split
+          domain, doctype = split
 
           # Fast path: the stored value is the projection id as-is.
           result = query_display_name(domain, doctype, doc_id)
@@ -103,6 +104,78 @@ module Facet
           return value[prefix.size..] if value.starts_with?(prefix)
           value
         end
+      end
+
+      # Records every reference a render dereferences instead of querying —
+      # the first pass of a two-pass label refresh. The recorded tokens
+      # resolve in one batched query per doctype (`DisplayName.prefetch`).
+      class RecordingResolver < ReferenceResolver
+        getter tokens = Set({String, String}).new
+
+        def resolve(qualified_target_doctype : String, doc_id : String) : String?
+          @tokens << {qualified_target_doctype, doc_id}
+          nil
+        end
+      end
+
+      # Serves pre-resolved labels from a batched prefetch. The map key joins
+      # the qualified target doctype and the stored doc id with `\x1f`.
+      class MapResolver < ReferenceResolver
+        def initialize(@map : Hash(String, String))
+        end
+
+        def resolve(qualified_target_doctype : String, doc_id : String) : String?
+          @map["#{qualified_target_doctype}\x1f#{doc_id}"]?
+        end
+      end
+
+      # Resolves a batch of recorded reference tokens against the database in
+      # one query per target doctype — the batched form of
+      # `DatabaseReferenceResolver`'s per-row lookup, including its opaque-id
+      # fallback (the projection id may be the qualified value itself, or the
+      # bare id with the `{domain}.{Doctype}.` prefix stripped). Returns the
+      # map `MapResolver` serves from.
+      def self.prefetch(db : DB::Connection, tokens : Set({String, String})) : Hash(String, String)
+        map = {} of String => String
+        return map if tokens.empty?
+
+        tokens.group_by(&.[0]).each do |qualified, pairs|
+          split = Util::QualifiedRef.split_doctype?(qualified)
+          next unless split
+          domain, doctype = split
+
+          candidates = Set(String).new
+          lookup = {} of String => Array({String, String})
+          pairs.each do |(_, doc_id)|
+            [doc_id, opaque_id(doc_id, qualified)].each do |candidate|
+              candidates << candidate
+              (lookup[candidate] ||= [] of {String, String}) << {qualified, doc_id}
+            end
+          end
+
+          db.query(
+            "SELECT id, display_name FROM projections " \
+            "WHERE domain = $1 AND doc_type = $2 AND id = ANY($3)",
+            domain, doctype, candidates.to_a,
+          ) do |rs|
+            rs.each do
+              id = rs.read(String)
+              label = rs.read(String?)
+              next unless label
+              lookup[id]?.try do |hits|
+                hits.each { |(q, d)| map["#{q}\x1f#{d}"] = label }
+              end
+            end
+          end
+        end
+        map
+      end
+
+      # The opaque form of a reference value — the qualified value with its
+      # `{domain}.{Doctype}.` prefix stripped, when it carries one.
+      private def self.opaque_id(doc_id : String, qualified_doctype : String) : String
+        prefix = "#{qualified_doctype}."
+        doc_id.starts_with?(prefix) ? doc_id[prefix.size..] : doc_id
       end
 
       # ── Public API ────────────────────────────────────────────────────

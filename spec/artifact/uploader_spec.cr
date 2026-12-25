@@ -38,9 +38,6 @@ require "json"
 DOMAIN_UP = "artup"
 
 # Truncates every artifact table so each spec starts from a known-empty state.
-private def truncate_artifact_tables
-  with_db &.exec("TRUNCATE artifact_references, artifact_grants, artifact_owners, artifacts RESTART IDENTITY CASCADE")
-end
 
 # Builds a docs.doctype with one `file` field, persisted to the DB so the
 # upload flow has a real projection row to bind provenance against. Returns
@@ -104,7 +101,7 @@ def gif_bytes : Bytes
   "GIF89a".to_slice
 end
 
-describe Facet::Artifact::Uploader do
+describe Facet::Artifact::Uploader, tags: "db" do
   before_each { truncate_artifact_tables }
 
   # ── 1. Magic-byte sniffer ───────────────────────────────────────────────

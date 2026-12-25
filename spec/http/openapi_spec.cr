@@ -46,7 +46,7 @@ private def resolve_ref(spec : JSON::Any, ref : String) : Nil
 end
 
 describe Facet::HTTP::OpenAPI do
-  it "serves the spec at GET /Api/openapi.json with application/json" do
+  it "serves the spec at GET /Api/openapi.json with application/json", tags: ["db", "redis"] do
     with_db do |db|
       email = "openapi-ct-#{unique_suffix}@example.com"
       create_test_account(db, email: email)
@@ -58,7 +58,7 @@ describe Facet::HTTP::OpenAPI do
     end
   end
 
-  it "serves a byte-identical body on repeat requests (built at boot, not per request)" do
+  it "serves a byte-identical body on repeat requests (built at boot, not per request)", tags: ["db", "redis"] do
     with_db do |db|
       email = "openapi-rep-#{unique_suffix}@example.com"
       create_test_account(db, email: email)
@@ -76,7 +76,7 @@ describe Facet::HTTP::OpenAPI do
     assert_http_status(resp, 401)
   end
 
-  it "serves the spec to an authenticated caller" do
+  it "serves the spec to an authenticated caller", tags: ["db", "redis"] do
     with_db do |db|
       email = "openapi-#{unique_suffix}@example.com"
       create_test_account(db, email: email)

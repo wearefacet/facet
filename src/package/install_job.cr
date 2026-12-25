@@ -8,9 +8,9 @@ require "../database"
 require "../error"
 require "../rbac"
 require "../rbac/write_enforcer"
-require "../artifact/store"
-require "../artifact/uploader"
 require "../jobs/handler"
+require "../jobs/expected_failure"
+require "../import_export/artifacts"
 require "../import_export/caller_context"
 require "../import_export/job_outcome"
 require "./archive"
@@ -49,7 +49,7 @@ module Facet
     # `expected` marker before it answers and surfaces `details`. A
     # crash-class failure (vanished artifact, database error) raises
     # `Jobs::JobError` or propagates.
-    class InstallJob < Jobs::Handler
+    class InstallJob < Jobs::ExpectedFailureHandler
       KIND = "package_install"
 
       # A job runs once — no automatic retry, per the package design.
@@ -66,21 +66,8 @@ module Facet
       Log = ::Log.for("facet.package.install_job")
 
       # One expected failure: a deterministic user-facing rejection.
-      # The transaction rolled back — nothing was installed. `details`
-      # carries the structured `ValidationError`s when the refusal has
-      # them (a schema or authoring gate names each offending field);
-      # the status route surfaces them next to the message.
-      record ExpectedFailure, message : String, details : Array(Facet::ValidationError)? = nil
-
-      # The expected-failure result: the `expected` marker the status
-      # route maps away, plus the structured `details` for the status
-      # route. The marker is internal — the status route drops it.
-      private def expected_result(details : Array(Facet::ValidationError)?) : JSON::Any
-        body = {"expected" => JSON::Any.new(true)} of String => JSON::Any
-        body["details"] = JSON.parse(details.to_json) if details && !details.empty?
-        JSON.parse(body.to_json)
-      end
-
+      # The transaction rolled back — nothing was installed.
+      #
       # Executes one claimed install row. Expected failures return a
       # `Failed` result. An unexpected exception propagates and the
       # worker turns it into a `Failed` result (the handler contract).
@@ -88,9 +75,11 @@ module Facet
         payload = Payload.from_json(job.payload.to_json)
 
         Database.with_db(:read_write) do |db|
-          auth_context = rebuild_context(db, payload)
+          auth_context = payload.rebuild_context(db)
 
-          package_path = spool_package(db, payload)
+          package_path = ImportExport::Artifacts.spool(
+            db, payload.package_artifact_id, prefix: "facet-package-install", label: "Package"
+          )
           begin
             outcome = apply_package(db, payload, auth_context, package_path)
           ensure
@@ -99,18 +88,9 @@ module Facet
 
           case outcome
           in Install::Result
-            emit_success(db, payload, job.id, outcome)
-            Jobs::Handler::Result.new(
-              status: Jobs::Handler::Kind::Succeeded,
-              result: result_json(payload, outcome),
-            )
-          in ExpectedFailure
-            emit_failure(db, payload, job.id, outcome)
-            Jobs::Handler::Result.new(
-              status: Jobs::Handler::Kind::Failed,
-              error: outcome.message,
-              result: expected_result(outcome.details),
-            )
+            succeed(result_json(payload, outcome)) { emit_success(db, payload, job.id, outcome) }
+          in Jobs::ExpectedFailure
+            fail(outcome) { |failure| emit_failure(db, payload, job.id, failure) }
           end
         end
       end
@@ -124,6 +104,7 @@ module Facet
       # even when the stored bytes never parsed.
       class Payload
         include JSON::Serializable
+        include ImportExport::CallerContext::PayloadFields
 
         getter package_artifact_id : String
         getter package_name : String
@@ -136,16 +117,7 @@ module Facet
         getter api_key_id : String?
       end
 
-      # ── Execution-time context and gate ─────────────────────────────
-
-      private def rebuild_context(db : DB::Connection, payload : Payload) : RBAC::AuthContext
-        ImportExport::CallerContext.rebuild(db, ImportExport::CallerContext::Caller.new(
-          account_id: payload.account_id,
-          role_id: payload.role_id,
-          app_id: payload.app_id,
-          api_key_id: payload.api_key_id,
-        ))
-      end
+      # ── Execution-time gate ──────────────────────────────────────────
 
       # The write gate re-runs at execution time — the same decision the
       # enqueue route holds: create on `core.Domain` (an install always
@@ -186,20 +158,20 @@ module Facet
         payload : Payload,
         auth_context : RBAC::AuthContext,
         package_path : String,
-      ) : Install::Result | ExpectedFailure
+      ) : Install::Result | Jobs::ExpectedFailure
         envelope = read_envelope(package_path)
-        return envelope if envelope.is_a?(ExpectedFailure)
+        return envelope if envelope.is_a?(Jobs::ExpectedFailure)
 
         begin
           if gate_message = denied_message(db, payload, auth_context, envelope)
-            return ExpectedFailure.new(gate_message)
+            return Jobs::ExpectedFailure.new(gate_message)
           end
 
           result = Install.call(db, envelope, into: payload.into, roles: payload.roles,
             actor_id: payload.account_id, caller: auth_context)
           case result
           in Facet::ServiceError
-            ExpectedFailure.new(result.message, result.details)
+            Jobs::ExpectedFailure.new(result.message, result.details)
           in Install::Result
             result
           end
@@ -208,33 +180,12 @@ module Facet
         end
       end
 
-      private def read_envelope(package_path : String) : Archive::Envelope | ExpectedFailure
+      private def read_envelope(package_path : String) : Archive::Envelope | Jobs::ExpectedFailure
         begin
           Archive.read(package_path)
         rescue ex : Error
-          ExpectedFailure.new("Unreadable package: #{ex.message}")
+          Jobs::ExpectedFailure.new("Unreadable package: #{ex.message}")
         end
-      end
-
-      # ── Artifact reads ───────────────────────────────────────────────
-
-      # Spools the stored package bytes to a fresh temp file. A missing
-      # or pruned artifact is a crash-class defect (the grace window
-      # outlives the job's queue wait by far).
-      private def spool_package(db : DB::Connection, payload : Payload) : String
-        artifact = Artifact::Store.find_artifact(db, payload.package_artifact_id)
-        raise Jobs::JobError.new("Package artifact #{payload.package_artifact_id} is gone") if artifact.nil? || artifact.deleted_at
-
-        path = File.tempname("facet-package-install")
-        io = Artifact::Uploader.open(artifact.path)
-        begin
-          File.open(path, "wb") do |f|
-            IO.copy(io, f)
-          end
-        ensure
-          io.close
-        end
-        path
       end
 
       # ── Outcome assembly ─────────────────────────────────────────────
@@ -305,13 +256,9 @@ module Facet
         db : DB::Connection,
         payload : Payload,
         job_id : String,
-        failure : ExpectedFailure,
+        failure : Jobs::ExpectedFailure,
       ) : Nil
-        detail = detail_hash(payload, job_id)
-        detail["error"] = JSON::Any.new(failure.message)
-        if details = failure.details
-          detail["details"] = JSON.parse(details.to_json) unless details.empty?
-        end
+        detail = failure.merge_into(detail_hash(payload, job_id))
 
         ImportExport::JobOutcome.emit(
           db,
@@ -330,7 +277,7 @@ module Facet
               "package" => payload.package_name,
               "version" => payload.package_version,
               "error"   => failure.message,
-              "details" => failure.details.try(&.empty?) ? nil : failure.details,
+              "details" => failure.details_json,
               "status"  => "/Api/core/Package/install/#{job_id}",
             }.to_json),
           },

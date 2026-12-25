@@ -66,8 +66,9 @@ product does.
   user and the app are each allowed. Either side says no, the answer is no.
   See [Control what apps can reach](/admin/apps-access/app-grants/).
 - **Unauthenticated calls are near-powerless.** They run under one editable
-  `anonymous` role with almost no rights by default. Delete the role, and
-  unauthenticated calls answer `401`.
+  `anonymous` role with almost no rights by default; only a role at level 100
+  can edit or delete it. Delete the role, and unauthenticated calls answer
+  `401`.
 
 ## History
 

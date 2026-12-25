@@ -105,7 +105,7 @@ describe Facet::Websocket::Route do
     end
   end
 
-  describe ".origin_allowed?" do
+  describe ".origin_allowed?", tags: "db" do
     # Config-host cases are pure regex composition — no DB. The app-origin
     # cases seed a live `app.App` and go through `OAuth::OriginCache`.
     before_each do

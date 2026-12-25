@@ -36,20 +36,9 @@ private class FakeClock
   end
 end
 
-# Wait helper：cooperatively yields until `cond` returns true or the timeout
-# elapses. Mirrors `Index::Manager.wait_for_pending_fibers` semantics.
-private def wait_until(timeout : Time::Span = 5.seconds, &cond : -> Bool) : Bool
-  deadline = Time.utc + timeout
-  loop do
-    return true if cond.call
-    return false if Time.utc >= deadline
-    Fiber.yield
-    sleep 10.milliseconds
-  end
-end
-
 describe Facet::Cron::Scheduler do
-  it "computes next_run and registers a task" do
+  it "registers, sorts, replaces, unregisters, fires, isolates failures, logs, and advances tasks" do
+    # computes next_run and registers a task
     clock = FakeClock.new(Time.utc(2024, 1, 1, 0, 0, 0))
     scheduler = Facet::Cron::Scheduler.new(clock.to_proc)
 
@@ -57,9 +46,8 @@ describe Facet::Cron::Scheduler do
     next_run.should eq Time.utc(2024, 1, 1, 5, 30, 0)
     scheduler.tasks.size.should eq 1
     scheduler.tasks.first.id.should eq "test"
-  end
 
-  it "keeps tasks sorted by next_run" do
+    # keeps tasks sorted by next_run
     clock = FakeClock.new(Time.utc(2024, 1, 1, 0, 0, 0))
     scheduler = Facet::Cron::Scheduler.new(clock.to_proc)
 
@@ -67,21 +55,19 @@ describe Facet::Cron::Scheduler do
     scheduler.register("earlier", "15 5 * * *") { }
 
     scheduler.tasks.map(&.id).should eq ["earlier", "later"]
-  end
 
-  it "replaces a task registered with an existing id" do
+    # replaces a task registered with an existing id
     clock = FakeClock.new(Time.utc(2024, 1, 1, 0, 0, 0))
     scheduler = Facet::Cron::Scheduler.new(clock.to_proc)
 
-    fired = [] of String
-    scheduler.register("t1", "0 6 * * *") { fired << "first" }
-    scheduler.register("t1", "0 7 * * *") { fired << "second" }
+    fired_events = [] of String
+    scheduler.register("t1", "0 6 * * *") { fired_events << "first" }
+    scheduler.register("t1", "0 7 * * *") { fired_events << "second" }
 
     scheduler.tasks.size.should eq 1
     scheduler.tasks.first.next_run.should eq Time.utc(2024, 1, 1, 7, 0, 0)
-  end
 
-  it "unregisters a task by id" do
+    # unregisters a task by id
     clock = FakeClock.new(Time.utc(2024, 1, 1, 0, 0, 0))
     scheduler = Facet::Cron::Scheduler.new(clock.to_proc)
     scheduler.register("t1", "0 6 * * *") { }
@@ -89,9 +75,8 @@ describe Facet::Cron::Scheduler do
     scheduler.unregister("t1").should be_true
     scheduler.tasks.should be_empty
     scheduler.unregister("t1").should be_false
-  end
 
-  it "fires a due task in its own fiber" do
+    # fires a due task in its own fiber
     clock = FakeClock.new(Time.utc(2024, 1, 1, 0, 0, 0))
     scheduler = Facet::Cron::Scheduler.new(clock.to_proc)
 
@@ -107,9 +92,8 @@ describe Facet::Cron::Scheduler do
 
     fired.receive.should be_nil
     scheduler.stop
-  end
 
-  it "isolates task failures: a raising task does not crash the loop" do
+    # isolates task failures: a raising task does not crash the loop
     clock = FakeClock.new(Time.utc(2024, 1, 1, 0, 0, 0))
     scheduler = Facet::Cron::Scheduler.new(clock.to_proc)
 
@@ -127,9 +111,8 @@ describe Facet::Cron::Scheduler do
     fired.receive.should be_nil
     scheduler.running?.should be_true
     scheduler.stop
-  end
 
-  it "counts a failed task fire per task id" do
+    # counts a failed task fire per task id
     Facet::Metrics.reset
     clock = FakeClock.new(Time.utc(2024, 1, 1, 0, 0, 0))
     scheduler = Facet::Cron::Scheduler.new(clock.to_proc)
@@ -152,9 +135,8 @@ describe Facet::Cron::Scheduler do
     # relative order with the survivor's fiber is not guaranteed, so wait
     # for it instead of racing.
     wait_until { Facet::Metrics.value("facet_cron_task_failures_total", {"task" => "failing"}) >= 1.0 }.should be_true
-  end
 
-  it "logs one DEBUG line per successful fire and counts the run" do
+    # logs one DEBUG line per successful fire and counts the run
     Facet::Metrics.reset
     SCHEDULER_LOGS.clear
     clock = FakeClock.new(Time.utc(2024, 1, 1, 0, 0, 0))
@@ -176,9 +158,8 @@ describe Facet::Cron::Scheduler do
     SCHEDULER_LOGS.size.should eq 1
     SCHEDULER_LOGS.first.should contain("'nightly' fired (tick #{next_run.to_unix})")
     SCHEDULER_LOGS.first.should contain("ms")
-  end
 
-  it "does not count a run nor log DEBUG when the task raises" do
+    # does not count a run nor log DEBUG when the task raises
     Facet::Metrics.reset
     SCHEDULER_LOGS.clear
     clock = FakeClock.new(Time.utc(2024, 1, 1, 0, 0, 0))
@@ -195,9 +176,8 @@ describe Facet::Cron::Scheduler do
     Facet::Metrics.value("facet_cron_task_runs_total", {"task" => "failing"}).should eq 0.0
     SCHEDULER_LOGS.none?(&.includes?("fired")).should be_true
     SCHEDULER_LOGS.any?(&.includes?("raised after")).should be_true
-  end
 
-  it "advances next_run after firing and does not refire immediately" do
+    # advances next_run after firing and does not refire immediately
     clock = FakeClock.new(Time.utc(2024, 1, 1, 0, 0, 0))
     scheduler = Facet::Cron::Scheduler.new(clock.to_proc)
     fire_count = 0
@@ -226,18 +206,17 @@ describe Facet::Cron::Scheduler do
     fire_count.should eq 1
 
     scheduler.stop
-  end
 
-  it "does not re-dispatch a slow task while it is still running" do
+    # does not re-dispatch a slow task while it is still running
     clock = FakeClock.new(Time.utc(2024, 1, 1, 0, 0, 0))
     scheduler = Facet::Cron::Scheduler.new(clock.to_proc)
 
     started = Channel(Nil).new
     release = Channel(Nil).new
-    fire_count = Atomic(Int32).new(0)
+    fire_count2 = Atomic(Int32).new(0)
 
     next_run = scheduler.register("slow", "30 5 * * *") do
-      fire_count.add(1)
+      fire_count2.add(1)
       started.send(nil)
       release.receive
     end
@@ -252,13 +231,12 @@ describe Facet::Cron::Scheduler do
     # never make the task due again; the old stale-`next_run` race left
     # `next_run` at the fire time and re-dispatched the task concurrently.
     scheduler.tasks.first.next_run.should be > next_run
-    fire_count.get.should eq 1
+    fire_count2.get.should eq 1
 
     release.send(nil)
     scheduler.stop
-  end
 
-  it "keeps a task unregistered while its block is still running" do
+    # keeps a task unregistered while its block is still running
     clock = FakeClock.new(Time.utc(2024, 1, 1, 0, 0, 0))
     scheduler = Facet::Cron::Scheduler.new(clock.to_proc)
 
@@ -285,9 +263,8 @@ describe Facet::Cron::Scheduler do
     scheduler.tasks.should be_empty
 
     scheduler.stop
-  end
 
-  it "start is idempotent and stop is idempotent" do
+    # start is idempotent and stop is idempotent
     scheduler = Facet::Cron::Scheduler.new
 
     scheduler.start
@@ -302,7 +279,8 @@ describe Facet::Cron::Scheduler do
   end
 
   describe "once-per-cluster tick lease" do
-    it "fires the task when the lease is won" do
+    it "wins, skips, keys, shares, leases per tick, and preserves unleased tasks" do
+      # fires the task when the lease is won
       clock = FakeClock.new(Time.utc(2024, 1, 1, 0, 0, 0))
       scheduler = Facet::Cron::Scheduler.new(
         clock.to_proc,
@@ -317,9 +295,8 @@ describe Facet::Cron::Scheduler do
 
       fired.receive.should be_nil
       scheduler.stop
-    end
 
-    it "skips the fire and counts a skip when the lease is lost" do
+      # skips the fire and counts a skip when the lease is lost
       Facet::Metrics.reset
       clock = FakeClock.new(Time.utc(2024, 1, 1, 0, 0, 0))
       scheduler = Facet::Cron::Scheduler.new(
@@ -344,9 +321,8 @@ describe Facet::Cron::Scheduler do
       Facet::Metrics.value("facet_cron_task_lease_skips_total", {"task" => "t1"}).should eq 1.0
 
       scheduler.stop
-    end
 
-    it "leases with a per-task, per-tick key, the fixed TTL, and the service id" do
+      # leases with a per-task, per-tick key, the fixed TTL, and the service id
       clock = FakeClock.new(Time.utc(2024, 1, 1, 0, 0, 0))
       keys = Array(String).new
       ttls = Array(Int32).new
@@ -375,9 +351,8 @@ describe Facet::Cron::Scheduler do
       keys.should eq ["cron:lease:t1:#{next_run.to_unix}"]
       ttls.should eq [Facet::Cron::Scheduler::LEASE_TTL_S]
       owners.should eq ["spec-instance"]
-    end
 
-    it "fires a tick exactly once across two schedulers sharing the lease store" do
+      # fires a tick exactly once across two schedulers sharing the lease store
       # Atomic SET NX stand-in: first caller wins the key, everyone else
       # loses. The mutex mirrors the single-threaded atomicity of Redis.
       leased = Set(String).new
@@ -412,9 +387,8 @@ describe Facet::Cron::Scheduler do
 
       a.stop
       b.stop
-    end
 
-    it "leases each tick separately — the next tick fires again" do
+      # leases each tick separately — the next tick fires again
       clock = FakeClock.new(Time.utc(2024, 1, 1, 0, 0, 0))
       leased = Set(String).new
       mutex = Mutex.new
@@ -448,9 +422,8 @@ describe Facet::Cron::Scheduler do
       leased.size.should eq 2
 
       scheduler.stop
-    end
 
-    it "fires an unleased task while a leased task still skips a lost tick" do
+      # fires an unleased task while a leased task still skips a lost tick
       Facet::Metrics.reset
       clock = FakeClock.new(Time.utc(2024, 1, 1, 0, 0, 0))
       lease_keys = [] of String
@@ -476,9 +449,8 @@ describe Facet::Cron::Scheduler do
 
       lease_keys.should eq(["cron:lease:metrics.active_accounts_trim:#{next_run.to_unix}"])
       leased_fire_count.get.should eq(0)
-    end
 
-    it "keeps an unleased task unleased when it reschedules" do
+      # keeps an unleased task unleased when it reschedules
       clock = FakeClock.new(Time.utc(2024, 1, 1, 0, 0, 0))
       lease_keys = [] of String
       acquirer = ->(key : String, _ttl : Int32, _owner : String) : Bool do

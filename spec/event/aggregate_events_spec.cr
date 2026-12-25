@@ -22,8 +22,8 @@ def register_agg_pair(db, child_defn_extra = "") : {String, String}
   child_defn = %({"doctype": "#{child}", "domain": "#{AGG_DOMAIN}", "aggregate_root": false, "member_of": "#{parent}", "fields": {"name": {"type": "string"}}#{child_defn_extra}})
   Facet::Doctype::DefinitionStore.invalidate("#{AGG_DOMAIN}.#{parent}")
   Facet::Doctype::DefinitionStore.invalidate("#{AGG_DOMAIN}.#{child}")
-  expect_create_success(Facet::Document::Create.call(db, "core", "DocType", parent_defn, Facet::RBAC::AuthContext.system))
-  expect_create_success(Facet::Document::Create.call(db, "core", "DocType", child_defn, Facet::RBAC::AuthContext.system))
+  create_doctype_service(db, parent_defn)
+  create_doctype_service(db, child_defn)
   {parent, child}
 end
 
@@ -53,7 +53,7 @@ def create_agg_root_doctype(db) : String
   doctype = "R#{unique_suffix}"
   defn = %({"doctype": "#{doctype}", "domain": "#{AGG_DOMAIN}", "aggregate_root": true, "search": "{{ display_name }}", "fields": {"name": {"type": "string"}}})
   Facet::Doctype::DefinitionStore.invalidate("#{AGG_DOMAIN}.#{doctype}")
-  expect_create_success(Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system))
+  create_doctype_service(db, defn)
   doctype
 end
 
@@ -76,12 +76,13 @@ def drain_and_clear_events : Nil
   event_manager.clear!
 end
 
-describe "aggregate child_changed events" do
+describe "aggregate child_changed events", tags: "db" do
   before_each do
     event_manager.clear!
   end
 
-  it "emits exactly one child_changed keyed to the parent when a child is created" do
+  it "emits child_changed for creates, updates, actions, deletes, and suppresses roots and cascades" do
+    # emits exactly one child_changed keyed to the parent when a child is created
     with_db do |db|
       parent, child = register_agg_pair(db)
       parent_id = create_agg_parent(db, parent)
@@ -117,48 +118,27 @@ describe "aggregate child_changed events" do
       child_changed_frames("FACET:RESOURCE:#{AGG_DOMAIN}:#{parent}").size.should eq(1)
       frame_events("FACET:RESOURCE:#{AGG_DOMAIN}:#{child}").should eq(["created"])
     end
-  end
 
-  it "emits child_changed with action updated when a child is updated" do
+    # emits child_changed for child update and action mutations
     with_db do |db|
+      # emits child_changed with action updated when a child is updated
       parent, child = register_agg_pair(db)
       parent_id = create_agg_parent(db, parent)
       child_id, _ = create_agg_child(db, child, parent_id)
       drain_and_clear_events
 
-      res = Facet::Document::Update.call(db, AGG_DOMAIN, child, child_id, %({"name": "grown"}), Facet::RBAC::AuthContext.system)
-      res.should be_a(Facet::Document::Update::Result)
-      mut_id = res.as(Facet::Document::Update::Result).mutation_id
+      update_res = Facet::Document::Update.call(db, AGG_DOMAIN, child, child_id, %({"name": "grown"}), Facet::RBAC::AuthContext.system)
+      update_res.should be_a(Facet::Document::Update::Result)
+      mut_id = update_res.as(Facet::Document::Update::Result).mutation_id
       Facet::Event::Publisher.flush
 
-      frames = child_changed_frames("fanout:#{AGG_DOMAIN}.#{parent}:#{parent_id}")
-      frames.size.should eq(1)
-      frames.first.content["action"].as_s.should eq("updated")
-      frames.first.content["child"]["doc_id"].as_s.should eq(child_id)
-      frames.first.headers["mutation_id"].as_s.should eq(mut_id)
-    end
-  end
+      update_frames = child_changed_frames("fanout:#{AGG_DOMAIN}.#{parent}:#{parent_id}")
+      update_frames.size.should eq(1)
+      update_frames.first.content["action"].as_s.should eq("updated")
+      update_frames.first.content["child"]["doc_id"].as_s.should eq(child_id)
+      update_frames.first.headers["mutation_id"].as_s.should eq(mut_id)
 
-  it "emits child_changed with action deleted when a child is deleted directly" do
-    with_db do |db|
-      parent, child = register_agg_pair(db)
-      parent_id = create_agg_parent(db, parent)
-      child_id, _ = create_agg_child(db, child, parent_id)
-      drain_and_clear_events
-
-      res = Facet::Document::Delete.call(db, AGG_DOMAIN, child, child_id, Facet::RBAC::AuthContext.system)
-      res.should be_a(Facet::Document::Delete::Result)
-      Facet::Event::Publisher.flush
-
-      frames = child_changed_frames("fanout:#{AGG_DOMAIN}.#{parent}:#{parent_id}")
-      frames.size.should eq(1)
-      frames.first.content["action"].as_s.should eq("deleted")
-      frames.first.content["child"]["doc_id"].as_s.should eq(child_id)
-    end
-  end
-
-  it "emits child_changed when an action updates a child" do
-    with_db do |db|
+      # emits child_changed when an action updates a child
       script = <<-LUA
         local export = {}
         function export.create(ctx) end
@@ -173,22 +153,56 @@ describe "aggregate child_changed events" do
       child_id, _ = create_agg_child(db, child, parent_id)
       drain_and_clear_events
 
-      res = Facet::Document::Action.call(db, AGG_DOMAIN, child, child_id, "touch", "{}", Facet::RBAC::AuthContext.system)
-      result = expect_action_success(res)
+      action_res = Facet::Document::Action.call(db, AGG_DOMAIN, child, child_id, "touch", "{}", Facet::RBAC::AuthContext.system)
+      result = expect_action_success(action_res)
       Facet::Event::Publisher.flush
 
-      frames = child_changed_frames("fanout:#{AGG_DOMAIN}.#{parent}:#{parent_id}")
-      frames.size.should eq(1)
-      frames.first.content["action"].as_s.should eq("updated")
-      frames.first.headers["mutation_id"].as_s.should eq(result.mutation_id)
+      action_frames = child_changed_frames("fanout:#{AGG_DOMAIN}.#{parent}:#{parent_id}")
+      action_frames.size.should eq(1)
+      action_frames.first.content["action"].as_s.should eq("updated")
+      action_frames.first.headers["mutation_id"].as_s.should eq(result.mutation_id)
       # The action's cause rides the frame.
-      frames.first.headers["cause"].as_h["kind"].as_s.should eq("action")
-      frames.first.headers["cause"].as_h["name"].as_s.should eq("touch")
+      action_frames.first.headers["cause"].as_h["kind"].as_s.should eq("action")
+      action_frames.first.headers["cause"].as_h["name"].as_s.should eq("touch")
     end
-  end
 
-  it "emits nothing for a root create" do
+    # emits child_changed for direct and reentrant child deletes
     with_db do |db|
+      # emits child_changed with action deleted when a child is deleted directly
+      parent, child = register_agg_pair(db)
+      parent_id = create_agg_parent(db, parent)
+      child_id, _ = create_agg_child(db, child, parent_id)
+      drain_and_clear_events
+
+      delete_res = Facet::Document::Delete.call(db, AGG_DOMAIN, child, child_id, Facet::RBAC::AuthContext.system)
+      delete_res.should be_a(Facet::Document::Delete::Result)
+      Facet::Event::Publisher.flush
+
+      delete_frames = child_changed_frames("fanout:#{AGG_DOMAIN}.#{parent}:#{parent_id}")
+      delete_frames.size.should eq(1)
+      delete_frames.first.content["action"].as_s.should eq("deleted")
+      delete_frames.first.content["child"]["doc_id"].as_s.should eq(child_id)
+
+      # mirrors reentrant onto the frame
+      parent, child = register_agg_pair(db)
+      parent_id = create_agg_parent(db, parent)
+      child_id, _ = create_agg_child(db, child, parent_id)
+      drain_and_clear_events
+
+      # The delete path exposes the reentrant flag (as replication-driven
+      # deletes do); the frame must mirror it.
+      reentrant_res = Facet::Document::Delete.call(db, AGG_DOMAIN, child, child_id, Facet::RBAC::AuthContext.system, reentrant: true)
+      reentrant_res.should be_a(Facet::Document::Delete::Result)
+      Facet::Event::Publisher.flush
+
+      reentrant_frames = child_changed_frames("fanout:#{AGG_DOMAIN}.#{parent}:#{parent_id}")
+      reentrant_frames.size.should eq(1)
+      reentrant_frames.first.headers["reentrant"]?.try(&.as_bool?).should be_true
+    end
+
+    # emits no child_changed for root creates or children without member_of
+    with_db do |db|
+      # emits nothing for a root create
       doctype = create_agg_root_doctype(db)
       drain_and_clear_events
 
@@ -197,11 +211,8 @@ describe "aggregate child_changed events" do
 
       # The root's own created frame rides its channels; no child_changed.
       child_changed_frames("FACET:RESOURCE:#{AGG_DOMAIN}:#{doctype}").should be_empty
-    end
-  end
 
-  it "emits nothing when the child definition declares no member_of" do
-    with_db do |db|
+      # emits nothing when the child definition declares no member_of
       orphan = create_agg_root_doctype(db)
       drain_and_clear_events
 
@@ -215,9 +226,8 @@ describe "aggregate child_changed events" do
       # Without member_of there is no parent doctype to key the frame.
       child_changed_frames("fanout:#{AGG_DOMAIN}.#{orphan}:some-parent").should be_empty
     end
-  end
 
-  it "suppresses the whole cascade when a parent is deleted" do
+    # suppresses the whole cascade when a parent is deleted
     with_db do |db|
       parent, child = register_agg_pair(db)
       parent_id = create_agg_parent(db, parent)
@@ -233,29 +243,10 @@ describe "aggregate child_changed events" do
       child_changed_frames("fanout:#{AGG_DOMAIN}.#{parent}:#{parent_id}").should be_empty
       frame_events("fanout:#{AGG_DOMAIN}.#{child}:#{child_id}").should eq(["deleted"])
     end
-  end
 
-  it "mirrors reentrant onto the frame" do
+    # suppresses child_changed at the helper for core parents and cascade causes
     with_db do |db|
-      parent, child = register_agg_pair(db)
-      parent_id = create_agg_parent(db, parent)
-      child_id, _ = create_agg_child(db, child, parent_id)
-      drain_and_clear_events
-
-      # The delete path exposes the reentrant flag (as replication-driven
-      # deletes do); the frame must mirror it.
-      res = Facet::Document::Delete.call(db, AGG_DOMAIN, child, child_id, Facet::RBAC::AuthContext.system, reentrant: true)
-      res.should be_a(Facet::Document::Delete::Result)
-      Facet::Event::Publisher.flush
-
-      frames = child_changed_frames("fanout:#{AGG_DOMAIN}.#{parent}:#{parent_id}")
-      frames.size.should eq(1)
-      frames.first.headers["reentrant"]?.try(&.as_bool?).should be_true
-    end
-  end
-
-  it "emits nothing for a core parent" do
-    with_db do |db|
+      # emits nothing for a core parent
       drain_and_clear_events
 
       # The guard fires before any lookup — no core rows are needed. A
@@ -269,11 +260,8 @@ describe "aggregate child_changed events" do
       Facet::Event::Publisher.pending_count.should eq(0)
       child_changed_frames("fanout:core.Domain:some.domain").should be_empty
       child_changed_frames("FACET:RESOURCE:core:Domain").should be_empty
-    end
-  end
 
-  it "suppresses a cascade-kind cause at the helper" do
-    with_db do |db|
+      # suppresses a cascade-kind cause at the helper
       parent, child = register_agg_pair(db)
       parent_id = create_agg_parent(db, parent)
       drain_and_clear_events

@@ -16,6 +16,7 @@ require "../doctype/reproject"
 require "../doctype/structure"
 require "../metrics"
 require "../util/fiber_supervisor"
+require "../util/qualified_ref"
 require "./check_report"
 
 module Facet
@@ -491,7 +492,8 @@ module Facet
       # (`"<domain>.<doctype>"`), else no doctype.
       private def doctype_in_domain(domain : String, qualified : String) : Array(String)
         return [] of String unless qualified.starts_with?("#{domain}.")
-        return [] of String if qualified.partition('.')[2].empty?
+        split = Util::QualifiedRef.split_doctype?(qualified)
+        return [] of String if split.nil? || split[1].empty?
         [qualified]
       end
 
@@ -547,7 +549,7 @@ module Facet
         bundled = bundle.doctypes.map(&.[:doctype]).to_set
         removed = pre.keys - bundled.to_a
         removed.each do |qualified|
-          doctype = qualified.partition('.')[2]
+          _, doctype = Util::QualifiedRef.split_doctype(qualified)
           count = pre[qualified].live_documents
           Log.warn { "[dev-sync] doctype '#{qualified}' left the bundle — discarding its #{count} document(s)" }
           db.exec(
@@ -578,7 +580,7 @@ module Facet
           domain,
           as: {String, JSON::Any},
         ).each do |(qualified, content)|
-          doctype = qualified.partition('.')[2]
+          _, doctype = Util::QualifiedRef.split_doctype(qualified)
           pre[qualified] = PreDoctype.new(parse_definition(content), counts.fetch(doctype, 0i64))
         end
 

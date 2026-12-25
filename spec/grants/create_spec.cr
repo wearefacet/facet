@@ -33,15 +33,6 @@ private def spec_seed_grant_doctype(db : DB::Connection) : Nil
   Facet::Doctype::DefinitionStore.invalidate("core.Domain")
 end
 
-# Creates a live domain through the direct path (`POST /Api/core/Domain`).
-private def spec_create_domain(db : DB::Connection, name : String) : Nil
-  result = Facet::Document::Create.call(
-    db, "core", "Domain", %({"id": "#{name}", "name": "#{name}"}),
-    Facet::RBAC::AuthContext.system,
-  )
-  result.should be_a(Facet::Document::Create::Result)
-end
-
 # Creates a grant under the producer through the document create pipeline.
 # `active` appends an explicit `active` key to the body when set.
 private def spec_create_grant(db : DB::Connection, producer : String, consumer : String, active : Bool? = nil) : Facet::Document::Create::Result | Facet::ServiceError
@@ -51,16 +42,6 @@ private def spec_create_grant(db : DB::Connection, producer : String, consumer :
     db, "core", "DomainGrant", body,
     Facet::RBAC::AuthContext.system,
     meta_overrides: {"parent_id" => JSON::Any.new(producer)},
-  )
-end
-
-# Reads the stored grant content under the producer, or nil.
-private def spec_fetch_grant(db : DB::Connection, producer : String) : JSON::Any?
-  db.query_one?(
-    "SELECT content FROM projections WHERE domain = 'core' AND doc_type = 'DomainGrant' " \
-    "AND deleted_at IS NULL AND meta->>'parent_id' = $1",
-    producer,
-    as: JSON::Any,
   )
 end
 
@@ -100,14 +81,15 @@ HTTPTest.init
 
 module Facet
   module Grants
-    describe "core.DomainGrant create pipeline" do
-      it "creates a grant without `active` and stores the default (B-349)" do
+    describe "core.DomainGrant create pipeline", tags: "db" do
+      it "enforces the read-only active flag, activates via route, and queues only replicating backfills" do
+        # creates a grant without `active` and stores the default (B-349)
         with_db do |db|
           spec_seed_grant_doctype(db)
           producer = "b349prod#{unique_suffix}"
           consumer = "b349cons#{unique_suffix}"
-          spec_create_domain(db, producer)
-          spec_create_domain(db, consumer)
+          seed_producer_domain(db, producer)
+          seed_producer_domain(db, consumer)
 
           result = spec_create_grant(db, producer, consumer)
           result.should be_a(Facet::Document::Create::Result)
@@ -119,31 +101,27 @@ module Facet
           grant.should_not be_nil
           grant.not_nil!.as_h["active"].as_bool.should be_false
         end
-      end
 
-      it "rejects an explicit `active` key on create (B-349)" do
+        # rejects an explicit `active` key on create (B-349)
         with_db do |db|
           spec_seed_grant_doctype(db)
           producer = "b349prod#{unique_suffix}"
           consumer = "b349cons#{unique_suffix}"
-          spec_create_domain(db, producer)
-          spec_create_domain(db, consumer)
+          seed_producer_domain(db, producer)
+          seed_producer_domain(db, consumer)
 
           result = spec_create_grant(db, producer, consumer, active: true)
-          result.should be_a(Facet::ServiceError)
-          err = result.as(Facet::ServiceError)
-          err.status.should eq(422)
+          err = expect_service_error(result, 422)
           err.details.not_nil!.any? { |e| e.field == "active" && e.code == "read_only" }.should be_true
         end
-      end
 
-      it "still refuses an explicit `active` write on a plain update (B-349)" do
+        # still refuses an explicit `active` write on a plain update (B-349)
         with_db do |db|
           spec_seed_grant_doctype(db)
           producer = "b349prod#{unique_suffix}"
           consumer = "b349cons#{unique_suffix}"
-          spec_create_domain(db, producer)
-          spec_create_domain(db, consumer)
+          seed_producer_domain(db, producer)
+          seed_producer_domain(db, consumer)
 
           created = spec_create_grant(db, producer, consumer)
           created.should be_a(Facet::Document::Create::Result)
@@ -153,20 +131,17 @@ module Facet
             db, "core", "DomainGrant", grant_id, %({"active": true}),
             Facet::RBAC::AuthContext.system,
           )
-          patched.should be_a(Facet::ServiceError)
-          err = patched.as(Facet::ServiceError)
-          err.status.should eq(422)
+          err = expect_service_error(patched, 422)
           err.details.not_nil!.any? { |e| e.field == "active" && e.code == "read_only" }.should be_true
         end
-      end
 
-      it "activates the grant through the dedicated route" do
+        # activates the grant through the dedicated route
         with_db do |db|
           spec_seed_grant_doctype(db)
           producer = "b349prod#{unique_suffix}"
           consumer = "b349cons#{unique_suffix}"
-          spec_create_domain(db, producer)
-          spec_create_domain(db, consumer)
+          seed_producer_domain(db, producer)
+          seed_producer_domain(db, consumer)
 
           created = spec_create_grant(db, producer, consumer)
           created.should be_a(Facet::Document::Create::Result)
@@ -180,15 +155,14 @@ module Facet
           grant.should_not be_nil
           grant.not_nil!.as_h["active"].as_bool.should be_true
         end
-      end
 
-      it "queues the activation backfill only for the consumer doctypes that replicate from the producer" do
+        # queues the activation backfill only for the consumer doctypes that replicate from the producer
         with_db do |db|
           spec_seed_grant_doctype(db)
           producer = "b349prod#{unique_suffix}"
           consumer = "b349cons#{unique_suffix}"
-          spec_create_domain(db, producer)
-          spec_create_domain(db, consumer)
+          seed_producer_domain(db, producer)
+          seed_producer_domain(db, consumer)
 
           # One consumer doctype replicates from the producer; a second
           # does not. Only the first earns a backfill job.

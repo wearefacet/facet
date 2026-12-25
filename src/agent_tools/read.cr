@@ -10,6 +10,7 @@ require "../document/resolve"
 require "../rbac/read_enforcer"
 require "../util/keyset_cursor"
 require "../agent_tools"
+require "./args"
 require "./errors"
 require "./caps"
 require "./discover"
@@ -176,12 +177,12 @@ module Facet
       private def self.list_documents(ctx : Registry::Context, args : JSON::Any) : JSON::Any
         domain = Discover.string_arg(args, "domain")
         doctype = Discover.string_arg(args, "doctype")
-        filters = filters_arg(args)
-        sort = sort_arg(args)
-        parent_id = optional_string_arg(args, "parent_id")
+        filters = Args.filters(args)
+        sort = Args.sort(args)
+        parent_id = Args.optional_string(args, "parent_id")
         expand = expand_arg(args)
         fields = fields_arg(args)
-        scope = optional_string_arg(args, "scope")
+        scope = Args.optional_string(args, "scope")
         page, cursor = list_pagination_args(args)
         items = list_items_arg(args, cursor)
         page = cursor ? page_for_offset!(cursor.offset, items) : page
@@ -334,11 +335,11 @@ module Facet
         if page_raw && (raw = page_raw.as_s?)
           return {1, Caps.decode_offset_cursor(raw)}
         end
-        {page_arg(args), nil}
+        {Args.page(args), nil}
       end
 
       private def self.list_items_arg(args : JSON::Any, cursor : Caps::OffsetCursor?) : Int32
-        return items_arg(args) unless cursor
+        return Args.items(args) unless cursor
 
         raw = args.as_h?.try(&.["items"]?)
         if raw.nil? || raw.raw.nil?
@@ -349,7 +350,7 @@ module Facet
           return cursor.items
         end
 
-        items = items_arg(args)
+        items = Args.items(args)
         unless items == cursor.items
           raise InvalidParams.new("Argument 'items' must match the cursor page size", data: AgentTools.invalid_params_data("items"))
         end
@@ -360,10 +361,10 @@ module Facet
         domain = Discover.string_arg(args, "domain")
         doctype = Discover.string_arg(args, "doctype")
         aggregate = Discover.string_arg(args, "aggregate")
-        field = optional_string_arg(args, "field")
-        filters = filters_arg(args)
-        parent_id = optional_string_arg(args, "parent_id")
-        scope = optional_string_arg(args, "scope")
+        field = Args.optional_string(args, "field")
+        filters = Args.filters(args)
+        parent_id = Args.optional_string(args, "parent_id")
+        scope = Args.optional_string(args, "scope")
 
         guard_parent_scope(ctx, domain, doctype, parent_id)
         validate_filter_keys(ctx, domain, doctype, filters)
@@ -489,9 +490,9 @@ module Facet
       # `max_result_rows` and the serialized payload by `max_response_bytes`.
       private def self.search_documents(ctx : Registry::Context, args : JSON::Any) : JSON::Any
         query = Discover.string_arg(args, "query")
-        domain_filter = optional_string_arg(args, "domain")
-        cursor = optional_string_arg(args, "cursor")
-        items = items_arg(args)
+        domain_filter = Args.optional_string(args, "domain")
+        cursor = Args.optional_string(args, "cursor")
+        items = Args.items(args)
 
         per_doctype = Math.min(items, SEARCH_PER_DOCTYPE_CAP)
         cap = Facet::Config.instance.mcp.max_result_rows
@@ -956,75 +957,6 @@ module Facet
         JSON::Any.new(fields.each_with_object({} of String => JSON::Any) do |name, acc|
           acc[name] = h[name] if h.has_key?(name)
         end)
-      end
-
-      private def self.filters_arg(args : JSON::Any) : Hash(String, JSON::Any)
-        raw = args.as_h?.try(&.["filters"]?)
-        return {} of String => JSON::Any if raw.nil? || raw.raw.nil?
-        obj = raw.as_h?
-        raise InvalidParams.new("Argument 'filters' must be an object", data: AgentTools.invalid_params_data("filters")) unless obj
-        obj
-      end
-
-      # Reads an optional string argument. JSON null counts as absent; a
-      # present non-string raises `InvalidParams` naming the argument.
-      # Shared with the write tools (`create_document` parent_id).
-      def self.optional_string_arg(args : JSON::Any, key : String) : String?
-        raw = args.as_h?.try(&.[key]?)
-        return nil if raw.nil? || raw.raw.nil?
-        str = raw.as_s?
-        raise InvalidParams.new("Argument '#{key}' must be a string", data: AgentTools.invalid_params_data(key)) unless str
-        str
-      end
-
-      private def self.sort_arg(args : JSON::Any) : Array(String)
-        raw = args.as_h?.try(&.["sort"]?)
-        return ["id"] if raw.nil? || raw.raw.nil?
-        arr = raw.as_a?
-        raise InvalidParams.new("Argument 'sort' must be an array of field names", data: AgentTools.invalid_params_data("sort")) unless arr
-        fields = arr.map do |v|
-          s = v.as_s?
-          raise InvalidParams.new("Argument 'sort' must contain only strings", data: AgentTools.invalid_params_data("sort")) unless s
-          s
-        end
-        return ["id"] if fields.empty?
-        fields
-      end
-
-      # Parses the `page` argument. Shared with the sidecar tools.
-      def self.page_arg(args : JSON::Any) : Int32
-        raw = args.as_h?.try(&.["page"]?)
-        return 1 if raw.nil? || raw.raw.nil?
-        n = int_value(raw)
-        raise InvalidParams.new("Argument 'page' must be a positive integer", data: AgentTools.invalid_params_data("page")) unless n && n >= 1
-        n
-      end
-
-      # Clamps `items` to `mcp.max_result_rows` so a single call can never
-      # pull more rows than the governance cap allows. Shared with the
-      # sidecar tools.
-      def self.items_arg(args : JSON::Any) : Int32
-        raw = args.as_h?.try(&.["items"]?)
-        cap = Facet::Config.instance.mcp.max_result_rows
-        return cap if raw.nil? || raw.raw.nil?
-        n = int_value(raw)
-        raise InvalidParams.new("Argument 'items' must be a positive integer", data: AgentTools.invalid_params_data("items")) unless n && n >= 1
-        Math.min(n, cap)
-      end
-
-      def self.int_value(raw : JSON::Any) : Int32?
-        case v = raw.raw
-        when Int64
-          i = v.to_i32
-          i == v ? i : nil
-        when Float64
-          i = v.to_i32
-          i == v ? i : nil
-        when String
-          v.to_i32?
-        else
-          nil
-        end
       end
 
       # Validates filter keys against the doctype definition before the

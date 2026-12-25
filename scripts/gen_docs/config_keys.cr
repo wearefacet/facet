@@ -145,6 +145,9 @@ ROWS = [
   Row.new("assistant", "turn_sweep_cron", "string", "\"*/5 * * * *\"", "Schedule of the stale-turn sweep."),
   Row.new("assistant", "usage_retention_days", "integer", "0", "Days to keep the assistant usage ledger; 0 keeps it forever."),
   Row.new("assistant", "usage_prune_cron", "string", "\"30 4 * * *\"", "Schedule of the usage-ledger prune."),
+  Row.new("assistant", "max_retries", "integer", "2", "Provider attempts retried on a transient failure; 0 disables retries."),
+  Row.new("assistant", "retry_base_delay_ms", "integer", "1000", "Initial exponential-backoff delay between retries, in milliseconds."),
+  Row.new("assistant", "retry_max_delay_ms", "integer", "30000", "Maximum exponential-backoff delay between retries, in milliseconds."),
   # ── lua ─────────────────────────────────────────────────────────────────
   Row.new("lua", "instruction_limit", "integer", "1000000", "Lua VM instruction budget per script run."),
   Row.new("lua", "memory_limit_mb", "integer", "32", "Lua VM memory cap, in MB."),

@@ -165,7 +165,7 @@ private def stored_definition(db, doctype_id : String) : Facet::Doctype::Doctype
   defn.not_nil!
 end
 
-describe "Doctype definition GET → PUT round-trip (B-101ext)" do
+describe "Doctype definition GET → PUT round-trip (B-101ext)", tags: "db" do
   it "keeps every definition key through a GET → PUT replace that bumps the version" do
     suffix = unique_suffix(6)
     with_db do |db|

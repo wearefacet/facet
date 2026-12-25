@@ -43,35 +43,31 @@ private def caching_spec_grant(
 end
 
 describe "HTTP::Caching.role_fingerprint" do
-  it "fingerprints the system bypass as system:<account_id>" do
+  it "fingerprints system, real and preview principals and changes with authorization inputs" do
+    # fingerprints the system bypass as system:<account_id>
     Facet::HTTP::Caching.role_fingerprint(Facet::RBAC::AuthContext.system).should eq("system:system")
-  end
 
-  it "keeps an attributed system caller's account id" do
+    # keeps an attributed system caller's account id
     ctx = Facet::RBAC::AuthContext.system("assistant-account")
     Facet::HTTP::Caching.role_fingerprint(ctx).should eq("system:assistant-account")
-  end
 
-  it "fingerprints a real principal with account, role, and authorization digest" do
+    # fingerprints a real principal with account, role, and authorization digest
     ctx = caching_spec_context([] of Facet::RBAC::Permission)
     fp = Facet::HTTP::Caching.role_fingerprint(ctx)
     fp.starts_with?("account_1:editor:").should be_true
     fp.split(':').size.should be >= 3
-  end
 
-  it "changes when effective permissions change under the same role id" do
+    # changes when effective permissions change under the same role id
     read_only = caching_spec_context([caching_spec_permission])
     read_update = caching_spec_context([caching_spec_permission, caching_spec_permission("update")])
     Facet::HTTP::Caching.role_fingerprint(read_only).should_not eq(Facet::HTTP::Caching.role_fingerprint(read_update))
-  end
 
-  it "changes when visible tags change under the same role id" do
+    # changes when visible tags change under the same role id
     default_only = caching_spec_context([] of Facet::RBAC::Permission, Set{"default"})
     with_secret = caching_spec_context([] of Facet::RBAC::Permission, Set{"default", "secret"})
     Facet::HTTP::Caching.role_fingerprint(default_only).should_not eq(Facet::HTTP::Caching.role_fingerprint(with_secret))
-  end
 
-  it "changes when an app grant changes under the same role and app" do
+    # changes when an app grant changes under the same role and app
     permission = caching_spec_permission
     role = caching_spec_role([permission])
     read_grant = caching_spec_grant(Set{"read"}, permission)
@@ -79,47 +75,43 @@ describe "HTTP::Caching.role_fingerprint" do
     read_ctx = Facet::RBAC::AuthContext.app_scoped("account_1", role, read_grant, "app_1")
     write_ctx = Facet::RBAC::AuthContext.app_scoped("account_1", role, write_grant, "app_1")
     Facet::HTTP::Caching.role_fingerprint(read_ctx).should_not eq(Facet::HTTP::Caching.role_fingerprint(write_ctx))
-  end
 
-  it "is stable regardless of permission order" do
+    # is stable regardless of permission order
     first = caching_spec_context([caching_spec_permission("read"), caching_spec_permission("update")])
     second = caching_spec_context([caching_spec_permission("update"), caching_spec_permission("read")])
     Facet::HTTP::Caching.role_fingerprint(first).should eq(Facet::HTTP::Caching.role_fingerprint(second))
-  end
 
-  it "fingerprints a preview principal as preview:<account_id>:<preview_domain>" do
+    # fingerprints a preview principal as preview:<account_id>:<preview_domain>
     ctx = Facet::RBAC::AuthContext.preview("account_1", "_abc")
     Facet::HTTP::Caching.role_fingerprint(ctx).should eq("preview:account_1:_abc")
-  end
 
-  it "separates preview principals bound to different drafts" do
+    # separates preview principals bound to different drafts
     a = Facet::HTTP::Caching.role_fingerprint(Facet::RBAC::AuthContext.preview("account_1", "_abc"))
     b = Facet::HTTP::Caching.role_fingerprint(Facet::RBAC::AuthContext.preview("account_1", "_def"))
     a.should_not eq(b)
   end
 end
 
-describe "HTTP::Caching.scope_fingerprint" do
-  it "returns none for system and preview principals" do
+describe "HTTP::Caching.scope_fingerprint", tags: "db" do
+  it "returns none for system and preview principals, is stable and changes with the organizational unit" do
     with_db do |db|
+      # returns none for system and preview principals
       Facet::HTTP::Caching.scope_fingerprint(db, Facet::RBAC::AuthContext.system, "identity").should eq("none")
       preview = Facet::RBAC::AuthContext.preview("account_1", "_abc")
       Facet::HTTP::Caching.scope_fingerprint(db, preview, "identity").should eq("none")
     end
-  end
 
-  it "is stable for the same live scope inputs" do
     with_db do |db|
+      # is stable for the same live scope inputs
       ctx = Facet::RBAC::AuthContext.authenticated("account_1", caching_spec_role([caching_spec_permission]))
       first = Facet::HTTP::Caching.scope_fingerprint(db, ctx, "identity")
       second = Facet::HTTP::Caching.scope_fingerprint(db, ctx, "identity")
       first.should eq(second)
       first.should_not eq("none")
     end
-  end
 
-  it "changes when the caller's organizational unit changes" do
     with_db do |db|
+      # changes when the caller's organizational unit changes
       ensure_domain(db, "iam")
       ensure_iam_account(db, "scope_ou_account")
       ctx = Facet::RBAC::AuthContext.authenticated("scope_ou_account", caching_spec_role([caching_spec_permission]))
@@ -139,22 +131,21 @@ describe "HTTP::Caching.scope_fingerprint" do
 end
 
 describe "HTTP::Caching.document_tag" do
-  it "includes the state, definition state, and effective authorization" do
+  it "includes state, definition state and authorization, and reacts to authorization changes" do
+    # includes the state, definition state, and effective authorization
     ctx = caching_spec_context([caching_spec_permission])
     tag = Facet::HTTP::Caching.document_tag("state_a", "def_a", ctx)
     tag.starts_with?("state_a:def_a:").should be_true
     tag.should contain(Facet::HTTP::Caching.role_fingerprint(ctx))
-  end
 
-  it "changes when effective authorization changes for the same document state" do
+    # changes when effective authorization changes for the same document state
     before = caching_spec_context([caching_spec_permission])
     after = caching_spec_context([caching_spec_permission, caching_spec_permission("update")])
     tag_before = Facet::HTTP::Caching.document_tag("state_a", "def_a", before)
     tag_after = Facet::HTTP::Caching.document_tag("state_a", "def_a", after)
     tag_before.should_not eq(tag_after)
-  end
 
-  it "keeps the authorization component when the definition state is nil" do
+    # keeps the authorization component when the definition state is nil
     ctx = caching_spec_context([caching_spec_permission])
     tag = Facet::HTTP::Caching.document_tag("state_a", nil, ctx)
     tag.starts_with?("state_a:").should be_true

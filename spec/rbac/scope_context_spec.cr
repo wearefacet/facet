@@ -8,7 +8,7 @@ require "../../src/mutation/client"
 require "../support/doctype_helper"
 
 module Facet::RBAC
-  describe AccountLoader do
+  describe AccountLoader, tags: "db" do
     describe ".organizational_unit" do
       it "returns the stored organizational_unit" do
         with_db do |db|
@@ -44,7 +44,7 @@ module Facet::RBAC
       end
     end
 
-    describe ".load" do
+    describe ".load", tags: "db" do
       it "loads the OU from the iam.Account projection" do
         with_db do |db|
           ensure_domain(db, "iam")

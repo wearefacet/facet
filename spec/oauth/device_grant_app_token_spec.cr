@@ -65,28 +65,10 @@ private def sign_consent_preview_token(account_id : String, role : String, previ
   Facet::IAM::JWT.sign(payload, Facet::IAM::TokenEmitter.signing_key, Facet::IAM::TokenEmitter.kid)
 end
 
-describe "OAuth — consent routes reject machine tokens" do
-  around_each do |example|
-    redis_cleanup
-    cleanup_device_redis
-    Facet::HTTP::AuthHandler.enabled = true
-    Facet::OAuth::OriginCache.reset
-    begin
-      example.run
-    ensure
-      Facet::HTTP::AuthHandler.enabled = false
-      Facet::OAuth::OriginCache.reset
-      redis_cleanup
-      cleanup_device_redis
-    end
-  end
+describe "OAuth — consent routes reject machine tokens", tags: ["db", "redis"] do
+  around_each { |example| with_oauth_http_auth_handler(example, device_redis: true) }
 
-  before_each do
-    with_db do |db|
-      seed_app_doctypes(db)
-      seed_iam_doctypes(db)
-    end
-  end
+  before_each_seed_app_iam
 
   it "refuses an app token as the user's consent on POST /OAuth/device/approve" do
     with_db do |db|

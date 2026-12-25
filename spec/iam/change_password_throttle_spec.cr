@@ -30,7 +30,7 @@ private def throttle_change_password(token : String, old_password : String, new_
   call_api(HTTP::Request.new("POST", "/Api/iam/change-password", headers: headers, body: body))
 end
 
-describe "POST /Api/iam/change-password throttle (S1)" do
+describe "POST /Api/iam/change-password throttle (S1)", tags: ["db", "redis"] do
   before_each do
     redis_cleanup
   end
@@ -39,7 +39,8 @@ describe "POST /Api/iam/change-password throttle (S1)" do
     redis_cleanup
   end
 
-  it "throttles wrong old_password guesses on the bootstrap token path" do
+  it "throttles wrong guesses, resets on success, and does not lock login" do
+    # throttles wrong old_password guesses on the bootstrap token path
     account_id = with_db { |db| create_test_account(db) }
 
     Facet::IAM::Routes::MAX_CHANGE_PASSWORD_ATTEMPTS.times do
@@ -52,9 +53,10 @@ describe "POST /Api/iam/change-password throttle (S1)" do
     assert_http_status(resp, 429)
     Facet::IAM::LoginThrottle.get_change_password_attempts(account_id)
       .should eq(Facet::IAM::Routes::MAX_CHANGE_PASSWORD_ATTEMPTS)
-  end
 
-  it "resets the counter on a successful change" do
+    # resets the counter on a successful change
+    redis_cleanup
+    reset_spec_state
     account_id = with_db { |db| create_test_account(db) }
 
     2.times do
@@ -65,9 +67,10 @@ describe "POST /Api/iam/change-password throttle (S1)" do
     resp = throttle_change_password(throttle_change_token(account_id), "test-password")
     assert_http_status(resp, 200)
     Facet::IAM::LoginThrottle.get_change_password_attempts(account_id).should eq(0)
-  end
 
-  it "does not lock the account out of login" do
+    # does not lock the account out of login
+    redis_cleanup
+    reset_spec_state
     account_id = with_db { |db| create_test_account(db) }
 
     Facet::IAM::Routes::MAX_CHANGE_PASSWORD_ATTEMPTS.times do

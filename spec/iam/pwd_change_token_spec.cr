@@ -8,7 +8,7 @@ require "../../src/iam/pwd_change_token"
 # "used" marker the change-password route leaves after a successful change
 # (F01-03). The suite talks to the real test Redis; `redis_cleanup` removes
 # every `pwd_change:*` key around each example.
-describe Facet::IAM::PwdChangeToken do
+describe Facet::IAM::PwdChangeToken, tags: "redis" do
   before_each do
     redis_cleanup
   end
@@ -17,16 +17,17 @@ describe Facet::IAM::PwdChangeToken do
     redis_cleanup
   end
 
-  it "consumes a created token and returns the account id" do
+  it "consumes tokens, tracks used markers and validates the attempt limit" do
+    # consumes a created token and returns the account id
     token = Facet::IAM::PwdChangeToken.create_pwd_change_token("acc_1", 3600)
     Facet::IAM::PwdChangeToken.consume_pwd_change_token(token).should eq("acc_1")
-  end
 
-  it "returns nil for an unknown token" do
+    # returns nil for an unknown token
+    redis_cleanup
     Facet::IAM::PwdChangeToken.consume_pwd_change_token("never-minted").should be_nil
-  end
 
-  it "deletes the token after the last allowed attempt" do
+    # deletes the token after the last allowed attempt
+    redis_cleanup
     token = Facet::IAM::PwdChangeToken.create_pwd_change_token("acc_1", 3600)
 
     (Facet::IAM::PwdChangeToken::PWD_CHANGE_ATTEMPTS - 1).times do
@@ -34,14 +35,14 @@ describe Facet::IAM::PwdChangeToken do
     end
     # The last allowed attempt consumes the token and returns nil.
     Facet::IAM::PwdChangeToken.consume_pwd_change_token(token).should be_nil
-  end
 
-  it "reports no used marker before the first consume" do
+    # reports no used marker before the first consume
+    redis_cleanup
     token = Facet::IAM::PwdChangeToken.create_pwd_change_token("acc_1", 3600)
     Facet::IAM::PwdChangeToken.used_pwd_change_token?(token).should be_false
-  end
 
-  it "reports the used marker after a mark-and-delete burn" do
+    # reports the used marker after a mark-and-delete burn
+    redis_cleanup
     token = Facet::IAM::PwdChangeToken.create_pwd_change_token("acc_1", 3600)
 
     Facet::IAM::PwdChangeToken.mark_pwd_change_token_used(token)
@@ -50,13 +51,13 @@ describe Facet::IAM::PwdChangeToken do
     # The burn leaves no consumable token, but the marker survives.
     Facet::IAM::PwdChangeToken.consume_pwd_change_token(token).should be_nil
     Facet::IAM::PwdChangeToken.used_pwd_change_token?(token).should be_true
-  end
 
-  it "reports no used marker for a token that was never valid" do
+    # reports no used marker for a token that was never valid
+    redis_cleanup
     Facet::IAM::PwdChangeToken.used_pwd_change_token?("never-minted").should be_false
-  end
 
-  it "keeps the used marker under the pwd_change: cleanup prefix" do
+    # keeps the used marker under the pwd_change: cleanup prefix
+    redis_cleanup
     # The shared `redis_cleanup` sweep scans `pwd_change:*`. The marker must
     # stay under that prefix, or it would outlive the cleanup.
     Facet::IAM::PwdChangeToken::USED_MARKER_PREFIX.should start_with(

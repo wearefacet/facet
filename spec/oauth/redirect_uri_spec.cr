@@ -19,56 +19,52 @@ require "../../src/oauth/redirect_uri"
 # default / absent one); a registered path pins the presented path.
 describe Facet::OAuth::RedirectUri do
   describe "valid_shape?" do
-    it "accepts absolute https URIs" do
+    it "accepts valid absolute HTTPS and loopback shapes" do
+      # accepts absolute https URIs
       Facet::OAuth::RedirectUri.valid_shape?("https://app.example.com/cb").should be_true
-    end
 
-    it "accepts http on a loopback host (development)" do
+      # accepts http on a loopback host (development)
       Facet::OAuth::RedirectUri.valid_shape?("http://localhost:5173/auth/cb").should be_true
       Facet::OAuth::RedirectUri.valid_shape?("http://facet.localhost:5173/auth/cb").should be_true
       Facet::OAuth::RedirectUri.valid_shape?("http://127.0.0.1:5173/cb").should be_true
       Facet::OAuth::RedirectUri.valid_shape?("http://[::1]:5173/cb").should be_true
-    end
 
-    it "accepts the loopback wildcard port" do
+      # accepts the loopback wildcard port
       Facet::OAuth::RedirectUri.valid_shape?("http://localhost:*").should be_true
       Facet::OAuth::RedirectUri.valid_shape?("http://facet.localhost:*").should be_true
       Facet::OAuth::RedirectUri.valid_shape?("http://127.0.0.1:*").should be_true
       Facet::OAuth::RedirectUri.valid_shape?("http://[::1]:*").should be_true
       Facet::OAuth::RedirectUri.valid_shape?("http://localhost:*/auth/cb").should be_true
-    end
 
-    it "accepts a URI without a port or path" do
+      # accepts a URI without a port or path
       Facet::OAuth::RedirectUri.valid_shape?("https://app.example.com").should be_true
     end
 
-    it "rejects http on a non-loopback host (B-154)" do
+    it "rejects non-loopback HTTP and invalid wildcard placements" do
+      # rejects http on a non-loopback host (B-154)
       Facet::OAuth::RedirectUri.valid_shape?("http://public.example.com/cb").should be_false
       Facet::OAuth::RedirectUri.valid_shape?("http://app.example.com").should be_false
       Facet::OAuth::RedirectUri.valid_shape?("http://localhost.evil.com/cb").should be_false
-    end
 
-    it "rejects a wildcard on a non-loopback host" do
+      # rejects a wildcard on a non-loopback host
       Facet::OAuth::RedirectUri.valid_shape?("https://app.example.com:*").should be_false
       Facet::OAuth::RedirectUri.valid_shape?("http://app.example.com:*").should be_false
-    end
 
-    it "rejects a wildcard anywhere but the port" do
+      # rejects a wildcard anywhere but the port
       Facet::OAuth::RedirectUri.valid_shape?("https://*.example.com/cb").should be_false
       Facet::OAuth::RedirectUri.valid_shape?("https://app.example.com/cb/*").should be_false
       Facet::OAuth::RedirectUri.valid_shape?("http*://app.example.com/cb").should be_false
-    end
 
-    it "rejects a https wildcard even on loopback" do
+      # rejects a https wildcard even on loopback
       Facet::OAuth::RedirectUri.valid_shape?("https://localhost:*").should be_false
     end
 
-    it "rejects a fragment and a query" do
+    it "rejects fragments, queries, and userinfo" do
+      # rejects a fragment and a query
       Facet::OAuth::RedirectUri.valid_shape?("https://app.example.com/cb#x").should be_false
       Facet::OAuth::RedirectUri.valid_shape?("https://app.example.com/cb?a=1").should be_false
-    end
 
-    it "rejects userinfo" do
+      # rejects userinfo
       Facet::OAuth::RedirectUri.valid_shape?("https://user@app.example.com/cb").should be_false
     end
 
@@ -89,47 +85,52 @@ describe Facet::OAuth::RedirectUri do
   end
 
   describe "match?" do
-    it "matches an exact registered entry" do
+    it "matches exact entries and pins plain registered paths" do
       registered = ["https://app.example.com/cb"]
+
+      # matches an exact registered entry
       Facet::OAuth::RedirectUri.match?(registered, "https://app.example.com/cb").should be_true
-    end
 
-    it "rejects an unregistered URI" do
-      registered = ["https://app.example.com/cb"]
+      # rejects an unregistered URI
       Facet::OAuth::RedirectUri.match?(registered, "https://attacker.com/cb").should be_false
+
+      # pins the path when a plain entry carries one
+      Facet::OAuth::RedirectUri.match?(registered, "https://app.example.com/cb").should be_true
+      Facet::OAuth::RedirectUri.match?(registered, "https://app.example.com/other").should be_false
     end
 
-    it "matches any port against a wildcard loopback entry" do
+    it "matches localhost wildcard ports, paths, and host case" do
       registered = ["http://localhost:*"]
+
+      # matches any port against a wildcard loopback entry
       Facet::OAuth::RedirectUri.match?(registered, "http://localhost:5173/callback").should be_true
       Facet::OAuth::RedirectUri.match?(registered, "http://localhost:49152/callback").should be_true
+
+      # matches a port-less presented URI against a wildcard entry
+      Facet::OAuth::RedirectUri.match?(registered, "http://localhost/callback").should be_true
+
+      # matches any path when the wildcard entry carries none
+      Facet::OAuth::RedirectUri.match?(registered, "http://localhost:5173/anything/goes").should be_true
+
+      # matches case-insensitively on the host
+      Facet::OAuth::RedirectUri.match?(registered, "http://LOCALHOST:5173/callback").should be_true
     end
 
-    it "matches the IP-literal loopback wildcard entries" do
+    it "matches IP-literal and localhost-subdomain wildcard entries" do
+      # matches the IP-literal loopback wildcard entries
       Facet::OAuth::RedirectUri.match?(["http://127.0.0.1:*"], "http://127.0.0.1:4000/callback").should be_true
       Facet::OAuth::RedirectUri.match?(["http://[::1]:*"], "http://[::1]:4000/callback").should be_true
-    end
 
-    it "matches any port against a *.localhost wildcard entry" do
+      # matches any port against a *.localhost wildcard entry
       registered = ["http://facet.localhost:*"]
       Facet::OAuth::RedirectUri.match?(registered, "http://facet.localhost:5173/callback").should be_true
       Facet::OAuth::RedirectUri.match?(registered, "http://api.localhost:5173/callback").should be_false
-    end
-
-    it "matches a port-less presented URI against a wildcard entry" do
-      registered = ["http://localhost:*"]
-      Facet::OAuth::RedirectUri.match?(registered, "http://localhost/callback").should be_true
     end
 
     it "honours a pinned path on a wildcard entry" do
       registered = ["http://localhost:*/auth/cb"]
       Facet::OAuth::RedirectUri.match?(registered, "http://localhost:5173/auth/cb").should be_true
       Facet::OAuth::RedirectUri.match?(registered, "http://localhost:5173/callback").should be_false
-    end
-
-    it "matches any path when the wildcard entry carries none" do
-      registered = ["http://localhost:*"]
-      Facet::OAuth::RedirectUri.match?(registered, "http://localhost:5173/anything/goes").should be_true
     end
 
     it "matches any path when a plain entry carries none" do
@@ -141,38 +142,25 @@ describe Facet::OAuth::RedirectUri do
       Facet::OAuth::RedirectUri.match?(registered, "https://medtech.apps.example.test:8443/oauth/callback").should be_false
     end
 
-    it "pins the path when a plain entry carries one" do
-      registered = ["https://app.example.com/cb"]
-      Facet::OAuth::RedirectUri.match?(registered, "https://app.example.com/cb").should be_true
-      Facet::OAuth::RedirectUri.match?(registered, "https://app.example.com/other").should be_false
-    end
-
     it "requires the same port on a plain entry" do
       registered = ["https://app.example.com:8443/cb"]
       Facet::OAuth::RedirectUri.match?(registered, "https://app.example.com:8443/cb").should be_true
       Facet::OAuth::RedirectUri.match?(registered, "https://app.example.com/cb").should be_false
     end
 
-    it "rejects a host mismatch against a wildcard entry" do
+    it "rejects wildcard host, scheme, query, and fragment mismatches" do
       registered = ["http://localhost:*"]
+
+      # rejects a host mismatch against a wildcard entry
       Facet::OAuth::RedirectUri.match?(registered, "http://127.0.0.1:5173/callback").should be_false
       Facet::OAuth::RedirectUri.match?(registered, "http://evil.com:5173/callback").should be_false
-    end
 
-    it "rejects a scheme mismatch against a wildcard entry" do
-      registered = ["http://localhost:*"]
+      # rejects a scheme mismatch against a wildcard entry
       Facet::OAuth::RedirectUri.match?(registered, "https://localhost:5173/callback").should be_false
-    end
 
-    it "rejects a query or fragment in the presented URI" do
-      registered = ["http://localhost:*"]
+      # rejects a query or fragment in the presented URI
       Facet::OAuth::RedirectUri.match?(registered, "http://localhost:5173/cb?a=1").should be_false
       Facet::OAuth::RedirectUri.match?(registered, "http://localhost:5173/cb#x").should be_false
-    end
-
-    it "matches case-insensitively on the host" do
-      registered = ["http://localhost:*"]
-      Facet::OAuth::RedirectUri.match?(registered, "http://LOCALHOST:5173/callback").should be_true
     end
   end
 

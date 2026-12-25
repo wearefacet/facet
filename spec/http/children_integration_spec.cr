@@ -12,11 +12,11 @@ HTTPTest.init
 
 # ── Helpers ────────────────────────────────────────────────────────────
 
-def j(str)
+private def j(str)
   str.gsub("'", "\"")
 end
 
-def create_doctype_with_children!(domain, doctype, children_json, fields_json = "{}", *, scopes = nil)
+private def create_doctype_with_children!(domain, doctype, children_json, fields_json = "{}", *, scopes = nil)
   scopes_json = if scopes
                   entries = scopes.map { |name, body| %("#{name}": #{body.to_json}) }
                   ", \"scopes\": {#{entries.join(", ")}}"
@@ -36,7 +36,7 @@ def create_doctype_with_children!(domain, doctype, children_json, fields_json = 
   JSON.parse(resp.body)["meta"]["id"].as_s
 end
 
-def create_simple_doctype!(domain, doctype, member_of = nil, fields_json = "{}")
+private def create_simple_doctype!(domain, doctype, member_of = nil, fields_json = "{}")
   member = member_of ? %("member_of": "#{member_of}",) : ""
   body = %({
     "doctype": "#{doctype}",
@@ -54,7 +54,7 @@ end
 # specs). `scopes` maps scope name to `{description, where}` like the
 # doctype definition contract; `where` values are strings — the scope
 # predicate grammar compares text against the extracted JSONB value.
-def create_doctype_scoped!(domain, doctype, member_of, fields_json, scopes)
+private def create_doctype_scoped!(domain, doctype, member_of, fields_json, scopes)
   entries = scopes.map { |name, body| %("#{name}": #{body.to_json}) }
   body = %({
     "doctype": "#{doctype}",
@@ -69,18 +69,12 @@ def create_doctype_scoped!(domain, doctype, member_of, fields_json, scopes)
   JSON.parse(resp.body)["meta"]["id"].as_s
 end
 
-# GETs a child-list path with an arbitrary query string (the shared
-# `list_nested_http` helper takes no query parameters).
-def child_list(path : String) : HTTP::Client::Response
-  call_api(HTTP::Request.new("GET", path))
-end
-
-def setup_customer_domain!
+private def setup_customer_domain!
   resp = create_domain_http("childtest")
   assert_http_status(resp, 201)
 end
 
-def setup_parent_and_child_doctypes!
+private def setup_parent_and_child_doctypes!
   create_doctype_with_children!("childtest", "Customer",
     j(%({"contacts": {"doctype": "Contact", "collection": true}})),
     j(%({"name": {"type": "string"}}))
@@ -110,7 +104,7 @@ end
 # accessible. This is the canonical "read a subset of parents ⇒ read every
 # active child of those parents" rule — without the parent gate, the child
 # permission alone would leak contact data across non-owned parents.
-def scoped_customer_reader(account_id)
+private def scoped_customer_reader(account_id)
   parent_perm = Facet::RBAC::Permission.from_json(JSON::Any.new({
     "action" => JSON::Any.new("read"),
     "on"     => JSON::Any.new("childtest.Customer"),
@@ -135,7 +129,7 @@ def scoped_customer_reader(account_id)
   Facet::RBAC::AuthContext.authenticated(account_id, role)
 end
 
-describe "Children parent_id linkage" do
+describe "Children parent_id linkage", tags: "db" do
   before_each do
     setup_customer_domain!
     # Default to system bypass for non-RBAC tests. Individual RBAC specs
@@ -170,35 +164,41 @@ describe "Children parent_id linkage" do
       setup_parent_and_child_doctypes!
     end
 
-    it "creates a child and stores parent_id in meta" do
+    it "creates and validates children through the nested POST route by case" do
+      # Case: creates a child and stores parent_id in meta
       customer_id = create_doc_id_http("childtest", "Customer", j(%({"name": "ACME"})))
-      child_body = j(%({"name": "John"}))
-      resp = create_child_document_http("childtest", "Customer", customer_id, "contacts", child_body)
+      resp = create_child_document_http("childtest", "Customer", customer_id, "contacts", j(%({"name": "John"})))
       assert_http_status(resp, 201)
+      parse_body(resp)["meta"]["parent_id"].should eq(customer_id)
 
-      body = parse_body(resp)
-      body["meta"]["parent_id"].should eq(customer_id)
-    end
-
-    it "creates a child and fetches it back with parent_id intact" do
+      # Case: creates a child and fetches it back with parent_id intact
       customer_id = create_doc_id_http("childtest", "Customer", j(%({"name": "ACME"})))
-      child_body = j(%({"name": "Jane"}))
-      resp = create_child_document_http("childtest", "Customer", customer_id, "contacts", child_body)
+      resp = create_child_document_http("childtest", "Customer", customer_id, "contacts", j(%({"name": "Jane"})))
       assert_http_status(resp, 201)
       child_id = parse_body(resp)["meta"]["id"].as_s
-
       get_resp = read_nested_http("childtest", "Customer", customer_id, "contacts", child_id)
       assert_http_status(get_resp, 200)
-      body = parse_body(get_resp)
-      body["meta"]["parent_id"].should eq(customer_id)
-    end
+      parse_body(get_resp)["meta"]["parent_id"].should eq(customer_id)
 
-    it "rejects a child body that includes parent_id" do
+      # Case: rejects a child body that includes parent_id
       customer_id = create_doc_id_http("childtest", "Customer", j(%({"name": "ACME"})))
-      child_body = j(%({"name": "Jane", "parent_id": "fake"}))
-      resp = create_child_document_http("childtest", "Customer", customer_id, "contacts", child_body)
+      resp = create_child_document_http("childtest", "Customer", customer_id, "contacts", j(%({"name": "Jane", "parent_id": "fake"})))
       assert_http_status(resp, 422)
       assert_error_contains(resp, "parent_id")
+
+      # Case: answers 404 when the parent id names a live row of another doctype (B-276)
+      c1_id = create_doc_id_http("childtest", "Customer", j(%({"name": "ACME"})))
+      contact_id = create_child_doc_id_http("childtest", "Customer", c1_id, "contacts", j(%({"name": "John"})))
+      resp = create_child_document_http("childtest", "Customer", contact_id, "contacts", j(%({"name": "Jane"})))
+      assert_http_status(resp, 404)
+
+      # Case: names the valid relations in the unknown-relation error
+      customer_id = create_doc_id_http("childtest", "Customer", j(%({"name": "ACME"})))
+      resp = create_child_document_http("childtest", "Customer", customer_id, "ghosts", j(%({"name": "Boo"})))
+      assert_http_status(resp, 404)
+      error = parse_body(resp)["error"].as_s
+      error.should contain("Unknown relation 'ghosts'")
+      error.should contain("valid relations: contacts")
     end
 
     it "answers 404 and creates nothing when the parent id does not exist (B-276)" do
@@ -212,29 +212,11 @@ describe "Children parent_id linkage" do
       parse_body(list_resp)["meta"]["count"].as_i.should eq(0)
     end
 
-    it "answers 404 when the parent id names a live row of another doctype (B-276)" do
-      c1_id = create_doc_id_http("childtest", "Customer", j(%({"name": "ACME"})))
-      contact_id = create_child_doc_id_http("childtest", "Customer", c1_id, "contacts", j(%({"name": "John"})))
-
-      # contact_id is a live Contact row, but the route resolves a Customer.
-      resp = create_child_document_http("childtest", "Customer", contact_id, "contacts", j(%({"name": "Jane"})))
-      assert_http_status(resp, 404)
-    end
-
     it "rejects creating a child directly via the flat endpoint" do
       child_body = j(%({"name": "Orphan"}))
       resp = create_document_http("childtest", "Contact", child_body)
       assert_http_status(resp, 422)
       assert_error_contains(resp, "belongs to")
-    end
-
-    it "names the valid relations in the unknown-relation error" do
-      customer_id = create_doc_id_http("childtest", "Customer", j(%({"name": "ACME"})))
-      resp = create_child_document_http("childtest", "Customer", customer_id, "ghosts", j(%({"name": "Boo"})))
-      assert_http_status(resp, 404)
-      error = parse_body(resp)["error"].as_s
-      error.should contain("Unknown relation 'ghosts'")
-      error.should contain("valid relations: contacts")
     end
 
     it "keeps relations and actions apart in the single-segment POST miss (F03-01)" do
@@ -277,14 +259,13 @@ describe "Children parent_id linkage" do
       setup_parent_and_child_doctypes!
     end
 
-    it "lists only children belonging to the parent" do
+    it "lists children by parent with content-based cases" do
+      # Case: lists only children belonging to the parent
       c1_id = create_doc_id_http("childtest", "Customer", j(%({"name": "Customer A"})))
       c2_id = create_doc_id_http("childtest", "Customer", j(%({"name": "Customer B"})))
-
       c1c1_id = create_child_doc_id_http("childtest", "Customer", c1_id, "contacts", j(%({"name": "Alice"})))
       _c2c1_id = create_child_doc_id_http("childtest", "Customer", c2_id, "contacts", j(%({"name": "Bob"})))
       c1c2_id = create_child_doc_id_http("childtest", "Customer", c1_id, "contacts", j(%({"name": "Charlie"})))
-
       resp = list_nested_http("childtest", "Customer", c1_id, "contacts")
       assert_http_status(resp, 200)
       body = parse_body(resp)
@@ -293,26 +274,22 @@ describe "Children parent_id linkage" do
       ids.should contain(c1c1_id)
       ids.should contain(c1c2_id)
       ids.should_not contain(_c2c1_id)
-    end
 
-    it "lists only children belonging to the other parent" do
+      # Case: lists only children belonging to the other parent
       c1_id = create_doc_id_http("childtest", "Customer", j(%({"name": "Customer A"})))
       c2_id = create_doc_id_http("childtest", "Customer", j(%({"name": "Customer B"})))
       create_child_doc_id_http("childtest", "Customer", c1_id, "contacts", j(%({"name": "Alice"})))
       c2c1_id = create_child_doc_id_http("childtest", "Customer", c2_id, "contacts", j(%({"name": "Bob"})))
-
       resp = list_nested_http("childtest", "Customer", c2_id, "contacts")
       assert_http_status(resp, 200)
       body = parse_body(resp)
       body["meta"]["count"].as_i.should eq(1)
       body["data"].as_a[0]["meta"]["id"].as_s.should eq(c2c1_id)
-    end
 
-    it "returns empty list when parent has no children" do
+      # Case: returns empty list when parent has no children
       c1_id = create_doc_id_http("childtest", "Customer", j(%({"name": "Customer A"})))
       c3_id = create_doc_id_http("childtest", "Customer", j(%({"name": "Customer C"})))
       create_child_doc_id_http("childtest", "Customer", c1_id, "contacts", j(%({"name": "Alice"})))
-
       resp = list_nested_http("childtest", "Customer", c3_id, "contacts")
       assert_http_status(resp, 200)
       body = parse_body(resp)
@@ -329,30 +306,26 @@ describe "Children parent_id linkage" do
       setup_parent_and_child_doctypes!
     end
 
-    it "GET a child through the wrong parent returns 404" do
+    it "blocks GET, PATCH, and DELETE through the wrong parent by case" do
+      # Case: GET a child through the wrong parent returns 404
       c1_id = create_doc_id_http("childtest", "Customer", j(%({"name": "Customer A"})))
       c2_id = create_doc_id_http("childtest", "Customer", j(%({"name": "Customer B"})))
       contact_id = create_child_doc_id_http("childtest", "Customer", c1_id, "contacts", j(%({"name": "Alice"})))
-
       resp = read_nested_http("childtest", "Customer", c2_id, "contacts", contact_id)
       assert_http_status(resp, 404)
-    end
 
-    it "PATCH a child through the wrong parent returns 404" do
+      # Case: PATCH a child through the wrong parent returns 404
       c1_id = create_doc_id_http("childtest", "Customer", j(%({"name": "Customer A"})))
       c2_id = create_doc_id_http("childtest", "Customer", j(%({"name": "Customer B"})))
       contact_id = create_child_doc_id_http("childtest", "Customer", c1_id, "contacts", j(%({"name": "Alice"})))
-
       request = HTTP::Request.new("PATCH", "/Api/childtest/Customer/#{c2_id}/contacts/#{contact_id}", body: j(%({"name": "Hacker"})))
       resp = call_api(request)
       assert_http_status(resp, 404)
-    end
 
-    it "DELETE a child through the wrong parent returns 404" do
+      # Case: DELETE a child through the wrong parent returns 404
       c1_id = create_doc_id_http("childtest", "Customer", j(%({"name": "Customer A"})))
       c2_id = create_doc_id_http("childtest", "Customer", j(%({"name": "Customer B"})))
       contact_id = create_child_doc_id_http("childtest", "Customer", c1_id, "contacts", j(%({"name": "Alice"})))
-
       request = HTTP::Request.new("DELETE", "/Api/childtest/Customer/#{c2_id}/contacts/#{contact_id}")
       resp = call_api(request)
       assert_http_status(resp, 404)
@@ -383,20 +356,18 @@ describe "Children parent_id linkage" do
       setup_parent_and_child_doctypes!
     end
 
-    it "PATCH with parent_id in body is rejected" do
+    it "updates child content without changing parent_id by case" do
+      # Case: PATCH with parent_id in body is rejected
       c1_id = create_doc_id_http("childtest", "Customer", j(%({"name": "Customer A"})))
       contact_id = create_child_doc_id_http("childtest", "Customer", c1_id, "contacts", j(%({"name": "Alice"})))
-
       request = HTTP::Request.new("PATCH", "/Api/childtest/Customer/#{c1_id}/contacts/#{contact_id}", body: j(%({"parent_id": "fake"})))
       resp = call_api(request)
       assert_http_status(resp, 422)
       assert_error_contains(resp, "parent_id")
-    end
 
-    it "PATCH without parent_id succeeds and keeps parent_id intact" do
+      # Case: PATCH without parent_id succeeds and keeps parent_id intact
       c1_id = create_doc_id_http("childtest", "Customer", j(%({"name": "Customer A"})))
       contact_id = create_child_doc_id_http("childtest", "Customer", c1_id, "contacts", j(%({"name": "Alice"})))
-
       request = HTTP::Request.new("PATCH", "/Api/childtest/Customer/#{c1_id}/contacts/#{contact_id}", body: j(%({"name": "Alice Updated"})))
       resp = call_api(request)
       assert_http_status(resp, 200)
@@ -431,15 +402,41 @@ describe "Children parent_id linkage" do
       create_simple_doctype!("childtest", "Note", "Contact", j(%({"content": {"type": "string"}})))
     end
 
-    it "creates a note under a contact with parent_id pointing to the contact" do
+    it "creates deep notes and rejects invalid parent chains by case" do
+      # Case: creates a note under a contact with parent_id pointing to the contact
       c_id = create_doc_id_http("childtest", "Customer", j(%({"name": "A customer"})))
       contact_id = create_child_doc_id_http("childtest", "Customer", c_id, "contacts", j(%({"name": "John"})))
-
-      note_body = j(%({"content": "Important note"}))
-      resp = create_child_document_http("childtest", "Customer", c_id, "contacts/#{contact_id}/notes", note_body)
+      resp = create_child_document_http("childtest", "Customer", c_id, "contacts/#{contact_id}/notes", j(%({"content": "Important note"})))
       assert_http_status(resp, 201)
-      body = parse_body(resp)
-      body["meta"]["parent_id"].should eq(contact_id)
+      parse_body(resp)["meta"]["parent_id"].should eq(contact_id)
+
+      # Case: names the valid relations in the unknown-relation error on a deep create
+      c_id = create_doc_id_http("childtest", "Customer", j(%({"name": "A customer"})))
+      contact_id = create_child_doc_id_http("childtest", "Customer", c_id, "contacts", j(%({"name": "John"})))
+      resp = create_child_document_http("childtest", "Customer", c_id, "contacts/#{contact_id}/ghosts", j(%({"content": "x"})))
+      assert_http_status(resp, 404)
+      error = parse_body(resp)["error"].as_s
+      error.should contain("Unknown relation 'ghosts'")
+      error.should contain("valid relations: notes")
+
+      # Case: answers 404 when the immediate parent id does not exist (B-276)
+      c_id = create_doc_id_http("childtest", "Customer", j(%({"name": "A customer"})))
+      resp = create_child_document_http("childtest", "Customer", c_id, "contacts/01FAKECONTACT00000000000/notes", j(%({"content": "n"})))
+      assert_http_status(resp, 404)
+
+      # Case: answers 404 when an intermediate hop names a live row of another doctype (B-276)
+      c_id = create_doc_id_http("childtest", "Customer", j(%({"name": "A customer"})))
+      c2_id = create_doc_id_http("childtest", "Customer", j(%({"name": "Another"})))
+      contact2_id = create_child_doc_id_http("childtest", "Customer", c2_id, "contacts", j(%({"name": "Jane"})))
+      note_id = create_child_doc_id_http("childtest", "Customer", c2_id, "contacts/#{contact2_id}/notes", j(%({"content": "n2"})))
+      resp = create_child_document_http("childtest", "Customer", c_id, "contacts/#{note_id}/notes", j(%({"content": "n"})))
+      assert_http_status(resp, 404)
+
+      # Case: answers 404 when the root id does not exist (B-276)
+      c_id = create_doc_id_http("childtest", "Customer", j(%({"name": "A customer"})))
+      contact_id = create_child_doc_id_http("childtest", "Customer", c_id, "contacts", j(%({"name": "John"})))
+      resp = create_child_document_http("childtest", "Customer", "01FAKER00000000000000000", "contacts/#{contact_id}/notes", j(%({"content": "n"})))
+      assert_http_status(resp, 404)
     end
 
     it "creates a note through a single-depth route under a child parent" do
@@ -477,43 +474,6 @@ describe "Children parent_id linkage" do
 
       # Try to read John's note through Jane's path
       resp = read_nested_http("childtest", "Customer", c2_id, "contacts/#{contact2_id}/notes", note_id)
-      assert_http_status(resp, 404)
-    end
-
-    it "names the valid relations in the unknown-relation error on a deep create" do
-      c_id = create_doc_id_http("childtest", "Customer", j(%({"name": "A customer"})))
-      contact_id = create_child_doc_id_http("childtest", "Customer", c_id, "contacts", j(%({"name": "John"})))
-
-      resp = create_child_document_http("childtest", "Customer", c_id, "contacts/#{contact_id}/ghosts", j(%({"content": "x"})))
-      assert_http_status(resp, 404)
-      error = parse_body(resp)["error"].as_s
-      error.should contain("Unknown relation 'ghosts'")
-      error.should contain("valid relations: notes")
-    end
-
-    it "answers 404 when the immediate parent id does not exist (B-276)" do
-      c_id = create_doc_id_http("childtest", "Customer", j(%({"name": "A customer"})))
-      resp = create_child_document_http("childtest", "Customer", c_id, "contacts/01FAKECONTACT00000000000/notes", j(%({"content": "n"})))
-      assert_http_status(resp, 404)
-    end
-
-    it "answers 404 when an intermediate hop names a live row of another doctype (B-276)" do
-      c_id = create_doc_id_http("childtest", "Customer", j(%({"name": "A customer"})))
-      c2_id = create_doc_id_http("childtest", "Customer", j(%({"name": "Another"})))
-      contact2_id = create_child_doc_id_http("childtest", "Customer", c2_id, "contacts", j(%({"name": "Jane"})))
-      note_id = create_child_doc_id_http("childtest", "Customer", c2_id, "contacts/#{contact2_id}/notes", j(%({"content": "n2"})))
-
-      # note_id is a live Note row, but the hop resolves a Contact.
-      resp = create_child_document_http("childtest", "Customer", c_id, "contacts/#{note_id}/notes", j(%({"content": "n"})))
-      assert_http_status(resp, 404)
-    end
-
-    it "answers 404 when the root id does not exist (B-276)" do
-      c_id = create_doc_id_http("childtest", "Customer", j(%({"name": "A customer"})))
-      contact_id = create_child_doc_id_http("childtest", "Customer", c_id, "contacts", j(%({"name": "John"})))
-
-      # contact_id is real, but the URL traverses a root row that is not.
-      resp = create_child_document_http("childtest", "Customer", "01FAKER00000000000000000", "contacts/#{contact_id}/notes", j(%({"content": "n"})))
       assert_http_status(resp, 404)
     end
   end
@@ -637,7 +597,7 @@ end
 # 8. Child list filters (B-38) — `filters` is forwarded on child lists
 #    with the same grammar and validation as the flat route.
 # ──────────────────────────────────────────────────────────────────────
-describe "child list filters" do
+describe "child list filters", tags: "db" do
   before_each do
     setup_customer_domain!
     create_doctype_with_children!("childtest", "Invoice",
@@ -651,59 +611,126 @@ describe "child list filters" do
     Fiber.current.auth_context = Facet::RBAC::AuthContext.system
   end
 
-  it "filters the child list with the flat-route grammar" do
+  it "serves child list GET request cases with their original content" do
+    # Case: filters the child list with the flat-route grammar
     inv = create_doc_id_http("childtest", "Invoice", j(%({"label": "INV-1"})))
     create_child_doc_id_http("childtest", "Invoice", inv, "lines", j(%({"label": "alpha", "qty": 2})))
     create_child_doc_id_http("childtest", "Invoice", inv, "lines", j(%({"label": "beta", "qty": 4})))
-
-    resp = child_list("/Api/childtest/Invoice/#{inv}/lines?filters[label__eq]=alpha")
+    resp = get_with_headers("/Api/childtest/Invoice/#{inv}/lines?filters[label__eq]=alpha")
     assert_http_status(resp, 200)
     body = parse_body(resp)
     rows = body["data"].as_a
     rows.size.should eq(1)
     rows.first["data"]["label"].as_s.should eq("alpha")
     body["meta"]["count"].as_i.should eq(1)
-  end
 
-  it "composes filters with a field aggregate" do
+    # Case: composes filters with a field aggregate
     inv = create_doc_id_http("childtest", "Invoice", j(%({"label": "INV-2"})))
     create_child_doc_id_http("childtest", "Invoice", inv, "lines", j(%({"label": "alpha", "qty": 2})))
     create_child_doc_id_http("childtest", "Invoice", inv, "lines", j(%({"label": "beta", "qty": 4})))
-
-    resp = child_list("/Api/childtest/Invoice/#{inv}/lines?aggregate=sum&field=qty&filters[label__eq]=alpha")
+    resp = get_with_headers("/Api/childtest/Invoice/#{inv}/lines?aggregate=sum&field=qty&filters[label__eq]=alpha")
     assert_http_status(resp, 200)
     body = parse_body(resp)
     body["data"]["value"].as_i.should eq(2)
     body["meta"]["count"].as_i.should eq(1)
     body["meta"]["more"].as_bool.should be_false
     body["meta"]["has_next_page"].as_bool.should be_false
-  end
 
-  it "answers 422 for an unknown filter field" do
+    # Case: answers 422 for an unknown filter field
     inv = create_doc_id_http("childtest", "Invoice", j(%({"label": "INV-3"})))
     create_child_doc_id_http("childtest", "Invoice", inv, "lines", j(%({"label": "alpha", "qty": 2})))
-
-    resp = child_list("/Api/childtest/Invoice/#{inv}/lines?filters[zzz__eq]=1")
+    resp = get_with_headers("/Api/childtest/Invoice/#{inv}/lines?filters[zzz__eq]=1")
     assert_http_status(resp, 422)
     assert_error_contains(resp, "unknown filter field")
-  end
 
-  it "answers 422 for an unsupported operator" do
+    # Case: answers 422 for an unsupported operator
     inv = create_doc_id_http("childtest", "Invoice", j(%({"label": "INV-4"})))
     create_child_doc_id_http("childtest", "Invoice", inv, "lines", j(%({"label": "alpha", "qty": 2})))
-
-    resp = child_list("/Api/childtest/Invoice/#{inv}/lines?filters[qty__blah]=1")
+    resp = get_with_headers("/Api/childtest/Invoice/#{inv}/lines?filters[qty__blah]=1")
     assert_http_status(resp, 422)
     assert_error_contains(resp, "is not served for field")
-  end
 
-  it "answers 422 for a non-array value on an array-valued operator (B-41 parity)" do
+    # Case: answers 422 for a non-array value on an array-valued operator (B-41 parity)
     inv = create_doc_id_http("childtest", "Invoice", j(%({"label": "INV-5"})))
     create_child_doc_id_http("childtest", "Invoice", inv, "lines", j(%({"label": "alpha", "qty": 2})))
-
-    resp = child_list("/Api/childtest/Invoice/#{inv}/lines?filters[qty__in]=2")
+    resp = get_with_headers("/Api/childtest/Invoice/#{inv}/lines?filters[qty__in]=2")
     assert_http_status(resp, 422)
     assert_error_contains(resp, "json array")
+
+    # Case: paginates the child list
+    inv = create_doc_id_http("childtest", "Invoice", j(%({"label": "INV-P"})))
+    create_child_doc_id_http("childtest", "Invoice", inv, "lines", j(%({"label": "one", "qty": 1})))
+    create_child_doc_id_http("childtest", "Invoice", inv, "lines", j(%({"label": "two", "qty": 2})))
+    create_child_doc_id_http("childtest", "Invoice", inv, "lines", j(%({"label": "three", "qty": 3})))
+    page1 = get_with_headers("/Api/childtest/Invoice/#{inv}/lines?items=1&page=1")
+    assert_http_status(page1, 200)
+    p1 = parse_body(page1)
+    p1["data"].as_a.size.should eq(1)
+    p1["meta"]["count"].as_i.should eq(3)
+    p1["meta"]["more"].as_bool.should be_false
+    page2 = get_with_headers("/Api/childtest/Invoice/#{inv}/lines?items=1&page=2")
+    assert_http_status(page2, 200)
+    p2 = parse_body(page2)
+    p2["data"].as_a.size.should eq(1)
+    p2["data"].as_a.first["data"]["label"].as_s.should_not eq(p1["data"].as_a.first["data"]["label"].as_s)
+    p2["meta"]["count"].as_i.should eq(2)
+    p2["meta"]["more"].as_bool.should be_false
+    page4 = get_with_headers("/Api/childtest/Invoice/#{inv}/lines?items=1&page=4")
+    assert_http_status(page4, 200)
+    p4 = parse_body(page4)
+    p4["data"].as_a.size.should eq(0)
+    p4["meta"]["count"].as_i.should eq(0)
+    p4["meta"]["more"].as_bool.should be_false
+
+    # Case: reports the next-page probe on full and exact-cap child pages
+    inv = create_doc_id_http("childtest", "Invoice", j(%({"label": "INV-NEXT"})))
+    create_child_doc_id_http("childtest", "Invoice", inv, "lines", j(%({"label": "one", "qty": 1})))
+    create_child_doc_id_http("childtest", "Invoice", inv, "lines", j(%({"label": "two", "qty": 2})))
+    first = get_with_headers("/Api/childtest/Invoice/#{inv}/lines?items=1&page=1")
+    assert_http_status(first, 200)
+    first_body = parse_body(first)
+    first_body["data"].as_a.size.should eq(1)
+    first_body["meta"]["count"].as_i.should eq(2)
+    first_body["meta"]["more"].as_bool.should be_false
+    first_body["meta"]["has_next_page"].as_bool.should be_true
+    second = get_with_headers("/Api/childtest/Invoice/#{inv}/lines?items=1&page=2")
+    assert_http_status(second, 200)
+    second_body = parse_body(second)
+    second_body["data"].as_a.size.should eq(1)
+    second_body["meta"]["count"].as_i.should eq(1)
+    second_body["meta"]["more"].as_bool.should be_false
+    second_body["meta"]["has_next_page"].as_bool.should be_false
+    exact = get_with_headers("/Api/childtest/Invoice/#{inv}/lines?items=2")
+    assert_http_status(exact, 200)
+    parse_body(exact)["meta"]["has_next_page"].as_bool.should be_false
+    count = get_with_headers("/Api/childtest/Invoice/#{inv}/lines?aggregate=count")
+    assert_http_status(count, 200)
+    count_body = parse_body(count)
+    count_body["data"].as_a.should be_empty
+    count_body["meta"]["count"].as_i.should eq(2)
+    count_body["meta"]["more"].as_bool.should be_false
+    count_body["meta"]["has_next_page"].as_bool.should be_false
+
+    # Case: sorts the child list
+    inv = create_doc_id_http("childtest", "Invoice", j(%({"label": "INV-S"})))
+    create_child_doc_id_http("childtest", "Invoice", inv, "lines", j(%({"label": "b", "qty": 2})))
+    create_child_doc_id_http("childtest", "Invoice", inv, "lines", j(%({"label": "c", "qty": 3})))
+    create_child_doc_id_http("childtest", "Invoice", inv, "lines", j(%({"label": "a", "qty": 1})))
+    asc = get_with_headers("/Api/childtest/Invoice/#{inv}/lines?sort=qty")
+    assert_http_status(asc, 200)
+    labels = parse_body(asc)["data"].as_a.map(&.["data"]["label"].as_s)
+    labels.should eq(%w[a b c])
+    desc = get_with_headers("/Api/childtest/Invoice/#{inv}/lines?sort=-qty")
+    assert_http_status(desc, 200)
+    labels = parse_body(desc)["data"].as_a.map(&.["data"]["label"].as_s)
+    labels.should eq(%w[c b a])
+
+    # Case: answers 422 for an unsortable or unknown sort field
+    inv = create_doc_id_http("childtest", "Invoice", j(%({"label": "INV-S2"})))
+    create_child_doc_id_http("childtest", "Invoice", inv, "lines", j(%({"label": "a", "qty": 1})))
+    resp = get_with_headers("/Api/childtest/Invoice/#{inv}/lines?sort=ghost")
+    assert_http_status(resp, 422)
+    assert_error_contains(resp, "ghost")
   end
 
   it "revalidates the ETag per request fingerprint" do
@@ -711,7 +738,7 @@ describe "child list filters" do
     create_child_doc_id_http("childtest", "Invoice", inv, "lines", j(%({"label": "alpha", "qty": 2})))
     create_child_doc_id_http("childtest", "Invoice", inv, "lines", j(%({"label": "beta", "qty": 4})))
 
-    first = child_list("/Api/childtest/Invoice/#{inv}/lines?filters[label__eq]=alpha")
+    first = get_with_headers("/Api/childtest/Invoice/#{inv}/lines?filters[label__eq]=alpha")
     assert_http_status(first, 200)
     etag = first.headers["ETag"]
 
@@ -735,164 +762,68 @@ describe "child list filters" do
     assert_http_status(other, 200)
   end
 
-  it "paginates the child list" do
-    inv = create_doc_id_http("childtest", "Invoice", j(%({"label": "INV-P"})))
-    create_child_doc_id_http("childtest", "Invoice", inv, "lines", j(%({"label": "one", "qty": 1})))
-    create_child_doc_id_http("childtest", "Invoice", inv, "lines", j(%({"label": "two", "qty": 2})))
-    create_child_doc_id_http("childtest", "Invoice", inv, "lines", j(%({"label": "three", "qty": 3})))
-
-    page1 = child_list("/Api/childtest/Invoice/#{inv}/lines?items=1&page=1")
-    assert_http_status(page1, 200)
-    p1 = parse_body(page1)
-    p1["data"].as_a.size.should eq(1)
-    # The count is offset-relative, like the flat route: it reports the
-    # rows remaining from the page offset, not the page size.
-    p1["meta"]["count"].as_i.should eq(3)
-    p1["meta"]["more"].as_bool.should be_false
-
-    page2 = child_list("/Api/childtest/Invoice/#{inv}/lines?items=1&page=2")
-    assert_http_status(page2, 200)
-    p2 = parse_body(page2)
-    p2["data"].as_a.size.should eq(1)
-    p2["data"].as_a.first["data"]["label"].as_s.should_not eq(p1["data"].as_a.first["data"]["label"].as_s)
-    p2["meta"]["count"].as_i.should eq(2)
-    p2["meta"]["more"].as_bool.should be_false
-
-    # A page past the end is empty; the count is offset-relative.
-    page4 = child_list("/Api/childtest/Invoice/#{inv}/lines?items=1&page=4")
-    assert_http_status(page4, 200)
-    p4 = parse_body(page4)
-    p4["data"].as_a.size.should eq(0)
-    p4["meta"]["count"].as_i.should eq(0)
-    p4["meta"]["more"].as_bool.should be_false
-  end
-
-  it "reports the next-page probe on full and exact-cap child pages" do
-    inv = create_doc_id_http("childtest", "Invoice", j(%({"label": "INV-NEXT"})))
-    create_child_doc_id_http("childtest", "Invoice", inv, "lines", j(%({"label": "one", "qty": 1})))
-    create_child_doc_id_http("childtest", "Invoice", inv, "lines", j(%({"label": "two", "qty": 2})))
-
-    first = child_list("/Api/childtest/Invoice/#{inv}/lines?items=1&page=1")
-    assert_http_status(first, 200)
-    first_body = parse_body(first)
-    first_body["data"].as_a.size.should eq(1)
-    first_body["meta"]["count"].as_i.should eq(2)
-    first_body["meta"]["more"].as_bool.should be_false
-    first_body["meta"]["has_next_page"].as_bool.should be_true
-
-    second = child_list("/Api/childtest/Invoice/#{inv}/lines?items=1&page=2")
-    assert_http_status(second, 200)
-    second_body = parse_body(second)
-    second_body["data"].as_a.size.should eq(1)
-    second_body["meta"]["count"].as_i.should eq(1)
-    second_body["meta"]["more"].as_bool.should be_false
-    second_body["meta"]["has_next_page"].as_bool.should be_false
-
-    exact = child_list("/Api/childtest/Invoice/#{inv}/lines?items=2")
-    assert_http_status(exact, 200)
-    parse_body(exact)["meta"]["has_next_page"].as_bool.should be_false
-
-    count = child_list("/Api/childtest/Invoice/#{inv}/lines?aggregate=count")
-    assert_http_status(count, 200)
-    count_body = parse_body(count)
-    count_body["data"].as_a.should be_empty
-    count_body["meta"]["count"].as_i.should eq(2)
-    count_body["meta"]["more"].as_bool.should be_false
-    count_body["meta"]["has_next_page"].as_bool.should be_false
-  end
-
   it "defaults to 100 items like the flat route" do
     inv = create_doc_id_http("childtest", "Invoice", j(%({"label": "INV-D"})))
     101.times do |i|
       create_child_doc_id_http("childtest", "Invoice", inv, "lines", j(%({"label": "line-#{i}", "qty": #{i}})))
     end
 
-    resp = child_list("/Api/childtest/Invoice/#{inv}/lines")
+    resp = get_with_headers("/Api/childtest/Invoice/#{inv}/lines")
     assert_http_status(resp, 200)
     body = parse_body(resp)
     body["data"].as_a.size.should eq(100)
     body["meta"]["count"].as_i.should eq(101)
 
     # Page 2 carries the remainder.
-    page2 = child_list("/Api/childtest/Invoice/#{inv}/lines?page=2")
+    page2 = get_with_headers("/Api/childtest/Invoice/#{inv}/lines?page=2")
     assert_http_status(page2, 200)
     parse_body(page2)["data"].as_a.size.should eq(1)
-  end
-
-  it "sorts the child list" do
-    inv = create_doc_id_http("childtest", "Invoice", j(%({"label": "INV-S"})))
-    create_child_doc_id_http("childtest", "Invoice", inv, "lines", j(%({"label": "b", "qty": 2})))
-    create_child_doc_id_http("childtest", "Invoice", inv, "lines", j(%({"label": "c", "qty": 3})))
-    create_child_doc_id_http("childtest", "Invoice", inv, "lines", j(%({"label": "a", "qty": 1})))
-
-    asc = child_list("/Api/childtest/Invoice/#{inv}/lines?sort=qty")
-    assert_http_status(asc, 200)
-    labels = parse_body(asc)["data"].as_a.map(&.["data"].["label"].as_s)
-    labels.should eq(%w[a b c])
-
-    desc = child_list("/Api/childtest/Invoice/#{inv}/lines?sort=-qty")
-    assert_http_status(desc, 200)
-    labels = parse_body(desc)["data"].as_a.map(&.["data"].["label"].as_s)
-    labels.should eq(%w[c b a])
-  end
-
-  it "answers 422 for an unsortable or unknown sort field" do
-    inv = create_doc_id_http("childtest", "Invoice", j(%({"label": "INV-S2"})))
-    create_child_doc_id_http("childtest", "Invoice", inv, "lines", j(%({"label": "a", "qty": 1})))
-
-    resp = child_list("/Api/childtest/Invoice/#{inv}/lines?sort=ghost")
-    assert_http_status(resp, 422)
-    assert_error_contains(resp, "ghost")
   end
 
   it "lists tombstones with deleted=true" do
     inv = create_doc_id_http("childtest", "Invoice", j(%({"label": "INV-T"})))
     line = create_child_doc_id_http("childtest", "Invoice", inv, "lines", j(%({"label": "gone", "qty": 1})))
 
-    live = child_list("/Api/childtest/Invoice/#{inv}/lines")
+    live = get_with_headers("/Api/childtest/Invoice/#{inv}/lines")
     assert_http_status(live, 200)
     parse_body(live)["data"].as_a.size.should eq(1)
 
     del = call_api(HTTP::Request.new("DELETE", "/Api/childtest/Invoice/#{inv}/lines/#{line}"))
     assert_http_status(del, 204)
 
-    after = child_list("/Api/childtest/Invoice/#{inv}/lines")
+    after = get_with_headers("/Api/childtest/Invoice/#{inv}/lines")
     assert_http_status(after, 200)
     parse_body(after)["data"].as_a.size.should eq(0)
 
-    trash = child_list("/Api/childtest/Invoice/#{inv}/lines?deleted=true")
+    trash = get_with_headers("/Api/childtest/Invoice/#{inv}/lines?deleted=true")
     assert_http_status(trash, 200)
     trash_body = parse_body(trash)
     trash_body["data"].as_a.size.should eq(1)
     trash_body["data"].as_a.first["data"]["label"].as_s.should eq("gone")
   end
 
-  it "narrows the child list with a named scope" do
+  it "narrows and projects child lists with scope and select cases" do
+    # Case: narrows the child list with a named scope
     inv = create_doc_id_http("childtest", "Invoice", j(%({"label": "INV-SC"})))
     create_child_doc_id_http("childtest", "Invoice", inv, "lines", j(%({"label": "small", "qty": 2})))
     create_child_doc_id_http("childtest", "Invoice", inv, "lines", j(%({"label": "big", "qty": 9})))
-
-    scoped = child_list("/Api/childtest/Invoice/#{inv}/lines?scope=small")
+    scoped = get_with_headers("/Api/childtest/Invoice/#{inv}/lines?scope=small")
     assert_http_status(scoped, 200)
     rows = parse_body(scoped)["data"].as_a
     rows.size.should eq(1)
     rows.first["data"]["label"].as_s.should eq("small")
-
-    unknown = child_list("/Api/childtest/Invoice/#{inv}/lines?scope=ghost")
+    unknown = get_with_headers("/Api/childtest/Invoice/#{inv}/lines?scope=ghost")
     assert_http_status(unknown, 422)
     assert_error_contains(unknown, "ghost")
-  end
 
-  it "projects the child list with select and answers 422 for an unknown key" do
+    # Case: projects the child list with select and answers 422 for an unknown key
     inv = create_doc_id_http("childtest", "Invoice", j(%({"label": "INV-SEL"})))
     create_child_doc_id_http("childtest", "Invoice", inv, "lines", j(%({"label": "alpha", "qty": 2})))
-
-    sel = child_list("/Api/childtest/Invoice/#{inv}/lines?select=label")
+    sel = get_with_headers("/Api/childtest/Invoice/#{inv}/lines?select=label")
     assert_http_status(sel, 200)
     row = parse_body(sel)["data"].as_a.first
     row["data"].as_h.keys.should eq(["label"])
-
-    bad = child_list("/Api/childtest/Invoice/#{inv}/lines?select=ghost")
+    bad = get_with_headers("/Api/childtest/Invoice/#{inv}/lines?select=ghost")
     assert_http_status(bad, 422)
     assert_error_contains(bad, "ghost")
   end
@@ -983,7 +914,7 @@ private def child_create_count(doctype : String) : Int64
   end
 end
 
-describe "Child create authorization and compound writes" do
+describe "Child create authorization and compound writes", tags: "db" do
   before_each do
     Fiber.current.auth_context = Facet::RBAC::AuthContext.system
     setup_child_create_chain!

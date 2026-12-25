@@ -189,7 +189,7 @@ module Facet
         # answers the same 422 the flat route gives.
         child_req = HTTP::ListRequest.from_query(env.params.query, strict: true)
         if child_req.is_a?(Facet::ServiceError)
-          Helpers.write_json_error(env, child_req.status, child_req.message)
+          Helpers.write_service_error(env, child_req)
           return
         end
         return unless Document::Routes.validate_list_select(env, child_defn.as(Facet::Doctype::DoctypeDefinition), child_req.select)
@@ -241,7 +241,7 @@ module Facet
           Helpers.set_etag_header(env, collection_tag)
           {data: {value: list_result.value}, meta: {count: list_result.count, more: false, has_next_page: false}}.to_json
         in Facet::ServiceError
-          Helpers.write_json_error(env, list_result.status, list_result.message)
+          Helpers.write_service_error(env, list_result)
         end
       end
 
@@ -330,7 +330,7 @@ module Facet
           end
         end
         if host_gate.is_a?(Facet::ServiceError)
-          Helpers.error_response(env, host_gate.status, host_gate.message)
+          Helpers.write_service_error(env, host_gate)
           return ""
         end
         root_id = host_gate.as(String)
@@ -341,7 +341,7 @@ module Facet
           admitted_keys: Set{"page", "items"},
         )
         if sidecar_req.is_a?(Facet::ServiceError)
-          Helpers.write_json_error(env, sidecar_req.status, sidecar_req.message)
+          Helpers.write_service_error(env, sidecar_req)
           return ""
         end
 
@@ -378,7 +378,7 @@ module Facet
         in Facet::Document::List::Result
           write_list_result(env, sidecar_result, collection_tag)
         in Facet::ServiceError
-          Helpers.error_response(env, sidecar_result.status, sidecar_result.message)
+          Helpers.write_service_error(env, sidecar_result)
         end
       end
 
@@ -504,13 +504,7 @@ module Facet
           Helpers.write_json_error(env, 415, "Unsupported media type — nested document routes accept application/json")
           return true
         end
-        begin
-          JSON.parse(body)
-        rescue ex : JSON::ParseException
-          Helpers.write_json_error(env, 400, "Invalid JSON body: #{ex.message}")
-          return true
-        end
-        false
+        Helpers.parse_json_body_value(env, body, status: 400, include_parse_detail: true).nil?
       end
 
       # POST at a single depth: either an action invocation or a child create.

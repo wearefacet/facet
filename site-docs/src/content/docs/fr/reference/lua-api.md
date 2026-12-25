@@ -55,7 +55,7 @@ Chaque fonction `document.*` lève une erreur Lua rattrapable en cas d’échec.
 | `util.ulid` | `()` | Génère un ULID (26 caractères, Crockford Base32, triable par horodatage). |
 | `util.valid_hostname` | `s` | Renvoie `true` pour un nom d’hôte en minuscules — sans schéma, port, chemin ni joker — de 253 caractères au maximum ; règle de forme du champ `host` de `app.App`. |
 | `util.valid_https_url` | `s` | Règle de forme du champ `issuer` de `iam.OIDCProvider` : une URL https absolue avec un hôte. |
-| `util.valid_issuer_url` | `s` | Règle de forme du champ `issuer` de `iam.OIDCProvider` (B-329) : une URL https absolue, ou une URL http simple sur un hôte loopback — la même exception du schéma selon l’hôte que la règle des URI de redirection (B-154). |
+| `util.valid_issuer_url` | `s` | Règle de forme du champ `issuer` de `iam.OIDCProvider` : une URL https absolue avec un hôte et sans query ni fragment. |
 | `util.valid_origin` | `s` | Règle de forme d’une entrée du champ `allowed_origins` de `app.App` : une origine de la forme `scheme://host[:port]`, sans chemin, `userinfo`, `query`, `fragment` ni joker. |
 | `util.valid_redirect_uri` | `s` | Règle de forme d’une entrée du champ `redirect_uris` de `app.App` — la règle `Util::RedirectUri` partagée (source de vérité unique ; `OAuth::RedirectUri` et l’endpoint d’enregistrement l’utilisent aussi) : une URL `https` absolue sur tout hôte, ou une URL `http` absolue sur un hôte loopback (`localhost`, tout sous-domaine `*.localhost`, `127.0.0.1`, `::1`) ; aucun fragment, aucun `userinfo`, aucune `query`, hôte obligatoire. |
 | `util.webhook_event_names` | `()` | Le vocabulaire fermé des noms d’événements pour le champ `events` de `core.Webhook`. |

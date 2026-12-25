@@ -11,19 +11,6 @@ require "../../src/doctype"
 
 # ── Local helpers ─────────────────────────────────────────────────────────
 
-# Creates a draft domain document by writing directly to the projections layer
-# (bypassing `Domain::Draft.create` so the spec stays focused on the enforcer).
-# Named distinct from `create_draft_domain` in draft_domains_spec.cr to avoid
-# a Crystal overload merge widening the union of return types.
-def seed_draft_domain_row(db : DB::Connection, name : String) : Nil
-  Facet::Mutation::Client.create(
-    db, "core", "Domain",
-    doc_id: name,
-    content: %({"draft": true}),
-    actioner_id: "system",
-  )
-end
-
 # Creates a `core.DocType` projection row for `(domain, doctype)` whose
 # `content.domain` field matches `domain`. Used so the preview enforcer's
 # parent-doctype lookup can resolve view-template children back to the draft.
@@ -79,8 +66,8 @@ record PreviewFixture,
 
 def with_preview_fixture(& : PreviewFixture -> _)
   with_db do |db|
-    seed_draft_domain_row(db, "_abc")
-    seed_draft_domain_row(db, "_xyz")
+    create_draft_domain_row(db, "_abc")
+    create_draft_domain_row(db, "_xyz")
     ensure_domain(db, "live")
 
     create_doctype_definition_row(db, "_abc", "Widget")
@@ -117,7 +104,7 @@ module Facet::RBAC
   # must live inside the bound draft domain, with a read-only carve-out
   # for the draft's own `core.DocumentView` / `core.CollectionView`
   # children so the live app can render listing tabs and templates.
-  describe PreviewEnforcer do
+  describe PreviewEnforcer, tags: "db" do
     # ── In-scope draft documents ─────────────────────────────────────────
 
     describe ".authorizes? — in-scope draft documents" do

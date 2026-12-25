@@ -13,15 +13,14 @@ alias FS = Facet::Util::FilterSet
 
 describe Facet::Util::FilterSet do
   describe ".parse_filter_key" do
-    it "splits on double underscore" do
+    it "splits keys" do
+      # splits on double underscore
       FS.parse_filter_key("salary__gt").should eq({"salary", "gt"})
-    end
 
-    it "defaults op to eq when no separator" do
+      # defaults op to eq when no separator
       FS.parse_filter_key("name").should eq({"name", "eq"})
-    end
 
-    it "splits on first double underscore only" do
+      # splits on first double underscore only
       FS.parse_filter_key("a__b__c").should eq({"a", "b__c"})
     end
   end

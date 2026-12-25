@@ -4,7 +4,7 @@
 require "../spec_helper"
 require "../../src/iam"
 
-describe Facet::IAM::BackupCodes do
+describe Facet::IAM::BackupCodes, tags: "db" do
   describe ".generate" do
     it "mints a full set of display-form codes and stores only digests" do
       with_db do |db|

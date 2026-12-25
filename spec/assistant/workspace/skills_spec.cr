@@ -64,7 +64,7 @@ module Facet::Assistant::Workspace
 
     # The read_skill tool maps an unknown name to the error envelope.
     describe "read_skill tool envelope" do
-      it "errors on an unknown name through a registered agent" do
+      it "errors on an unknown name through a registered agent", tags: "db" do
         with_db do |_db|
           agent = build_workspace_agent(Facet::RBAC::AuthContext.denied)
 

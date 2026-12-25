@@ -92,12 +92,7 @@ module Facet
             raise Jobs::JobError.new("Unknown doctype: #{payload.domain}.#{payload.doc_type}")
           end
 
-          auth_context = ImportExport::CallerContext.rebuild(db, ImportExport::CallerContext::Caller.new(
-            account_id: payload.account_id,
-            role_id: payload.role_id,
-            app_id: payload.app_id,
-            api_key_id: payload.api_key_id,
-          ))
+          auth_context = payload.rebuild_context(db)
 
           outcome = consume_artifacts(db, payload, definition, auth_context)
 
@@ -133,6 +128,7 @@ module Facet
       # row→id manifest.
       class Payload
         include JSON::Serializable
+        include ImportExport::CallerContext::PayloadFields
 
         getter domain : String
         getter doc_type : String

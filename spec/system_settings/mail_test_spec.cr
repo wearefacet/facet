@@ -23,13 +23,6 @@ require "json"
 
 HTTPTest.init
 
-private def role_context(db, role_id : String, account_id : String = "acct_" + Facet::Util::ScriptHelpers.ulid[0..10]) : Facet::RBAC::AuthContext
-  content = Facet::IAM::RoleStore.fetch(db, role_id)
-  raise "seeded role #{role_id} missing" if content.nil?
-  role = Facet::RBAC::ActiveRole.from_projection_content(content.as(JSON::Any))
-  Facet::RBAC::AuthContext.authenticated(account_id, role)
-end
-
 private def pin_mail(db, patch : String) : Nil
   result = Facet::Document::Update.call(
     db, "core", "SystemSettings", Facet::SystemSettings::DOC_ID,
@@ -44,6 +37,34 @@ private def smtp_saved_patch : String
   %({"mail": {"adapter": "smtp", "from_address": "probe@example.test", "smtp": {"host": "smtp.example.test"}}})
 end
 
+# Restores the direct-service setup between inlined scenarios of one example.
+private def mail_reset_scenario : Nil
+  with_db do |db|
+    SeededBaseline.clear(db)
+    reset_spec_caches
+    Facet::Doctype::Seed.ensure_doctype(db, "core", "SystemSettings")
+  end
+  Facet::SystemSettings.reset_cache!
+  Facet::BaseEmail.reset_configuration!
+end
+
+# Restores the HTTP-route before_each state between inlined scenarios.
+private def mail_http_reset_scenario : Nil
+  with_db do |db|
+    SeededBaseline.clear(db)
+    reset_spec_caches
+    %w[core.DocType core.Domain core.SystemSettings].each do |dir|
+      domain, doctype = dir.split(".", 2)
+      Facet::Doctype::Seed.ensure_doctype(db, domain, doctype)
+    end
+    ensure_seed_roles_with_dependencies(db)
+    Facet::Doctype::DefinitionStore.cache.clear
+    seed_test_roles(db)
+  end
+  Facet::SystemSettings.reset_cache!
+  Facet::BaseEmail.reset_configuration!
+end
+
 private def mail_test_request(body : String) : HTTP::Request
   HTTP::Request.new(
     "POST", "/Api/SystemSettings/mail/test",
@@ -52,7 +73,7 @@ private def mail_test_request(body : String) : HTTP::Request
   )
 end
 
-describe Facet::SystemSettings::MailTest do
+describe Facet::SystemSettings::MailTest, tags: "db" do
   before_each do
     Facet::SystemSettings.reset_cache!
     Facet::BaseEmail.reset_configuration!
@@ -66,7 +87,8 @@ describe Facet::SystemSettings::MailTest do
     Facet::BaseEmail.reset_configuration!
   end
 
-  it "delivers through the saved adapter and reports the transport details" do
+  it "delivers through the saved adapter and reports errors for dev, bad recipients and transport failures" do
+    # delivers through the saved adapter and reports the transport details
     with_db do |db|
       pin_mail(db, smtp_saved_patch)
 
@@ -88,9 +110,9 @@ describe Facet::SystemSettings::MailTest do
       email.text_body.should contain("test email from Facet")
       email.text_body.should contain("smtp")
     end
-  end
 
-  it "answers 422 with the adapter field when the connector is 'dev'" do
+    # answers 422 with the adapter field when the connector is 'dev'
+    mail_reset_scenario
     with_db do |db|
       pin_mail(db, %({"mail": {"adapter": "dev"}}))
 
@@ -100,9 +122,9 @@ describe Facet::SystemSettings::MailTest do
       error.status.should eq(422)
       error.details.not_nil!.any? { |d| d.field == "mail.adapter" }.should be_true
     end
-  end
 
-  it "answers 422 with the 'to' field for a malformed address" do
+    # answers 422 with the 'to' field for a malformed address
+    mail_reset_scenario
     with_db do |db|
       pin_mail(db, smtp_saved_patch)
 
@@ -112,9 +134,9 @@ describe Facet::SystemSettings::MailTest do
       error.status.should eq(422)
       error.details.not_nil!.any? { |d| d.field == "to" }.should be_true
     end
-  end
 
-  it "answers 502 carrying the transport message when the send fails" do
+    # answers 502 carrying the transport message when the send fails
+    mail_reset_scenario
     with_db do |db|
       pin_mail(db, smtp_saved_patch)
 
@@ -129,7 +151,7 @@ describe Facet::SystemSettings::MailTest do
   end
 end
 
-describe "POST /Api/SystemSettings/mail/test" do
+describe "POST /Api/SystemSettings/mail/test", tags: "db" do
   before_each do
     Facet::SystemSettings.reset_cache!
     Facet::BaseEmail.reset_configuration!
@@ -149,7 +171,8 @@ describe "POST /Api/SystemSettings/mail/test" do
     Facet::BaseEmail.reset_configuration!
   end
 
-  it "answers 403 for editor and viewer (the settings write gate)" do
+  it "enforces the write gate, validates the request and checks CSRF" do
+    # answers 403 for editor and viewer (the settings write gate)
     with_db do |db|
       pin_mail(db, smtp_saved_patch)
       request = mail_test_request(%({"to": "operator@example.test"}))
@@ -157,9 +180,9 @@ describe "POST /Api/SystemSettings/mail/test" do
       assert_http_status(call_api_as(request, role_context(db, "iam.Roles.editor")), 403)
       assert_http_status(call_api_as(request, role_context(db, "iam.Roles.viewer")), 403)
     end
-  end
 
-  it "answers 422 when the connector is 'dev' (no delivery)" do
+    # answers 422 when the connector is 'dev' (no delivery)
+    mail_http_reset_scenario
     with_db do |db|
       pin_mail(db, %({"mail": {"adapter": "dev"}}))
       admin = role_context(db, "iam.Roles.admin")
@@ -170,9 +193,9 @@ describe "POST /Api/SystemSettings/mail/test" do
       details = JSON.parse(response.body)["details"].as_a
       details.any? { |d| d["field"].as_s == "mail.adapter" }.should be_true
     end
-  end
 
-  it "answers 422 for a malformed recipient" do
+    # answers 422 for a malformed recipient
+    mail_http_reset_scenario
     with_db do |db|
       pin_mail(db, smtp_saved_patch)
       admin = role_context(db, "iam.Roles.admin")
@@ -183,9 +206,9 @@ describe "POST /Api/SystemSettings/mail/test" do
       details = JSON.parse(response.body)["details"].as_a
       details.any? { |d| d["field"].as_s == "to" }.should be_true
     end
-  end
 
-  it "answers 422 when 'to' is missing or the body is absent" do
+    # answers 422 when 'to' is missing or the body is absent
+    mail_http_reset_scenario
     with_db do |db|
       pin_mail(db, smtp_saved_patch)
       admin = role_context(db, "iam.Roles.admin")
@@ -193,9 +216,9 @@ describe "POST /Api/SystemSettings/mail/test" do
       assert_http_status(call_api_as(mail_test_request(%({"other": 1})), admin), 422)
       assert_http_status(call_api_as(mail_test_request(""), admin), 422)
     end
-  end
 
-  it "answers 403 without the CSRF header" do
+    # answers 403 without the CSRF header
+    mail_http_reset_scenario
     with_db do |db|
       pin_mail(db, smtp_saved_patch)
       admin = role_context(db, "iam.Roles.admin")

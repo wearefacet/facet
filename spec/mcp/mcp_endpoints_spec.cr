@@ -39,23 +39,13 @@ def sign_session_token_for_endpoints(account_id : String, role : String) : Strin
   Facet::IAM::JWT.sign(payload, Facet::IAM::TokenEmitter.signing_key, Facet::IAM::TokenEmitter.kid)
 end
 
-def sign_mcp_token_for_endpoints(account_id : String, role : String) : String
-  payload, _exp = Facet::IAM::JWT.build_access_payload(
-    account_id: account_id,
-    session_id: Random::Secure.hex(16),
-    role: role,
-    aud: Facet::MCP.resource_identifier(role),
-  )
-  Facet::IAM::JWT.sign(payload, Facet::IAM::TokenEmitter.signing_key, Facet::IAM::TokenEmitter.kid)
-end
-
 def endpoints_request(token : String?) : HTTP::Client::Response
   headers = HTTP::Headers.new
   headers["Authorization"] = "Bearer #{token}" if token
   call_api(HTTP::Request.new("GET", "#{Facet::MCP::PATH_PREFIX}/endpoints", headers: headers))
 end
 
-describe "GET /Api/_mcp/endpoints" do
+describe "GET /Api/_mcp/endpoints", tags: "db" do
   it "lists one endpoint per held role with the exact resource identifier" do
     with_db do |db|
       seed_iam_doctypes(db)
@@ -88,7 +78,7 @@ describe "GET /Api/_mcp/endpoints" do
       create_test_role(db, "editor", [oauth_perm("read", "*.*")])
       account_id = create_test_account(db, roles: ["iam.Roles.editor"], default_role: "iam.Roles.editor")
 
-      token = sign_mcp_token_for_endpoints(account_id, "iam.Roles.editor")
+      token = sign_mcp_token(account_id, "iam.Roles.editor")
       resp = endpoints_request(token)
 
       resp.status_code.should eq(401)

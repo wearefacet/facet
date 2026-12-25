@@ -201,7 +201,7 @@ pour le flux d’affectation.
 | `iam.Roles.viewer` | 20 | Lit partout, avec les mêmes retranchements. |
 | `iam.Roles.comment_author` | 20 | Lecture, modification et suppression sur `core.Comment`, limitées à l’auteur par `$mine`. |
 | `iam.Roles.attachment_owner` | 20 | Lecture, modification et suppression sur `core.Attachment`, limitées à la personne qui a déposé le fichier par `$mine`. |
-| `iam.Roles.anonymous` | 0 | Sert les requêtes sans identifiant. Ses grants de lecture forment la surface publique de l’API. Supprimez-le, et ces requêtes répondent `401`. |
+| `iam.Roles.anonymous` | 0 | Sert les requêtes sans identifiant. Ses grants de lecture forment la surface publique de l’API. Seul un rôle de niveau 100 peut le modifier ou le supprimer. Supprimez-le, et ces requêtes répondent `401`. |
 
 Le retranchement de `core.SystemSettings` est le modèle à copier : les rôles
 `editor` et `viewer` créés par l’initialisation soustraient le chemin de

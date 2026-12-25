@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: BUSL-1.1
 # Copyright (c) 2026 Amplitude Solutions Ltd
 
+require "../../src/doctype/yaml_helper"
+require "../../src/doctype/update"
 # ── Doctype definition helpers ────────────────────────────────────────────
 #
 # Helpers for loading, building, and persisting doctype definitions in tests.
@@ -14,6 +16,8 @@
 # script; callers that pass a `script_path` to `build_doctype_definition` are
 # silently ignored — the script already rides along inside the definition.
 
+require "./db_helper"
+require "./seeded_baseline_helper"
 require "../../src/document"
 require "../../src/mutation/client"
 require "../../src/mutation/json_diff"
@@ -23,6 +27,28 @@ require "../../src/util/yaml_include"
 # Resolves a path relative to the fixtures directory (`data/fixtures/`).
 def data_path(relative_path : String) : String
   File.join(__DIR__, "..", "..", "data", "fixtures", relative_path)
+end
+
+# Persists a doctype definition under the given draft domain by writing
+# directly to core.DocType — bypasses Doctype::Create's domain-name regex
+# (which rejects the `_` prefix) the same way Domain::Copy does.
+#
+# `extra` is an optional raw JSON fragment merged into the definition root
+# (e.g. `%("children": {...})` or `%("member_of": "Parent")`).
+def create_doctype_in_domain(db, domain, doctype, fields = nil, extra = nil)
+  content = if fields
+              %({"doctype": "#{doctype}", "domain": "#{domain}", "schema_version": 1, "search": "{{ display_name }}", "fields": #{fields}#{extra ? ", " + extra : ""}})
+            else
+              %({"doctype": "#{doctype}", "domain": "#{domain}", "schema_version": 1, "search": "{{ display_name }}", "fields": {}#{extra ? ", " + extra : ""}})
+            end
+  doc_id = "#{domain}.#{doctype}"
+  mut = Facet::Mutation::Client.create(
+    db, "core", "DocType",
+    doc_id: doc_id,
+    content: content,
+    actioner_id: "system:test",
+  )
+  {mut, doc_id}
 end
 
 # Parses a doctype definition from a bundle entry file.
@@ -319,6 +345,87 @@ def register_hr_doctypes
   {person: person_res, employee: employee_res, career: career_res}
 end
 
+# Creates a `core.DocType` through the document service and asserts success.
+def create_doctype_service(db, schema : String, auth_context = Facet::RBAC::AuthContext.system)
+  expect_create_success(Facet::Document::Create.call(db, "core", "DocType", schema, auth_context))
+end
+
+# Defines a doctype from a fields JSON string and an optional extra JSON
+# fragment merged into the definition root.
+def define_doctype(db, domain, doctype, fields_json = "{}", *, extra : String? = nil, auth_context = Facet::RBAC::AuthContext.system)
+  ensure_domain(db, domain)
+  schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": #{fields_json}#{extra ? ", " + extra : ""}})
+  create_doctype_service(db, schema, auth_context)
+end
+
+# Yields a connection and a temp doctype after ensuring the domain exists.
+def with_temp_domain_doctype(domain : String = "doc-test", doctype : String? = nil, & : DB::Connection, String, String ->)
+  dt = doctype || "T#{unique_suffix}"
+  with_db do |db|
+    ensure_domain(db, domain)
+    yield db, domain, dt
+  end
+end
+
+# Persists a hooks array on a `core.Domain` document, creating the row when
+# missing and replacing the hooks array when present.
+def upsert_domain_with_hooks(db, owning_domain, hooks_array : Array)
+  exists = db.query_one?(
+    "SELECT 1 FROM projections WHERE domain='core' AND doc_type='Domain' AND id=$1 AND deleted_at IS NULL",
+    owning_domain,
+    as: Int32,
+  )
+  body = {"hooks" => hooks_array}.to_json
+  if exists.nil?
+    Facet::Mutation::Client.create(
+      db, "core", "Domain",
+      doc_id: owning_domain,
+      content: body,
+      actioner_id: "system:test",
+    )
+  else
+    Facet::Mutation::Client.update(
+      db, "core", "Domain", owning_domain,
+      diff_json: %({"set": [{"path": ["hooks"], "value": #{hooks_array.to_json}}]}),
+    )
+  end
+end
+
+# Creates a watcher domain row and one aggregate-root doctype per entry.
+def seed_watcher_domain(db, domain, doctypes = ["Widget"])
+  Facet::Mutation::Client.create(
+    db, "core", "Domain",
+    doc_id: domain,
+    content: %({"description": "watch #{domain}", "color": "#123456"}),
+    actioner_id: "system:test",
+  )
+  doctypes.each do |doctype|
+    Facet::Mutation::Client.create(
+      db, "core", "DocType",
+      doc_id: "#{domain}.#{doctype}",
+      content: %({"doctype": "#{doctype}", "domain": "#{domain}", "schema_version": 1, "aggregate_root": true, "search": "{{ name }}", "fields": {"name": {"type": "string"}}}),
+      meta: %({"parent_id": "#{domain}"}),
+      actioner_id: "system:test",
+    )
+  end
+end
+
+# Restores the baseline and ensures the InstalledPackage doctype exists.
+def reseed_installed_package(db) : Nil
+  restore_seeded_baseline(db)
+  Facet::Doctype::Seed.ensure_doctype_definition(db, "core", "InstalledPackage")
+  Facet::Doctype::DefinitionStore.cache.clear
+end
+
+# Seeds the identity.Person doctype used by HTTP count and ETag specs.
+def seed_count_doctype : Nil
+  with_db do |db|
+    ensure_domain(db, "identity")
+    defn = load_doctype_schema("identity.Person/definition.yml")
+    create_doctype(defn)
+  end
+end
+
 # ── Private helpers ─────────────────────────────────────────────────────────
 
 # Resolves a legacy `{domain}.{Doctype}/definition.yml` path (or any
@@ -341,4 +448,87 @@ private def resolve_doctype_path(relative_path : String) : String
   domain_segment = dir.split('.', 2)[0]
   bundle_path = "#{domain_segment}.facet-domain/doctypes/#{dir}.yml"
   data_path(bundle_path)
+end
+
+# Persists a doctype definition directly under its domain and invalidates
+# the definition cache. Returns the qualified doctype id.
+def persist_doctype_in_domain(db, defn : Facet::Doctype::DoctypeDefinition) : String
+  doc_id = "#{defn.domain}.#{defn.doctype}"
+  Facet::Mutation::Client.create(
+    db, "core", "DocType",
+    doc_id: doc_id,
+    content: defn.to_json,
+    actioner_id: "system:test",
+  )
+  Facet::Doctype::DefinitionStore.invalidate(doc_id)
+  doc_id
+end
+
+# Persists a `core.Domain` document with the given `hooks` array. The domain
+# is marked published (no `draft`) unless `draft: true` is requested.
+def ensure_domain_with_hooks(db, domain_id, hooks_json, draft = false)
+  body = %({"hooks": #{hooks_json}#{" , \"draft\": true" if draft}})
+  Facet::Mutation::Client.create(
+    db, "core", "Domain",
+    doc_id: domain_id,
+    content: body,
+    actioner_id: "system:test",
+  )
+end
+
+# Rewrites hr.Employee without the replicate field (destructive edit —
+# `$force: true`, the same-version guard rejects field removal without it).
+def remove_replicate_field(db)
+  employee_no_replica = %({
+    "$force": true,
+    "doctype": "Employee",
+    "domain": "hr",
+    "schema_version": 1,
+    "aggregate_root": true, "search": "{{ display_name }}",
+    "fields": {
+      "job_title": {"type": "string", "required": true},
+      "person":    {"type": "reference", "doctype": "identity.Person", "required": true}
+    }
+  })
+  res = Facet::Doctype::Update.call(db, "hr.Employee", employee_no_replica, Facet::RBAC::AuthContext.system)
+  res.should be_a(Facet::Doctype::Update::Result)
+end
+
+# Builds a doctype JSON definition from a seed directory, injecting the
+# adjacent `script.lua` when present.
+def parse_seed_definition_with_script(dir : String) : String
+  definition_path = File.join(dir, "definition.yml")
+  yaml = YAML.parse(File.read(definition_path))
+  parsed = Facet::Doctype::YamlHelper.to_json_any(yaml)
+
+  script_path = File.join(dir, "script.lua")
+  if File.exists?(script_path)
+    parsed.as_h["script"] = JSON::Any.new(File.read(script_path))
+  end
+  parsed.to_json
+end
+
+# Creates a doctype with explicit scopes through the document service.
+def create_doctype_with_scopes(
+  db : DB::Connection,
+  domain : String,
+  doctype : String,
+  fields : String,
+  scopes : String = "{}",
+) : Nil
+  ensure_domain(db, domain)
+  schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": #{fields}, "scopes": #{scopes}})
+  create_doctype_service(db, schema)
+end
+
+# Updates a CollectionView through the document service under system.
+def update_collection_view(doc_id : String, patch : String)
+  with_db do |db|
+    Facet::Document::Update.call(db, "core", "CollectionView", doc_id, patch, Facet::RBAC::AuthContext.system)
+  end
+end
+
+# Builds a standard aggregate-root doctype body for the target-gate specs.
+def gate_doctype_body(domain : String, doctype : String, fields : String) : String
+  %({"doctype": "#{doctype}", "domain": "#{domain}", "schema_version": 1, "aggregate_root": true, "search": "{{ display_name }}", "fields": #{fields}})
 end

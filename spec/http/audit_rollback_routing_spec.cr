@@ -23,7 +23,7 @@ HTTPTest.init
 #    message from every audit write handler — global rollback, document
 #    rollback, child rollback, restore. The check lives at the route
 #    layer; `Audit::Rollback.call` keeps receiving trusted ids.
-describe "Audit rollback routing (B-149)" do
+describe "Audit rollback routing (B-149)", tags: "db" do
   it "routes a malformed mutation id to the audit route (422, not the catch-all)" do
     # 26 characters, but not a ULID: a lowercase letter and a symbol are
     # both outside the Crockford base32 alphabet.
@@ -82,7 +82,7 @@ def rollback_route_seed_doctype(db, doctype : String) : Nil
   result.should be_a(Facet::Document::Create::Result)
 end
 
-describe "Audit mutation-id shape contract (B-149)" do
+describe "Audit mutation-id shape contract (B-149)", tags: "db" do
   before_each do
     with_db do |db|
       rollback_route_seed_doctype(db, "Task")
@@ -146,7 +146,7 @@ end
 # F09-01 — a body that parses as JSON but is not an object must answer
 # `422`, never the `500` the body probes raise on the wrapped value.
 # The guard covers all three rollback handlers: global, document, child.
-describe "Audit rollback rejects a non-object JSON body (F09-01)" do
+describe "Audit rollback rejects a non-object JSON body (F09-01)", tags: "db" do
   before_each do
     with_db do |db|
       rollback_route_seed_doctype(db, "Task")
@@ -231,7 +231,7 @@ end
 # the window" from "my id is wrong" without confirming that the id ever
 # existed (one status for all three causes: unknown, compacted, folded).
 # The window resolves exactly as compaction resolves it (`Mutation::Retention`).
-describe "Audit rollback 404 body names the retention window (B-146)" do
+describe "Audit rollback 404 body names the retention window (B-146)", tags: "db" do
   before_each do
     with_db do |db|
       rollback_route_seed_doctype(db, "Task")

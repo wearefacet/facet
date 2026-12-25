@@ -6,14 +6,18 @@ require "../../src/document"
 require "json"
 require "../../src/rbac"
 
-describe Facet::Document::Update do
-  it "partially updates a document" do
-    with_temp_doctype("patchtest") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"title": {"type": "string", "required": true}, "body": {"type": "string"}}})
-      result = Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system)
-      expect_create_success(result)
+describe Facet::Document::Update, tags: "db" do
+  it "applies patches, null semantics, errors, constants, Lua hooks, computed fields, and unique rules" do
+    # applies patch and null semantics with isolated documents
+    with_temp_domain_doctype("patchsemantics") do |db, domain, doctype|
+      create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {
+        "title": {"type": "string", "required": true},
+        "body": {"type": "string"}
+      }})
+      schema_result = Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system)
+      expect_create_success(schema_result)
 
+      # partially updates a document
       doc_body = %({"title": "Original", "body": "Old content"})
       doc_res = Facet::Document::Create.call(db, domain, doctype, doc_body, Facet::RBAC::AuthContext.system)
       doc_id = expect_create_success(doc_res).projection.id
@@ -26,70 +30,16 @@ describe Facet::Document::Update do
       proj = result.projection
       proj.content["title"].as_s.should eq("Updated")
       proj.content["body"].as_s.should eq("Old content")
-    end
-  end
 
-  it "returns error for non-existent document" do
-    with_temp_doctype("patchnotfound") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      # Register the doctype first so the lookup reaches the projection
-      # fetch (which raises `DB::NoResultsError` for a missing row),
-      # rather than short-circuiting at the unknown-doctype gate.
-      create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"title": {"type": "string"}}})
-      Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system)
-
-      result = Facet::Document::Update.call(db, domain, doctype, "nonexistent", %({"title": "Nope"}), Facet::RBAC::AuthContext.system)
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(404)
-      err.message.should contain("not found")
-    end
-  end
-
-  it "returns error for invalid body" do
-    with_temp_doctype("patchinvalid") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"title": {"type": "string"}}})
-      result = Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system)
-      expect_create_success(result)
-
-      doc_body = %({"title": "Valid"})
-      doc_res = Facet::Document::Create.call(db, domain, doctype, doc_body, Facet::RBAC::AuthContext.system)
-      doc_id = expect_create_success(doc_res).projection.id
-
-      result = Facet::Document::Update.call(db, domain, doctype, doc_id, "not json", Facet::RBAC::AuthContext.system)
-      result.should be_a(Facet::ServiceError)
-      result.as(Facet::ServiceError).status.should eq(422)
-    end
-  end
-
-  it "rejects nulling a required field via PATCH with a 422" do
-    with_temp_doctype("patchnullreq") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {
-        "title": {"type": "string", "required": true},
-        "body": {"type": "string"}
-      }})
-      Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system)
+      # rejects nulling a required field via PATCH with a 422
       doc_res = Facet::Document::Create.call(db, domain, doctype, %({"title": "Original", "body": "Old"}), Facet::RBAC::AuthContext.system)
       doc_id = expect_create_success(doc_res).projection.id
 
       result = Facet::Document::Update.call(db, domain, doctype, doc_id, %({"title": null}), Facet::RBAC::AuthContext.system)
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(422)
+      err = expect_service_error(result, 422)
       err.details.not_nil!.any? { |e| e.field == "title" && e.code == "required" }.should be_true
-    end
-  end
 
-  it "allows nulling an optional field via PATCH (removes the key, unset entry)" do
-    with_temp_doctype("patchnullopt") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {
-        "title": {"type": "string", "required": true},
-        "body": {"type": "string"}
-      }})
-      Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system)
+      # allows nulling an optional field via PATCH (removes the key, unset entry)
       doc_res = Facet::Document::Create.call(db, domain, doctype, %({"title": "Original", "body": "Old"}), Facet::RBAC::AuthContext.system)
       doc_id = expect_create_success(doc_res).projection.id
 
@@ -105,50 +55,31 @@ describe Facet::Document::Update do
       mutation = Facet::Mutation::Client.fetch_projection(db, domain, doctype, doc_id)
       mutation.state.should eq(proj.state)
     end
-  end
 
-  it "removes a nested key via a null inside a nested patch object" do
-    with_temp_doctype("patchnullnested") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {
-        "title": {"type": "string", "required": true},
-        "meta": {"type": "object"}
-      }})
-      Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system)
-      doc_res = Facet::Document::Create.call(db, domain, doctype, %({"title": "T", "meta": {"a": 1, "b": 2}}), Facet::RBAC::AuthContext.system)
-      doc_id = expect_create_success(doc_res).projection.id
-
-      result = Facet::Document::Update.call(db, domain, doctype, doc_id, %({"meta": {"b": null}}), Facet::RBAC::AuthContext.system)
-      result.should be_a(Facet::Document::Update::Result)
-      proj = result.as(Facet::Document::Update::Result).projection
-
-      proj.content.as_h["meta"].as_h.has_key?("b").should be_false
-      proj.content.as_h["meta"].as_h["a"].as_i.should eq(1)
-    end
-  end
-
-  it "is a no-op when the nulled key is already absent" do
-    with_temp_doctype("patchnullnoop") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"title": {"type": "string"}, "body": {"type": "string"}}})
-      Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system)
-      doc_res = Facet::Document::Create.call(db, domain, doctype, %({"title": "T"}), Facet::RBAC::AuthContext.system)
-      doc_id = expect_create_success(doc_res).projection.id
-      before = Facet::Mutation::Client.fetch_projection(db, domain, doctype, doc_id).state
-
-      result = Facet::Document::Update.call(db, domain, doctype, doc_id, %({"body": null}), Facet::RBAC::AuthContext.system)
-      result.should be_a(Facet::Document::Update::Result)
-      result.as(Facet::Document::Update::Result).mutation_id.should eq(before)
-    end
-  end
-
-  it "returns no-op when body is empty object" do
-    with_temp_doctype("patchemptybody") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    # handles update errors and no-op paths with isolated documents
+    reset_spec_state
+    with_temp_domain_doctype("patchrequests") do |db, domain, doctype|
+      # Register the doctype first so the lookup reaches the projection
+      # fetch (which raises `DB::NoResultsError` for a missing row),
+      # rather than short-circuiting at the unknown-doctype gate.
       create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"title": {"type": "string"}}})
-      result = Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system)
-      expect_create_success(result)
+      schema_result = Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system)
+      expect_create_success(schema_result)
 
+      # returns error for non-existent document
+      result = Facet::Document::Update.call(db, domain, doctype, "nonexistent", %({"title": "Nope"}), Facet::RBAC::AuthContext.system)
+      err = expect_service_error(result, 404)
+      err.message.should contain("not found")
+
+      # returns error for invalid body
+      doc_body = %({"title": "Valid"})
+      doc_res = Facet::Document::Create.call(db, domain, doctype, doc_body, Facet::RBAC::AuthContext.system)
+      doc_id = expect_create_success(doc_res).projection.id
+
+      result = Facet::Document::Update.call(db, domain, doctype, doc_id, "not json", Facet::RBAC::AuthContext.system)
+      expect_service_error(result, 422)
+
+      # returns no-op when body is empty object
       doc_body = %({"title": "Titled"})
       doc_res = Facet::Document::Create.call(db, domain, doctype, doc_body, Facet::RBAC::AuthContext.system)
       doc_id = expect_create_success(doc_res).projection.id
@@ -164,16 +95,8 @@ describe Facet::Document::Update do
       # (i.e. the last mutation was the create, not a new update)
       proj = Facet::Mutation::Client.fetch_projection(db, domain, doctype, doc_id)
       proj.state.should eq(update_res.mutation_id)
-    end
-  end
 
-  it "returns no-op when nothing changed" do
-    with_temp_doctype("patchnoop") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"title": {"type": "string"}}})
-      result = Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system)
-      expect_create_success(result)
-
+      # returns no-op when nothing changed
       doc_body = %({"title": "Same"})
       doc_res = Facet::Document::Create.call(db, domain, doctype, doc_body, Facet::RBAC::AuthContext.system)
       doc_id = expect_create_success(doc_res).projection.id
@@ -186,16 +109,8 @@ describe Facet::Document::Update do
 
       content_after = Facet::Mutation::Client.fetch_content(db, domain, doctype, doc_id)
       content_after.should eq(content_before)
-    end
-  end
 
-  it "rejects update mutation when diff is empty at the client level" do
-    with_temp_doctype("patchnoclient") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"title": {"type": "string"}}})
-      result = Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system)
-      expect_create_success(result)
-
+      # rejects update mutation when diff is empty at the client level
       doc_body = %({"title": "Same"})
       doc_res = Facet::Document::Create.call(db, domain, doctype, doc_body, Facet::RBAC::AuthContext.system)
       doc_id = expect_create_success(doc_res).projection.id
@@ -205,11 +120,43 @@ describe Facet::Document::Update do
         Facet::Mutation::Client.update(db, domain, doctype, doc_id, diff_json: empty_diff)
       end
     end
-  end
 
-  it "strips write_only fields before computing diff" do
-    with_temp_doctype("pwupdate") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    # removes a nested key via a null inside a nested patch object
+    reset_spec_state
+    with_temp_domain_doctype("patchnullnested") do |db, domain, doctype|
+      create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {
+        "title": {"type": "string", "required": true},
+        "meta": {"type": "object"}
+      }})
+      Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system)
+      doc_res = Facet::Document::Create.call(db, domain, doctype, %({"title": "T", "meta": {"a": 1, "b": 2}}), Facet::RBAC::AuthContext.system)
+      doc_id = expect_create_success(doc_res).projection.id
+
+      result = Facet::Document::Update.call(db, domain, doctype, doc_id, %({"meta": {"b": null}}), Facet::RBAC::AuthContext.system)
+      result.should be_a(Facet::Document::Update::Result)
+      proj = result.as(Facet::Document::Update::Result).projection
+
+      proj.content.as_h["meta"].as_h.has_key?("b").should be_false
+      proj.content.as_h["meta"].as_h["a"].as_i.should eq(1)
+    end
+
+    # is a no-op when the nulled key is already absent
+    reset_spec_state
+    with_temp_domain_doctype("patchnullnoop") do |db, domain, doctype|
+      create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"title": {"type": "string"}, "body": {"type": "string"}}})
+      Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system)
+      doc_res = Facet::Document::Create.call(db, domain, doctype, %({"title": "T"}), Facet::RBAC::AuthContext.system)
+      doc_id = expect_create_success(doc_res).projection.id
+      before = Facet::Mutation::Client.fetch_projection(db, domain, doctype, doc_id).state
+
+      result = Facet::Document::Update.call(db, domain, doctype, doc_id, %({"body": null}), Facet::RBAC::AuthContext.system)
+      result.should be_a(Facet::Document::Update::Result)
+      result.as(Facet::Document::Update::Result).mutation_id.should eq(before)
+    end
+
+    # strips write_only fields before computing diff
+    reset_spec_state
+    with_temp_domain_doctype("pwupdate") do |db, domain, doctype|
       defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {
         "title": {"type": "string"},
         "password": {"type": "string", "write_only": true}
@@ -228,11 +175,10 @@ describe Facet::Document::Update do
       proj.content["password"]?.should be_nil
       proj.content["title"].as_s.should eq("Safe")
     end
-  end
 
-  it "returns 410 for update to a visible deleted document" do
-    with_temp_doctype("patchdeleted") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    # returns 410 for update to a visible deleted document
+    reset_spec_state
+    with_temp_domain_doctype("patchdeleted") do |db, domain, doctype|
       create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"title": {"type": "string"}}})
       result = Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system)
       expect_create_success(result)
@@ -246,16 +192,12 @@ describe Facet::Document::Update do
 
       patch = %({"title": "Ghost"})
       result = Facet::Document::Update.call(db, domain, doctype, doc_id, patch, Facet::RBAC::AuthContext.system)
-      result.should be_a(Facet::ServiceError)
-      result.as(Facet::ServiceError).status.should eq(410)
+      expect_service_error(result, 410)
     end
-  end
 
-  # ── Lua update lifecycle hook ──────────────────────────────────────
-
-  it "runs the Lua update hook when the doctype has a script" do
-    with_temp_doctype("luaup1") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    # runs the Lua update hook when the doctype has a script
+    reset_spec_state
+    with_temp_domain_doctype("luaup1") do |db, domain, doctype|
       script = <<-LUA
         local export = {}
         function export.update(ctx)
@@ -276,20 +218,11 @@ describe Facet::Document::Update do
       proj.content["title"].as_s.should eq("Updated")
       proj.content["updated_by"].as_s.should eq("system")
     end
-  end
 
-  it "rejects update when the Lua update hook calls ctx.error()" do
-    with_temp_doctype("luaup2") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      script = <<-LUA
-        local export = {}
-        function export.update(ctx)
-          if ctx.root.status == 'archived' then
-            ctx.error('cannot update archived documents')
-          end
-        end
-        return export
-      LUA
+    # rejects update when the Lua update hook calls ctx.error()
+    reset_spec_state
+    with_temp_domain_doctype("luaup2") do |db, domain, doctype|
+      script = LUA_UPDATE_BLOCK_ARCHIVED
       fields = %({"title": {"type": "string"}, "status": {"type": "string"}})
       defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": #{fields}, "script": #{script.to_json}})
       Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system)
@@ -298,17 +231,14 @@ describe Facet::Document::Update do
       doc_id = expect_create_success(doc_res).projection.id
 
       result = Facet::Document::Update.call(db, domain, doctype, doc_id, %({"title": "Nope"}), Facet::RBAC::AuthContext.system)
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(422)
+      err = expect_service_error(result, 422)
       err.message.should eq("Script validation failed")
       err.details.not_nil!.map(&.message).should contain("cannot update archived documents")
     end
-  end
 
-  it "answers 422 with the Lua message when the update hook raises an uncaught Lua error (B-131)" do
-    with_temp_doctype("luaupbug") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    # answers 422 with the Lua message when the update hook raises an uncaught Lua error (B-131)
+    reset_spec_state
+    with_temp_domain_doctype("luaupbug") do |db, domain, doctype|
       script = <<-LUA
         local export = {}
         function export.update(ctx)
@@ -324,17 +254,14 @@ describe Facet::Document::Update do
       doc_id = expect_create_success(doc_res).projection.id
 
       result = Facet::Document::Update.call(db, domain, doctype, doc_id, %({"title": "Updated"}), Facet::RBAC::AuthContext.system)
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(422)
+      err = expect_service_error(result, 422)
       err.message.should start_with("Script error: ")
       err.message.should contain("no_such_helper")
     end
-  end
 
-  it "re-runs computed fields after update" do
-    with_temp_doctype("luacomp") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    # re-runs computed fields after update
+    reset_spec_state
+    with_temp_domain_doctype("luacomp") do |db, domain, doctype|
       script = <<-LUA
         local export = {}
         function export.compute_full_name(ctx)
@@ -367,11 +294,10 @@ describe Facet::Document::Update do
       proj = result.as(Facet::Document::Update::Result).projection
       proj.content["full_name"].as_s.should eq("Alice Jones")
     end
-  end
 
-  it "skips the Lua update hook when the doctype has no script" do
-    with_temp_doctype("luaup4") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    # skips the Lua update hook when the doctype has no script
+    reset_spec_state
+    with_temp_domain_doctype("luaup4") do |db, domain, doctype|
       defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"title": {"type": "string"}}})
       Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system)
 
@@ -383,13 +309,10 @@ describe Facet::Document::Update do
       proj = result.as(Facet::Document::Update::Result).projection
       proj.content["title"].as_s.should eq("Updated")
     end
-  end
 
-  # ── unique constraint enforcement ────────────────────────────────────
-
-  it "rejects an update that collides on a unique field" do
-    with_temp_doctype("patchunique") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    # enforces unique fields across collision, self, and fresh-value updates
+    reset_spec_state
+    with_temp_domain_doctype("patchunique") do |db, domain, doctype|
       defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {
         "title": {"type": "string"},
         "code": {"type": "string", "unique": true}
@@ -398,66 +321,38 @@ describe Facet::Document::Update do
 
       doc_a = Facet::Document::Create.call(db, domain, doctype, %({"title": "A", "code": "abc"}), Facet::RBAC::AuthContext.system)
       doc_b = Facet::Document::Create.call(db, domain, doctype, %({"title": "B", "code": "def"}), Facet::RBAC::AuthContext.system)
-      expect_create_success(doc_a)
+      id_a = expect_create_success(doc_a).projection.id
       id_b = expect_create_success(doc_b).projection.id
 
+      # rejects an update that collides on a unique field
       # Moving B onto A's unique value must be rejected.
       result = Facet::Document::Update.call(db, domain, doctype, id_b, %({"code": "abc"}), Facet::RBAC::AuthContext.system)
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(422)
+      err = expect_service_error(result, 422)
       err.message.should eq("Document validation failed")
       err.details.not_nil!.any? { |e| e.field == "code" && e.code == "unique" }.should be_true
 
       # The stored value must be unchanged.
       proj = Facet::Mutation::Client.fetch_projection(db, domain, doctype, id_b)
       proj.content["code"].as_s.should eq("def")
-    end
-  end
 
-  it "allows an update that keeps the document's own unique value" do
-    with_temp_doctype("patchuniqueself") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {
-        "title": {"type": "string"},
-        "code": {"type": "string", "unique": true}
-      }})
-      Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system)
-
-      doc_res = Facet::Document::Create.call(db, domain, doctype, %({"title": "Original", "code": "abc"}), Facet::RBAC::AuthContext.system)
-      doc_id = expect_create_success(doc_res).projection.id
-
+      # allows an update that keeps the document's own unique value
       # Touching a non-unique field while the unique field stays untouched.
-      result = Facet::Document::Update.call(db, domain, doctype, doc_id, %({"title": "Renamed"}), Facet::RBAC::AuthContext.system)
+      result = Facet::Document::Update.call(db, domain, doctype, id_a, %({"title": "Renamed"}), Facet::RBAC::AuthContext.system)
       result.should be_a(Facet::Document::Update::Result)
       proj = result.as(Facet::Document::Update::Result).projection
       proj.content["title"].as_s.should eq("Renamed")
       proj.content["code"].as_s.should eq("abc")
-    end
-  end
 
-  it "allows an update that moves a unique field to a fresh value" do
-    with_temp_doctype("patchuniquefresh") do |db, domain, doctype|
-      ensure_domain(db, domain)
-      defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {
-        "title": {"type": "string"},
-        "code": {"type": "string", "unique": true}
-      }})
-      Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system)
-
-      doc_res = Facet::Document::Create.call(db, domain, doctype, %({"title": "Original", "code": "abc"}), Facet::RBAC::AuthContext.system)
-      doc_id = expect_create_success(doc_res).projection.id
-
-      result = Facet::Document::Update.call(db, domain, doctype, doc_id, %({"code": "fresh"}), Facet::RBAC::AuthContext.system)
+      # allows an update that moves a unique field to a fresh value
+      result = Facet::Document::Update.call(db, domain, doctype, id_b, %({"code": "fresh"}), Facet::RBAC::AuthContext.system)
       result.should be_a(Facet::Document::Update::Result)
       proj = result.as(Facet::Document::Update::Result).projection
       proj.content["code"].as_s.should eq("fresh")
     end
-  end
 
-  it "rejects an update that nulls a unique field onto an existing value" do
-    with_temp_doctype("patchuniqueref") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    # rejects an update that nulls a unique field onto an existing value
+    reset_spec_state
+    with_temp_domain_doctype("patchuniqueref") do |db, domain, doctype|
       defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {
         "code": {"type": "reference", "doctype": "#{domain}.Target", "unique": true}
       }})
@@ -486,9 +381,7 @@ describe Facet::Document::Update do
 
       # Moving B onto A's current unique value must be rejected.
       result = Facet::Document::Update.call(db, domain, doctype, id_b_doc, %({"code": "#{domain}.Target.#{id_b}"}), Facet::RBAC::AuthContext.system)
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(422)
+      err = expect_service_error(result, 422)
       err.details.not_nil!.any? { |e| e.field == "code" && e.code == "unique" }.should be_true
 
       # The stored value must be unchanged.
@@ -505,23 +398,23 @@ describe Facet::Document::Update do
   # `draft` key answers 422 even when the submitted value equals the stored
   # one; callers must pop the key. No persisted-baseline diff applies.
   describe "core.Domain draft guard" do
-    it "rejects a PATCH that carries the draft key even when the value equals the stored one" do
+    it "enforces the draft-key guard and allows patches without it, mirroring the guard on create" do
+      # enforces the draft-key guard and allows patches without it
       with_db do |db|
         restore_seeded_baseline(db)
         Facet::Doctype::DefinitionStore.cache.clear
 
+        # rejects a PATCH that carries the draft key even when the value equals the stored one
         domain = "drfupd_#{unique_suffix}"
         create_body = %({"id": "#{domain}", "description": "live domain"})
-        result = Facet::Document::Create.call(db, "core", "Domain", create_body, Facet::RBAC::AuthContext.system)
-        expect_create_success(result)
+        create_result = Facet::Document::Create.call(db, "core", "Domain", create_body, Facet::RBAC::AuthContext.system)
+        expect_create_success(create_result)
 
         # A live domain stores draft=false; echoing that exact value is
         # still a refusal — the guard checks key presence, not the value.
         patch = %({"draft": false, "description": "renamed"})
         result = Facet::Document::Update.call(db, "core", "Domain", domain, patch, Facet::RBAC::AuthContext.system)
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(422)
+        err = expect_service_error(result, 422)
         err.message.should contain("'draft' field cannot be modified")
 
         # The stored content is untouched.
@@ -529,46 +422,32 @@ describe Facet::Document::Update do
           "SELECT content FROM projections WHERE domain = 'core' AND doc_type = 'Domain' AND id = $1",
           domain, as: JSON::Any)
         content["description"].as_s.should eq("live domain")
-      end
-    end
 
-    it "rejects a PATCH that flips draft to true" do
-      with_db do |db|
-        restore_seeded_baseline(db)
-        Facet::Doctype::DefinitionStore.cache.clear
-
+        # rejects a PATCH that flips draft to true
         domain = "drfupd2_#{unique_suffix}"
         create_body = %({"id": "#{domain}", "description": "live domain"})
-        result = Facet::Document::Create.call(db, "core", "Domain", create_body, Facet::RBAC::AuthContext.system)
-        expect_create_success(result)
+        create_result = Facet::Document::Create.call(db, "core", "Domain", create_body, Facet::RBAC::AuthContext.system)
+        expect_create_success(create_result)
 
         patch = %({"draft": true})
         result = Facet::Document::Update.call(db, "core", "Domain", domain, patch, Facet::RBAC::AuthContext.system)
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(422)
+        err = expect_service_error(result, 422)
         err.message.should contain("'draft' field cannot be modified")
-      end
-    end
 
-    it "accepts a PATCH without the draft key" do
-      with_db do |db|
-        restore_seeded_baseline(db)
-        Facet::Doctype::DefinitionStore.cache.clear
-
+        # accepts a PATCH without the draft key
         domain = "drfupd3_#{unique_suffix}"
         create_body = %({"id": "#{domain}", "description": "live domain"})
-        result = Facet::Document::Create.call(db, "core", "Domain", create_body, Facet::RBAC::AuthContext.system)
-        expect_create_success(result)
+        create_result = Facet::Document::Create.call(db, "core", "Domain", create_body, Facet::RBAC::AuthContext.system)
+        expect_create_success(create_result)
 
         patch = %({"description": "renamed"})
         result = Facet::Document::Update.call(db, "core", "Domain", domain, patch, Facet::RBAC::AuthContext.system)
         result.should be_a(Facet::Document::Update::Result)
         result.as(Facet::Document::Update::Result).projection.content["description"].as_s.should eq("renamed")
       end
-    end
 
-    it "mirrors the guard on create: a body that sets draft is refused" do
+      # mirrors the guard on create: a body that sets draft is refused
+      reset_spec_state
       with_db do |db|
         restore_seeded_baseline(db)
         Facet::Doctype::DefinitionStore.cache.clear
@@ -576,9 +455,7 @@ describe Facet::Document::Update do
         domain = "drfcre_#{unique_suffix}"
         create_body = %({"id": "#{domain}", "draft": true})
         result = Facet::Document::Create.call(db, "core", "Domain", create_body, Facet::RBAC::AuthContext.system)
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(422)
+        err = expect_service_error(result, 422)
         err.message.should contain("'draft' field cannot be set via document create")
       end
     end
@@ -587,55 +464,40 @@ describe Facet::Document::Update do
   # ── core.Domain context set validation ────────────────────────────────────
 
   describe "core.Domain context set validation on update" do
-    it "rejects a SQL injection select field via PATCH" do
+    it "validates context-set patches and allows unrelated updates" do
       with_db do |db|
         restore_seeded_baseline(db)
         Facet::Doctype::DefinitionStore.cache.clear
 
+        # rejects a SQL injection select field via PATCH
         domain = "ctxupd_#{unique_suffix}"
         create_body = %({"id": "#{domain}", "context_sets": {"mine": {"from": "Thing", "select": "id", "where": {"account": "$self"}}}})
-        result = Facet::Document::Create.call(db, "core", "Domain", create_body, Facet::RBAC::AuthContext.system)
-        expect_create_success(result)
+        create_result = Facet::Document::Create.call(db, "core", "Domain", create_body, Facet::RBAC::AuthContext.system)
+        expect_create_success(create_result)
 
         patch = %({"context_sets": {"mine": {"from": "Thing", "select": "x' UNION SELECT password_hash FROM auth_secrets --", "where": {"account": "$self"}}}})
         result = Facet::Document::Update.call(db, "core", "Domain", domain, patch, Facet::RBAC::AuthContext.system)
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(422)
+        err = expect_service_error(result, 422)
         err.message.should contain("RBAC context set validation failed")
         err.details.not_nil!.any? { |e| e.code == "context_set" && e.message.includes?("select") && e.message.includes?("mine") }.should be_true
-      end
-    end
 
-    it "rejects a SQL injection where field via PATCH" do
-      with_db do |db|
-        restore_seeded_baseline(db)
-        Facet::Doctype::DefinitionStore.cache.clear
-
+        # rejects a SQL injection where field via PATCH
         domain = "ctxupd2_#{unique_suffix}"
         create_body = %({"id": "#{domain}", "context_sets": {"mine": {"from": "Thing", "select": "id", "where": {"account": "$self"}}}})
-        result = Facet::Document::Create.call(db, "core", "Domain", create_body, Facet::RBAC::AuthContext.system)
-        expect_create_success(result)
+        create_result = Facet::Document::Create.call(db, "core", "Domain", create_body, Facet::RBAC::AuthContext.system)
+        expect_create_success(create_result)
 
         patch = %({"context_sets": {"mine": {"from": "Thing", "select": "id", "where": {"x' UNION SELECT 1 --": "$self"}}}})
         result = Facet::Document::Update.call(db, "core", "Domain", domain, patch, Facet::RBAC::AuthContext.system)
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(422)
+        err = expect_service_error(result, 422)
         err.message.should contain("RBAC context set validation failed")
         err.details.not_nil!.any? { |e| e.code == "context_set" && e.message.includes?("where") && e.message.includes?("mine") }.should be_true
-      end
-    end
 
-    it "allows a PATCH that does not touch context_sets" do
-      with_db do |db|
-        restore_seeded_baseline(db)
-        Facet::Doctype::DefinitionStore.cache.clear
-
+        # allows a PATCH that does not touch context_sets
         domain = "ctxupd3_#{unique_suffix}"
         create_body = %({"id": "#{domain}", "description": "old", "context_sets": {"mine": {"from": "Thing", "select": "id", "where": {"account": "$self"}}}})
-        result = Facet::Document::Create.call(db, "core", "Domain", create_body, Facet::RBAC::AuthContext.system)
-        expect_create_success(result)
+        create_result = Facet::Document::Create.call(db, "core", "Domain", create_body, Facet::RBAC::AuthContext.system)
+        expect_create_success(create_result)
 
         patch = %({"description": "new"})
         result = Facet::Document::Update.call(db, "core", "Domain", domain, patch, Facet::RBAC::AuthContext.system)
@@ -647,16 +509,15 @@ describe Facet::Document::Update do
   end
 
   describe "iam.Account email immutability" do
-    it "rejects a change of the email address" do
+    it "rejects changing email, allows re-save and case-only rewrites, and accepts patches without email" do
+      # rejects a change of the email address
       with_db do |db|
         doc_id = create_pipeline_account(db, "gate@example.com")
         doc_id.should eq("gate@example.com")
 
         result = Facet::Document::Update.call(db, "iam", "Account", doc_id,
           %({"email": "changed@example.com"}), Facet::RBAC::AuthContext.system)
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(422)
+        err = expect_service_error(result, 422)
         err.message.should contain("immutable")
         err.details.not_nil!.first.field.should eq("email")
 
@@ -665,9 +526,9 @@ describe Facet::Document::Update do
           "SELECT content FROM projections WHERE id = $1", doc_id, as: JSON::Any)
         content["email"].as_s.should eq("gate@example.com")
       end
-    end
 
-    it "allows a re-save of the same address and a case-only rewrite" do
+      # allows a re-save of the same address and a case-only rewrite
+      reset_spec_state
       with_db do |db|
         doc_id = create_pipeline_account(db, "same@example.com")
 
@@ -684,9 +545,9 @@ describe Facet::Document::Update do
           %({"email": "SAME@example.com"}), Facet::RBAC::AuthContext.system)
         case_result.should be_a(Facet::Document::Update::Result)
       end
-    end
 
-    it "accepts a patch without the email key" do
+      # accepts a patch without the email key
+      reset_spec_state
       with_db do |db|
         doc_id = create_pipeline_account(db, "plain@example.com")
         result = Facet::Document::Update.call(db, "iam", "Account", doc_id,

@@ -13,23 +13,20 @@ end
 
 module Facet::Doctype
   describe Validation do
-    # ── Valid definitions ────────────────────────────────────────────
+    # ── Valid definitions and templates (B-296) ──────────────────────
 
-    it "returns empty errors for a valid minimal definition" do
-      # An aggregate root must declare a label or a search template
-      # (B-296); `search` alone is enough — it defaults to the label.
-      json = %({
+    it "validates create-time definitions and template gates" do
+      # returns empty errors for a valid minimal definition
+      defn = DoctypeDefinition.from_json(%({
         "doctype": "WorkOrder",
         "domain": "production",
         "search": "{{ display_name }}"
-      })
-      defn = DoctypeDefinition.from_json(json)
+      }))
       errors = Validation.validate(defn)
       errors.should be_empty
-    end
 
-    it "returns empty errors for a full valid definition" do
-      json = %({
+      # returns empty errors for a full valid definition
+      defn = DoctypeDefinition.from_json(%({
         "doctype": "WorkOrder",
         "domain": "production",
         "schema_version": 3,
@@ -39,87 +36,78 @@ module Facet::Doctype
           "code":   { "type": "string", "required": true },
           "status": { "type": "enum", "values": ["open", "closed"] }
         },
-
         "actions": {
           "release": { "args": {} },
           "complete": { "args": {} }
         },
         "script": "local export = {}; function export.release(args) end; function export.complete(args) end; return export"
-      })
-      defn = DoctypeDefinition.from_json(json)
+      }))
       errors = Validation.validate(defn)
       errors.should be_empty
-    end
 
-    # ── Templates present (B-296) ────────────────────────────────
-
-    it "rejects a create of an aggregate root with neither template" do
-      json = %({
+      # rejects a create of an aggregate root with neither template
+      defn = DoctypeDefinition.from_json(%({
         "doctype": "WorkOrder",
         "domain": "production",
         "aggregate_root": true,
         "fields": {"code": {"type": "string"}}
-      })
-      defn = DoctypeDefinition.from_json(json)
+      }))
       errors = Validation.validate(defn)
       errors.size.should eq(1)
-      errors.first.message.should contain("neither a display_name nor a search template")
-      errors.first.message.should contain("search defaults to it")
-    end
+      error = errors.first
+      error.message.should contain("neither a display_name nor a search template")
+      error.message.should contain("search defaults to it")
 
-    it "accepts a create when only the search template is declared" do
-      json = %({
+      # accepts a create when only the search template is declared
+      defn = DoctypeDefinition.from_json(%({
         "doctype": "WorkOrder",
         "domain": "production",
         "search": "{{ code }}",
         "fields": {"code": {"type": "string"}}
-      })
-      Validation.validate(DoctypeDefinition.from_json(json)).should be_empty
-    end
+      }))
+      errors = Validation.validate(defn)
+      errors.should be_empty
 
-    it "accepts a create when only the display_name template is declared" do
-      json = %({
+      # accepts a create when only the display_name template is declared
+      defn = DoctypeDefinition.from_json(%({
         "doctype": "WorkOrder",
         "domain": "production",
         "display_name": "{{ code }}",
         "fields": {"code": {"type": "string"}}
-      })
-      Validation.validate(DoctypeDefinition.from_json(json)).should be_empty
-    end
+      }))
+      errors = Validation.validate(defn)
+      errors.should be_empty
 
-    it "treats a whitespace-only template as absent" do
-      json = %({
+      # treats a whitespace-only template as absent
+      defn = DoctypeDefinition.from_json(%({
         "doctype": "WorkOrder",
         "domain": "production",
         "aggregate_root": true,
         "display_name": "   ",
         "fields": {"code": {"type": "string"}}
-      })
-      errors = Validation.validate(DoctypeDefinition.from_json(json))
-      errors.any?(&.message.includes?("neither a display_name nor a search template")).should be_true
-    end
+      }))
+      errors = Validation.validate(defn)
+      errors.any? { |e| e.message.includes?("neither a display_name nor a search template") }.should be_true
 
-    it "exempts an owned child from the template gate" do
-      json = %({
+      # exempts an owned child from the template gate
+      defn = DoctypeDefinition.from_json(%({
         "doctype": "LineItem",
         "domain": "production",
         "member_of": "WorkOrder",
         "fields": {"label": {"type": "string"}}
-      })
-      Validation.validate(DoctypeDefinition.from_json(json)).should be_empty
-    end
+      }))
+      errors = Validation.validate(defn)
+      errors.should be_empty
 
-    it "exempts a doctype that is neither an aggregate root nor an owned child" do
-      # `aggregate_root: false` and no `member_of` is not a root; the runtime
-      # never surfaces it through the cross-doctype search, so the label gate
-      # does not apply. `Doctype::Check` reports the missing root declaration.
-      json = %({
+      # exempts a doctype that is neither an aggregate root nor an owned child
+      defn = DoctypeDefinition.from_json(%({
         "doctype": "Lookup",
         "domain": "production",
         "aggregate_root": false,
         "fields": {"label": {"type": "string"}}
-      })
-      Validation.validate(DoctypeDefinition.from_json(json)).should be_empty
+      }))
+      errors = Validation.validate(defn)
+      errors.should be_empty
     end
 
     it "skips the template gate on the update door" do
@@ -142,111 +130,102 @@ module Facet::Doctype
       Validation.validate_draft(DoctypeDefinition.from_json(json)).should be_empty
     end
 
-    # ── Actions without a script (B-299) ────────────────────────────
+    # ── Script requirements for actions and computed fields (B-299, B-274) ──
 
-    it "rejects declared actions when no script is defined" do
-      json = %({
+    it "validates script requirements for actions and computed fields" do
+      # rejects declared actions when no script is defined
+      defn = DoctypeDefinition.from_json(%({
         "doctype": "WorkOrder",
         "domain": "production",
         "search": "{{ code }}",
         "fields": {"code": {"type": "string"}},
         "actions": {"release": {"args": {}}}
-      })
-      defn = DoctypeDefinition.from_json(json)
+      }))
       errors = Validation.validate(defn)
       errors.size.should eq(1)
-      errors.first.message.includes?("no script is defined").should be_true
-    end
+      error = errors.first
+      error.message.should contain("no script is defined")
 
-    it "rejects declared actions when the script is empty" do
-      json = %({
+      # rejects declared actions when the script is empty
+      defn = DoctypeDefinition.from_json(%({
         "doctype": "WorkOrder",
         "domain": "production",
         "search": "{{ code }}",
         "fields": {"code": {"type": "string"}},
         "actions": {"release": {"args": {}}},
         "script": ""
-      })
-      defn = DoctypeDefinition.from_json(json)
+      }))
       errors = Validation.validate(defn)
       errors.any?(&.message.includes?("no script is defined")).should be_true
-    end
 
-    it "accepts an empty script when no actions are declared" do
-      json = %({
+      # accepts an empty script when no actions are declared
+      defn = DoctypeDefinition.from_json(%({
         "doctype": "WorkOrder",
         "domain": "production",
         "search": "{{ code }}",
         "fields": {"code": {"type": "string"}},
         "script": ""
-      })
-      defn = DoctypeDefinition.from_json(json)
-      Validation.validate(defn).should be_empty
-    end
+      }))
+      errors = Validation.validate(defn)
+      errors.should be_empty
 
-    # ── Computed fields without a script (B-274) ────────────────────
-
-    it "rejects a computed field when no script is defined" do
-      json = %({
+      # rejects a computed field when no script is defined
+      defn = DoctypeDefinition.from_json(%({
         "doctype": "WorkOrder",
         "domain": "production",
         "search": "{{ code }}",
         "fields": {
-          "code":    { "type": "string" },
+          "code":     { "type": "string" },
           "progress": { "type": "data", "compute": "wo_progress" }
         }
-      })
-      defn = DoctypeDefinition.from_json(json)
+      }))
       errors = Validation.validate(defn)
       errors.size.should eq(1)
-      errors.first.message.includes?("no script is defined").should be_true
-      errors.first.message.includes?("computed fields").should be_true
-    end
+      error = errors.first
+      error.message.should contain("no script is defined")
+      error.message.should contain("computed fields")
 
-    it "rejects a computed field when the script is empty" do
-      json = %({
+      # rejects a computed field when the script is empty
+      defn = DoctypeDefinition.from_json(%({
         "doctype": "WorkOrder",
         "domain": "production",
         "search": "{{ code }}",
         "fields": {
-          "code":    { "type": "string" },
+          "code":     { "type": "string" },
           "progress": { "type": "data", "compute": "wo_progress" }
         },
         "script": ""
-      })
-      defn = DoctypeDefinition.from_json(json)
+      }))
       errors = Validation.validate(defn)
       errors.any? { |e| e.message.includes?("computed fields are declared but no script is defined") }.should be_true
-    end
 
-    it "accepts a doctype without computed fields and without a script" do
-      json = %({
+      # accepts a doctype without computed fields and without a script
+      defn = DoctypeDefinition.from_json(%({
         "doctype": "WorkOrder",
         "domain": "production",
         "search": "{{ code }}",
         "fields": {"code": {"type": "string"}}
-      })
-      defn = DoctypeDefinition.from_json(json)
-      Validation.validate(defn).should be_empty
+      }))
+      errors = Validation.validate(defn)
+      errors.should be_empty
     end
 
     # ── Field tag validation ─────────────────────────────────────
 
-    it "rejects an empty tag string in a field's tags" do
-      json = %({
+    it "validates field tags" do
+      # rejects an empty tag string in a field's tags
+      defn = DoctypeDefinition.from_json(%({
         "doctype": "WorkOrder",
         "domain": "production",
         "fields": {
           "salary": { "type": "money", "tags": ["confidential", ""] }
         }
-      })
-      defn = DoctypeDefinition.from_json(json)
+      }))
       errors = Validation.validate(defn)
       errors.any?(&.message.includes?("empty tags entry")).should be_true
-    end
 
-    it "accepts free-form tags and passes a definition without tags" do
-      json = %({
+      # accepts free-form tags and passes a definition without tags
+      defn = DoctypeDefinition.from_json(%({
         "doctype": "WorkOrder",
         "domain": "production",
         "search": "{{ code }}",
@@ -254,114 +233,103 @@ module Facet::Doctype
           "salary": { "type": "money", "tags": ["pii", "confidential"] },
           "code":   { "type": "string" }
         }
-      })
-      defn = DoctypeDefinition.from_json(json)
-      Validation.validate(defn).should be_empty
+      }))
+      errors = Validation.validate(defn)
+      errors.should be_empty
     end
 
     # ── Field name validation ────────────────────────────────────────
 
-    it "rejects empty field name" do
-      json = %({
+    it "validates field names" do
+      # rejects empty field name
+      defn = DoctypeDefinition.from_json(%({
         "doctype": "WorkOrder",
         "domain": "production",
         "fields": {
           "": { "type": "string" }
         }
-      })
-      defn = DoctypeDefinition.from_json(json)
+      }))
       errors = Validation.validate(defn)
-      errors.any? { |e| e.message.includes?("empty") || e.message.includes?("not a valid identifier") }.should be_true
-    end
+      errors.any? { |e| (e.message.includes?("empty") || e.message.includes?("not a valid identifier")) }.should be_true
 
-    it "rejects field name with spaces" do
-      json = %({
+      # rejects field name with spaces
+      defn = DoctypeDefinition.from_json(%({
         "doctype": "WorkOrder",
         "domain": "production",
         "fields": {
           "my field": { "type": "string" }
         }
-      })
-      defn = DoctypeDefinition.from_json(json)
+      }))
       errors = Validation.validate(defn)
       errors.any? { |e| e.field == "my field" }.should be_true
-    end
 
-    it "rejects field name starting with uppercase" do
-      json = %({
+      # rejects field name starting with uppercase
+      defn = DoctypeDefinition.from_json(%({
         "doctype": "WorkOrder",
         "domain": "production",
         "fields": {
           "Code": { "type": "string" }
         }
-      })
-      defn = DoctypeDefinition.from_json(json)
+      }))
       errors = Validation.validate(defn)
       errors.any? { |e| e.field == "Code" }.should be_true
-    end
 
-    it "rejects field name starting with a digit" do
-      json = %({
+      # rejects field name starting with a digit
+      defn = DoctypeDefinition.from_json(%({
         "doctype": "WorkOrder",
         "domain": "production",
         "fields": {
           "1st_field": { "type": "string" }
         }
-      })
-      defn = DoctypeDefinition.from_json(json)
+      }))
       errors = Validation.validate(defn)
       errors.any? { |e| e.field == "1st_field" }.should be_true
-    end
 
-    it "accepts lower_case_with_underscores field names" do
-      json = %({
+      # accepts lower_case_with_underscores field names
+      defn = DoctypeDefinition.from_json(%({
         "doctype": "WorkOrder",
         "domain": "production",
         "search": "{{ my_field_name }}",
         "fields": {
           "my_field_name": { "type": "string" }
         }
-      })
-      defn = DoctypeDefinition.from_json(json)
+      }))
       errors = Validation.validate(defn)
       errors.should be_empty
-    end
 
-    it "accepts camelCase field names" do
-      json = %({
+      # accepts camelCase field names
+      defn = DoctypeDefinition.from_json(%({
         "doctype": "WorkOrder",
         "domain": "production",
         "search": "{{ myFieldName }}",
         "fields": {
           "myFieldName": { "type": "string" }
         }
-      })
-      defn = DoctypeDefinition.from_json(json)
+      }))
       errors = Validation.validate(defn)
       errors.should be_empty
     end
 
     # ── Reserved actions ────────────────────────────────────────────
 
-    it "rejects reserved action 'validate'" do
+    it "validates reserved action names" do
+      # rejects reserved action 'validate'
       defn = DoctypeDefinition.new(
         doctype: "WorkOrder", domain: "production",
         actions: {"validate" => ActionDefinition.new}
       )
       errors = Validation.validate(defn)
       errors.any? { |e| e.code == "schema" && e.message.includes?("validate") }.should be_true
-    end
 
-    it "rejects reserved action 'create'" do
+      # rejects reserved action 'create'
       defn = DoctypeDefinition.new(
         doctype: "WorkOrder", domain: "production",
         actions: {"create" => ActionDefinition.new}
       )
       errors = Validation.validate(defn)
       errors.any? { |e| e.code == "schema" && e.message.includes?("create") }.should be_true
-    end
 
-    it "rejects reserved action 'update'" do
+      # rejects reserved action 'update'
       defn = DoctypeDefinition.new(
         doctype: "WorkOrder", domain: "production",
         actions: {"update" => ActionDefinition.new}
@@ -380,61 +348,54 @@ module Facet::Doctype
 
     # ── domain name ───────────────────────────────────────────────
 
-    it "accepts a domain with dashes" do
+    it "validates live domain names" do
+      # accepts a domain with dashes
       defn = DoctypeDefinition.new(doctype: "WorkOrder", domain: "hr-ops")
       errors = Validation.validate(defn)
       errors.any? { |e| e.code == "schema" && e.message.includes?("domain") }.should be_false
-    end
 
-    it "rejects a domain containing underscores" do
-      # Underscores are reserved for other identifier kinds (role slugs,
-      # field names). Live domain names use dashes only.
+      # rejects a domain containing underscores
       defn = DoctypeDefinition.new(doctype: "WorkOrder", domain: "hr_ops")
       errors = Validation.validate(defn)
       errors.any? { |e| e.code == "schema" && e.message.includes?("domain") && e.message.includes?("hr_ops") }.should be_true
-    end
 
-    it "rejects a domain starting with a digit" do
+      # rejects a domain starting with a digit
       defn = DoctypeDefinition.new(doctype: "WorkOrder", domain: "2orders")
       errors = Validation.validate(defn)
       errors.any? { |e| e.code == "schema" && e.message.includes?("domain") && e.message.includes?("2orders") }.should be_true
     end
 
-    it "validates a draft domain name with an underscore prefix and dashes" do
+    it "validates draft domain names" do
+      # validates a draft domain name with an underscore prefix and dashes
       defn = DoctypeDefinition.new(doctype: "WorkOrder", domain: "_0001abcd-ef")
       errors = Validation.validate_draft(defn)
       errors.any? { |e| e.code == "schema" && e.message.includes?("domain") }.should be_false
-    end
 
-    it "rejects a draft domain name whose body contains underscores" do
+      # rejects a draft domain name whose body contains underscores
       defn = DoctypeDefinition.new(doctype: "WorkOrder", domain: "_0001abcd_ef")
       errors = Validation.validate_draft(defn)
       errors.any? { |e| e.code == "schema" && e.message.includes?("domain") && e.message.includes?("_0001abcd_ef") }.should be_true
     end
 
-    # ── member_of ───────────────────────────────────────────────────
+    # ── member_of and aggregate_root exclusivity ────────────────────
 
-    it "rejects member_of with wrong format (lowercase start)" do
+    it "validates member_of and aggregation rules" do
+      # rejects member_of with wrong format (lowercase start)
       defn = DoctypeDefinition.new(doctype: "Operation", domain: "production", member_of: "workOrder")
       errors = Validation.validate(defn)
       errors.any? { |e| e.code == "schema" && e.message.includes?("member_of") && e.message.includes?("workOrder") }.should be_true
-    end
 
-    it "rejects empty member_of" do
+      # rejects empty member_of
       defn = DoctypeDefinition.new(doctype: "Operation", domain: "production", member_of: "")
       errors = Validation.validate(defn)
       errors.any? { |e| e.code == "schema" && e.message.includes?("member_of") }.should be_true
-    end
 
-    it "accepts valid camelCase member_of" do
+      # accepts valid camelCase member_of
       defn = DoctypeDefinition.new(doctype: "Operation", domain: "production", member_of: "WorkOrder")
       errors = Validation.validate(defn)
       errors.should be_empty
-    end
 
-    # ── aggregate_root / member_of exclusivity ──────────────────────
-
-    it "rejects aggregate_root: true together with member_of" do
+      # rejects aggregate_root: true together with member_of
       defn = DoctypeDefinition.new(
         doctype: "Operation", domain: "production",
         aggregate_root: true, member_of: "WorkOrder",
@@ -463,29 +424,27 @@ module Facet::Doctype
 
     # ── Array field validation ──────────────────────────────────────
 
-    it "rejects array field without items" do
-      json = %({
+    it "validates array field schemas" do
+      # rejects array field without items
+      defn = DoctypeDefinition.from_json(%({
         "doctype": "WorkOrder",
         "domain": "production",
         "fields": {
           "tags": { "type": "array" }
         }
-      })
-      defn = DoctypeDefinition.from_json(json)
+      }))
       errors = Validation.validate(defn)
       errors.any? { |e| e.field == "tags" && e.message.includes?("items") }.should be_true
-    end
 
-    it "accepts array field with items" do
-      json = %({
+      # accepts array field with items
+      defn = DoctypeDefinition.from_json(%({
         "doctype": "WorkOrder",
         "domain": "production",
         "search": "{{ tags }}",
         "fields": {
           "tags": { "type": "array", "items": { "type": "string" } }
         }
-      })
-      defn = DoctypeDefinition.from_json(json)
+      }))
       errors = Validation.validate(defn)
       errors.should be_empty
     end
@@ -508,73 +467,65 @@ module Facet::Doctype
 
     # ── Dictionary field validation ─────────────────────────────────
 
-    it "rejects dictionary field without values" do
-      json = %({
+    it "validates dictionary field schemas" do
+      # rejects dictionary field without values
+      defn = DoctypeDefinition.from_json(%({
         "doctype": "WorkOrder",
         "domain": "production",
         "fields": {
           "metadata": { "type": "dictionary" }
         }
-      })
-      defn = DoctypeDefinition.from_json(json)
+      }))
       errors = Validation.validate(defn)
       errors.any? { |e| e.field == "metadata" && e.message.includes?("values") }.should be_true
-    end
 
-    it "accepts dictionary field with values" do
-      json = %({
+      # accepts dictionary field with values
+      defn = DoctypeDefinition.from_json(%({
         "doctype": "WorkOrder",
         "domain": "production",
         "search": "{{ metadata }}",
         "fields": {
           "metadata": { "type": "dictionary", "values": { "type": "string" } }
         }
-      })
-      defn = DoctypeDefinition.from_json(json)
+      }))
       errors = Validation.validate(defn)
       errors.should be_empty
     end
 
     # ── read_only / write_only conflict ─────────────────────────────
 
-    it "rejects a field that is both read_only and write_only" do
-      field = FieldDefinition.new(read_only: true, write_only: true)
+    it "validates read_only and write_only exclusivity" do
+      # rejects a field that is both read_only and write_only
       defn = DoctypeDefinition.new(
         doctype: "WorkOrder", domain: "production",
-        fields: {"name" => field}
+        fields: {"name" => FieldDefinition.new(read_only: true, write_only: true)}
       )
       errors = Validation.validate(defn)
       errors.any? { |e| e.field == "name" && e.message.includes?("read_only") && e.message.includes?("write_only") }.should be_true
-    end
 
-    it "accepts exclusive read_only" do
-      field = FieldDefinition.new(read_only: true, write_only: false)
+      # accepts exclusive read_only
       defn = DoctypeDefinition.new(
         doctype: "WorkOrder", domain: "production",
         search: "{{ display_name }}",
-        fields: {"name" => field}
+        fields: {"name" => FieldDefinition.new(read_only: true, write_only: false)}
       )
       errors = Validation.validate(defn)
       errors.should be_empty
-    end
 
-    it "accepts exclusive write_only" do
-      field = FieldDefinition.new(read_only: false, write_only: true)
+      # accepts exclusive write_only
       defn = DoctypeDefinition.new(
         doctype: "WorkOrder", domain: "production",
         search: "{{ display_name }}",
-        fields: {"name" => field}
+        fields: {"name" => FieldDefinition.new(read_only: false, write_only: true)}
       )
       errors = Validation.validate(defn)
       errors.should be_empty
-    end
 
-    it "accepts neither read_only nor write_only" do
-      field = FieldDefinition.new(read_only: false, write_only: false)
+      # accepts neither read_only nor write_only
       defn = DoctypeDefinition.new(
         doctype: "WorkOrder", domain: "production",
         search: "{{ display_name }}",
-        fields: {"name" => field}
+        fields: {"name" => FieldDefinition.new(read_only: false, write_only: false)}
       )
       errors = Validation.validate(defn)
       errors.should be_empty
@@ -724,254 +675,212 @@ module Facet::Doctype
   # ── Filter-capability / field-type compatibility ────────────────────
 
   describe "filter capability / field-type compatibility" do
-    it "rejects the interval capability on a string field" do
-      json = %({
+    it "validates filter capabilities by field type" do
+      # rejects the interval capability on a string field
+      defn = DoctypeDefinition.from_json(%({
         "doctype": "WorkOrder",
         "domain": "production",
         "fields": {
           "name": { "type": "string", "filters": ["interval"] }
         }
-      })
-      defn = DoctypeDefinition.from_json(json)
+      }))
       errors = Validation.validate(defn)
       errors.any? { |e| e.field == "name" && e.message.includes?("interval") }.should be_true
-    end
 
-    it "rejects the interval capability on an integer field" do
-      json = %({
+      # rejects the interval capability on an integer field
+      defn = DoctypeDefinition.from_json(%({
         "doctype": "WorkOrder",
         "domain": "production",
         "fields": {
           "age": { "type": "integer", "filters": ["interval"] }
         }
-      })
-      defn = DoctypeDefinition.from_json(json)
+      }))
       errors = Validation.validate(defn)
       errors.any? { |e| e.field == "age" && e.message.includes?("interval") }.should be_true
-    end
 
-    it "rejects the interval capability on a date field" do
-      json = %({
+      # rejects the interval capability on a date field
+      defn = DoctypeDefinition.from_json(%({
         "doctype": "WorkOrder",
         "domain": "production",
         "fields": {
           "hire_date": { "type": "date", "filters": ["interval"] }
         }
-      })
-      defn = DoctypeDefinition.from_json(json)
+      }))
       errors = Validation.validate(defn)
       errors.any? { |e| e.field == "hire_date" && e.message.includes?("interval") }.should be_true
-    end
 
-    it "rejects the comparison capability on a period field (misleading semantics)" do
-      json = %({
+      # rejects the comparison capability on a period field (misleading semantics)
+      defn = DoctypeDefinition.from_json(%({
         "doctype": "WorkOrder",
         "domain": "production",
         "fields": {
           "tenure": { "type": "period", "filters": ["comparison"] }
         }
-      })
-      defn = DoctypeDefinition.from_json(json)
+      }))
       errors = Validation.validate(defn)
       errors.any? { |e| e.field == "tenure" && e.message.includes?("comparison") }.should be_true
-    end
 
-    it "accepts a fully valid period field with equality + interval" do
-      json = %({
+      # accepts a fully valid period field with equality + interval
+      defn = DoctypeDefinition.from_json(%({
         "doctype": "WorkOrder",
         "domain": "production",
         "search": "{{ tenure }}",
         "fields": {
           "tenure": { "type": "period", "filters": ["equality", "interval"] }
         }
-      })
-      defn = DoctypeDefinition.from_json(json)
+      }))
       errors = Validation.validate(defn)
       errors.should be_empty
-    end
 
-    it "accepts a valid date field with comparison" do
-      json = %({
+      # accepts a valid date field with comparison
+      defn = DoctypeDefinition.from_json(%({
         "doctype": "WorkOrder",
         "domain": "production",
         "search": "{{ hire_date }}",
         "fields": {
           "hire_date": { "type": "date", "filters": ["comparison"] }
         }
-      })
-      defn = DoctypeDefinition.from_json(json)
+      }))
       errors = Validation.validate(defn)
       errors.should be_empty
-    end
 
-    it "rejects the comparison capability on a dateperiod field" do
-      json = %({
+      # rejects the comparison capability on a dateperiod field
+      defn = DoctypeDefinition.from_json(%({
         "doctype": "WorkOrder",
         "domain": "production",
         "fields": {
           "calendar": { "type": "dateperiod", "filters": ["comparison", "interval"] }
         }
-      })
-      defn = DoctypeDefinition.from_json(json)
+      }))
       errors = Validation.validate(defn)
       errors.any? { |e| e.field == "calendar" && e.message.includes?("comparison") }.should be_true
-    end
 
-    it "accepts a valid duration field with comparison" do
-      json = %({
+      # accepts a valid duration field with comparison
+      defn = DoctypeDefinition.from_json(%({
         "doctype": "WorkOrder",
         "domain": "production",
         "search": "{{ sla }}",
         "fields": {
           "sla": { "type": "duration", "filters": ["comparison"] }
         }
-      })
-      defn = DoctypeDefinition.from_json(json)
+      }))
       errors = Validation.validate(defn)
       errors.should be_empty
-    end
 
-    it "rejects the interval capability on a duration field" do
-      json = %({
+      # rejects the interval capability on a duration field
+      defn = DoctypeDefinition.from_json(%({
         "doctype": "WorkOrder",
         "domain": "production",
         "fields": {
           "sla": { "type": "duration", "filters": ["interval"] }
         }
-      })
-      defn = DoctypeDefinition.from_json(json)
+      }))
       errors = Validation.validate(defn)
       errors.any? { |e| e.field == "sla" && e.message.includes?("interval") && e.message.includes?("duration") }.should be_true
-    end
 
-    # ── Money capability compatibility ──────────────────────────────────
-    #
-    # `currency` is money-specific; `comparison` / `equality` operate on
-    # the numeric value via `facet_money_value_as_numeric`. `interval` and
-    # `membership` are rejected on money (no range or container semantics).
-
-    it "accepts a money field with comparison + currency" do
-      json = %({
+      # `currency` is money-specific. `interval` and `membership` are
+      # rejected on money because money has no range or container semantics.
+      # accepts a money field with comparison + currency
+      defn = DoctypeDefinition.from_json(%({
         "doctype": "WorkOrder",
         "domain": "production",
         "search": "{{ price }}",
         "fields": {
           "price": { "type": "money", "filters": ["comparison", "currency"] }
         }
-      })
-      defn = DoctypeDefinition.from_json(json)
+      }))
       errors = Validation.validate(defn)
       errors.should be_empty
-    end
 
-    it "accepts a money field with the currency capability alone" do
-      json = %({
+      # accepts a money field with the currency capability alone
+      defn = DoctypeDefinition.from_json(%({
         "doctype": "WorkOrder",
         "domain": "production",
         "search": "{{ price }}",
         "fields": {
           "price": { "type": "money", "filters": ["currency"] }
         }
-      })
-      defn = DoctypeDefinition.from_json(json)
+      }))
       errors = Validation.validate(defn)
       errors.should be_empty
-    end
 
-    it "rejects the currency capability on a string field" do
-      json = %({
+      # rejects the currency capability on a string field
+      defn = DoctypeDefinition.from_json(%({
         "doctype": "WorkOrder",
         "domain": "production",
         "fields": {
           "name": { "type": "string", "filters": ["currency"] }
         }
-      })
-      defn = DoctypeDefinition.from_json(json)
+      }))
       errors = Validation.validate(defn)
       errors.any? { |e| e.field == "name" && e.message.includes?("currency") }.should be_true
-    end
 
-    it "rejects the currency capability on an integer field" do
-      json = %({
+      # rejects the currency capability on an integer field
+      defn = DoctypeDefinition.from_json(%({
         "doctype": "WorkOrder",
         "domain": "production",
         "fields": {
           "age": { "type": "integer", "filters": ["currency"] }
         }
-      })
-      defn = DoctypeDefinition.from_json(json)
+      }))
       errors = Validation.validate(defn)
       errors.any? { |e| e.field == "age" && e.message.includes?("currency") }.should be_true
-    end
 
-    it "rejects the currency capability on a period field" do
-      json = %({
+      # rejects the currency capability on a period field
+      defn = DoctypeDefinition.from_json(%({
         "doctype": "WorkOrder",
         "domain": "production",
         "fields": {
           "tenure": { "type": "period", "filters": ["currency"] }
         }
-      })
-      defn = DoctypeDefinition.from_json(json)
+      }))
       errors = Validation.validate(defn)
       errors.any? { |e| e.field == "tenure" && e.message.includes?("currency") }.should be_true
-    end
 
-    it "rejects the interval capability on a money field" do
-      json = %({
+      # rejects the interval capability on a money field
+      defn = DoctypeDefinition.from_json(%({
         "doctype": "WorkOrder",
         "domain": "production",
         "fields": {
           "price": { "type": "money", "filters": ["interval"] }
         }
-      })
-      defn = DoctypeDefinition.from_json(json)
+      }))
       errors = Validation.validate(defn)
       errors.any? { |e| e.field == "price" && e.message.includes?("interval") }.should be_true
-    end
 
-    # ── Array / dictionary membership ───────────────────────────────────
-    #
-    # `membership` is the array-containment capability. It is accepted on
-    # `array` and rejected on `dictionary` (dictionaries are out of scope
-    # for this iteration).
-
-    it "accepts the membership capability on an array field" do
-      json = %({
+      # `membership` is accepted on arrays and rejected on dictionaries
+      # and scalar fields.
+      # accepts the membership capability on an array field
+      defn = DoctypeDefinition.from_json(%({
         "doctype": "WorkOrder",
         "domain": "production",
         "search": "{{ tags }}",
         "fields": {
           "tags": { "type": "array", "items": { "type": "string" }, "filters": ["membership"] }
         }
-      })
-      defn = DoctypeDefinition.from_json(json)
+      }))
       errors = Validation.validate(defn)
       errors.should be_empty
-    end
 
-    it "rejects the membership capability on a dictionary field" do
-      json = %({
+      # rejects the membership capability on a dictionary field
+      defn = DoctypeDefinition.from_json(%({
         "doctype": "WorkOrder",
         "domain": "production",
         "fields": {
           "props": { "type": "dictionary", "values": { "type": "string" }, "filters": ["membership"] }
         }
-      })
-      defn = DoctypeDefinition.from_json(json)
+      }))
       errors = Validation.validate(defn)
       errors.any? { |e| e.field == "props" && e.message.includes?("membership") }.should be_true
-    end
 
-    it "rejects the membership capability on a scalar field" do
-      json = %({
+      # rejects the membership capability on a scalar field
+      defn = DoctypeDefinition.from_json(%({
         "doctype": "WorkOrder",
         "domain": "production",
         "fields": {
           "name": { "type": "string", "filters": ["membership"] }
         }
-      })
-      defn = DoctypeDefinition.from_json(json)
+      }))
       errors = Validation.validate(defn)
       errors.any? { |e| e.field == "name" && e.message.includes?("membership") }.should be_true
     end
@@ -1612,51 +1521,51 @@ module Facet::Doctype
   # ── reference target qualification (F02-01) ──────────────────────
 
   describe "reference target qualification" do
-    it "rejects a bare reference target" do
+    it "validates reference target qualification" do
+      # rejects a bare reference target
       defn = DoctypeDefinition.from_json(ref_target_defn_json(%({"brand": {"type": "reference", "doctype": "Brand"}})))
       errors = Validation.validate(defn)
       errors.size.should eq(1)
-      err = errors.first
-      err.field.should eq("brand")
-      err.code.should eq("schema")
-      err.message.should contain("bare reference target 'Brand'")
-      err.message.should contain("qualified '{domain}.{Doctype}'")
-      err.message.should contain("identity.Person")
-    end
+      error = errors.first
+      error.field.should eq("brand")
+      error.code.should eq("schema")
+      error.message.should contain("bare reference target 'Brand'")
+      error.message.should contain("qualified '{domain}.{Doctype}'")
+      error.message.should contain("identity.Person")
 
-    it "accepts a qualified reference target" do
+      # accepts a qualified reference target
       defn = DoctypeDefinition.from_json(ref_target_defn_json(%({"brand": {"type": "reference", "doctype": "shop.Brand"}})))
-      Validation.validate(defn).should be_empty
-    end
+      errors = Validation.validate(defn)
+      errors.should be_empty
 
-    it "accepts a polymorphic reference (no doctype declared)" do
+      # accepts a polymorphic reference (no doctype declared)
       defn = DoctypeDefinition.from_json(ref_target_defn_json(%({"target": {"type": "reference", "dangling": true}})))
-      Validation.validate(defn).should be_empty
-    end
+      errors = Validation.validate(defn)
+      errors.should be_empty
 
-    it "rejects a bare target nested in array items" do
+      # rejects a bare target nested in array items
       defn = DoctypeDefinition.from_json(ref_target_defn_json(%({"payrolls": {"type": "array", "items": {"type": "reference", "doctype": "Payroll"}}})))
       errors = Validation.validate(defn)
       errors.size.should eq(1)
-      errors.first.field.should eq("payrolls.items")
-      errors.first.message.should contain("bare reference target 'Payroll'")
-    end
+      error = errors.first
+      error.field.should eq("payrolls.items")
+      error.message.should contain("bare reference target 'Payroll'")
 
-    it "rejects a bare target nested in object properties" do
+      # rejects a bare target nested in object properties
       defn = DoctypeDefinition.from_json(ref_target_defn_json(%({"meta": {"type": "object", "properties": {"owner": {"type": "reference", "doctype": "Owner"}}}})))
       errors = Validation.validate(defn)
       errors.size.should eq(1)
-      errors.first.field.should eq("meta.owner")
-    end
+      error = errors.first
+      error.field.should eq("meta.owner")
 
-    it "rejects a bare target nested in dictionary values" do
+      # rejects a bare target nested in dictionary values
       defn = DoctypeDefinition.from_json(ref_target_defn_json(%({"ext": {"type": "dictionary", "values": {"type": "reference", "doctype": "Extra"}}})))
       errors = Validation.validate(defn)
       errors.size.should eq(1)
-      errors.first.field.should eq("ext.values")
-    end
+      error = errors.first
+      error.field.should eq("ext.values")
 
-    it "rejects an implicit reference (doctype without type) with a bare target" do
+      # rejects an implicit reference (doctype without type) with a bare target
       defn = DoctypeDefinition.from_json(ref_target_defn_json(%({"brand": {"doctype": "Brand"}})))
       errors = Validation.validate(defn)
       errors.any? { |e| e.field == "brand" && e.message.includes?("bare reference target 'Brand'") }.should be_true

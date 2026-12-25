@@ -6,6 +6,7 @@ require "base64"
 require "openssl"
 require "jwt"
 require "../config"
+require "../util/jwk"
 require "./replay_cache"
 
 module Facet
@@ -307,93 +308,13 @@ module Facet
       # construction in `JWT::JWKS::JWK#jwk_ec_to_pem` but operates directly
       # on the raw parsed JSON (the JWK struct requires `kid`, which DPoP
       # proofs do not carry — the binding is by thumbprint, not `kid`).
+      # DER/PEM encoding is shared with OIDC through `Util::Jwk`.
       private def self.jwk_to_ec_pem(jwk : Hash(String, JSON::Any)) : String
         x_b64 = jwk["x"]?.try(&.as_s?)
         y_b64 = jwk["y"]?.try(&.as_s?)
         raise Error.new("invalid_dpop_proof", "DPoP jwk missing x/y coordinates") unless x_b64 && y_b64
 
-        x_bytes = Base64.decode(x_b64)
-        y_bytes = Base64.decode(y_b64)
-
-        # Uncompressed point: 0x04 || x || y
-        point = Bytes.new(1 + x_bytes.size + y_bytes.size)
-        point[0] = 0x04_u8
-        x_bytes.copy_to(point + 1)
-        y_bytes.copy_to(point + 1 + x_bytes.size)
-
-        # SubjectPublicKeyInfo DER for id-ecPublicKey + prime256v1.
-        der = build_ec_public_key_der(point)
-        pem_encode_public_key(der)
-      end
-
-      # SubjectPublicKeyInfo DER for EC P-256. OIDs are fixed:
-      # id-ecPublicKey = 1.2.840.10045.2.1
-      # prime256v1     = 1.2.840.10045.3.1.7
-      EC_PUBLIC_KEY_OID = Bytes[0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01]
-      P256_CURVE_OID    = Bytes[0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07]
-
-      private def self.build_ec_public_key_der(point : Bytes) : Bytes
-        alg_id_content = Bytes.new(EC_PUBLIC_KEY_OID.size + P256_CURVE_OID.size)
-        EC_PUBLIC_KEY_OID.copy_to(alg_id_content)
-        P256_CURVE_OID.copy_to(alg_id_content + EC_PUBLIC_KEY_OID.size)
-        alg_id = encode_der_sequence(alg_id_content)
-
-        bit_string_content = Bytes.new(1 + point.size)
-        bit_string_content[0] = 0x00_u8
-        point.copy_to(bit_string_content + 1)
-        bit_string = encode_der_bitstring(bit_string_content)
-
-        spki_content = Bytes.new(alg_id.size + bit_string.size)
-        alg_id.copy_to(spki_content)
-        bit_string.copy_to(spki_content + alg_id.size)
-        encode_der_sequence(spki_content)
-      end
-
-      private def self.encode_der_sequence(content : Bytes) : Bytes
-        encode_der_tlv(0x30, content)
-      end
-
-      private def self.encode_der_bitstring(content : Bytes) : Bytes
-        encode_der_tlv(0x03, content)
-      end
-
-      private def self.encode_der_tlv(tag : UInt8, content : Bytes) : Bytes
-        length = content.size
-        if length < 128
-          result = Bytes.new(2 + length)
-          result[0] = tag
-          result[1] = length.to_u8
-          content.copy_to(result + 2)
-          return result
-        end
-        byte_count = 0
-        temp = length
-        while temp > 0
-          byte_count += 1
-          temp >>= 8
-        end
-        result = Bytes.new(1 + 1 + byte_count + length)
-        result[0] = tag
-        result[1] = (0x80 | byte_count).to_u8
-        byte_count.times do |i|
-          result[2 + byte_count - 1 - i] = (length & 0xFF).to_u8
-          length >>= 8
-        end
-        content.copy_to(result + 2 + byte_count)
-        result
-      end
-
-      private def self.pem_encode_public_key(der : Bytes) : String
-        b64 = Base64.strict_encode(der)
-        lines = ["-----BEGIN PUBLIC KEY-----"]
-        offset = 0
-        while offset < b64.size
-          line_length = Math.min(64, b64.size - offset)
-          lines << b64[offset, line_length]
-          offset += line_length
-        end
-        lines << "-----END PUBLIC KEY-----"
-        lines.join("\n") + "\n"
+        Util::Jwk.ec_public_key_pem(Base64.decode(x_b64), Base64.decode(y_b64))
       end
 
       # Extracts a string claim, raising `invalid_claim` when missing or

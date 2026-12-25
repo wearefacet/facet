@@ -11,6 +11,7 @@ require "../mutation/client"
 require "../mutation/json_diff"
 require "../document/update"
 require "../util/script_helpers"
+require "../util/qualified_ref"
 require "../event/publisher"
 require "../hooks/definition"
 require "../replication/activation_backfill"
@@ -313,8 +314,9 @@ module Facet
       end
 
       private def self.split_qualified(qualified : String) : {String?, String?}
-        parts = qualified.split('.', 2)
-        parts.size == 2 ? {parts[0], parts[1]} : {nil, nil}
+        split = Util::QualifiedRef.split_doctype?(qualified)
+        return {nil, nil} unless split
+        {split[0], split[1]}
       end
 
       private def self.live_domain?(db : DB::Connection, domain : String) : Bool

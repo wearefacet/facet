@@ -30,7 +30,7 @@ private def setup_doctype_with_poisoned_search(db, domain, doctype, count) : Arr
       "domain_name": {"type": "string"}
     }
   })
-  expect_create_success(Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system))
+  create_doctype_service(db, create_schema)
 
   ids = [] of String
   count.times do |i|
@@ -98,7 +98,7 @@ private def definition_row(db, qualified) : {String, Int64}
 end
 
 module Facet::Doctype::Reproject
-  describe Reproject do
+  describe Reproject, tags: "db" do
     it "writes no mutation rows and leaves state and updated_at untouched" do
       with_temp_doctype("reprojectnomut") do |db, domain, doctype|
         ids = setup_doctype_with_poisoned_search(db, domain, doctype, 2)
@@ -176,7 +176,7 @@ module Facet::Doctype::Reproject
       end
     end
 
-    it "stops mid-run when a newer run owns the cancel key" do
+    it "stops mid-run when a newer run owns the cancel key", tags: "redis" do
       with_temp_doctype("reprojectcancel") do |db, domain, doctype|
         ids = setup_doctype_with_poisoned_search(db, domain, doctype, 2)
         qualified = "#{domain}.#{doctype}"
@@ -197,7 +197,7 @@ module Facet::Doctype::Reproject
       end
     end
 
-    it "runs to completion when the run owns the cancel key" do
+    it "runs to completion when the run owns the cancel key", tags: "redis" do
       with_temp_doctype("reprojectown") do |db, domain, doctype|
         ids = setup_doctype_with_poisoned_search(db, domain, doctype, 2)
         qualified = "#{domain}.#{doctype}"
@@ -328,16 +328,14 @@ module Facet::Doctype::Reproject
     it "returns ServiceError 404 when the doctype does not exist" do
       with_db do |db|
         result = Reproject.call(db, "nonexistent.Doctype", workers: 1) { |_| }
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(404)
+        expect_service_error(result, 404)
       end
     end
 
     it "returns ServiceError 400 when the qualified doctype is malformed" do
       with_db do |db|
         result = Reproject.call(db, "noDotSeparator", workers: 1) { |_| }
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(400)
+        expect_service_error(result, 400)
       end
     end
 

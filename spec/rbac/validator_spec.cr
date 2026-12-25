@@ -9,7 +9,7 @@ require "../../src/rbac"
 # - `owner` — string with only the `equality` filter declared,
 # - `title` — string with only `text_search`,
 # - `level` — enum with `equality` + `comparison`.
-def build_named_scope_definition(scopes : Hash(String, Hash(String, String | Array(String)))) : Facet::Doctype::DoctypeDefinition
+private def build_named_scope_definition(scopes : Hash(String, Hash(String, String | Array(String)))) : Facet::Doctype::DoctypeDefinition
   string_type = Facet::Doctype::FieldType.parse("string")
   enum_type = Facet::Doctype::FieldType.parse("enum")
   Facet::Doctype::DoctypeDefinition.new(
@@ -30,7 +30,7 @@ end
 # Same shape as `build_named_scope_definition`, plus an `array` container
 # field with the membership capability, for the container value-matrix
 # specs. Scopes are set by the caller.
-def build_container_scope_definition : Facet::Doctype::DoctypeDefinition
+private def build_container_scope_definition : Facet::Doctype::DoctypeDefinition
   array_type = Facet::Doctype::FieldType.parse("array")
   Facet::Doctype::DoctypeDefinition.new(
     doctype: "Thing",
@@ -50,7 +50,7 @@ end
 # an array container (membership), a collection reference and a
 # single-value reference (equality). Exercises the compiler-owned
 # admission matrix end to end.
-def build_scope_capability_definition(scopes : Hash(String, Hash(String, String | Array(String)))) : Facet::Doctype::DoctypeDefinition
+private def build_scope_capability_definition(scopes : Hash(String, Hash(String, String | Array(String)))) : Facet::Doctype::DoctypeDefinition
   string_type = Facet::Doctype::FieldType.parse("string")
   longtext_type = Facet::Doctype::FieldType.parse("longtext")
   enum_type = Facet::Doctype::FieldType.parse("enum")
@@ -85,7 +85,7 @@ end
 # Registers a sidecar doctype in `core` (with a `mine` named scope) and an
 # `hr.Employee` host doctype whose `sidecars` map targets that sidecar.
 # Returns `{sidecar_doctype, sidecar_id}`.
-def register_hr_host_with_core_sidecar(db : DB::Connection) : {String, String}
+private def register_hr_host_with_core_sidecar(db : DB::Connection) : {String, String}
   ensure_domain(db, "core")
   ensure_domain(db, "hr")
   sidecar_doctype = "Side#{unique_suffix}"
@@ -124,252 +124,179 @@ module Facet::RBAC
   describe Validator do
     # ── validate_permissions ───────────────────────────────────────────────
 
-    describe ".validate_permissions" do
-      it "passes valid permissions without scopes" do
-        perms = [
-          JSON.parse(%({"action": "read", "on": "crm.Project"})),
-          JSON.parse(%({"action": "update", "on": "crm.Project.Comment"})),
-        ]
-        errors = [] of Facet::ValidationError
+    describe ".validate_permissions", tags: "db" do
+      it "validates permission content by case" do
         with_db do |db|
+          # passes valid permissions without scopes
+          perms = [
+            JSON.parse(%({"action": "read", "on": "crm.Project"})),
+            JSON.parse(%({"action": "update", "on": "crm.Project.Comment"})),
+          ]
+          errors = [] of Facet::ValidationError
           Validator.validate_permissions(perms, db, errors)
+          errors.should be_empty
+
+          # collects error when permission is missing action
+          perms = [JSON.parse(%({"on": "crm.Project"}))]
+          errors = [] of Facet::ValidationError
+          Validator.validate_permissions(perms, db, errors)
+          errors.size.should eq(1)
+          errors.first.message.should contain("Permission #0")
+          errors.first.message.should contain("action")
+
+          # collects error when permission is missing on
+          perms = [JSON.parse(%({"action": "read"}))]
+          errors = [] of Facet::ValidationError
+          Validator.validate_permissions(perms, db, errors)
+          errors.size.should eq(1)
+          errors.first.message.should contain("Permission #0")
+          errors.first.message.should contain("on")
+
+          # collects error for invalid domain format
+          perms = [JSON.parse(%({"action": "read", "on": "Crm.Project"}))]
+          errors = [] of Facet::ValidationError
+          Validator.validate_permissions(perms, db, errors)
+          errors.any? { |e| e.message.includes?("domain") && e.message.includes?("Crm") }.should be_true
+
+          # allows a hyphenated domain
+          perms = [JSON.parse(%({"action": "read", "on": "qa-final.WorkItem"}))]
+          errors = [] of Facet::ValidationError
+          Validator.validate_permissions(perms, db, errors)
+          errors.should be_empty
+
+          # collects error for an underscored domain
+          perms = [JSON.parse(%({"action": "read", "on": "foo_bar.Project"}))]
+          errors = [] of Facet::ValidationError
+          Validator.validate_permissions(perms, db, errors)
+          errors.any? { |e| e.message.includes?("domain") && e.message.includes?("foo_bar") }.should be_true
+
+          # collects error for invalid path segment
+          perms = [JSON.parse(%({"action": "read", "on": "crm.project"}))]
+          errors = [] of Facet::ValidationError
+          Validator.validate_permissions(perms, db, errors)
+          errors.any? { |e| e.message.includes?("path segment") && e.message.includes?("project") }.should be_true
+          errors.any?(&.message.includes?("bare domain")).should be_true
+
+          # allows the bare domain form (domain-wide scope)
+          perms = [JSON.parse(%({"action": "read", "on": "crm"}))]
+          errors = [] of Facet::ValidationError
+          Validator.validate_permissions(perms, db, errors)
+          errors.should be_empty
+
+          # collects error for wildcard domain without wildcard path
+          perms = [JSON.parse(%({"action": "read", "on": "*.Project"}))]
+          errors = [] of Facet::ValidationError
+          Validator.validate_permissions(perms, db, errors)
+          errors.any?(&.message.includes?("wildcard domain")).should be_true
+
+          # allows wildcard domain with wildcard path
+          perms = [JSON.parse(%({"action": "read", "on": "*.*"}))]
+          errors = [] of Facet::ValidationError
+          Validator.validate_permissions(perms, db, errors)
+          errors.should be_empty
+
+          # rejects the grant-only 'write' action and names the fix
+          perms = [JSON.parse(%({"action": "write", "on": "crm.Project"}))]
+          errors = [] of Facet::ValidationError
+          Validator.validate_permissions(perms, db, errors)
+          errors.size.should eq(1)
+          errors.first.message.should contain("Permission #0")
+          errors.first.message.should contain("'write' is not a role action")
+          errors.first.message.should contain("read, create, update, delete")
+          errors.first.message.should contain("use 'create/update'")
+
+          # allows a named action on a role line
+          perms = [JSON.parse(%({"action": "approve", "on": "crm.Project"}))]
+          errors = [] of Facet::ValidationError
+          Validator.validate_permissions(perms, db, errors)
+          errors.should be_empty
+
+          # allows the $all scope unconditionally (no doctype lookup)
+          perms = [JSON.parse(%({"action": "read", "on": "crm.Project", "scope": "$all"}))]
+          errors = [] of Facet::ValidationError
+          Validator.validate_permissions(perms, db, errors)
+          errors.should be_empty
+
+          # rejects a named scope alias when the doctype is not registered
+          perms = [JSON.parse(%({"action": "read", "on": "crm.Project", "scope": "$mine"}))]
+          errors = [] of Facet::ValidationError
+          Validator.validate_permissions(perms, db, errors)
+          errors.any?(&.message.includes?("not registered")).should be_true
         end
-        errors.should be_empty
       end
 
-      it "collects error when permission is missing action" do
-        perms = [JSON.parse(%({"on": "crm.Project"}))]
-        errors = [] of Facet::ValidationError
-        with_db do |db|
-          Validator.validate_permissions(perms, db, errors)
-        end
-        errors.size.should eq(1)
-        errors.first.message.should contain("Permission #0")
-        errors.first.message.should contain("action")
-      end
-
-      it "collects error when permission is missing on" do
-        perms = [JSON.parse(%({"action": "read"}))]
-        errors = [] of Facet::ValidationError
-        with_db do |db|
-          Validator.validate_permissions(perms, db, errors)
-        end
-        errors.size.should eq(1)
-        errors.first.message.should contain("Permission #0")
-        errors.first.message.should contain("on")
-      end
-
-      it "collects error for invalid domain format" do
-        perms = [JSON.parse(%({"action": "read", "on": "Crm.Project"}))]
-        errors = [] of Facet::ValidationError
-        with_db do |db|
-          Validator.validate_permissions(perms, db, errors)
-        end
-        errors.any? { |e| e.message.includes?("domain") && e.message.includes?("Crm") }.should be_true
-      end
-
-      it "allows a hyphenated domain" do
-        perms = [JSON.parse(%({"action": "read", "on": "qa-final.WorkItem"}))]
-        errors = [] of Facet::ValidationError
-        with_db do |db|
-          Validator.validate_permissions(perms, db, errors)
-        end
-        errors.should be_empty
-      end
-
-      it "collects error for an underscored domain" do
-        perms = [JSON.parse(%({"action": "read", "on": "foo_bar.Project"}))]
-        errors = [] of Facet::ValidationError
-        with_db do |db|
-          Validator.validate_permissions(perms, db, errors)
-        end
-        errors.any? { |e| e.message.includes?("domain") && e.message.includes?("foo_bar") }.should be_true
-      end
-
-      it "collects error for invalid path segment" do
-        perms = [JSON.parse(%({"action": "read", "on": "crm.project"}))]
-        errors = [] of Facet::ValidationError
-        with_db do |db|
-          Validator.validate_permissions(perms, db, errors)
-        end
-        errors.any? { |e| e.message.includes?("path segment") && e.message.includes?("project") }.should be_true
-        errors.any?(&.message.includes?("bare domain")).should be_true
-      end
-
-      it "allows the bare domain form (domain-wide scope)" do
-        perms = [JSON.parse(%({"action": "read", "on": "crm"}))]
-        errors = [] of Facet::ValidationError
-        with_db do |db|
-          Validator.validate_permissions(perms, db, errors)
-        end
-        errors.should be_empty
-      end
-
-      it "collects error for wildcard domain without wildcard path" do
-        perms = [JSON.parse(%({"action": "read", "on": "*.Project"}))]
-        errors = [] of Facet::ValidationError
-        with_db do |db|
-          Validator.validate_permissions(perms, db, errors)
-        end
-        errors.any?(&.message.includes?("wildcard domain")).should be_true
-      end
-
-      it "allows wildcard domain with wildcard path" do
-        perms = [JSON.parse(%({"action": "read", "on": "*.*"}))]
-        errors = [] of Facet::ValidationError
-        with_db do |db|
-          Validator.validate_permissions(perms, db, errors)
-        end
-        errors.should be_empty
-      end
-
-      it "rejects the grant-only 'write' action and names the fix" do
-        perms = [JSON.parse(%({"action": "write", "on": "crm.Project"}))]
-        errors = [] of Facet::ValidationError
-        with_db do |db|
-          Validator.validate_permissions(perms, db, errors)
-        end
-        errors.size.should eq(1)
-        errors.first.message.should contain("Permission #0")
-        errors.first.message.should contain("'write' is not a role action")
-        errors.first.message.should contain("read, create, update, delete")
-        errors.first.message.should contain("use 'create/update'")
-      end
-
-      it "allows a named action on a role line" do
-        perms = [JSON.parse(%({"action": "approve", "on": "crm.Project"}))]
-        errors = [] of Facet::ValidationError
-        with_db do |db|
-          Validator.validate_permissions(perms, db, errors)
-        end
-        errors.should be_empty
-      end
-
-      it "allows the $all scope unconditionally (no doctype lookup)" do
-        perms = [JSON.parse(%({"action": "read", "on": "crm.Project", "scope": "$all"}))]
-        errors = [] of Facet::ValidationError
-        with_db do |db|
-          Validator.validate_permissions(perms, db, errors)
-        end
-        errors.should be_empty
-      end
-
-      it "rejects a named scope alias when the doctype is not registered" do
-        perms = [JSON.parse(%({"action": "read", "on": "crm.Project", "scope": "$mine"}))]
-        errors = [] of Facet::ValidationError
-        with_db do |db|
-          Validator.validate_permissions(perms, db, errors)
-        end
-        errors.any?(&.message.includes?("not registered")).should be_true
-      end
-
-      it "rejects a named scope alias when the doctype declares no scopes" do
-        perms = [JSON.parse(%({"action": "read", "on": "crm.Project", "scope": "$mine"}))]
-        errors = [] of Facet::ValidationError
+      it "validates aliases on registered doctypes by case" do
         with_db do |db|
           ensure_domain(db, "crm")
-          # Register a `crm.Project` doctype with no `scopes:` block.
-          defn_json = %({"doctype": "Project", "domain": "crm", "fields": {"name": {"type": "string"}}})
-          Facet::Document::Create.call(
-            db, "core", "DocType", defn_json, Facet::RBAC::AuthContext.system
+
+          # rejects a named scope alias when the doctype declares no scopes
+          defn_json = %({"doctype": "ProjectNoScopes", "domain": "crm", "fields": {"name": {"type": "string"}}})
+          expect_create_success(
+            Facet::Document::Create.call(db, "core", "DocType", defn_json, Facet::RBAC::AuthContext.system)
           )
+          perms = [JSON.parse(%({"action": "read", "on": "crm.ProjectNoScopes", "scope": "$mine"}))]
+          errors = [] of Facet::ValidationError
           Validator.validate_permissions(perms, db, errors)
+          errors.any? { |e| e.message.includes?("$mine") && e.message.includes?("not declared") }.should be_true
+
+          # accepts a named scope alias when the doctype declares it
+          defn_json = %({"doctype": "ProjectMine", "domain": "crm", "fields": {"owner_id": {"type": "string"}}, "scopes": {"mine": {"where": {"owner_id": "$self"}}}})
+          expect_create_success(
+            Facet::Document::Create.call(db, "core", "DocType", defn_json, Facet::RBAC::AuthContext.system)
+          )
+          perms = [JSON.parse(%({"action": "read", "on": "crm.ProjectMine", "scope": "$mine"}))]
+          errors = [] of Facet::ValidationError
+          Validator.validate_permissions(perms, db, errors)
+          errors.should be_empty
+
+          # accepts every alias in a multi-scope array permission when declared
+          defn_json = %({"doctype": "ProjectMulti", "domain": "crm", "fields": {"owner_id": {"type": "string"}}, "scopes": {"mine": {"where": {"owner_id": "$self"}}, "global": {"where": {"owner_id": "$null"}}}})
+          expect_create_success(
+            Facet::Document::Create.call(db, "core", "DocType", defn_json, Facet::RBAC::AuthContext.system)
+          )
+          perms = [JSON.parse(%({"action": "read", "on": "crm.ProjectMulti", "scope": ["$mine", "$global"]}))]
+          errors = [] of Facet::ValidationError
+          Validator.validate_permissions(perms, db, errors)
+          errors.should be_empty
+
+          # rejects a multi-scope permission when one alias is undeclared
+          defn_json = %({"doctype": "ProjectGhost", "domain": "crm", "fields": {"owner_id": {"type": "string"}}, "scopes": {"mine": {"where": {"owner_id": "$self"}}}})
+          expect_create_success(
+            Facet::Document::Create.call(db, "core", "DocType", defn_json, Facet::RBAC::AuthContext.system)
+          )
+          perms = [JSON.parse(%({"action": "read", "on": "crm.ProjectGhost", "scope": ["$mine", "$ghost"]}))]
+          errors = [] of Facet::ValidationError
+          Validator.validate_permissions(perms, db, errors)
+          errors.any? { |e| e.message.includes?("$ghost") && e.message.includes?("not declared") }.should be_true
+          errors.none? { |e| e.message.includes?("$mine") && e.message.includes?("not declared") }.should be_true
         end
-        errors.any? { |e| e.message.includes?("$mine") && e.message.includes?("not declared") }.should be_true
       end
 
-      it "accepts a named scope alias when the doctype declares it" do
-        perms = [JSON.parse(%({"action": "read", "on": "crm.Project", "scope": "$mine"}))]
-        errors = [] of Facet::ValidationError
+      it "checks sidecar targets with a shared fixture" do
         with_db do |db|
-          ensure_domain(db, "crm")
-          defn_json = %({
-            "doctype": "Project",
-            "domain": "crm",
-            "fields": {"owner_id": {"type": "string"}},
-            "scopes": {"mine": {"where": {"owner_id": "$self"}}}
-          })
-          Facet::Document::Create.call(
-            db, "core", "DocType", defn_json, Facet::RBAC::AuthContext.system
-          )
-          Validator.validate_permissions(perms, db, errors)
-        end
-        errors.should be_empty
-      end
+          sidecar_doctype, sidecar_id = register_hr_host_with_core_sidecar(db)
+          nested_target = "hr.Employee.#{sidecar_doctype}"
 
-      it "accepts every alias in a multi-scope array permission when declared" do
-        perms = [JSON.parse(%({"action": "read", "on": "crm.Project", "scope": ["$mine", "$global"]}))]
-        errors = [] of Facet::ValidationError
-        with_db do |db|
-          ensure_domain(db, "crm")
-          defn_json = %({
-            "doctype": "Project",
-            "domain": "crm",
-            "fields": {"owner_id": {"type": "string"}},
-            "scopes": {
-              "mine":   {"where": {"owner_id": "$self"}},
-              "global": {"where": {"owner_id": "$null"}}
-            }
-          })
-          Facet::Document::Create.call(
-            db, "core", "DocType", defn_json, Facet::RBAC::AuthContext.system
-          )
-          Validator.validate_permissions(perms, db, errors)
-        end
-        errors.should be_empty
-      end
-
-      it "rejects a multi-scope permission when one alias is undeclared" do
-        perms = [JSON.parse(%({"action": "read", "on": "crm.Project", "scope": ["$mine", "$ghost"]}))]
-        errors = [] of Facet::ValidationError
-        with_db do |db|
-          ensure_domain(db, "crm")
-          defn_json = %({
-            "doctype": "Project",
-            "domain": "crm",
-            "fields": {"owner_id": {"type": "string"}},
-            "scopes": {"mine": {"where": {"owner_id": "$self"}}}
-          })
-          Facet::Document::Create.call(
-            db, "core", "DocType", defn_json, Facet::RBAC::AuthContext.system
-          )
-          Validator.validate_permissions(perms, db, errors)
-        end
-        errors.any? { |e| e.message.includes?("$ghost") && e.message.includes?("not declared") }.should be_true
-        errors.none? { |e| e.message.includes?("$mine") && e.message.includes?("not declared") }.should be_true
-      end
-
-      it "rejects a named scope on a cross-domain sidecar target" do
-        errors = [] of Facet::ValidationError
-        with_db do |db|
-          sidecar_doctype, _sidecar_id = register_hr_host_with_core_sidecar(db)
-          target = "hr.Employee.#{sidecar_doctype}"
-          perms = [JSON.parse(%({"action": "read", "on": "#{target}", "scope": "$mine"}))]
+          # rejects a named scope on a cross-domain sidecar target
+          perms = [JSON.parse(%({"action": "read", "on": "#{nested_target}", "scope": "$mine"}))]
+          errors = [] of Facet::ValidationError
           Validator.validate_permissions(perms, db, errors)
           errors.size.should eq(1)
           errors.first.message.should contain("scope is not supported on sidecar target")
-          errors.first.message.should contain(target)
-        end
-      end
+          errors.first.message.should contain(nested_target)
 
-      it "keeps an unscoped cross-domain sidecar grant valid" do
-        errors = [] of Facet::ValidationError
-        with_db do |db|
-          sidecar_doctype, _sidecar_id = register_hr_host_with_core_sidecar(db)
-          perms = [JSON.parse(%({"action": "read", "on": "hr.Employee.#{sidecar_doctype}"}))]
+          # keeps an unscoped cross-domain sidecar grant valid
+          perms = [JSON.parse(%({"action": "read", "on": "#{nested_target}"}))]
+          errors = [] of Facet::ValidationError
           Validator.validate_permissions(perms, db, errors)
-        end
-        errors.should be_empty
-      end
+          errors.should be_empty
 
-      it "keeps a named scope on the flat sidecar doctype valid" do
-        errors = [] of Facet::ValidationError
-        with_db do |db|
-          _sidecar_doctype, sidecar_id = register_hr_host_with_core_sidecar(db)
+          # keeps a named scope on the flat sidecar doctype valid
           perms = [JSON.parse(%({"action": "read", "on": "#{sidecar_id}", "scope": "$mine"}))]
+          errors = [] of Facet::ValidationError
           Validator.validate_permissions(perms, db, errors)
+          errors.should be_empty
         end
-        errors.should be_empty
       end
 
       it "rejects a scoped path when a sidecar and a child share a leaf name" do
@@ -453,7 +380,8 @@ module Facet::RBAC
     # ── scoped_create_warnings (the scoped-create lint) ────────────────
 
     describe ".scoped_create_warnings_for" do
-      it "warns for a scoped create permission" do
+      it "collects warning cases" do
+        # warns for a scoped create permission
         perms = [JSON.parse(%({"action": "create", "on": "core.Domain", "scope": ["$domain_editor"]}))]
         warnings = Validator.scoped_create_warnings_for(perms)
         warnings.size.should eq(1)
@@ -462,43 +390,35 @@ module Facet::RBAC
         warnings.first.message.should contain("not enforced")
         warnings.first.message.should contain("ctx.actor.scope")
         warnings.first.code.should eq("rbac")
-      end
 
-      it "warns for the legacy single-string scope form" do
+        # warns for the legacy single-string scope form
         perms = [JSON.parse(%({"action": "create", "on": "core.DocumentView", "scope": "$domain_editor"}))]
         warnings = Validator.scoped_create_warnings_for(perms)
         warnings.size.should eq(1)
-      end
 
-      it "does not warn for an unrestricted create permission" do
-        perms = [
-          JSON.parse(%({"action": "create", "on": "core.Domain"})),
-        ]
+        # does not warn for an unrestricted create permission
+        perms = [JSON.parse(%({"action": "create", "on": "core.Domain"}))]
         Validator.scoped_create_warnings_for(perms).should be_empty
-      end
 
-      it "does not warn for an explicit $all create permission" do
+        # does not warn for an explicit $all create permission
         perms = [
           JSON.parse(%({"action": "create", "on": "core.Domain", "scope": "$all"})),
           JSON.parse(%({"action": "create", "on": "core.Domain", "scope": ["$all", "$mine"]})),
         ]
         Validator.scoped_create_warnings_for(perms).should be_empty
-      end
 
-      it "does not warn for scoped read or update permissions" do
+        # does not warn for scoped read or update permissions
         perms = [
           JSON.parse(%({"action": "read", "on": "core.Comment", "scope": ["$mine"]})),
           JSON.parse(%({"action": "update", "on": "core.Comment", "scope": ["$mine"]})),
         ]
         Validator.scoped_create_warnings_for(perms).should be_empty
-      end
 
-      it "does not warn for a wildcard action with a scope" do
+        # does not warn for a wildcard action with a scope
         perms = [JSON.parse(%({"action": "*", "on": "crm.Project", "scope": ["$mine"]}))]
         Validator.scoped_create_warnings_for(perms).should be_empty
-      end
 
-      it "skips malformed lines and warns on the valid scoped create" do
+        # skips malformed lines and warns on the valid scoped create
         perms = [
           JSON.parse(%({"on": "core.Domain"})),
           JSON.parse(%({"action": "create", "on": "core.SchematicLayout", "scope": ["$domain_editor"]})),
@@ -512,96 +432,110 @@ module Facet::RBAC
     # ── validate_named_scopes (operator / value grammar) ───────────────
 
     describe ".validate_named_scopes" do
-      it "accepts an operator valid for the field's declared filters" do
+      it "checks operator and value grammar by case" do
+        no_sets = {} of String => ContextSet
+        teams_by_id = {"my_teams" => ContextSet.new(
+          name: "my_teams", from: "T",
+          where: {"account" => "$self"} of String => String | Array(String),
+          select_field: "id",
+        )}
+        teams_by_name = {"my_teams" => ContextSet.new(
+          name: "my_teams", from: "T",
+          where: {"account" => "$self"} of String => String | Array(String),
+          select_field: "name",
+        )}
+
+        # accepts an operator valid for the field's declared filters
         defn = build_named_scope_definition({"by_title" => {"title__starts_with" => "Eng"} of String => String | Array(String)} of String => Hash(String, String | Array(String)))
         errors = [] of Facet::ValidationError
-        Validator.validate_named_scopes(defn, {} of String => ContextSet, errors)
+        Validator.validate_named_scopes(defn, no_sets, errors)
         errors.should be_empty
-      end
 
-      it "rejects an operator outside the field's declared filters" do
+        # rejects an operator outside the field's declared filters
         defn = build_named_scope_definition({"by_owner" => {"owner__gt" => "a"} of String => String | Array(String)} of String => Hash(String, String | Array(String)))
         errors = [] of Facet::ValidationError
-        Validator.validate_named_scopes(defn, {} of String => ContextSet, errors)
+        Validator.validate_named_scopes(defn, no_sets, errors)
         errors.any? { |e| e.message.includes?("__gt") && e.message.includes?("owner") }.should be_true
-      end
 
-      it "rejects an unknown operator suffix" do
+        # rejects an unknown operator suffix
         defn = build_named_scope_definition({"bad" => {"owner__frobnicate" => "a"} of String => String | Array(String)} of String => Hash(String, String | Array(String)))
         errors = [] of Facet::ValidationError
-        Validator.validate_named_scopes(defn, {} of String => ContextSet, errors)
+        Validator.validate_named_scopes(defn, no_sets, errors)
         errors.size.should eq(1)
-        errors[0].message.includes?("not a valid predicate").should be_true
-      end
+        errors.first.message.should contain("not a valid predicate")
 
-      it "rejects a field that does not exist after suffix stripping" do
+        # rejects a field that does not exist after suffix stripping
         defn = build_named_scope_definition({"ghost" => {"missing__eq" => "a"} of String => String | Array(String)} of String => Hash(String, String | Array(String)))
         errors = [] of Facet::ValidationError
-        Validator.validate_named_scopes(defn, {} of String => ContextSet, errors)
+        Validator.validate_named_scopes(defn, no_sets, errors)
         errors.any?(&.message.includes?("missing")).should be_true
-      end
 
-      it "accepts $organizational_unit as a value" do
+        # accepts $organizational_unit as a value
         defn = build_named_scope_definition({"my_ou" => {"owner" => "$organizational_unit"} of String => String | Array(String)} of String => Hash(String, String | Array(String)))
         errors = [] of Facet::ValidationError
-        Validator.validate_named_scopes(defn, {} of String => ContextSet, errors)
+        Validator.validate_named_scopes(defn, no_sets, errors)
         errors.should be_empty
-      end
 
-      it "rejects $null combined with ne" do
+        # rejects $null combined with ne
         defn = build_named_scope_definition({"unassigned" => {"owner__ne" => "$null"} of String => String | Array(String)} of String => Hash(String, String | Array(String)))
         errors = [] of Facet::ValidationError
-        Validator.validate_named_scopes(defn, {} of String => ContextSet, errors)
+        Validator.validate_named_scopes(defn, no_sets, errors)
         errors.any? { |e| e.message.includes?("$null") && e.message.includes?("eq") }.should be_true
-      end
 
-      it "accepts $null combined with eq" do
+        # accepts $null combined with eq
         defn = build_named_scope_definition({"unassigned" => {"owner" => "$null"} of String => String | Array(String)} of String => Hash(String, String | Array(String)))
         errors = [] of Facet::ValidationError
-        Validator.validate_named_scopes(defn, {} of String => ContextSet, errors)
+        Validator.validate_named_scopes(defn, no_sets, errors)
         errors.should be_empty
-      end
 
-      it "rejects a context-set value under a comparison operator" do
-        sets = {"my_teams" => ContextSet.new(name: "my_teams", from: "T", where: {"account" => "$self"} of String => String | Array(String), select_field: "id")}
+        # rejects a context-set value under a comparison operator
         defn = build_named_scope_definition({"by_team" => {"owner__gt" => "$my_teams"} of String => String | Array(String)} of String => Hash(String, String | Array(String)))
         errors = [] of Facet::ValidationError
-        Validator.validate_named_scopes(defn, sets, errors)
-        errors.any? { |e| e.message.includes?("eq/ne/match/starts_with") }.should be_true
-      end
+        Validator.validate_named_scopes(defn, teams_by_id, errors)
+        errors.any?(&.message.includes?("eq/ne/match/starts_with")).should be_true
 
-      it "accepts a context-set value under match" do
-        sets = {"my_teams" => ContextSet.new(name: "my_teams", from: "T", where: {"account" => "$self"} of String => String | Array(String), select_field: "name")}
+        # accepts a context-set value under match
         defn = build_named_scope_definition({"by_team" => {"title__match" => "$my_teams"} of String => String | Array(String)} of String => Hash(String, String | Array(String)))
         errors = [] of Facet::ValidationError
-        Validator.validate_named_scopes(defn, sets, errors)
+        Validator.validate_named_scopes(defn, teams_by_name, errors)
         errors.should be_empty
-      end
 
-      it "rejects an undeclared context-set reference" do
+        # rejects an undeclared context-set reference
         defn = build_named_scope_definition({"by_team" => {"owner" => "$ghost"} of String => String | Array(String)} of String => Hash(String, String | Array(String)))
         errors = [] of Facet::ValidationError
-        Validator.validate_named_scopes(defn, {} of String => ContextSet, errors)
+        Validator.validate_named_scopes(defn, no_sets, errors)
         errors.any?(&.message.includes?("$ghost")).should be_true
+
+        # still rejects contains/overlaps for a context-set value on a non-array field
+        defn = build_named_scope_definition({"by_team" => {"owner__overlaps" => "$my_teams"} of String => String | Array(String)} of String => Hash(String, String | Array(String)))
+        errors = [] of Facet::ValidationError
+        Validator.validate_named_scopes(defn, teams_by_id, errors)
+        errors.any?(&.message.includes?("eq/ne/match/starts_with")).should be_true
       end
 
       it "accepts contains/overlaps for a context-set value on an array field" do
         sets = {"my_tags" => ContextSet.new(name: "my_tags", from: "T", where: {"account" => "$self"} of String => String | Array(String), select_field: "tag")}
-        {"tags__overlaps" => "$my_tags", "tags__contains" => "$my_tags", "tags" => "$my_tags"}.each do |key, value|
-          defn = build_container_scope_definition
-          defn.scopes["by_tag"] = Facet::Doctype::NamedScope.new(name: "by_tag", where: {key => value} of String => String | Array(String))
-          errors = [] of Facet::ValidationError
-          Validator.validate_named_scopes(defn, sets, errors)
-          errors.should be_empty
-        end
-      end
 
-      it "still rejects contains/overlaps for a context-set value on a non-array field" do
-        sets = {"my_teams" => ContextSet.new(name: "my_teams", from: "T", where: {"account" => "$self"} of String => String | Array(String), select_field: "id")}
-        defn = build_named_scope_definition({"by_team" => {"owner__overlaps" => "$my_teams"} of String => String | Array(String)} of String => Hash(String, String | Array(String)))
+        # accepts contains/overlaps for a context-set value on an array field: overlaps
+        defn = build_container_scope_definition
+        defn.scopes["by_tag"] = Facet::Doctype::NamedScope.new(name: "by_tag", where: {"tags__overlaps" => "$my_tags"} of String => String | Array(String))
         errors = [] of Facet::ValidationError
         Validator.validate_named_scopes(defn, sets, errors)
-        errors.any?(&.message.includes?("eq/ne/match/starts_with")).should be_true
+        errors.should be_empty
+
+        # accepts contains/overlaps for a context-set value on an array field: contains
+        defn = build_container_scope_definition
+        defn.scopes["by_tag"] = Facet::Doctype::NamedScope.new(name: "by_tag", where: {"tags__contains" => "$my_tags"} of String => String | Array(String))
+        errors = [] of Facet::ValidationError
+        Validator.validate_named_scopes(defn, sets, errors)
+        errors.should be_empty
+
+        # accepts contains/overlaps for a context-set value on an array field: equality
+        defn = build_container_scope_definition
+        defn.scopes["by_tag"] = Facet::Doctype::NamedScope.new(name: "by_tag", where: {"tags" => "$my_tags"} of String => String | Array(String))
+        errors = [] of Facet::ValidationError
+        Validator.validate_named_scopes(defn, sets, errors)
+        errors.should be_empty
       end
 
       it "rejects a non-numeric literal on an integer field" do
@@ -961,12 +895,18 @@ module Facet::RBAC
 
       it "refuses contains, ne, and in arrays on a collection reference" do
         sets = {"my_teams" => ContextSet.new(name: "my_teams", from: "T", where: {"account" => "$self"} of String => String | Array(String), select_field: "id")}
-        {"shared__contains" => "$my_teams", "shared__ne" => "$my_teams"}.each do |key, value|
-          defn = build_scope_capability_definition({"by_shared" => {key => value} of String => String | Array(String)} of String => Hash(String, String | Array(String)))
-          errors = [] of Facet::ValidationError
-          Validator.validate_named_scopes(defn, sets, errors)
-          errors.any?(&.message.includes?("collection reference")).should be_true
-        end
+
+        # refuses contains, ne, and in arrays on a collection reference: contains
+        defn = build_scope_capability_definition({"by_shared" => {"shared__contains" => "$my_teams"} of String => String | Array(String)} of String => Hash(String, String | Array(String)))
+        errors = [] of Facet::ValidationError
+        Validator.validate_named_scopes(defn, sets, errors)
+        errors.any?(&.message.includes?("collection reference")).should be_true
+
+        # refuses contains, ne, and in arrays on a collection reference: ne
+        defn = build_scope_capability_definition({"by_shared" => {"shared__ne" => "$my_teams"} of String => String | Array(String)} of String => Hash(String, String | Array(String)))
+        errors = [] of Facet::ValidationError
+        Validator.validate_named_scopes(defn, sets, errors)
+        errors.any?(&.message.includes?("collection reference")).should be_true
       end
 
       it "refuses a relative datetime with a clock unit on a date field" do

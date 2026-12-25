@@ -25,7 +25,7 @@ private def preview_post_request(body : String) : HTTP::Request
   HTTP::Request.new("POST", "/Api/assistant/domain-builder/conversations", headers: headers, body: body)
 end
 
-describe "Domain Builder Conversation Routes" do
+describe "Domain Builder Conversation Routes", tags: "db" do
   before_each do
     # `Doctype::Create` (invoked by the create_doctype tool during the
     # streaming turn) needs the seeded `core.DocType` and `core.Domain`

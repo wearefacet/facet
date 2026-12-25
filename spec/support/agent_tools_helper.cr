@@ -99,19 +99,6 @@ def build_simple_doctype(db, domain : String, with_promote : Bool = true, displa
   {domain, doctype}
 end
 
-# Creates one document of the given doctype under `system` via `Document::Create`
-# and returns its projection id. Useful as a setup primitive for read/write/
-# history/action specs.
-def create_doc_via_service(db, domain : String, doctype : String, content : String) : String
-  res = Facet::Document::Create.call(db, domain, doctype, content, Facet::RBAC::AuthContext.system)
-  case res
-  in Facet::Document::Create::Result
-    res.projection.id
-  in Facet::ServiceError
-    raise "setup create failed for #{domain}.#{doctype}: #{res.message}"
-  end
-end
-
 # Builds a parent doctype (aggregate root that declares the `members`
 # children collection) and a child doctype (`member_of` the parent, one
 # `role` string field). `parent_fields` / `parent_scopes` override the
@@ -155,5 +142,18 @@ def create_child_doc_via_service(
     res.projection.id
   in Facet::ServiceError
     raise "setup child create failed for #{domain}.#{child_doctype}: #{res.message}"
+  end
+end
+
+# Runs the block with MCP response caps overridden for the example.
+def with_mcp_caps(rows : Int32, bytes : Int32, & : -> Nil) : Nil
+  original = Facet::Config.instance
+  begin
+    Facet::Config.instance = original.with(
+      mcp: Facet::Config::MCPConfig.new(max_result_rows: rows, max_response_bytes: bytes),
+    )
+    yield
+  ensure
+    Facet::Config.instance = original
   end
 end

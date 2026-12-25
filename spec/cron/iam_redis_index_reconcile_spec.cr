@@ -28,16 +28,12 @@ private def mb_cron_reconcile : Int32
   removed
 end
 
-private def mb_cron_persist(redis : ::Redis::Client, key : String) : Nil
-  redis.eval("return redis.call('PERSIST', KEYS[1])", keys: [key], args: [] of String)
-  nil
-end
-
-describe Facet::Cron::IamRedisIndexReconcile do
+describe Facet::Cron::IamRedisIndexReconcile, tags: "redis" do
   before_each { cleanup_mb_cron_redis }
   after_each { cleanup_mb_cron_redis }
 
-  it "removes only stale IDs from account, app, and enroll sets" do
+  it "reconciles stale IDs, live replacement, large SSCAN batches, and uses an hourly schedule" do
+    # removes only stale IDs from account, app, and enroll sets
     session_id, _ = Facet::IAM::RedisSession.create_app_session(
       account_id: "account_123", active_role: "iam.Roles.admin",
       app: "app_123", client_id: "client_123")
@@ -50,9 +46,9 @@ describe Facet::Cron::IamRedisIndexReconcile do
       redis.sadd(account_key, "stale-session")
       redis.sadd(app_key, "stale-session")
       redis.sadd(enroll_key, "stale-enroll")
-      mb_cron_persist(redis, account_key)
-      mb_cron_persist(redis, app_key)
-      mb_cron_persist(redis, enroll_key)
+      mb_persist(redis, account_key)
+      mb_persist(redis, app_key)
+      mb_persist(redis, enroll_key)
     end
 
     mb_cron_reconcile.should eq(3)
@@ -70,32 +66,32 @@ describe Facet::Cron::IamRedisIndexReconcile do
     mb_cron_members(account_key).should be_empty
     mb_cron_members(app_key).should be_empty
     mb_cron_members(enroll_key).should be_empty
-  end
 
-  it "keeps a live replacement when an older primary expires and returns to baseline" do
+    # keeps a live replacement when an older primary expires and returns to baseline
+    cleanup_mb_cron_redis
     old_id, _ = Facet::IAM::RedisSession.create(
       account_id: "account_123", active_role: "iam.Roles.admin")
     live_id, _ = Facet::IAM::RedisSession.create(
       account_id: "account_123", active_role: "iam.Roles.admin")
     account_key = "account_sessions:account_123"
     with_redis do |redis|
-      redis.expire("session:#{old_id}", 1)
-      mb_cron_persist(redis, account_key)
+      redis.pexpire("session:#{old_id}", 1)
+      mb_persist(redis, account_key)
     end
-    sleep 1.1.seconds
+    sleep 20.milliseconds
 
     mb_cron_reconcile.should eq(1)
     mb_cron_members(account_key).should eq([live_id])
 
     with_redis do |redis|
       redis.del("session:#{live_id}")
-      mb_cron_persist(redis, account_key)
+      mb_persist(redis, account_key)
     end
     mb_cron_reconcile.should eq(1)
     mb_cron_members(account_key).should be_empty
-  end
 
-  it "reconciles a large set across SSCAN cursor batches" do
+    # reconciles a large set across SSCAN cursor batches
+    cleanup_mb_cron_redis
     batch_size_hint = Facet::Redis::Script::RECONCILE_SET_BATCH_SIZE_HINT
     suffix = unique_suffix
     set_key = "account_sessions:batch-#{suffix}"
@@ -155,9 +151,8 @@ describe Facet::Cron::IamRedisIndexReconcile do
       redis.ttl(set_key).should be > 0
       redis.ttl(set_key).should be <= ttl_before
     end
-  end
 
-  it "uses a valid hourly schedule" do
+    # uses a valid hourly schedule
     next_run = Facet::Cron::Parser.new(Facet::Cron::IamRedisIndexReconcile::CRON).next(
       Time.utc(2026, 12, 20, 10, 30, 0))
     next_run.should eq(Time.utc(2026, 12, 20, 11, 0, 0))

@@ -66,7 +66,7 @@ end
 # Webhook::Dispatcher — the call-log write side over `webhook_calls`
 # (one row per outbound HTTP attempt: pending on claim, terminal on
 # outcome). The hooks live on the handler itself.
-describe Facet::Webhook::Dispatcher do
+describe Facet::Webhook::Dispatcher, tags: "db" do
   before_each do
     # `webhook_calls` (like `background_jobs`) is not in the global
     # truncation list; each spec cleans up its own rows.

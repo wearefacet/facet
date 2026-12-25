@@ -54,15 +54,15 @@ private def create_layout(db : DB::Connection, domain : String, auth = Facet::RB
 end
 
 describe "core.SchematicLayout seed" do
-  it "parses as a DoctypeDefinition with the script injected" do
+  it "parses the definition, declares its fields and scope, and ships the hooks script" do
+    # parses as a DoctypeDefinition with the script injected
     defn = load_seed_definition
     defn.doctype.should eq("SchematicLayout")
     defn.domain.should eq("core")
     defn.aggregate_root.should be_true
     defn.script.should_not be_nil
-  end
 
-  it "declares the domain field: required string, equality filter, slug pattern" do
+    # declares the domain field: required string, equality filter, slug pattern
     field = load_seed_definition.fields["domain"]?
     field.should_not be_nil
     f = field.not_nil!
@@ -70,9 +70,8 @@ describe "core.SchematicLayout seed" do
     f.type.not_nil!.type_name.should eq("string")
     f.filters.not_nil!.should contain(Facet::Doctype::FilterCapability::Equality)
     f.pattern.should_not be_nil
-  end
 
-  it "declares the positions dictionary of {x, y} objects" do
+    # declares the positions dictionary of {x, y} objects
     positions = load_seed_definition.fields["positions"]?
     positions.should_not be_nil
     p = positions.not_nil!
@@ -88,16 +87,14 @@ describe "core.SchematicLayout seed" do
     y.should_not be_nil
     x.not_nil!.type.not_nil!.type_name.should eq("integer")
     y.not_nil!.type.not_nil!.type_name.should eq("integer")
-  end
 
-  it "scopes writes through the domain_editor named scope" do
+    # scopes writes through the domain_editor named scope
     defn = load_seed_definition
     scope = defn.scopes["domain_editor"]?
     scope.should_not be_nil
     scope.not_nil!.where.should eq({"domain" => "$editor_domains"})
-  end
 
-  it "ships a script.lua with create and update hooks" do
+    # ships a script.lua with create and update hooks
     script = File.read(File.join(SEED_DIR, "script.lua"))
     script.should contain("export.create")
     script.should contain("export.update")
@@ -105,9 +102,10 @@ describe "core.SchematicLayout seed" do
   end
 end
 
-describe "core.SchematicLayout document pipeline" do
-  it "round-trips: create, read back, patch the full positions map" do
+describe "core.SchematicLayout document pipeline", tags: "db" do
+  it "round-trips content, enforces one row per domain, validates the domain and gates domain editors" do
     with_db do |db|
+      # round-trips: create, read back, patch the full positions map
       seed_layout_doctype(db)
       domain = "schem#{unique_suffix}"
       seed_target_domain(db, domain)
@@ -131,37 +129,25 @@ describe "core.SchematicLayout document pipeline" do
       updated = Facet::Mutation::Client.fetch_projection(db, "core", "SchematicLayout", doc_id)
       updated.content["positions"].as_h.size.should eq(2)
       updated.content["positions"].as_h["#{domain}.Widget"].as_h["x"].as_i.should eq(200)
-    end
-  end
 
-  it "refuses a second layout row for the same domain (create hook)" do
-    with_db do |db|
-      seed_layout_doctype(db)
-      domain = "schem#{unique_suffix}"
-      seed_target_domain(db, domain)
+      # refuses a second layout row for the same domain (create hook)
+      domain2 = "schem#{unique_suffix}"
+      seed_target_domain(db, domain2)
 
-      create_layout(db, domain).should be_a(Facet::Document::Create::Result)
+      create_layout(db, domain2).should be_a(Facet::Document::Create::Result)
 
-      duplicate = create_layout(db, domain)
-      duplicate.should be_a(Facet::ServiceError)
-      err = duplicate.as(Facet::ServiceError)
-      err.status.should eq(422)
+      duplicate = create_layout(db, domain2)
+      err = expect_service_error(duplicate, 422)
       details = err.details.try(&.map(&.message).join("; ")) || ""
       details.should contain("exactly one layout")
-    end
-  end
 
-  it "refuses a layout naming a domain that does not exist" do
-    with_db do |db|
-      seed_layout_doctype(db)
+      # refuses a layout naming a domain that does not exist
       ghost = create_layout(db, "no_such_domain#{unique_suffix}")
-      ghost.should be_a(Facet::ServiceError)
-      ghost.as(Facet::ServiceError).status.should eq(422)
-    end
-  end
+      expect_service_error(ghost, 422)
 
-  it "denies a scoped domain editor outside their domains and admits a member" do
-    with_db do |db|
+      # denies a scoped domain editor outside their domains and admits a member
+      db.exec("TRUNCATE #{SeededBaseline::TABLES.join(", ")} RESTART IDENTITY CASCADE")
+      reset_spec_caches
       restore_seeded_baseline(db)
       member_domain = "schem#{unique_suffix}"
       other_domain = "schem#{unique_suffix}"
@@ -194,13 +180,11 @@ describe "core.SchematicLayout document pipeline" do
         %({"domain": "#{other_domain}"}),
         member,
       )
-      retarget.should be_a(Facet::ServiceError)
-      retarget.as(Facet::ServiceError).status.should eq(422)
+      expect_service_error(retarget, 422)
 
       # A non-member editor is denied outright (fail closed).
       denied = create_layout(db, other_domain, outsider)
-      denied.should be_a(Facet::ServiceError)
-      denied.as(Facet::ServiceError).status.should eq(422)
+      expect_service_error(denied, 422)
     end
   end
 end

@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: BUSL-1.1
 # Copyright (c) 2026 Amplitude Solutions Ltd
 
+require "../../../util/qualified_ref"
+require "../../../document/display_name"
+
 module Facet
   module Domain
     module Portable
@@ -154,7 +157,7 @@ module Facet
           target_domain : String,
         ) : Nil
           target_qualified = target_qualified_name(source_qualified, source_domain, target_domain)
-          domain_segment, _, doctype_segment = target_qualified.partition('.')
+          domain_segment, doctype_segment = Util::QualifiedRef.split_doctype(target_qualified)
 
           defn = Doctype::DefinitionStore.fetch(db, target_qualified)
           return unless defn
@@ -182,12 +185,12 @@ module Facet
 
               tokens = Set({String, String}).new
               rows.each do |(_, content, _)|
-                recorder = RecordingResolver.new
+                recorder = Document::DisplayName::RecordingResolver.new
                 display = Document::DisplayName.compute(defn, content, recorder)
                 Document::Search.compute(defn, content, recorder, display)
                 tokens.concat(recorder.tokens)
               end
-              resolver = MapResolver.new(prefetch_display_names(db, tokens))
+              resolver = Document::DisplayName::MapResolver.new(Document::DisplayName.prefetch(db, tokens))
 
               rows.each do |(doc_id, content, current_dn)|
                 new_dn = Document::DisplayName.compute(defn, content, resolver)
@@ -213,81 +216,6 @@ module Facet
             # import into an unhandled failure.
             Log.warn { "Skipping display_name backfill for #{target_qualified}: #{ex.message}" }
           end
-        end
-
-        # Records every reference a render dereferences instead of
-        # querying — the first pass of the two-pass label refresh. The
-        # recorded tokens resolve in one batched query per doctype.
-        private class RecordingResolver < Templating::ReferenceResolver
-          getter tokens = Set({String, String}).new
-
-          def resolve(qualified_target_doctype : String, doc_id : String) : String?
-            @tokens << {qualified_target_doctype, doc_id}
-            nil
-          end
-        end
-
-        # Serves pre-resolved labels from the batched prefetch.
-        private class MapResolver < Templating::ReferenceResolver
-          def initialize(@map : Hash(String, String))
-          end
-
-          def resolve(qualified_target_doctype : String, doc_id : String) : String?
-            @map["#{qualified_target_doctype}\x1f#{doc_id}"]?
-          end
-        end
-
-        # Resolves the recorded reference tokens against the database in
-        # one query per target doctype — the batched form of
-        # `DatabaseReferenceResolver`'s per-row lookup, including its
-        # opaque-id fallback (the projection id may be the qualified value
-        # itself, or the bare id with the `{domain}.{Doctype}.` prefix
-        # stripped). Returns the map `MapResolver` serves from.
-        private def self.prefetch_display_names(
-          db : DB::Connection,
-          tokens : Set({String, String}),
-        ) : Hash(String, String)
-          map = {} of String => String
-          return map if tokens.empty?
-
-          tokens.group_by(&.[0]).each do |qualified, pairs|
-            dot = qualified.index('.')
-            next unless dot && dot > 0
-            domain = qualified[0...dot]
-            doctype = qualified[(dot + 1)..]
-
-            candidates = Set(String).new
-            lookup = {} of String => Array({String, String})
-            pairs.each do |(_, doc_id)|
-              [doc_id, opaque_id(doc_id, qualified)].each do |candidate|
-                candidates << candidate
-                (lookup[candidate] ||= [] of {String, String}) << {qualified, doc_id}
-              end
-            end
-
-            db.query(
-              "SELECT id, display_name FROM projections " \
-              "WHERE domain = $1 AND doc_type = $2 AND id = ANY($3)",
-              domain, doctype, candidates.to_a,
-            ) do |rs|
-              rs.each do
-                id = rs.read(String)
-                label = rs.read(String?)
-                next unless label
-                lookup[id]?.try do |hits|
-                  hits.each { |(q, d)| map["#{q}\x1f#{d}"] = label }
-                end
-              end
-            end
-          end
-          map
-        end
-
-        # The opaque form of a reference value — the qualified value with
-        # its `{domain}.{Doctype}.` prefix stripped, when it carries one.
-        private def self.opaque_id(doc_id : String, qualified_doctype : String) : String
-          prefix = "#{qualified_doctype}."
-          doc_id.starts_with?(prefix) ? doc_id[prefix.size..] : doc_id
         end
 
         # Returns true if `template` references at least one field (root

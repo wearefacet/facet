@@ -16,30 +16,41 @@ HIST_DOMAIN = "histagg"
 # Namespaced so the helpers stay collision-free with the other spec files
 # compiled into the same binary.
 module AggHistory
+  # The parent/child doctype triplet is reused across the scenarios. Each
+  # scenario works on its own parent document and filters the audit feed by
+  # `doc_id`, so it needs a fresh document, not a fresh definition. Rebuilding
+  # the three doctypes (and their managed indexes) for every scenario cost
+  # ~800 ms in this example.
+  PARENT  = "HistParent"
+  CHILD_A = "HistChildA"
+  CHILD_B = "HistChildB"
+
   # Registers one parent doctype with two child relationships (two distinct
   # child doctypes, so the per-doctype branch walk is exercised) plus a
   # `mine` named scope on both children (`owner_id` $self — the $mine grant
   # shape). Returns `{parent, child_a, child_b}` doctype names.
   def self.register_pair(db) : {String, String, String}
-    ensure_domain(db, HIST_DOMAIN)
-    # Register the core/iam doctype set: the children declare an `owner_id`
-    # reference targeting iam.Account, whose definition must exist for the
-    # authoring-time reference check.
-    restore_seeded_baseline(db)
-    parent = "P#{unique_suffix}"
-    child_a = "Ca#{unique_suffix}"
-    child_b = "Cb#{unique_suffix}"
+    parent_id = "#{HIST_DOMAIN}.#{PARENT}"
 
-    child_fields = %({"name": {"type": "string"}, "owner_id": {"type": "reference", "doctype": "iam.Account"}})
-    child_scopes = %({"mine": {"where": {"owner_id": "$self"}}})
+    unless db.query_one?(
+             "SELECT 1 FROM projections WHERE domain = 'core' AND doc_type = 'DocType' AND id = $1 AND deleted_at IS NULL",
+             parent_id, as: Int32)
+      ensure_domain(db, HIST_DOMAIN)
+      # Register the core/iam doctype set: the children declare an `owner_id`
+      # reference targeting iam.Account, whose definition must exist for the
+      # authoring-time reference check.
+      restore_seeded_baseline(db)
+      child_fields = %({"name": {"type": "string"}, "owner_id": {"type": "reference", "doctype": "iam.Account"}})
+      child_scopes = %({"mine": {"where": {"owner_id": "$self"}}})
 
-    parent_defn = %({"doctype": "#{parent}", "domain": "#{HIST_DOMAIN}", "aggregate_root": true, "display_name": "{{ name }}", "fields": {"name": {"type": "string"}}, "children": {"items": {"doctype": "#{child_a}", "collection": true}, "notes": {"doctype": "#{child_b}", "collection": true}}})
-    child_a_defn = %({"doctype": "#{child_a}", "domain": "#{HIST_DOMAIN}", "aggregate_root": false, "member_of": "#{parent}", "display_name": "{{ name }}", "fields": #{child_fields}, "scopes": #{child_scopes}})
-    child_b_defn = %({"doctype": "#{child_b}", "domain": "#{HIST_DOMAIN}", "aggregate_root": false, "member_of": "#{parent}", "display_name": "{{ name }}", "fields": #{child_fields}, "scopes": #{child_scopes}})
-    expect_create_success(Facet::Document::Create.call(db, "core", "DocType", parent_defn, Facet::RBAC::AuthContext.system))
-    expect_create_success(Facet::Document::Create.call(db, "core", "DocType", child_a_defn, Facet::RBAC::AuthContext.system))
-    expect_create_success(Facet::Document::Create.call(db, "core", "DocType", child_b_defn, Facet::RBAC::AuthContext.system))
-    {parent, child_a, child_b}
+      parent_defn = %({"doctype": "#{PARENT}", "domain": "#{HIST_DOMAIN}", "aggregate_root": true, "display_name": "{{ name }}", "fields": {"name": {"type": "string"}}, "children": {"items": {"doctype": "#{CHILD_A}", "collection": true}, "notes": {"doctype": "#{CHILD_B}", "collection": true}}})
+      child_a_defn = %({"doctype": "#{CHILD_A}", "domain": "#{HIST_DOMAIN}", "aggregate_root": false, "member_of": "#{PARENT}", "display_name": "{{ name }}", "fields": #{child_fields}, "scopes": #{child_scopes}})
+      child_b_defn = %({"doctype": "#{CHILD_B}", "domain": "#{HIST_DOMAIN}", "aggregate_root": false, "member_of": "#{PARENT}", "display_name": "{{ name }}", "fields": #{child_fields}, "scopes": #{child_scopes}})
+      create_doctype_service(db, parent_defn)
+      create_doctype_service(db, child_a_defn)
+      create_doctype_service(db, child_b_defn)
+    end
+    {PARENT, CHILD_A, CHILD_B}
   end
 
   # Creates a parent document. Returns the create result.
@@ -86,8 +97,8 @@ end
 
 # ── Specs ────────────────────────────────────────────────────────────────────
 
-describe "aggregate history (include=children)" do
-  it "merges parent and child rows into one mixed timeline" do
+describe "aggregate history (include=children)", tags: "db" do
+  it "merges parent and child audit timelines across grants, scopes, pruning and pagination" do
     with_db do |db|
       parent_dt, child_a, child_b = AggHistory.register_pair(db)
       parent = AggHistory.create_parent(db, parent_dt)
@@ -115,11 +126,8 @@ describe "aggregate history (include=children)" do
       # parent's label moved to "root2" with its update, the children
       # carry their own names (D6).
       list.items.map(&.display_name).should eq(["note-1", "root2", "kid-1", "root2"])
-    end
-  end
 
-  it "stays parent-only without the flag" do
-    with_db do |db|
+      # stays parent-only without the flag
       parent_dt, child_a, _child_b = AggHistory.register_pair(db)
       parent = AggHistory.create_parent(db, parent_dt)
       AggHistory.create_child(db, child_a, parent.projection.id, "kid-1")
@@ -135,11 +143,8 @@ describe "aggregate history (include=children)" do
       list.total.should eq(1)
       # Plain mode leaves the label unset.
       list.items.map(&.display_name).should eq([nil])
-    end
-  end
 
-  it "paginates the merged timeline with an accurate cross-branch count" do
-    with_db do |db|
+      # paginates the merged timeline with an accurate cross-branch count
       parent_dt, child_a, _child_b = AggHistory.register_pair(db)
       parent = AggHistory.create_parent(db, parent_dt)
       parent_id = parent.projection.id
@@ -169,11 +174,8 @@ describe "aggregate history (include=children)" do
 
       seen.size.should eq(4)
       seen.uniq.size.should eq(4)
-    end
-  end
 
-  it "keeps child rows out when the caller has no child grant (no 403)" do
-    with_db do |db|
+      # keeps child rows out when the caller has no child grant (no 403)
       parent_dt, child_a, child_b = AggHistory.register_pair(db)
       parent = AggHistory.create_parent(db, parent_dt)
       parent_id = parent.projection.id
@@ -193,11 +195,8 @@ describe "aggregate history (include=children)" do
       list.items.map(&.doc_type).uniq!
       list.items.map(&.doc_type).should eq([parent_dt])
       list.total.should eq(1)
-    end
-  end
 
-  it "shows only the children a $mine-scoped grant matches" do
-    with_db do |db|
+      # shows only the children a $mine-scoped grant matches
       parent_dt, child_a, child_b = AggHistory.register_pair(db)
       parent = AggHistory.create_parent(db, parent_dt)
       parent_id = parent.projection.id
@@ -221,11 +220,8 @@ describe "aggregate history (include=children)" do
       list.items.map(&.doc_type).should eq([child_a, parent_dt])
       list.total.should eq(2)
       theirs.projection.id.to_s.should_not eq(mine.projection.id)
-    end
-  end
 
-  it "keeps tombstoned child rows while the payload is retained" do
-    with_db do |db|
+      # keeps tombstoned child rows while the payload is retained
       parent_dt, child_a, _child_b = AggHistory.register_pair(db)
       parent = AggHistory.create_parent(db, parent_dt)
       parent_id = parent.projection.id
@@ -250,11 +246,8 @@ describe "aggregate history (include=children)" do
       list.items.map(&.action).should eq(["delete", "create", "create"])
       list.items.compact_map(&.display_name).should eq(["kid-1", "kid-1", "root"])
       list.total.should eq(3)
-    end
-  end
 
-  it "hides pruned child rows from scoped readers but keeps them for unscoped readers" do
-    with_db do |db|
+      # hides pruned child rows from scoped readers but keeps them for unscoped readers
       parent_dt, child_a, _child_b = AggHistory.register_pair(db)
       parent = AggHistory.create_parent(db, parent_dt)
       parent_id = parent.projection.id
@@ -294,11 +287,8 @@ describe "aggregate history (include=children)" do
       # resolves from meta alone, so the rows stay.
       wide.items.map(&.doc_id).should eq([child.projection.id, child.projection.id, parent_id])
       wide.total.should eq(3)
-    end
-  end
 
-  it "returns 403 when the caller holds no read grant on the parent doctype" do
-    with_db do |db|
+      # returns 403 when the caller holds no read grant on the parent doctype
       parent_dt, child_a, _child_b = AggHistory.register_pair(db)
       parent = AggHistory.create_parent(db, parent_dt)
       AggHistory.create_child(db, child_a, parent.projection.id, "kid-1")
@@ -310,17 +300,13 @@ describe "aggregate history (include=children)" do
       auth = AggHistory.reader_context(db, "hist_child_only_role", "hist_child_only_acc",
         %({"action": "read", "on": "#{HIST_DOMAIN}.#{child_a}"}))
 
-      result = Facet::Audit::List.call(
+      denied_result = Facet::Audit::List.call(
         db, domain: HIST_DOMAIN, doc_type: parent_dt, doc_id: parent.projection.id,
         auth_context: auth, include_children: true,
       )
-      result.should be_a(Facet::ServiceError)
-      result.as(Facet::ServiceError).status.should eq(403)
-    end
-  end
+      expect_service_error(denied_result, 403)
 
-  it "reverts a child delete row back to a live child" do
-    with_db do |db|
+      # reverts a child delete row back to a live child
       parent_dt, child_a, _child_b = AggHistory.register_pair(db)
       parent = AggHistory.create_parent(db, parent_dt)
       parent_id = parent.projection.id
@@ -340,17 +326,14 @@ describe "aggregate history (include=children)" do
       # Revert on the delete row restores the document (N5): the rollback
       # resolves the pre-delete mutation and replays it, clearing the
       # tombstone.
-      result = Facet::Audit::Rollback.call(db, delete_row.as(Facet::Audit::List::MutationRecord).id, Facet::RBAC::AuthContext.system)
-      result.should be_a(Facet::Audit::Rollback::Result)
+      rollback_result = Facet::Audit::Rollback.call(db, delete_row.as(Facet::Audit::List::MutationRecord).id, Facet::RBAC::AuthContext.system)
+      rollback_result.should be_a(Facet::Audit::Rollback::Result)
 
       proj = Facet::Mutation::Client.fetch_projection(db, HIST_DOMAIN, child_a, child_id)
       proj.deleted_at.should be_nil
       proj.content["name"].as_s.should eq("kid-1")
-    end
-  end
 
-  it "keeps a large child set paginated without ID-list materialization" do
-    with_db do |db|
+      # keeps a large child set paginated without ID-list materialization
       parent_dt, child_a, _child_b = AggHistory.register_pair(db)
       parent = AggHistory.create_parent(db, parent_dt)
       parent_id = parent.projection.id

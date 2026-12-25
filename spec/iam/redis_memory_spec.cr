@@ -24,34 +24,12 @@ private def mb_redis_members(key : String) : Array(String)
   members
 end
 
-private def mb_redis_ttl(key : String) : Int64
-  ttl = -2_i64
-  with_redis do |redis|
-    result = redis.ttl(key)
-    ttl = result if result.is_a?(Int64)
-  end
-  ttl
-end
-
-private def mb_redis_exists?(key : String) : Bool
-  exists = false
-  with_redis do |redis|
-    result = redis.exists(key)
-    exists = result.is_a?(Int64) && result > 0
-  end
-  exists
-end
-
-private def mb_persist(redis : ::Redis::Client, key : String) : Nil
-  redis.eval("return redis.call('PERSIST', KEYS[1])", keys: [key], args: [] of String)
-  nil
-end
-
-describe "IAM Redis memory bounds" do
+describe "IAM Redis memory bounds", tags: "redis" do
   before_each { cleanup_mb_iam_redis }
   after_each { cleanup_mb_iam_redis }
 
-  it "writes session and index TTLs together and deletes every membership" do
+  it "keeps session index memberships, TTLs, and revocation clean" do
+    # writes session and index TTLs together and deletes every membership
     session_id, _ = Facet::IAM::RedisSession.create_app_session(
       account_id: "account_123", active_role: "iam.Roles.admin",
       app: "app_123", client_id: "client_123")
@@ -68,9 +46,10 @@ describe "IAM Redis memory bounds" do
     mb_redis_exists?(session_key).should be_false
     mb_redis_members(account_key).should_not contain(session_id)
     mb_redis_members(app_key).should_not contain(session_id)
-  end
 
-  it "restores index memberships and aligns all TTLs during rotation" do
+    cleanup_mb_iam_redis
+
+    # restores index memberships and aligns all TTLs during rotation
     session_id, _ = Facet::IAM::RedisSession.create_app_session(
       account_id: "account_123", active_role: "iam.Roles.admin",
       app: "app_123", client_id: "client_123")
@@ -91,9 +70,10 @@ describe "IAM Redis memory bounds" do
     mb_redis_members(account_key).should contain(session_id)
     mb_redis_members(app_key).should contain(session_id)
     Facet::IAM::RedisSession.list_account_sessions("account_123").should contain(session_id)
-  end
 
-  it "removes crash-left IDs before account revocation" do
+    cleanup_mb_iam_redis
+
+    # removes crash-left IDs before account revocation
     live_id, _ = Facet::IAM::RedisSession.create(
       account_id: "account_123", active_role: "iam.Roles.admin")
     account_key = "account_sessions:account_123"
@@ -106,9 +86,10 @@ describe "IAM Redis memory bounds" do
 
     mb_redis_exists?("session:#{live_id}").should be_false
     mb_redis_members(account_key).should be_empty
-  end
 
-  it "removes crash-left IDs before app revocation and cleans the account index" do
+    cleanup_mb_iam_redis
+
+    # removes crash-left IDs before app revocation and cleans the account index
     live_id, _ = Facet::IAM::RedisSession.create_app_session(
       account_id: "account_123", active_role: "iam.Roles.admin",
       app: "app_123", client_id: "client_123")
@@ -126,7 +107,8 @@ describe "IAM Redis memory bounds" do
     mb_redis_members(app_key).should be_empty
   end
 
-  it "deletes enroll tokens and their account memberships on every store path" do
+  it "bounds enroll tokens, throttle counters and password-change tokens" do
+    # deletes enroll tokens and their account memberships on every store path
     account_key = "enroll_account:account_123"
     token = Facet::IAM::EnrollToken.create_enroll_token("account_123", "iam.Roles.admin", false)
     mb_redis_ttl("enroll:#{token}").should be > 0
@@ -142,9 +124,10 @@ describe "IAM Redis memory bounds" do
     Facet::IAM::EnrollToken.load_enroll_token(first).should be_nil
     Facet::IAM::EnrollToken.load_enroll_token(second).should be_nil
     mb_redis_members(account_key).should be_empty
-  end
 
-  it "does not recreate an expired enroll hash during attempt decrement" do
+    cleanup_mb_iam_redis
+
+    # does not recreate an expired enroll hash during attempt decrement
     token = Facet::IAM::EnrollToken.create_enroll_token("account_123", "iam.Roles.admin", false)
     key = "enroll:#{token}"
     with_redis do |redis|
@@ -157,9 +140,10 @@ describe "IAM Redis memory bounds" do
 
     Facet::IAM::EnrollToken.delete_account_tokens("account_123")
     mb_redis_members("enroll_account:account_123").should be_empty
-  end
 
-  it "repairs a counter TTL on later hits without extending a valid TTL" do
+    cleanup_mb_iam_redis
+
+    # repairs a counter TTL on later hits without extending a valid TTL
     key = "pwd_attempts:account_123"
     Facet::IAM::LoginThrottle.increment_pwd_attempts("account_123").should eq(1)
     mb_redis_ttl(key).should be > 0
@@ -173,9 +157,10 @@ describe "IAM Redis memory bounds" do
     ttl = mb_redis_ttl(key)
     ttl.should be > 0
     ttl.should be <= 120
-  end
 
-  it "repairs a persistent counter even when the reservation limit is reached" do
+    cleanup_mb_iam_redis
+
+    # repairs a persistent counter even when the reservation limit is reached
     key = "mfa_confirm_attempts:account_123"
     5.times do |index|
       Facet::IAM::LoginThrottle.reserve_mfa_confirm_attempt("account_123", 5).should eq(index + 1)
@@ -185,9 +170,10 @@ describe "IAM Redis memory bounds" do
     Facet::IAM::LoginThrottle.reserve_mfa_confirm_attempt("account_123", 5).should be_nil
     mb_redis_ttl(key).should be > 0
     Facet::IAM::LoginThrottle.get_mfa_confirm_attempts("account_123").should eq(5)
-  end
 
-  it "does not recreate an expired password-change token during consumption" do
+    cleanup_mb_iam_redis
+
+    # does not recreate an expired password-change token during consumption
     token = Facet::IAM::PwdChangeToken.create_pwd_change_token("account_123", 60)
     key = "pwd_change:#{token}"
     mb_redis_ttl(key).should be > 0

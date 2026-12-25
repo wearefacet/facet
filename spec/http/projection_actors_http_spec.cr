@@ -32,7 +32,7 @@ private def actor_seed_doctype(db) : String
   doctype
 end
 
-describe "projection actor columns on REST responses" do
+describe "projection actor columns on REST responses", tags: "db" do
   it "surfaces created_by and last_updated_by in the read meta" do
     with_db do |db|
       doctype = actor_seed_doctype(db)

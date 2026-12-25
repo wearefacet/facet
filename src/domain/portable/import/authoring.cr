@@ -8,6 +8,7 @@ require "../../../app/grants_validator"
 require "../../../grants/validator"
 require "../../../hooks/validator"
 require "../../../secrets/adoption"
+require "../../../util/qualified_ref"
 
 module Facet
   module Domain
@@ -42,7 +43,7 @@ module Facet
         ) : JSON::Any
           validate_secret_shapes!(defn, target_qualified, doc_id, content, source_file)
 
-          domain, _, doc_type = target_qualified.partition('.')
+          domain, doc_type = Util::QualifiedRef.split_doctype(target_qualified)
           begin
             Secrets::Adoption.call(txn, defn, content, domain, doc_type, doc_id, actioner_id)
           rescue e : Secrets::Adoption::AdoptionError
@@ -124,7 +125,7 @@ module Facet
           meta : JSON::Any,
           source_file : String?,
         ) : Nil
-          domain, _, doc_type = target_qualified.partition('.')
+          domain, doc_type = Util::QualifiedRef.split_doctype(target_qualified)
 
           if {domain, doc_type} == {"iam", "Roles"}
             perms_raw = content["permissions"]?.try(&.as_a) || [] of JSON::Any

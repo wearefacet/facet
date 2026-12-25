@@ -4,7 +4,7 @@
 require "../spec_helper"
 require "../../src/iam"
 
-describe Facet::IAM::Challenge do
+describe Facet::IAM::Challenge, tags: ["db", "redis"] do
   before_each do
     redis_cleanup
   end
@@ -95,9 +95,7 @@ describe Facet::IAM::Challenge do
         r.expire("challenge:#{challenge_id}", 300)
 
         result = Facet::IAM::Challenge.call(db, challenge_id, "000000")
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(401)
+        err = expect_service_error(result, 401)
         err.message.should contain("Invalid code")
       end
     end
@@ -121,9 +119,7 @@ describe Facet::IAM::Challenge do
         r.expire("challenge:#{challenge_id}", 300)
 
         result = Facet::IAM::Challenge.call(db, challenge_id, "000000")
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(401)
+        err = expect_service_error(result, 401)
         err.message.should eq("Invalid code. 1 attempt remaining.")
       end
     end
@@ -132,8 +128,7 @@ describe Facet::IAM::Challenge do
   it "rejects expired challenge" do
     with_db do |db|
       result = Facet::IAM::Challenge.call(db, "nonexistent-challenge", "123456")
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
+      err = expect_service_error(result)
       err.message.should contain("Challenge not found or expired")
     end
   end
@@ -164,8 +159,7 @@ describe Facet::IAM::Challenge do
 
         # Second use with same code should be rejected (challenge was deleted)
         result2 = Facet::IAM::Challenge.call(db, challenge_id, code)
-        result2.should be_a(Facet::ServiceError)
-        err = result2.as(Facet::ServiceError)
+        err = expect_service_error(result2)
         err.message.should contain("Challenge not found or expired")
       end
     end
@@ -211,9 +205,7 @@ describe Facet::IAM::Challenge do
         r.expire("challenge:#{challenge_id_2}", 300)
 
         result2 = Facet::IAM::Challenge.call(db, challenge_id_2, code)
-        result2.should be_a(Facet::ServiceError)
-        err = result2.as(Facet::ServiceError)
-        err.status.should eq(401)
+        err = expect_service_error(result2, 401)
         err.message.should contain("Code already used")
 
         # The replayed challenge should have been deleted.
@@ -244,8 +236,7 @@ describe Facet::IAM::Challenge do
         lockout_reached = false
         5.times do |_|
           result = Facet::IAM::Challenge.call(db, challenge_id, "000000")
-          result.should be_a(Facet::ServiceError)
-          err = result.as(Facet::ServiceError)
+          err = expect_service_error(result)
           if err.status == 429
             lockout_reached = true
             err.message.should contain("Too many attempts")
@@ -334,9 +325,7 @@ describe Facet::IAM::Challenge do
           r.expire("challenge:#{challenge_id_2}", 300)
 
           replay = Facet::IAM::Challenge.call(db, challenge_id_2, code, "backup_code")
-          replay.should be_a(Facet::ServiceError)
-          err = replay.as(Facet::ServiceError)
-          err.status.should eq(401)
+          err = expect_service_error(replay, 401)
           err.message.should contain("Invalid code")
         end
       end
@@ -361,9 +350,7 @@ describe Facet::IAM::Challenge do
           r.expire("challenge:#{challenge_id}", 300)
 
           result = Facet::IAM::Challenge.call(db, challenge_id, "0000-0000", "backup_code")
-          result.should be_a(Facet::ServiceError)
-          err = result.as(Facet::ServiceError)
-          err.status.should eq(401)
+          err = expect_service_error(result, 401)
           err.message.should contain("Invalid code")
 
           # The attempt was counted on the live challenge.
@@ -394,8 +381,7 @@ describe Facet::IAM::Challenge do
           lockout_reached = false
           5.times do
             result = Facet::IAM::Challenge.call(db, challenge_id, "0000-0000", "backup_code")
-            result.should be_a(Facet::ServiceError)
-            err = result.as(Facet::ServiceError)
+            err = expect_service_error(result)
             if err.status == 429
               lockout_reached = true
               err.message.should contain("Too many attempts")

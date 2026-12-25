@@ -166,7 +166,7 @@ script contexts (`Document::ScriptContext::Base`):
 | `util.valid_hostname` | App-host shape rule — a bare lowercase hostname; the deployment target supplies the port (`Util::ScriptHelpers.valid_hostname?`) |
 | `util.valid_redirect_uri` | Redirect-URI shape rule — https on any host, http on a loopback host only |
 | `util.valid_https_url` | https URL shape rule |
-| `util.valid_issuer_url` | OIDC issuer rule — https on any host, http on a loopback host only (`Util::ScriptHelpers.valid_issuer_url?`) |
+| `util.valid_issuer_url` | OIDC issuer rule — an absolute https URL with no query or fragment (`Util::ScriptHelpers.valid_issuer_url?`) |
 | `util.insecure_urls_allowed` | The `webhook.allow_insecure_urls` config flag |
 | `util.safe_webhook_url` | Webhook target host gate (`Webhook::TargetCheck.host_safe?`) |
 | `util.webhook_event_names` | The closed event-name vocabulary for `core.Webhook` bindings |

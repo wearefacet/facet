@@ -7,6 +7,7 @@ require "../../database"
 require "../../http/caching"
 require "../../rbac"
 require "../../jobs/handler"
+require "../../jobs/expected_failure"
 require "../../import_export/artifacts"
 require "../../import_export/caller_context"
 require "../../import_export/job_outcome"
@@ -44,7 +45,7 @@ module Facet
       # stream. An expected failure (draft domain, vanished domain,
       # denied gate) returns a `Failed` result carrying the
       # `expected` marker and emits `domain_export_failed`.
-      class ExportJob < Jobs::Handler
+      class ExportJob < Jobs::ExpectedFailureHandler
         KIND = "domain_export"
 
         # A job runs once — no automatic retry, per the import/export design.
@@ -62,11 +63,6 @@ module Facet
 
         MIME_TYPE = "application/zip"
 
-        # The result marker an expected failure carries. The wait-mode
-        # response maps it to a `422`; a failure without the marker is a
-        # crash-class failure and answers `500`.
-        EXPECTED_RESULT = JSON.parse({"expected" => true}.to_json)
-
         # Executes one claimed export row. Expected failures return a
         # `Failed` result. An unexpected exception propagates and the
         # worker turns it into a `Failed` result (the handler contract).
@@ -74,30 +70,20 @@ module Facet
           payload = Payload.from_json(job.payload.to_json)
 
           Database.with_db(:read_write) do |db|
-            auth_context = rebuild_context(db, payload)
+            auth_context = payload.rebuild_context(db)
             authorization_fingerprint = HTTP::Caching.export_artifact_fingerprint(
               db, auth_context, "core", "Domain",
             )
 
             gate_message = denied_read_message(db, payload, auth_context)
             if gate_message
-              emit_failure(db, payload, job.id, gate_message)
-              next Jobs::Handler::Result.new(
-                status: Jobs::Handler::Kind::Failed,
-                error: gate_message,
-                result: EXPECTED_RESULT,
-              )
+              next fail(Jobs::ExpectedFailure.new(gate_message)) { |failure| emit_failure(db, payload, job.id, failure) }
             end
 
             outcome = Export.call(db, payload.domain)
             case outcome
             in Facet::ServiceError
-              emit_failure(db, payload, job.id, outcome.message)
-              Jobs::Handler::Result.new(
-                status: Jobs::Handler::Kind::Failed,
-                error: outcome.message,
-                result: EXPECTED_RESULT,
-              )
+              fail(Jobs::ExpectedFailure.new(outcome.message)) { |failure| emit_failure(db, payload, job.id, failure) }
             in Export::Result
               exported = outcome
               zip_path = write_zip(exported.bundle, payload.domain)
@@ -109,11 +95,9 @@ module Facet
                 File.delete?(zip_path)
               end
 
-              emit_success(db, payload, job.id, exported, put)
-              Jobs::Handler::Result.new(
-                status: Jobs::Handler::Kind::Succeeded,
-                result: result_json(payload, exported, put, authorization_fingerprint),
-              )
+              succeed(result_json(payload, exported, put, authorization_fingerprint)) do
+                emit_success(db, payload, job.id, exported, put)
+              end
             end
           end
         end
@@ -125,6 +109,7 @@ module Facet
         # the role, app, and grant projections at execution time.
         class Payload
           include JSON::Serializable
+          include ImportExport::CallerContext::PayloadFields
 
           getter domain : String
           getter account_id : String
@@ -133,16 +118,7 @@ module Facet
           getter api_key_id : String?
         end
 
-        # ── Execution-time context and gate ─────────────────────────────
-
-        private def rebuild_context(db : DB::Connection, payload : Payload) : RBAC::AuthContext
-          ImportExport::CallerContext.rebuild(db, ImportExport::CallerContext::Caller.new(
-            account_id: payload.account_id,
-            role_id: payload.role_id,
-            app_id: payload.app_id,
-            api_key_id: payload.api_key_id,
-          ))
-        end
+        # ── Read gate ────────────────────────────────────────────────────
 
         # The read gate re-runs at execution time: the caller must still
         # read the `core.Domain` document. The message names the domain —
@@ -243,10 +219,9 @@ module Facet
           db : DB::Connection,
           payload : Payload,
           job_id : String,
-          error : String,
+          failure : Jobs::ExpectedFailure,
         ) : Nil
-          detail = detail_hash(payload, job_id)
-          detail["error"] = JSON::Any.new(error)
+          detail = failure.merge_into(detail_hash(payload, job_id))
 
           ImportExport::JobOutcome.emit(
             db,
@@ -259,11 +234,11 @@ module Facet
             detail: detail,
             notification: {
               title: "Domain export failed",
-              body:  "Fix the problem and submit the export again: #{error}",
+              body:  "Fix the problem and submit the export again: #{failure.message}",
               data:  JSON.parse({
                 "job_id" => job_id,
                 "domain" => payload.domain,
-                "error"  => error,
+                "error"  => failure.message,
               }.to_json),
             },
             notification_doc_type: "Domain",

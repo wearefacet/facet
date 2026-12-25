@@ -22,11 +22,6 @@ private def authority_caller_ctx(level : Int32, perms : Array(String) = ["*|*.*"
   Facet::RBAC::AuthContext.authenticated("caller-#{level}", role)
 end
 
-private def authority_seed_roles(db)
-  restore_seeded_baseline(db)
-  Facet::Doctype::DefinitionStore.cache.clear
-end
-
 private def authority_create(db, domain, doctype, body, ctx)
   Facet::Document::Create.call(db, domain, doctype, body, ctx)
 end
@@ -65,12 +60,13 @@ private def authority_self_locked_ctx(db, account_id, role_id, budget : Int64)
   Facet::RBAC::AuthContext.authenticated(account_id, role)
 end
 
-describe "RBAC::RoleAuthority on CRUD" do
+describe "RBAC::RoleAuthority on CRUD", tags: "db" do
   # ── iam.Account writes ──────────────────────────────────────────────
 
-  it "denies self-assign admin to a lower-level caller" do
+  it "enforces role authority on account and role CRUD, budget locks and template impact" do
+    # denies self-assign admin to a lower-level caller
     with_db do |db|
-      authority_seed_roles(db)
+      restore_seeded_baseline(db)
       # `read iam.Roles` is the B-356 reference-check requirement: assigning
       # a role references the role row, so the caller must be able to read
       # it. The authority rule under test is about the assigned role's
@@ -81,63 +77,56 @@ describe "RBAC::RoleAuthority on CRUD" do
       account_id = account.as(Facet::Document::Create::Result).projection.id
 
       result = authority_update(db, "iam", "Account", account_id, %({"roles": ["iam.Roles.admin"]}), ctx)
-      result.should be_a(Facet::ServiceError)
-      result.as(Facet::ServiceError).status.should eq(403)
+      expect_service_error(result, 403)
     end
-  end
 
-  it "denies minting a god role (permission widening + level)" do
+    # denies minting a god role (permission widening + level)
+    reset_spec_state
     with_db do |db|
-      authority_seed_roles(db)
+      restore_seeded_baseline(db)
       ctx = authority_caller_ctx(30, ["create|*.*", "update|*.*"])
 
       result = authority_create(db, "iam", "Roles",
         %({"name": "god_role", "level": 100, "permissions": [{"action": "*", "on": "*.*"}]}), ctx)
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(403)
+      expect_service_error(result, 403)
     end
-  end
 
-  it "denies creating a standing admin account" do
+    # denies creating a standing admin account
+    reset_spec_state
     with_db do |db|
-      authority_seed_roles(db)
+      restore_seeded_baseline(db)
       ctx = authority_caller_ctx(30, ["create|*.*", "update|*.*"])
       result = authority_create_account(db, "standing-admin@example.test", ["iam.Roles.admin"], ctx)
-      result.should be_a(Facet::ServiceError)
-      result.as(Facet::ServiceError).status.should eq(403)
+      expect_service_error(result, 403)
     end
-  end
 
-  it "denies patching iam.Roles.admin.level from 100 to 30 (target protection first)" do
+    # denies patching iam.Roles.admin.level from 100 to 30 (target protection first)
+    reset_spec_state
     with_db do |db|
-      authority_seed_roles(db)
+      restore_seeded_baseline(db)
       ctx = authority_caller_ctx(30, ["update|*.*"])
       result = authority_update(db, "iam", "Roles", "iam.Roles.admin", %({"level": 30}), ctx)
-      result.should be_a(Facet::ServiceError)
-      result.as(Facet::ServiceError).status.should eq(403)
+      expect_service_error(result, 403)
     end
-  end
 
-  it "denies updating or deleting a higher-level role, including a narrowing-only patch" do
+    # denies updating or deleting a higher-level role, including a narrowing-only patch
+    reset_spec_state
     with_db do |db|
-      authority_seed_roles(db)
+      restore_seeded_baseline(db)
       ctx = authority_caller_ctx(30, ["update|*.*", "delete|*.*"])
 
       narrowing = authority_update(db, "iam", "Roles", "iam.Roles.admin",
         %({"description": "narrower description only"}), ctx)
-      narrowing.should be_a(Facet::ServiceError)
-      narrowing.as(Facet::ServiceError).status.should eq(403)
+      expect_service_error(narrowing, 403)
 
       deleted = authority_delete(db, "iam", "Roles", "iam.Roles.admin", ctx)
-      deleted.should be_a(Facet::ServiceError)
-      deleted.as(Facet::ServiceError).status.should eq(403)
+      expect_service_error(deleted, 403)
     end
-  end
 
-  it "denies update, suspend, and delete of a higher-ceiling account" do
+    # denies update, suspend, and delete of a higher-ceiling account
+    reset_spec_state
     with_db do |db|
-      authority_seed_roles(db)
+      restore_seeded_baseline(db)
       ctx = authority_caller_ctx(30, ["update|*.*", "delete|*.*"])
       # The higher-ceiling account exists (created by System).
       admin_ctx = Facet::RBAC::AuthContext.system
@@ -145,32 +134,29 @@ describe "RBAC::RoleAuthority on CRUD" do
       target_id = target.as(Facet::Document::Create::Result).projection.id
 
       suspend = authority_update(db, "iam", "Account", target_id, %({"status": "suspended"}), ctx)
-      suspend.should be_a(Facet::ServiceError)
-      suspend.as(Facet::ServiceError).status.should eq(403)
+      expect_service_error(suspend, 403)
 
       deleted = authority_delete(db, "iam", "Account", target_id, ctx)
-      deleted.should be_a(Facet::ServiceError)
-      deleted.as(Facet::ServiceError).status.should eq(403)
+      expect_service_error(deleted, 403)
     end
-  end
 
-  it "denies a cosmetic edit of a higher-ceiling account" do
+    # denies a cosmetic edit of a higher-ceiling account
+    reset_spec_state
     with_db do |db|
-      authority_seed_roles(db)
+      restore_seeded_baseline(db)
       ctx = authority_caller_ctx(30, ["update|*.*"])
       admin_ctx = Facet::RBAC::AuthContext.system
       target = authority_create_account(db, "cosmetic@example.test", ["iam.Roles.admin"], admin_ctx)
       target_id = target.as(Facet::Document::Create::Result).projection.id
 
       result = authority_update(db, "iam", "Account", target_id, %({"name": "Just Renaming"}), ctx)
-      result.should be_a(Facet::ServiceError)
-      result.as(Facet::ServiceError).status.should eq(403)
+      expect_service_error(result, 403)
     end
-  end
 
-  it "allows account and role edits at or below the caller level" do
+    # allows account and role edits at or below the caller level
+    reset_spec_state
     with_db do |db|
-      authority_seed_roles(db)
+      restore_seeded_baseline(db)
       ctx = authority_caller_ctx(30, ["create|*.*", "update|*.*", "delete|*.*", "read|*.*"])
 
       # A lower-level account edit.
@@ -188,11 +174,11 @@ describe "RBAC::RoleAuthority on CRUD" do
         %({"permissions": [{"action": "read", "on": "crm.Project"}]}), ctx)
       narrowed.should be_a(Facet::Document::Update::Result)
     end
-  end
 
-  it "allows same-level lateral assignment deliberately" do
+    # allows same-level lateral assignment deliberately
+    reset_spec_state
     with_db do |db|
-      authority_seed_roles(db)
+      restore_seeded_baseline(db)
       # The caller assigns a role at the same level even though the
       # caller's own permission set is a bare wildcard write line —
       # lateral assignment is content-blind by decision. `read iam.Roles`
@@ -205,41 +191,37 @@ describe "RBAC::RoleAuthority on CRUD" do
       result = authority_update(db, "iam", "Account", target_id, %({"roles": ["iam.Roles.editor", "iam.Roles.viewer"]}), ctx)
       result.should be_a(Facet::Document::Update::Result)
     end
-  end
 
-  it "denies a final default_role outside the final roles array" do
+    # denies a final default_role outside the final roles array
+    reset_spec_state
     with_db do |db|
-      authority_seed_roles(db)
+      restore_seeded_baseline(db)
       ctx = authority_caller_ctx(30, ["create|*.*"])
       result = authority_create_account(db, "dangling-default@example.test",
         ["iam.Roles.viewer"], ctx, default_role: "iam.Roles.editor")
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(403)
+      err = expect_service_error(result, 403)
       err.details.try(&.any?(&.message.includes?("default_role"))).should be_true
     end
-  end
 
-  it "denies dangling or deleted role references" do
+    # denies dangling or deleted role references
+    reset_spec_state
     with_db do |db|
-      authority_seed_roles(db)
+      restore_seeded_baseline(db)
       ctx = authority_caller_ctx(30, ["create|*.*"])
       result = authority_create_account(db, "dangling@example.test", ["iam.Roles.does_not_exist"], ctx)
-      result.should be_a(Facet::ServiceError)
-      result.as(Facet::ServiceError).status.should eq(403)
+      expect_service_error(result, 403)
 
       # A deleted role reference denies too: delete the viewer role (as
       # System), then create an account pointing at it.
       authority_delete(db, "iam", "Roles", "iam.Roles.viewer", Facet::RBAC::AuthContext.system)
       result2 = authority_create_account(db, "deleted-ref@example.test", ["iam.Roles.viewer"], ctx)
-      result2.should be_a(Facet::ServiceError)
-      result2.as(Facet::ServiceError).status.should eq(403)
+      expect_service_error(result2, 403)
     end
-  end
 
-  it "checks assigned accounts beyond the first list page before deleting a role" do
+    # checks assigned accounts beyond the first list page before deleting a role
+    reset_spec_state
     with_db do |db|
-      authority_seed_roles(db)
+      restore_seeded_baseline(db)
       Facet::Document::List::MAX_ITEMS.times do |i|
         Facet::Mutation::Client.create(
           db, "iam", "Account",
@@ -256,18 +238,16 @@ describe "RBAC::RoleAuthority on CRUD" do
       )
 
       result = authority_delete(db, "iam", "Roles", "iam.Roles.viewer", Facet::RBAC::AuthContext.system)
-      result.should be_a(Facet::ServiceError)
-      error = result.as(Facet::ServiceError)
+      error = expect_service_error(result)
       error.details.try(&.any?(&.message.includes?("role is still assigned"))).should be_true
       db.query_one?("SELECT 1 FROM projections WHERE id = $1 AND deleted_at IS NULL", "iam.Roles.viewer", as: Int32).should_not be_nil
     end
-  end
 
-  # ── iam.Roles power rules ──────────────────────────────────────────────
-
-  it "allows a role update that only narrows existing power when the target is not above the caller" do
+    # allows a role update that only narrows existing power when the target is not above the caller
+    # ── iam.Roles power rules ──────────────────────────────────────────────
+    reset_spec_state
     with_db do |db|
-      authority_seed_roles(db)
+      restore_seeded_baseline(db)
       ctx = authority_caller_ctx(30, ["update|*.*"])
       # viewer is level 20 — at or below the caller. Narrowing its read
       # line (implied by its previous line) passes.
@@ -275,28 +255,26 @@ describe "RBAC::RoleAuthority on CRUD" do
         %({"permissions": [{"action": "read", "on": "core.Currency"}]}), ctx)
       result.should be_a(Facet::Document::Update::Result)
     end
-  end
 
-  it "denies visible-tag widening outside previous plus caller tags" do
+    # denies visible-tag widening outside previous plus caller tags
+    reset_spec_state
     with_db do |db|
-      authority_seed_roles(db)
+      restore_seeded_baseline(db)
       ctx = authority_caller_ctx(30, ["update|*.*"])
       # viewer carries [default]; the caller carries [default, hr]. The
       # "finance" tag is in neither union → denied.
       result = authority_update(db, "iam", "Roles", "iam.Roles.viewer",
         %({"visible_tags": {"*.*": ["default", "finance"]}}), ctx)
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(403)
+      err = expect_service_error(result, 403)
       # The denial names the tag union rule, not a bare authority refusal —
       # the roles UI surfaces the field to the operator through it.
       err.details.try(&.any?(&.message.includes?("visible_tags"))).should be_true
     end
-  end
 
-  it "allows any tag when the caller holds the wildcard tag" do
+    # allows any tag when the caller holds the wildcard tag
+    reset_spec_state
     with_db do |db|
-      authority_seed_roles(db)
+      restore_seeded_baseline(db)
       # Same shape as the denial above, but the caller's visible_tags
       # carry the wildcard: the union contains everything, so the write
       # lands (the admin escape hatch in tag_errors).
@@ -307,21 +285,21 @@ describe "RBAC::RoleAuthority on CRUD" do
         %({"visible_tags": {"*.*": ["default", "finance"]}}), ctx)
       result.should be_a(Facet::Document::Update::Result)
     end
-  end
 
-  it "allows tag narrowing within the previous plus caller union" do
+    # allows tag narrowing within the previous plus caller union
+    reset_spec_state
     with_db do |db|
-      authority_seed_roles(db)
+      restore_seeded_baseline(db)
       ctx = authority_caller_ctx(30, ["update|*.*"])
       result = authority_update(db, "iam", "Roles", "iam.Roles.viewer",
         %({"visible_tags": {"*.*": ["default", "hr"]}}), ctx)
       result.should be_a(Facet::Document::Update::Result)
     end
-  end
 
-  it "denies connectivity widening without an enabling baseline" do
+    # denies connectivity widening without an enabling baseline
+    reset_spec_state
     with_db do |db|
-      authority_seed_roles(db)
+      restore_seeded_baseline(db)
       # The fixture viewer carries all four channels, so the containment
       # baseline already enables assistant. Narrow the target to
       # browser-only via a System write first, then the Real caller (whose
@@ -333,14 +311,13 @@ describe "RBAC::RoleAuthority on CRUD" do
       ctx = authority_caller_ctx(30, ["update|*.*"])
       result = authority_update(db, "iam", "Roles", "iam.Roles.viewer",
         %({"connectivity": ["mcp", "webhook", "api", "assistant"]}), ctx)
-      result.should be_a(Facet::ServiceError)
-      result.as(Facet::ServiceError).status.should eq(403)
+      expect_service_error(result, 403)
     end
-  end
 
-  it "denies a budget above the enabling baseline even when access is enabled on both sides" do
+    # denies a budget above the enabling baseline even when access is enabled on both sides
+    reset_spec_state
     with_db do |db|
-      authority_seed_roles(db)
+      restore_seeded_baseline(db)
       # Caller: assistant-enabled with a 100-token budget. The target starts
       # assistant-enabled with a 500 budget (a System write) — a numeric
       # baseline, not the unlimited one the fixture carries.
@@ -354,19 +331,18 @@ describe "RBAC::RoleAuthority on CRUD" do
       # Above every baseline (caller 100, previous 500): denied.
       result = authority_update(db, "iam", "Roles", "iam.Roles.viewer",
         %({"assistant_token_budget": 501}), ctx)
-      result.should be_a(Facet::ServiceError)
-      result.as(Facet::ServiceError).status.should eq(403)
+      expect_service_error(result, 403)
 
       # Within both baselines: allowed.
       ok = authority_update(db, "iam", "Roles", "iam.Roles.viewer",
         %({"assistant_token_budget": 100}), ctx)
       ok.should be_a(Facet::Document::Update::Result)
     end
-  end
 
-  it "does not merge access from one baseline with an inert unlimited budget from another" do
+    # does not merge access from one baseline with an inert unlimited budget from another
+    reset_spec_state
     with_db do |db|
-      authority_seed_roles(db)
+      restore_seeded_baseline(db)
       # Caller: enabled, unlimited budget. Previous viewer: disabled.
       # A resulting enabled+unlimited write is implied by the caller alone
       # here — flip the shapes: caller disabled, previous enabled with 50.
@@ -383,38 +359,35 @@ describe "RBAC::RoleAuthority on CRUD" do
 
       result = authority_update(db, "iam", "Roles", "iam.Roles.viewer",
         %({"assistant_token_budget": null}), ctx)
-      result.should be_a(Facet::ServiceError)
-      result.as(Facet::ServiceError).status.should eq(403)
+      expect_service_error(result, 403)
     end
-  end
 
-  it "denies an unrecognized role-power field change" do
+    # denies an unrecognized role-power field change
+    reset_spec_state
     with_db do |db|
-      authority_seed_roles(db)
+      restore_seeded_baseline(db)
       ctx = authority_caller_ctx(30, ["update|*.*"])
       result = authority_update(db, "iam", "Roles", "iam.Roles.viewer",
         %({"secret_power": "escalate"}), ctx)
       # Unknown fields fail at doctype validation (422) before the
       # authority boundary — either way the write is refused.
-      result.should be_a(Facet::ServiceError)
-      result.as(Facet::ServiceError).status.should eq(422)
+      expect_service_error(result, 422)
     end
-  end
 
-  it "denies an unknown field on role create for a Real caller" do
+    # denies an unknown field on role create for a Real caller
+    reset_spec_state
     with_db do |db|
-      authority_seed_roles(db)
+      restore_seeded_baseline(db)
       ctx = authority_caller_ctx(30, ["create|*.*"])
       result = authority_create(db, "iam", "Roles",
         %({"name": "mystery_role", "level": 10, "permissions": [], "hidden_power": true}), ctx)
-      result.should be_a(Facet::ServiceError)
-      result.as(Facet::ServiceError).status.should eq(422)
+      expect_service_error(result, 422)
     end
-  end
 
-  it "gives a caller holding admin and editor only viewer authority while viewer is elected" do
+    # gives a caller holding admin and editor only viewer authority while viewer is elected
+    reset_spec_state
     with_db do |db|
-      authority_seed_roles(db)
+      restore_seeded_baseline(db)
       # The account holds both roles, but the elected active role is viewer
       # (level 20, read-only). Its authority for IAM writes is viewer's.
       account = authority_create_account(db, "dual@example.test", ["iam.Roles.admin"], Facet::RBAC::AuthContext.system)
@@ -426,22 +399,20 @@ describe "RBAC::RoleAuthority on CRUD" do
 
       # No write permission at all → the row-level RBAC gate denies first.
       result = authority_update(db, "iam", "Account", account_id, %({"name": "X"}), ctx)
-      result.should be_a(Facet::ServiceError)
-      result.as(Facet::ServiceError).status.should eq(403)
+      expect_service_error(result, 403)
 
       # Even with the write grant, viewer's level (20) cannot assign admin.
       writer_content = %({"name": "viewer_writer", "level": 20, "visible_tags": {"*.*": ["default"]}, "permissions": [{"action": "update", "on": "*.*"}]})
       writer = Facet::RBAC::ActiveRole.from_projection_content(JSON.parse(writer_content))
       writer_ctx = Facet::RBAC::AuthContext.authenticated(account_id, writer)
       result2 = authority_update(db, "iam", "Account", account_id, %({"roles": ["iam.Roles.admin"]}), writer_ctx)
-      result2.should be_a(Facet::ServiceError)
-      result2.as(Facet::ServiceError).status.should eq(403)
+      expect_service_error(result2, 403)
     end
-  end
 
-  it "keeps System writes unchanged (OIDC JIT, invite, provisioning)" do
+    # keeps System writes unchanged (OIDC JIT, invite, provisioning)
+    reset_spec_state
     with_db do |db|
-      authority_seed_roles(db)
+      restore_seeded_baseline(db)
       sys = Facet::RBAC::AuthContext.system
 
       # A level-100 role and an admin account: ordinary System flows.
@@ -456,26 +427,24 @@ describe "RBAC::RoleAuthority on CRUD" do
       lowered = authority_update(db, "iam", "Roles", "iam.Roles.sys_role", %({"level": 10}), sys)
       lowered.should be_a(Facet::Document::Update::Result)
     end
-  end
 
-  it "denies a Real write when the elected role carries no level (fail closed)" do
+    # denies a Real write when the elected role carries no level (fail closed)
+    reset_spec_state
     with_db do |db|
-      authority_seed_roles(db)
+      restore_seeded_baseline(db)
       role_content = %({"name": "levelless", "visible_tags": {"*.*": ["default"]}, "permissions": [{"action": "update", "on": "*.*"}]})
       role = Facet::RBAC::ActiveRole.from_projection_content(JSON.parse(role_content))
       ctx = Facet::RBAC::AuthContext.authenticated("levelless-caller", role)
 
       result = authority_update(db, "iam", "Roles", "iam.Roles.viewer", %({"description": "x"}), ctx)
-      result.should be_a(Facet::ServiceError)
-      result.as(Facet::ServiceError).status.should eq(403)
+      expect_service_error(result, 403)
     end
-  end
 
-  # ── Assistant budget lock (B-372) ───────────────────────────────────
-
-  it "lets a self-locked admin restore the budget its other roles imply" do
+    # lets a self-locked admin restore the budget its other roles imply
+    # ── Assistant budget lock (B-372) ───────────────────────────────────
+    reset_spec_state
     with_db do |db|
-      authority_seed_roles(db)
+      restore_seeded_baseline(db)
       sys = Facet::RBAC::AuthContext.system
 
       # The admin lowers its own role to 100 — the QA repro shape.
@@ -500,11 +469,11 @@ describe "RBAC::RoleAuthority on CRUD" do
         %({"assistant_token_budget": null}), ctx)
       cleared.should be_a(Facet::Document::Update::Result)
     end
-  end
 
-  it "refuses a raise or clear when the caller holds no wider other role" do
+    # refuses a raise or clear when the caller holds no wider other role
+    reset_spec_state
     with_db do |db|
-      authority_seed_roles(db)
+      restore_seeded_baseline(db)
       sys = Facet::RBAC::AuthContext.system
 
       # viewer carries a 200 budget, admin locks itself at 100.
@@ -520,24 +489,22 @@ describe "RBAC::RoleAuthority on CRUD" do
       # The widest other baseline is 200 — 201 and unlimited both widen.
       above = authority_update(db, "iam", "Roles", "iam.Roles.admin",
         %({"assistant_token_budget": 201}), ctx)
-      above.should be_a(Facet::ServiceError)
-      above.as(Facet::ServiceError).status.should eq(403)
+      expect_service_error(above, 403)
 
       unlimited = authority_update(db, "iam", "Roles", "iam.Roles.admin",
         %({"assistant_token_budget": null}), ctx)
-      unlimited.should be_a(Facet::ServiceError)
-      unlimited.as(Facet::ServiceError).status.should eq(403)
+      expect_service_error(unlimited, 403)
 
       # At the widest other baseline: restored.
       at_cap = authority_update(db, "iam", "Roles", "iam.Roles.admin",
         %({"assistant_token_budget": 200}), ctx)
       at_cap.should be_a(Facet::Document::Update::Result)
     end
-  end
 
-  it "lets a self-locked admin restore a budget another role already holds" do
+    # lets a self-locked admin restore a budget another role already holds
+    reset_spec_state
     with_db do |db|
-      authority_seed_roles(db)
+      restore_seeded_baseline(db)
       sys = Facet::RBAC::AuthContext.system
 
       Facet::Document::Update.call(db, "iam", "Roles", "iam.Roles.viewer",
@@ -553,11 +520,11 @@ describe "RBAC::RoleAuthority on CRUD" do
         %({"assistant_token_budget": 5000}), ctx)
       restored.should be_a(Facet::Document::Update::Result)
     end
-  end
 
-  it "lets a self-locked admin that holds no other role raise or clear the budget" do
+    # lets a self-locked admin that holds no other role raise or clear the budget
+    reset_spec_state
     with_db do |db|
-      authority_seed_roles(db)
+      restore_seeded_baseline(db)
       sys = Facet::RBAC::AuthContext.system
 
       Facet::Document::Update.call(db, "iam", "Roles", "iam.Roles.admin",
@@ -577,11 +544,11 @@ describe "RBAC::RoleAuthority on CRUD" do
         %({"assistant_token_budget": null}), ctx)
       cleared.should be_a(Facet::Document::Update::Result)
     end
-  end
 
-  it "still refuses enabling the assistant channel on the caller's own role" do
+    # still refuses enabling the assistant channel on the caller's own role
+    reset_spec_state
     with_db do |db|
-      authority_seed_roles(db)
+      restore_seeded_baseline(db)
       sys = Facet::RBAC::AuthContext.system
 
       # The caller's own role is browser-only; enabling the channel on it is
@@ -596,14 +563,13 @@ describe "RBAC::RoleAuthority on CRUD" do
 
       result = authority_update(db, "iam", "Roles", "iam.Roles.admin",
         %({"connectivity": ["assistant"]}), ctx)
-      result.should be_a(Facet::ServiceError)
-      result.as(Facet::ServiceError).status.should eq(403)
+      expect_service_error(result, 403)
     end
-  end
 
-  it "does not extend the escape to a role outside the caller's own" do
+    # does not extend the escape to a role outside the caller's own
+    reset_spec_state
     with_db do |db|
-      authority_seed_roles(db)
+      restore_seeded_baseline(db)
       sys = Facet::RBAC::AuthContext.system
 
       # viewer starts enabled at 100; admin is the caller's elected role
@@ -625,16 +591,14 @@ describe "RBAC::RoleAuthority on CRUD" do
       # caller's other role content adds nothing here.
       above = authority_update(db, "iam", "Roles", "iam.Roles.viewer",
         %({"assistant_token_budget": 201}), ctx)
-      above.should be_a(Facet::ServiceError)
-      above.as(Facet::ServiceError).status.should eq(403)
+      expect_service_error(above, 403)
     end
-  end
 
-  # ── iam.RoleTemplate impact dry-run ──────────────────────────────────
-
-  it "gates the template impact dry-run on the template ceiling" do
+    # gates the template impact dry-run on the template ceiling
+    # ── iam.RoleTemplate impact dry-run ──────────────────────────────────
+    reset_spec_state
     with_db do |db|
-      authority_seed_roles(db)
+      restore_seeded_baseline(db)
       sys = Facet::RBAC::AuthContext.system
 
       authority_create(db, "iam", "RoleTemplate",
@@ -647,9 +611,7 @@ describe "RBAC::RoleAuthority on CRUD" do
       # Below the ceiling: the same refusal the save produces.
       below = authority_caller_ctx(40, ["update|iam.RoleTemplate"])
       denial = Facet::RBAC::RoleAuthority.impact_denial(db, "sales_rep", below)
-      denial.should be_a(Facet::ServiceError)
-      err = denial.as(Facet::ServiceError)
-      err.status.should eq(403)
+      err = expect_service_error(denial, 403)
       err.details.not_nil!.first.message.should eq(
         "template is referenced by a role at level 60, above the caller level (40)")
 
@@ -660,11 +622,11 @@ describe "RBAC::RoleAuthority on CRUD" do
       # The system bypass skips the gate exactly as the write plane does.
       Facet::RBAC::RoleAuthority.impact_denial(db, "sales_rep", sys).should be_nil
     end
-  end
 
-  it "lets the impact dry-run through when no composed role references the template" do
+    # lets the impact dry-run through when no composed role references the template
+    reset_spec_state
     with_db do |db|
-      authority_seed_roles(db)
+      restore_seeded_baseline(db)
       sys = Facet::RBAC::AuthContext.system
 
       authority_create(db, "iam", "RoleTemplate",
@@ -675,11 +637,11 @@ describe "RBAC::RoleAuthority on CRUD" do
       low = authority_caller_ctx(10, ["update|iam.RoleTemplate"])
       Facet::RBAC::RoleAuthority.impact_denial(db, "lonely", low).should be_nil
     end
-  end
 
-  it "gates the impact dry-run on a qualified stored ref too" do
+    # gates the impact dry-run on a qualified stored ref too
+    reset_spec_state
     with_db do |db|
-      authority_seed_roles(db)
+      restore_seeded_baseline(db)
       sys = Facet::RBAC::AuthContext.system
 
       authority_create(db, "iam", "RoleTemplate",
@@ -694,8 +656,75 @@ describe "RBAC::RoleAuthority on CRUD" do
 
       below = authority_caller_ctx(40, ["update|iam.RoleTemplate"])
       denial = Facet::RBAC::RoleAuthority.impact_denial(db, "sales_rep", below)
-      denial.should be_a(Facet::ServiceError)
-      denial.as(Facet::ServiceError).status.should eq(403)
+      expect_service_error(denial, 403)
+    end
+  end
+
+  it "protects the anonymous role above the top authority level" do
+    with_db do |db|
+      restore_seeded_baseline(db)
+      editor = authority_caller_ctx(30, ["create|*.*", "update|*.*", "delete|*.*", "read|*.*"])
+
+      # Update, delete, and action on the anonymous role are refused below
+      # level 100, even for safe metadata and even though the role is level 0.
+      updated = authority_update(db, "iam", "Roles", "iam.Roles.anonymous",
+        %({"description": "editor rewrite"}), editor)
+      err = expect_service_error(updated, 403)
+      err.details.not_nil!.first.message.should contain("anonymous role")
+      err.details.not_nil!.first.message.should contain("level 100")
+
+      deleted = authority_delete(db, "iam", "Roles", "iam.Roles.anonymous", editor)
+      expect_service_error(deleted, 403)
+
+      anon = Facet::IAM::RoleStore.fetch(db, "iam.Roles.anonymous").not_nil!
+      action = Facet::RBAC::RoleAuthority.authorize_transition(
+        db, "action", "iam", "Roles", anon, nil, editor,
+      )
+      expect_service_error(action, 403)
+
+      # A level-100 caller keeps the documented edit path.
+      admin = authority_caller_ctx(100, ["*|*.*"])
+      allowed = authority_update(db, "iam", "Roles", "iam.Roles.anonymous",
+        %({"description": "public role"}), admin)
+      allowed.should be_a(Facet::Document::Update::Result)
+
+      # Re-create after delete is also gated: the role is not mintable again
+      # below level 100.
+      Facet::Mutation::Client.delete(db, "iam", "Roles", "iam.Roles.anonymous", actioner_id: "system")
+      recreate = authority_create(db, "iam", "Roles",
+        %({"name": "anonymous", "level": 0, "permissions": [{"action": "read", "on": "core.Currency"}]}), editor)
+      expect_service_error(recreate, 403)
+
+      recreated_by_admin = authority_create(db, "iam", "Roles",
+        %({"name": "anonymous", "level": 0, "permissions": []}), admin)
+      recreated_by_admin.should be_a(Facet::Document::Create::Result)
+    end
+  end
+
+  it "raises the template ceiling when the anonymous role references the template" do
+    with_db do |db|
+      restore_seeded_baseline(db)
+      sys = Facet::RBAC::AuthContext.system
+
+      authority_create(db, "iam", "RoleTemplate",
+        %({"name": "public_currency", "label": "Public currency", "description": "public read template", "permissions": [{"action": "read", "on": "core.Currency"}], "visible_tags": {"*.*": ["default"]}}), sys)
+        .should be_a(Facet::Document::Create::Result)
+
+      Facet::Document::Update.call(db, "iam", "Roles", "iam.Roles.anonymous",
+        %({"template_refs": ["public_currency"]}), sys)
+        .should be_a(Facet::Document::Update::Result)
+
+      low = authority_caller_ctx(40, ["update|iam.RoleTemplate", "read|iam.Roles"])
+      denial = Facet::RBAC::RoleAuthority.impact_denial(db, "public_currency", low)
+      err = expect_service_error(denial, 403)
+      err.details.not_nil!.first.message.should contain("level 100")
+
+      template_update = authority_update(db, "iam", "RoleTemplate",
+        "iam.RoleTemplate.public_currency", %({"description": "editor rewrite"}), low)
+      expect_service_error(template_update, 403)
+
+      at_top = authority_caller_ctx(100, ["update|iam.RoleTemplate", "read|iam.Roles"])
+      Facet::RBAC::RoleAuthority.impact_denial(db, "public_currency", at_top).should be_nil
     end
   end
 end

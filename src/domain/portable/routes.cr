@@ -11,6 +11,7 @@ require "../../rbac"
 require "../../rbac/read_enforcer"
 require "../../rbac/write_enforcer"
 require "../../jobs/queries"
+require "../../jobs/route_support"
 require "../../artifact/store"
 require "../../artifact/uploader"
 require "../../iam/api_key"
@@ -59,6 +60,7 @@ module Facet
       # document row, and the import job would write those rows around
       # per-doctype permissions.
       module Routes
+        extend Jobs::RouteSupport
         # The job kinds whose status/download the concern's routes serve.
         STATUS_JOB_KINDS = Set{"domain_export", "domain_import"}
 
@@ -100,7 +102,7 @@ module Facet
 
           gate = Database.with_db { |db| export_gate(db, domain, auth) }
           if gate.is_a?(ServiceError)
-            return error(env, gate.status, gate.message)
+            return error(env, gate)
           end
 
           payload = export_payload(auth, domain)
@@ -196,11 +198,14 @@ module Facet
           return error(env, 422, "Import is not available in preview mode") if auth.preview?
 
           if gate_error = import_pre_gate_error(env, auth)
-            return error(env, gate_error.status, gate_error.message)
+            return error(env, gate_error)
           end
 
-          spooled = spool_upload(env)
-          return error(env, spooled.status, spooled.message) if spooled.is_a?(BodyError)
+          spooled = spool_upload(
+            env, max_bytes: Config.instance.artifact.max_upload_bytes,
+            prefix: "facet-domain-import", operation: "Import",
+          )
+          return error(env, spooled) if spooled.is_a?(ServiceError)
 
           begin
             unless archive_magic?(spooled.path)
@@ -209,7 +214,7 @@ module Facet
 
             staged = Database.with_db { |db| stage_import(db, env, auth, spooled.path) }
             if staged.is_a?(ServiceError)
-              return error(env, staged.status, staged.message)
+              return error(env, staged)
             end
 
             job_id = enqueue_job(ImportJob::KIND, staged.payload)
@@ -228,74 +233,6 @@ module Facet
             File.delete?(spooled.path)
           end
         end
-
-        # Spools the request body to a temp file. `413` when the upload
-        # exceeds `artifact.max_upload_bytes` — the same status and
-        # message the upload routes answer, so one client-side rule
-        # covers both. The cap is checked per chunk, before the whole
-        # body ever sits in memory.
-        #
-        # Once the cap is crossed the body is drained and discarded up to a
-        # hard ceiling before the 413 is written. Answering while the client
-        # is still writing makes the edge (Caddy) see a half-read upstream
-        # exchange and report 502 instead of relaying the 413 — the drain
-        # keeps the status reliable. A body past the hard ceiling is not
-        # drained: the connection closes and the caller reads a transport
-        # error, which is the correct signal for an upload far past the cap.
-        private def self.spool_upload(env) : Spooled | BodyError
-          max_bytes = Config.instance.artifact.max_upload_bytes
-          hard_ceiling = max_bytes * 2
-
-          io = env.request.body
-          return BodyError.new(422, "Import requires a request body") if io.nil?
-          body = io
-
-          path = File.tempname("facet-domain-import")
-          begin
-            spooled = spool_body(body, path, max_bytes, hard_ceiling)
-            # The spooled bytes die with the request unless the caller
-            # took ownership (the Spooled result): both cap refusals and
-            # any mid-spool failure delete the temp file.
-            File.delete?(path) unless spooled.is_a?(Spooled)
-            spooled
-          rescue ex
-            File.delete?(path)
-            raise ex
-          end
-        end
-
-        # The per-chunk spool loop behind `spool_upload`. `413` once the
-        # body passes `max_bytes` — past the hard ceiling without
-        # draining, otherwise after the drain (the caller deletes the
-        # spooled file on both refusals, and on any exception the spool
-        # raises).
-        private def self.spool_body(body : IO, path : String, max_bytes : Int64, hard_ceiling : Int64) : Spooled | BodyError
-          total = 0_i64
-          over_cap = false
-          File.open(path, "wb") do |f|
-            buf = Bytes.new(65_536)
-            loop do
-              read = body.read(buf)
-              break if read == 0
-              total += read
-              if total > max_bytes
-                over_cap = true
-                return BodyError.new(413, "Upload exceeds the maximum allowed size (#{max_bytes} bytes)") if total > hard_ceiling
-                next
-              end
-              f.write(buf[0, read])
-            end
-          end
-
-          if over_cap
-            return BodyError.new(413, "Upload exceeds the maximum allowed size (#{max_bytes} bytes)")
-          end
-
-          Spooled.new(path: path, size: total)
-        end
-
-        private record BodyError, status : Int32, message : String
-        private record Spooled, path : String, size : Int64
 
         # The pre-parse gate for a query-string target (B-208). Returns
         # the error response to write — a `422` for a refused target
@@ -514,24 +451,6 @@ module Facet
           })
         end
 
-        # Splits the stored job result into the caller-facing `result` and
-        # the `details` list. The `expected` marker and the embedded
-        # `details` array are internal — a client that saw the marker could
-        # forge a `422` mapping, and the array already answers under its
-        # own key.
-        private def self.split_result(result : JSON::Any?) : {JSON::Any?, JSON::Any?}
-          hash = result.try(&.as_h?)
-          return {result, nil} unless hash && hash.has_key?("expected")
-
-          hash.delete("expected")
-          details = hash.delete("details")
-          # Nothing but the marker and the details were stored — no
-          # caller-facing result remains.
-          return {nil, details} if hash.empty?
-
-          {JSON.parse(hash.to_json), details}
-        end
-
         # ── Download ────────────────────────────────────────────────────
 
         # `GET /Api/core/Domain/import_export/:job_id/download` — streams
@@ -703,18 +622,6 @@ module Facet
           domain
         end
 
-        # The stored authorization binding of an export result. A result
-        # without one (a legacy job) is rejected: the route fails closed
-        # rather than serving an unbound artifact.
-        private def self.authorization_fingerprint_of(result : JSON::Any?) : String?
-          value = result.try(&.as_h?).try(&.["authorization_fingerprint"]?).try(&.as_s?)
-          value.nil? || value.empty? ? nil : value
-        end
-
-        private def self.terminal?(status : String) : Bool
-          status == "succeeded" || status == "failed"
-        end
-
         # Streams artifact bytes with the export headers: the stored MIME
         # type, `nosniff`, no-store, and an attachment with the
         # `{domain}.facet-domain.zip` filename. Plain full-body streaming.
@@ -732,44 +639,6 @@ module Facet
           ensure
             io.close
           end
-        end
-
-        # Enqueues through the jobs manager when the subsystem is up (the
-        # manager inserts the row and wakes the running worker when one
-        # exists) and falls back to a direct row insert in enqueue-only
-        # mode — in test contexts without a manager the job row must
-        # still exist, because the status route reads it. `max_attempts:
-        # 1` for both kinds: a job runs once, the caller fixes the input
-        # and submits again.
-        private def self.enqueue_job(kind : String, payload : JSON::Any) : String
-          lease_ttl_s = Config.instance.jobs.long_lease_ttl_s
-
-          if mgr = Jobs::Manager.instance
-            mgr.enqueue(kind, payload,
-              max_attempts: 1,
-              backoff: [] of Int32,
-              lease_ttl_s: lease_ttl_s,
-            )
-          else
-            Database.with_db do |db|
-              id = Util::ScriptHelpers.ulid
-              Jobs::Queries.insert(
-                db, id, kind, payload,
-                max_attempts: 1,
-                backoff: [] of Int32,
-                lease_ttl_s: lease_ttl_s,
-              )
-              id
-            end
-          end
-        end
-
-        private def self.enqueue_body(env, job_id : String, status_url : String) : String
-          Facet::HTTP::Helpers.write_json(env, 202, {job_id: job_id, status_url: status_url})
-        end
-
-        private def self.error(env, status : Int32, message : String) : String
-          Facet::HTTP::Helpers.error_response(env, status, message)
         end
       end
     end

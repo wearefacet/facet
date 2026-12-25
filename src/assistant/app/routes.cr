@@ -16,6 +16,7 @@ require "./gate"
 require "./registrar"
 require "./system_prompt"
 require "../route_gate"
+require "../conversation_route"
 
 module Facet
   module Assistant
@@ -51,27 +52,10 @@ module Facet
         # ── Handler ───────────────────────────────────────────────
 
         private def self.handle_create(env) : Nil
-          return unless Facet::HTTP::Helpers.require_csrf(env)
-          return unless Facet::Assistant::RouteGate.require_authenticated(env)
-
-          # The body is validated as JSON. The one field the route reads is
-          # `language` — the client's current language tag, baked into the
-          # prompt as the `## Language` directive. Everything else stays
-          # server-owned: the model, endpoint, system prompt, tool set, and
-          # the conversation context (the kind, the owner, and the app id).
-          body = Facet::HTTP::Helpers.require_body(env) || return
-          parsed = Facet::HTTP::Helpers.parse_json_body(env, body) || return
-
-          auth_context = Facet::HTTP::Helpers.auth_context(env)
-
-          # Unauthenticated callers get 401, not 403 — the gate below
-          # answers an authorization question, and the denied principal
-          # fails closed there anyway.
-          account_id = caller_account_id(auth_context)
-          unless account_id
-            Facet::HTTP::Helpers.error_response(env, 401, "Authentication required")
-            return
-          end
+          request = ConversationRoute.parse_request(env) || return
+          parsed = request.parsed
+          auth_context = request.auth_context
+          account_id = request.account_id
 
           # The app id is authentication data: the token names the app, the
           # body cannot. A caller without an app token — a main-app session
@@ -105,45 +89,20 @@ module Facet
             return
           end
 
-          session_id = Facet::Util::ScriptHelpers.ulid
-          cache_key = Facet::Util::ScriptHelpers.ulid
-
           # The backend owns the model, endpoint, system prompt, and tool
           # set. The context names the kind, the owner (always the
           # caller), and the app (always the token's app) — never a
           # request value.
           context = Context.new(created_by: account_id, app_id: app_id)
 
-          result = Facet::Database.with_transaction do |db|
-            Facet::Assistant::Conversation.create(
-              db,
-              session_id: session_id,
-              cache_key: cache_key,
-              # The custom-instructions setting is read inside the
-              # transaction and baked into the row at create; later turns
-              # reuse the stored prompt. The language directive comes from
-              # the request body.
-              system_prompt: SystemPrompt.build(
-                display_name(app_content),
-                active_role_name(auth_context),
-                app_instructions: app_instructions(app_content),
-                custom_instructions: CustomPrompt.block(db),
-                language: request_language(parsed),
-              ),
-              context: context.to_json,
-              enabled_tools: Registrar.tool_names.to_json,
+          ConversationRoute.create(env, context.to_json, Registrar.tool_names.to_json) do |db|
+            SystemPrompt.build(
+              display_name(app_content),
+              active_role_name(auth_context),
+              app_instructions: app_instructions(app_content),
+              custom_instructions: CustomPrompt.block(db),
+              language: ConversationRoute.request_language(parsed),
             )
-          end
-
-          case result
-          when Facet::Assistant::Conversation::Result::Created
-            env.response.status_code = 201
-            env.response.print({data: Facet::Assistant::Conversation.api_hash(result.record)}.to_json)
-          when Facet::ServiceError
-            Facet::HTTP::Helpers.error_response(env, result.status, result.message)
-          else
-            # Unreachable — the transaction's result union narrows above.
-            Facet::HTTP::Helpers.error_response(env, 500, "Unexpected result type")
           end
         end
 
@@ -165,23 +124,6 @@ module Facet
         # caller is always a real principal, so the fallback never fires.
         private def self.active_role_name(auth_context : RBAC::AuthContext) : String
           auth_context.principal.as?(RBAC::Principal::Real).try(&.active_role.role_id) || ""
-        end
-
-        # The language tag from the create body. `nil` when absent or not a
-        # string — `Language.block` guards the value again.
-        private def self.request_language(parsed : JSON::Any) : String?
-          parsed["language"]?.try(&.as_s?)
-        end
-
-        # The account id the conversation is attributed to, or `nil` when
-        # the request carries no real identity: the fail-closed denied
-        # principal (`anonymous`). The system bypass is an internal caller
-        # and passes this check — the app gate refuses it next (a bypass
-        # principal cannot carry an app id).
-        private def self.caller_account_id(auth_context : RBAC::AuthContext) : String?
-          id = auth_context.account_id
-          return nil if id.empty? || id == "anonymous"
-          id
         end
       end
     end

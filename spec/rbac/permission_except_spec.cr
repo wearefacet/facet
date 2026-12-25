@@ -217,7 +217,10 @@ module Facet::RBAC
         ctx.wildcard_exclusions("read").should eq([{"audit", ["Secret"]}])
       end
     end
+  end
 
+  # These authoring checks open PostgreSQL through `with_db`.
+  describe "Permission except carve-out authoring", tags: "db" do
     describe "authoring-time validation" do
       # The path grammar for `except` entries is enforced at parse time
       # (`Permission.from_json`); `validate_permissions` surfaces those

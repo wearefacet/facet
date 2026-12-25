@@ -25,25 +25,18 @@ def get_client_info(query : String = "") : HTTP::Client::Response
   call_api(HTTP::Request.new("GET", "/OAuth/client-info#{query}"))
 end
 
-describe "OAuth — client-info endpoint" do
-  around_each do |example|
-    Facet::HTTP::AuthHandler.enabled = true
-    begin
-      example.run
-    ensure
-      Facet::HTTP::AuthHandler.enabled = false
-    end
-  end
+describe "OAuth — client-info endpoint", tags: "db" do
+  around_each { |example| with_http_auth_handler(example, redis: false) }
 
   before_each do
     with_db do |db|
-      seed_app_doctypes(db)
-      seed_iam_doctypes(db)
+      seed_app_iam_doctypes(db)
       seed_test_roles(db)
     end
   end
 
-  it "resolves the seeded facet-cli app with no session (guards the PUBLIC_ROUTES entry)" do
+  it "resolves public clients and returns non-disclosing 404s for unknown or unavailable apps" do
+    # resolves the seeded facet-cli app with no session (guards the PUBLIC_ROUTES entry)
     with_db { |db| seed_facet_cli_app(db) }
 
     # No Authorization header, no cookie — the route itself is the authority.
@@ -55,21 +48,33 @@ describe "OAuth — client-info endpoint" do
     body["name"].as_s.should eq("Facet CLI")
     body["client_type"].as_s.should eq("public")
     body["client_id"].as_s.should match(/^[0-9A-HJKMNP-TV-Z]{26}$/)
-  end
 
-  it "returns 404 unknown_client for an unknown slug" do
+    # returns 404 unknown_client for an unknown slug
+    reset_spec_state
+    with_db do |db|
+      seed_app_iam_doctypes(db)
+      seed_test_roles(db)
+    end
     resp = get_client_info("?slug=no-such-app")
     assert_http_status(resp, 404)
     JSON.parse(resp.body).should eq(JSON.parse(%({"error": "unknown_client"})))
-  end
 
-  it "returns 404 when the slug param is missing" do
+    # returns 404 when the slug param is missing
+    reset_spec_state
+    with_db do |db|
+      seed_app_iam_doctypes(db)
+      seed_test_roles(db)
+    end
     resp = get_client_info
     assert_http_status(resp, 404)
     JSON.parse(resp.body).should eq(JSON.parse(%({"error": "unknown_client"})))
-  end
 
-  it "returns 404 for a draft app, body identical to the unknown case" do
+    # returns 404 for a draft app, body identical to the unknown case
+    reset_spec_state
+    with_db do |db|
+      seed_app_iam_doctypes(db)
+      seed_test_roles(db)
+    end
     slug = with_db do |db|
       _, _client_id = create_test_app(db, "draft-app", display_name: "Draft Probe", status: "draft")
       db.query_one(
@@ -79,9 +84,13 @@ describe "OAuth — client-info endpoint" do
     resp = get_client_info("?slug=#{slug}")
     assert_http_status(resp, 404)
     JSON.parse(resp.body).should eq(JSON.parse(%({"error": "unknown_client"})))
-  end
 
-  it "returns 404 for a disabled app" do
+    # returns 404 for a disabled app
+    reset_spec_state
+    with_db do |db|
+      seed_app_iam_doctypes(db)
+      seed_test_roles(db)
+    end
     slug = with_db do |db|
       _, _client_id = create_test_app(db, "disabled-app", display_name: "Disabled Probe", status: "disabled")
       db.query_one(
@@ -91,9 +100,13 @@ describe "OAuth — client-info endpoint" do
     resp = get_client_info("?slug=#{slug}")
     assert_http_status(resp, 404)
     JSON.parse(resp.body).should eq(JSON.parse(%({"error": "unknown_client"})))
-  end
 
-  it "returns 404 when the app content carries no client_id" do
+    # returns 404 when the app content carries no client_id
+    reset_spec_state
+    with_db do |db|
+      seed_app_iam_doctypes(db)
+      seed_test_roles(db)
+    end
     # `Mutation::Client.create` skips script execution, so the create hook
     # never assigns `client_id` — the exact malformed-registration shape.
     slug = "no-cid-#{Facet::Util::ScriptHelpers.ulid.downcase[0..12]}"

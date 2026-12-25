@@ -9,10 +9,10 @@ require "./support/seeded_baseline_helper"
 # fixture callers rely on: the restore reproduces the seeded corpus, is
 # idempotent, keeps the definition cache usable, and falls back to the real
 # seed on databases without a snapshot.
-describe "SeededBaseline" do
+describe "SeededBaseline", tags: "db" do
   it "restores every baseline row after a truncate" do
     with_db do |db|
-      db.exec(SeededBaseline::TRUNCATE_SQL)
+      SeededBaseline.clear(db)
       restore_seeded_baseline(db)
 
       counts = db.query_one("(

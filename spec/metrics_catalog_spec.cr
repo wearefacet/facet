@@ -14,7 +14,8 @@ require "./spec_helper"
 CRON_CATALOG_COUNTERS = ["facet_cron_task_failures_total", "facet_cron_task_lease_skips_total"]
 
 describe "Facet::Metrics cron catalog (B-206)" do
-  it "renders a HELP line for every incremented cron metric name" do
+  it "renders a documented HELP line for every incremented cron metric name" do
+    # renders a HELP line for every incremented cron metric name
     CRON_CATALOG_COUNTERS.each_with_index do |name, i|
       Facet::Metrics.inc(name, {"task" => "spec-catalog-#{i}"})
     end
@@ -25,9 +26,8 @@ describe "Facet::Metrics cron catalog (B-206)" do
       help_line.should_not be_nil
       help_line.as(String).should_not contain("(undocumented metric)")
     end
-  end
 
-  it "documents the lease-skip help with the lease semantics from metrics.md" do
+    # documents the lease-skip help with the lease semantics from metrics.md
     Facet::Metrics.inc("facet_cron_task_lease_skips_total", {"task" => "spec-catalog-help"})
 
     line = Facet::Metrics.render.lines.find(&.starts_with?("# HELP facet_cron_task_lease_skips_total "))

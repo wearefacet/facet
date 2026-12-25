@@ -20,12 +20,6 @@ require "../../src/doctype/seed"
 # `core.InstalledPackage` definition exists (a stale worker snapshot
 # predating the seed directory would not carry it).
 
-def pkg_reseed(db)
-  restore_seeded_baseline(db)
-  Facet::Doctype::Seed.ensure_doctype_definition(db, "core", "InstalledPackage")
-  Facet::Doctype::DefinitionStore.cache.clear
-end
-
 def pkg_manifest(
   name : String,
   version : String,
@@ -171,11 +165,11 @@ end
 
 module Facet
   module Package
-    describe Install do
+    describe Install, tags: "db" do
       describe "plan" do
         it "refuses a target name a live domain already holds, naming the rename escape" do
           with_db do |db|
-            pkg_reseed(db)
+            reseed_installed_package(db)
             envelope = pkg_envelope_full
             Facet::Mutation::Client.create(db, "core", "Domain",
               doc_id: "pkgsrc", content: %({"description": "already here"}), actioner_id: "system:test")
@@ -190,7 +184,7 @@ module Facet
 
         it "refuses an --into key the package does not provide" do
           with_db do |db|
-            pkg_reseed(db)
+            reseed_installed_package(db)
             plan = Install.plan(db, pkg_envelope_full, into: {"nope" => "else"})
             err = plan.should be_a(Facet::ServiceError)
             err.status.should eq(422)
@@ -200,7 +194,7 @@ module Facet
 
         it "refuses an unknown --roles name" do
           with_db do |db|
-            pkg_reseed(db)
+            reseed_installed_package(db)
             plan = Install.plan(db, pkg_envelope_full, roles: ["nope"])
             err = plan.should be_a(Facet::ServiceError)
             err.status.should eq(422)
@@ -210,7 +204,7 @@ module Facet
 
         it "refuses a package whose facet range excludes this build" do
           with_db do |db|
-            pkg_reseed(db)
+            reseed_installed_package(db)
             manifest = pkg_manifest("pkgone", "1.0.0", ["pkgsrc"], facet: ">=999.0.0")
             envelope = pkg_envelope(manifest, [Facet::Package::Archive::DomainEntry.new("pkgsrc", pkg_bundle("pkgsrc"))])
             plan = Install.plan(db, envelope)
@@ -222,7 +216,7 @@ module Facet
 
         it "refuses a package whose required domain is missing" do
           with_db do |db|
-            pkg_reseed(db)
+            reseed_installed_package(db)
             manifest = pkg_manifest("pkgone", "1.0.0", ["pkgsrc"], requires: ["needsrc"])
             envelope = pkg_envelope(manifest, [Facet::Package::Archive::DomainEntry.new("pkgsrc", pkg_bundle("pkgsrc"))])
             plan = Install.plan(db, envelope)
@@ -234,7 +228,7 @@ module Facet
 
         it "resolves the rename map and the section sizes on the plan" do
           with_db do |db|
-            pkg_reseed(db)
+            reseed_installed_package(db)
             plan = Install.plan(db, pkg_envelope_full, into: {"pkgsrc" => "pkgdst"}, roles: ["sales"])
             ok = plan.should be_a(Install::Plan)
             ok.domains.should eq([{provided: "pkgsrc", target: "pkgdst"}])
@@ -249,7 +243,7 @@ module Facet
       describe "call" do
         it "installs domains, templates, roles, apps, seed, and the record under a rename" do
           with_db do |db|
-            pkg_reseed(db)
+            reseed_installed_package(db)
             envelope = pkg_envelope_full
 
             result = Install.call(db, envelope, into: {"pkgsrc" => "pkgdst"}, roles: ["sales"])
@@ -319,7 +313,7 @@ module Facet
 
         it "installs under the package's own names when no rename is given" do
           with_db do |db|
-            pkg_reseed(db)
+            reseed_installed_package(db)
             result = Install.call(db, pkg_envelope_full)
             res = result.should be_a(Install::Result)
             res.domains.should eq([{provided: "pkgsrc", target: "pkgsrc", created: true}])
@@ -329,7 +323,7 @@ module Facet
 
         it "stamps the installer's writes system:package and the seed rows system:import" do
           with_db do |db|
-            pkg_reseed(db)
+            reseed_installed_package(db)
             Install.call(db, pkg_envelope_full, roles: ["sales"]).should be_a(Install::Result)
 
             # The domain-bundle and role-template writes ride the portable
@@ -368,7 +362,7 @@ module Facet
 
         it "refuses a name held by a hand-authored template and writes nothing" do
           with_db do |db|
-            pkg_reseed(db)
+            reseed_installed_package(db)
             Facet::Document::Create.call(db, "iam", "RoleTemplate", %({
               "name": "sales",
               "label": "hand made",
@@ -390,7 +384,7 @@ module Facet
 
         it "rolls the whole install back when a seed row is refused" do
           with_db do |db|
-            pkg_reseed(db)
+            reseed_installed_package(db)
             manifest = pkg_manifest("pkgbad", "1.0.0", ["pkgsrc"])
             domains = [Facet::Package::Archive::DomainEntry.new("pkgsrc", pkg_bundle("pkgsrc"))]
             seed = {
@@ -417,7 +411,7 @@ module Facet
 
         it "refuses a second install of the same package" do
           with_db do |db|
-            pkg_reseed(db)
+            reseed_installed_package(db)
             envelope = pkg_envelope_full
             Install.call(db, envelope).should be_a(Install::Result)
 
@@ -430,7 +424,7 @@ module Facet
 
         it "refuses an already-installed package before the rename dodge can reach the job" do
           with_db do |db|
-            pkg_reseed(db)
+            reseed_installed_package(db)
             envelope = pkg_envelope_full
             Install.call(db, envelope).should be_a(Install::Result)
 
@@ -447,7 +441,7 @@ module Facet
 
         it "refuses a suggested role above the caller's level when a real caller drives the plan" do
           with_db do |db|
-            pkg_reseed(db)
+            reseed_installed_package(db)
             manifest = pkg_manifest("pkgelev", "1.0.0", ["pkgsrc"], templates: ["sales"])
             domains = [Facet::Package::Archive::DomainEntry.new("pkgsrc", pkg_bundle("pkgsrc"))]
             roles = [Facet::Package::Archive::Role.new("elevated", JSON.parse(%({
@@ -475,9 +469,31 @@ module Facet
           end
         end
 
+        it "refuses a package that mints the anonymous role for a caller below the top level" do
+          with_db do |db|
+            reseed_installed_package(db)
+            manifest = pkg_manifest("pkganon", "1.0.0", ["pkgsrc"], templates: ["sales"])
+            domains = [Facet::Package::Archive::DomainEntry.new("pkgsrc", pkg_bundle("pkgsrc"))]
+            roles = [Facet::Package::Archive::Role.new("anonymous", JSON.parse(%({
+              "label": "Anonymous role",
+              "level": 0,
+              "template_refs": ["sales"]
+            })))]
+            envelope = pkg_envelope(manifest, domains, [pkg_template_entry("sales", "pkgsrc.Widget")], roles)
+
+            plan = Install.plan(db, envelope, roles: ["anonymous"], caller: pkg_caller_at_level(30))
+            err = plan.should be_a(Facet::ServiceError)
+            err.status.should eq(403)
+            err.details.not_nil!.first.message.should contain("anonymous role")
+
+            Install.plan(db, envelope, roles: ["anonymous"], caller: pkg_caller_at_level(100))
+              .should be_a(Install::Plan)
+          end
+        end
+
         it "fails closed when the caller's elected role carries no usable level" do
           with_db do |db|
-            pkg_reseed(db)
+            reseed_installed_package(db)
             envelope = pkg_envelope_full
             levelless = Facet::RBAC::AuthContext.authenticated(
               "iam.Account.pkgcaller",
@@ -495,7 +511,7 @@ module Facet
 
         it "reinstalls over an uninstalled package: roles re-attach, apps reactivate, the record re-lands" do
           with_db do |db|
-            pkg_reseed(db)
+            reseed_installed_package(db)
             envelope = pkg_envelope_full
             Install.call(db, envelope, roles: ["sales"]).should be_a(Install::Result)
             Facet::Package::Uninstall.call(db, "pkgone").should be_a(Facet::Package::Uninstall::Result)
@@ -540,7 +556,7 @@ module Facet
 
         it "reinstalls with a rename: the reactivated app's grants follow the new domains" do
           with_db do |db|
-            pkg_reseed(db)
+            reseed_installed_package(db)
             envelope = pkg_envelope_full
             Install.call(db, envelope, roles: ["sales"]).should be_a(Install::Result)
             Facet::Package::Uninstall.call(db, "pkgone").should be_a(Facet::Package::Uninstall::Result)
@@ -568,7 +584,7 @@ module Facet
 
         it "reinstalls with the out-of-package template refs the role keeps" do
           with_db do |db|
-            pkg_reseed(db)
+            reseed_installed_package(db)
             envelope = pkg_envelope_full
             Install.call(db, envelope, roles: ["sales"]).should be_a(Install::Result)
 
@@ -606,7 +622,7 @@ module Facet
 
         it "grants the installing caller editorship on the package domains (F12-N8)" do
           with_db do |db|
-            pkg_reseed(db)
+            reseed_installed_package(db)
             Facet::Document::Create.call(db, "iam", "Account", %({
               "email": "op@test.facet",
               "name": "Package Operator"

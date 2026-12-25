@@ -12,14 +12,7 @@ require "../../src/rbac"
 
 # Creates a v1 doctype with migration script, returns the definition.
 def create_migratable_doctype_v1(db, domain, dt)
-  script = <<-LUA
-    local export = {}
-    function export.create(ctx) end
-    function export.migrate_from_1(ctx)
-      ctx.root.priority = ctx.root.priority or 'normal'
-    end
-    return export
-  LUA
+  script = LUA_MIGRATE_PRIORITY_OR_DEFAULT
 
   fields_json = %({"title": {"type": "string", "required": true}, "priority": {"type": "string"}})
   body = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 1, "fields": #{fields_json}, "script": #{script.to_json}})
@@ -33,14 +26,7 @@ end
 
 # Updates doctype from v1 to v2, returns the v2 definition.
 def update_doctype_to_v2(db, domain, dt)
-  script = <<-LUA
-    local export = {}
-    function export.create(ctx) end
-    function export.migrate_from_1(ctx)
-      ctx.root.priority = ctx.root.priority or 'normal'
-    end
-    return export
-  LUA
+  script = LUA_MIGRATE_PRIORITY_OR_DEFAULT
 
   fields_json = %({"title": {"type": "string", "required": true}, "priority": {"type": "string"}})
   v2_schema = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 2, "fields": #{fields_json}, "migrations": {"1": "migrate_from_1"}, "script": #{script.to_json}})
@@ -56,12 +42,11 @@ end
 # Creates a document and returns its projection.
 def create_test_document(db, domain, dt)
   result = Facet::Document::Create.call(db, domain, dt, %({"title": "my doc"}))
-  result.should be_a(Facet::Document::Create::Result)
-  result.as(Facet::Document::Create::Result).projection
+  expect_create_success(result).projection
 end
 
 module Facet::Document
-  describe Migrate do
+  describe Migrate, tags: "db" do
     describe ".call" do
       it "returns the same projection when schema_version is already current" do
         with_temp_doctype("migtest") do |db, domain, dt|
@@ -132,20 +117,14 @@ module Facet::Document
           )
 
           result = Migrate.call(db, v2_no_script, proj)
-          result.should be_a(Facet::ServiceError)
-          err = result.as(Facet::ServiceError)
-          err.status.should eq(500)
+          err = expect_service_error(result, 500)
           err.message.should contain("no script")
         end
       end
 
       it "returns error when migration entry is missing" do
         with_temp_doctype("migtest") do |db, domain, dt|
-          script = <<-LUA
-            local export = {}
-            function export.create(ctx) end
-            return export
-          LUA
+          script = LUA_EMPTY_CREATE
           body = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 1, "fields": {"title": {"type": "string", "required": true}}, "script": #{script.to_json}})
           defn = Facet::Doctype::DoctypeDefinition.from_json(body)
           ensure_domain(db, domain)
@@ -170,17 +149,7 @@ module Facet::Document
 
       it "migrates from v1 to v3 through two migration steps" do
         with_temp_doctype("migtest") do |db, domain, dt|
-          script = <<-LUA
-            local export = {}
-            function export.create(ctx) end
-            function export.migrate_from_1(ctx)
-              ctx.root.priority = ctx.root.priority or 'normal'
-            end
-            function export.migrate_from_2(ctx)
-              ctx.root.version_tag = 'v2-migrated'
-            end
-            return export
-          LUA
+          script = LUA_MIGRATE_TWO_STEPS
           fields_json = %({"title": {"type": "string", "required": true}, "priority": {"type": "string"}})
           body = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 1, "fields": #{fields_json}, "script": #{script.to_json}})
           defn = Facet::Doctype::DoctypeDefinition.from_json(body)
@@ -218,17 +187,7 @@ module Facet::Document
 
       it "handles double migration: migrate only new steps on second read" do
         with_temp_doctype("migtest") do |db, domain, dt|
-          script = <<-LUA
-            local export = {}
-            function export.create(ctx) end
-            function export.migrate_from_1(ctx)
-              ctx.root.priority = ctx.root.priority or 'normal'
-            end
-            function export.migrate_from_2(ctx)
-              ctx.root.version_tag = 'v2-migrated'
-            end
-            return export
-          LUA
+          script = LUA_MIGRATE_TWO_STEPS
           fields_json = %({"title": {"type": "string", "required": true}, "priority": {"type": "string"}})
           body = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 1, "fields": #{fields_json}, "script": #{script.to_json}})
           defn = Facet::Doctype::DoctypeDefinition.from_json(body)
@@ -299,9 +258,7 @@ module Facet::Document
           v2_defn = Facet::Doctype::DoctypeDefinition.from_json(v2_proj.content)
 
           result = Facet::Document::Migrate.call(db, v2_defn, proj)
-          result.should be_a(Facet::ServiceError)
-          err = result.as(Facet::ServiceError)
-          err.status.should eq(422)
+          err = expect_service_error(result, 422)
           err.message.should contain("Migration from v1 failed")
           err.details.not_nil!.map(&.message).should contain("something went wrong")
         end
@@ -312,14 +269,7 @@ module Facet::Document
           # A genuine runtime exception (indexing a nil value), not the
           # sandbox `ctx.error` collector — a runtime exception unwinds
           # as `ScriptContext::Error` and used to escape `Migrate.call`.
-          script = <<-LUA
-            local export = {}
-            function export.create(ctx) end
-            function export.migrate_from_1(ctx)
-              ctx.root.metadata.tags = 'x'
-            end
-            return export
-          LUA
+          script = LUA_MIGRATE_SET_TAGS
           fields_json = %({"title": {"type": "string", "required": true}})
           body = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 1, "fields": #{fields_json}, "script": #{script.to_json}})
           defn = Facet::Doctype::DoctypeDefinition.from_json(body)
@@ -338,9 +288,7 @@ module Facet::Document
           v2_defn = Facet::Doctype::DoctypeDefinition.from_json(v2_proj.content)
 
           result = Facet::Document::Migrate.call(db, v2_defn, proj)
-          result.should be_a(Facet::ServiceError)
-          err = result.as(Facet::ServiceError)
-          err.status.should eq(422)
+          err = expect_service_error(result, 422)
           err.message.should contain("Migration from v1 raised")
           err.message.should contain("attempt to index a nil value")
           # No structured details: the message already carries the Lua
@@ -389,9 +337,7 @@ module Facet::Document
           v3_defn = Facet::Doctype::DoctypeDefinition.from_json(v3_proj.content)
 
           result = Facet::Document::Migrate.call(db, v3_defn, proj)
-          result.should be_a(Facet::ServiceError)
-          err = result.as(Facet::ServiceError)
-          err.status.should eq(422)
+          err = expect_service_error(result, 422)
           err.message.should contain("Migration from v2 failed")
           err.details.not_nil!.map(&.message).should contain("second step failed")
 
@@ -404,14 +350,10 @@ module Facet::Document
 
   # ── Document::Read integration ──────────────────────────────────────
 
-  describe Read do
+  describe Read, tags: "db" do
     it "reads a document (no migration needed)" do
       with_temp_doctype("readtest") do |db, domain, dt|
-        script = <<-LUA
-          local export = {}
-          function export.create(ctx) end
-          return export
-        LUA
+        script = LUA_EMPTY_CREATE
         body = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 1, "fields": {"title": {"type": "string", "required": true}}, "script": #{script.to_json}})
         defn = Facet::Doctype::DoctypeDefinition.from_json(body)
         ensure_domain(db, domain)
@@ -430,14 +372,7 @@ module Facet::Document
 
     it "reads and migrates a stale document" do
       with_temp_doctype("readtest") do |db, domain, dt|
-        script = <<-LUA
-          local export = {}
-          function export.create(ctx) end
-          function export.migrate_from_1(ctx)
-            ctx.root.priority = ctx.root.priority or 'normal'
-          end
-          return export
-        LUA
+        script = LUA_MIGRATE_PRIORITY_OR_DEFAULT
         fields_json = %({"title": {"type": "string", "required": true}, "priority": {"type": "string"}})
         body = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 1, "fields": #{fields_json}, "script": #{script.to_json}})
         defn = Facet::Doctype::DoctypeDefinition.from_json(body)
@@ -464,14 +399,7 @@ module Facet::Document
     it "serves stale data with migration_error marker when migration fails" do
       with_temp_doctype("readtest") do |db, domain, dt|
         # Script that has migrate_from_1 but it calls ctx.error (simulates failure)
-        script = <<-LUA
-          local export = {}
-          function export.create(ctx) end
-          function export.migrate_from_1(ctx)
-            ctx.error('migration failed')
-          end
-          return export
-        LUA
+        script = LUA_MIGRATE_RAISE_FAILED
         fields_json = %({"title": {"type": "string", "required": true}, "priority": {"type": "string"}})
         body = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 1, "fields": #{fields_json}, "script": #{script.to_json}})
         defn = Facet::Doctype::DoctypeDefinition.from_json(body)
@@ -502,14 +430,7 @@ module Facet::Document
         # A genuine runtime exception (indexing a nil value), not the
         # sandbox `ctx.error` collector — before the rescue in
         # `Migrate.call`, this exception 500'd the whole read.
-        script = <<-LUA
-          local export = {}
-          function export.create(ctx) end
-          function export.migrate_from_1(ctx)
-            ctx.root.metadata.tags = 'x'
-          end
-          return export
-        LUA
+        script = LUA_MIGRATE_SET_TAGS
         fields_json = %({"title": {"type": "string", "required": true}})
         body = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 1, "fields": #{fields_json}, "script": #{script.to_json}})
         defn = Facet::Doctype::DoctypeDefinition.from_json(body)
@@ -540,14 +461,7 @@ module Facet::Document
 
     it "does not retry migration after a previous failure" do
       with_temp_doctype("readtest") do |db, domain, dt|
-        script = <<-LUA
-          local export = {}
-          function export.create(ctx) end
-          function export.migrate_from_1(ctx)
-            ctx.error('migration failed')
-          end
-          return export
-        LUA
+        script = LUA_MIGRATE_RAISE_FAILED
         fields_json = %({"title": {"type": "string", "required": true}})
         body = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 1, "fields": #{fields_json}, "script": #{script.to_json}})
         defn = Facet::Doctype::DoctypeDefinition.from_json(body)
@@ -582,39 +496,27 @@ module Facet::Document
     it "returns 404 for unknown doctype" do
       with_temp_doctype("readtest") do |db, domain, dt|
         result = Read.call(db, domain, dt, "some-nonexistent-id", Facet::RBAC::AuthContext.system)
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(404)
+        err = expect_service_error(result, 404)
         err.message.should contain("Unknown doctype")
       end
     end
 
     it "returns 404 for nonexistent document" do
       with_temp_doctype("readtest") do |db, domain, dt|
-        script = <<-LUA
-          local export = {}
-          function export.create(ctx) end
-          return export
-        LUA
+        script = LUA_EMPTY_CREATE
         body = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 1, "fields": {"title": {"type": "string", "required": true}}, "script": #{script.to_json}})
         defn = Facet::Doctype::DoctypeDefinition.from_json(body)
         ensure_domain(db, domain)
         Facet::Doctype::Create.call(db, "core", "DocType", defn.to_json).should be_a(Facet::Doctype::Create::Result)
 
         result = Read.call(db, domain, dt, "#{domain}.#{dt}.nonexistent", Facet::RBAC::AuthContext.system)
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(404)
+        expect_service_error(result, 404)
       end
     end
 
     it "does not migrate a document that is already at current version" do
       with_temp_doctype("readtest") do |db, domain, dt|
-        script = <<-LUA
-          local export = {}
-          function export.create(ctx) end
-          return export
-        LUA
+        script = LUA_EMPTY_CREATE
         body = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 1, "fields": {"title": {"type": "string", "required": true}}, "script": #{script.to_json}})
         defn = Facet::Doctype::DoctypeDefinition.from_json(body)
         ensure_domain(db, domain)
@@ -635,14 +537,7 @@ module Facet::Document
 
     it "reads a document that was already migrated (no double migration)" do
       with_temp_doctype("readtest") do |db, domain, dt|
-        script = <<-LUA
-          local export = {}
-          function export.create(ctx) end
-          function export.migrate_from_1(ctx)
-            ctx.root.priority = ctx.root.priority or 'normal'
-          end
-          return export
-        LUA
+        script = LUA_MIGRATE_PRIORITY_OR_DEFAULT
         fields_json = %({"title": {"type": "string", "required": true}, "priority": {"type": "string"}})
         body = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 1, "fields": #{fields_json}, "script": #{script.to_json}})
         defn = Facet::Doctype::DoctypeDefinition.from_json(body)
@@ -670,17 +565,7 @@ module Facet::Document
 
     it "reads and migrates a document from v1 to v3 (multi-hop through Read)" do
       with_temp_doctype("readtest") do |db, domain, dt|
-        script = <<-LUA
-            local export = {}
-            function export.create(ctx) end
-            function export.migrate_from_1(ctx)
-              ctx.root.priority = ctx.root.priority or 'normal'
-            end
-            function export.migrate_from_2(ctx)
-              ctx.root.version_tag = 'v2-migrated'
-            end
-            return export
-          LUA
+        script = LUA_MIGRATE_TWO_STEPS
         fields_json = %({"title": {"type": "string", "required": true}, "priority": {"type": "string"}})
         body = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 1, "fields": #{fields_json}, "script": #{script.to_json}})
         defn = Facet::Doctype::DoctypeDefinition.from_json(body)

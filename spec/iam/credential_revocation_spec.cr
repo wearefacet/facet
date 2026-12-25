@@ -14,7 +14,7 @@ HTTPTest.init
 # Credential revocation after a password write: sessions are deleted and API
 # keys are soft-revoked so credentials minted under the old password cannot
 # keep refreshing or authenticating.
-describe "IAM credential revocation on password write" do
+describe "IAM credential revocation on password write", tags: ["db", "redis"] do
   around_each do |example|
     redis_cleanup
     begin
@@ -37,46 +37,13 @@ describe "IAM credential revocation on password write" do
       original = Facet::Config.instance
       proxy = RedisProxy.new(original.event.url)
       proxied_url = proxy.start
-      Facet::Config.instance = Facet::Config.new(
-        snapshot_every: original.snapshot_every,
-        iam: original.iam,
+      Facet::Config.instance = original.with(
         event: Facet::Event::Config.new(
           url: proxied_url,
           partitions: original.event.partitions,
           maxlen: original.event.maxlen,
           stream: original.event.stream,
         ),
-        host: original.host,
-        base_url: original.base_url,
-        artifact_base_url: original.artifact_base_url,
-        artifact_grant_secret: original.artifact_grant_secret,
-        artifact_grant_secret_previous: original.artifact_grant_secret_previous,
-        artifact: original.artifact,
-        domains: original.domains,
-        mail: original.mail,
-        assistant: original.assistant,
-        lua: original.lua,
-        hooks: original.hooks,
-        mcp: original.mcp,
-        sidecar: original.sidecar,
-        tombstone: original.tombstone,
-        mutations: original.mutations,
-        cache: original.cache,
-        websocket: original.websocket,
-        jobs: original.jobs,
-        webhook: original.webhook,
-        secrets: original.secrets,
-        import_export: original.import_export,
-        memory: original.memory,
-        dev: original.dev,
-        database: original.database,
-        logs: original.logs,
-        localization: original.localization,
-        write_limiter: original.write_limiter,
-        notifications: original.notifications,
-        packages: original.packages,
-        app_hosting: original.app_hosting,
-        trusted_proxies: original.trusted_proxies,
       )
       begin
         proxy.pause
@@ -94,8 +61,7 @@ describe "IAM credential revocation on password write" do
       # The durably recorded password change still refuses the old refresh
       # token once Redis is reachable again, and deletes the stale session.
       refresh = Facet::IAM::Refresh.call(db, "#{sid}.#{rid}")
-      refresh.should be_a(Facet::ServiceError)
-      refresh.as(Facet::ServiceError).status.should eq(401)
+      expect_service_error(refresh, 401)
       Facet::IAM::RedisSession.load(sid).should be_nil
     end
   end
@@ -112,8 +78,7 @@ describe "IAM credential revocation on password write" do
         mode: "hash", set_by: account_id)
 
       result = Facet::IAM::Refresh.call(db, login.refresh_token, cookie: false)
-      result.should be_a(Facet::ServiceError)
-      result.as(Facet::ServiceError).status.should eq(401)
+      expect_service_error(result, 401)
       Facet::IAM::RedisSession.load(login.session_id).should be_nil
     end
   end
@@ -137,8 +102,7 @@ describe "IAM credential revocation on password write" do
 
       result = Facet::IAM::SessionEmit.call(db, account_id, "iam.Roles.admin", false,
         password_version: old_version)
-      result.should be_a(Facet::ServiceError)
-      result.as(Facet::ServiceError).status.should eq(401)
+      expect_service_error(result, 401)
       Facet::IAM::RedisSession.list_account_sessions(account_id).should be_empty
     end
   end
@@ -169,8 +133,7 @@ describe "IAM credential revocation on password write" do
           "password_version", old_version.to_s)
         r.expire("challenge:#{challenge_id}", 300)
         result = Facet::IAM::Challenge.call(db, challenge_id, code)
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(401)
+        expect_service_error(result, 401)
       end
     end
   end
@@ -201,8 +164,7 @@ describe "IAM credential revocation on password write" do
             "password_version", old_version.to_s)
           r.expire("enroll:#{enroll.enroll_token}", 300)
           result = Facet::IAM::Enroll.verify(db, enroll.enroll_token, code)
-          result.should be_a(Facet::ServiceError)
-          result.as(Facet::ServiceError).status.should eq(401)
+          expect_service_error(result, 401)
           r.exists("enroll:#{enroll.enroll_token}").should eq(0)
         end
       end

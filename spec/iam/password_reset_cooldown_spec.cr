@@ -24,32 +24,13 @@ private def reset_cooldown_request(email : String, ip : String) : HTTP::Client::
   call_api(request)
 end
 
-private def capture_reset_cooldown_mail(&) : String
-  STDOUT.flush
-  saved_fd = LibC.dup(STDOUT.fd)
-  path = File.tempname("spec_reset_cooldown", ".txt")
-  file = File.open(path, "w")
-  LibC.dup2(file.fd, STDOUT.fd)
-  begin
-    yield
-    STDOUT.flush
-  ensure
-    LibC.dup2(saved_fd, STDOUT.fd)
-    LibC.close(saved_fd)
-    file.close
-  end
-  body = File.read(path)
-  File.delete(path) rescue nil
-  body
-end
-
 private def reset_cooldown_token(body : String) : String
   match = body.match(%r{/ResetPassword\?token=([0-9a-f]+)})
   raise "no reset link with token found in email" unless match
   match[1]
 end
 
-describe "POST /Api/iam/password-reset/request cooldown" do
+describe "POST /Api/iam/password-reset/request cooldown", tags: ["db", "redis"] do
   around_each do |example|
     redis_cleanup
     Facet::BaseEmail.reset_configuration!
@@ -68,13 +49,13 @@ describe "POST /Api/iam/password-reset/request cooldown" do
       create_test_account(db, email: "reset-cool-account@example.com", password: "old-password-1")
     end
 
-    first_body = capture_reset_cooldown_mail do
+    first_body = capture_stdout do
       response = reset_cooldown_request("reset-cool-account@example.com", "203.0.113.10")
       assert_http_status(response, 200)
     end
     first_token = reset_cooldown_token(first_body)
 
-    second_body = capture_reset_cooldown_mail do
+    second_body = capture_stdout do
       # A different IP isolates the per-account cooldown from the per-IP one.
       response = reset_cooldown_request("reset-cool-account@example.com", "203.0.113.11")
       assert_http_status(response, 200)
@@ -96,13 +77,13 @@ describe "POST /Api/iam/password-reset/request cooldown" do
       ]
     end
 
-    first_body = capture_reset_cooldown_mail do
+    first_body = capture_stdout do
       response = reset_cooldown_request("reset-cool-ip-first@example.com", "203.0.113.20")
       assert_http_status(response, 200)
     end
     first_token = reset_cooldown_token(first_body)
 
-    second_body = capture_reset_cooldown_mail do
+    second_body = capture_stdout do
       response = reset_cooldown_request("reset-cool-ip-second@example.com", "203.0.113.20")
       assert_http_status(response, 200)
       JSON.parse(response.body)["ok"].as_bool.should be_true
@@ -121,7 +102,7 @@ describe "POST /Api/iam/password-reset/request cooldown" do
       create_test_account(db, email: "reset-cool-account-expire@example.com", password: "old-password-1")
     end
 
-    first_body = capture_reset_cooldown_mail do
+    first_body = capture_stdout do
       response = reset_cooldown_request("reset-cool-account-expire@example.com", "203.0.113.30")
       assert_http_status(response, 200)
     end
@@ -136,7 +117,7 @@ describe "POST /Api/iam/password-reset/request cooldown" do
       r.del(key)
     end
 
-    second_body = capture_reset_cooldown_mail do
+    second_body = capture_stdout do
       response = reset_cooldown_request("reset-cool-account-expire@example.com", "203.0.113.31")
       assert_http_status(response, 200)
     end
@@ -158,7 +139,7 @@ describe "POST /Api/iam/password-reset/request cooldown" do
       ]
     end
 
-    first_body = capture_reset_cooldown_mail do
+    first_body = capture_stdout do
       response = reset_cooldown_request("reset-cool-ip-expire-first@example.com", "203.0.113.40")
       assert_http_status(response, 200)
     end
@@ -173,7 +154,7 @@ describe "POST /Api/iam/password-reset/request cooldown" do
       r.del(key)
     end
 
-    second_body = capture_reset_cooldown_mail do
+    second_body = capture_stdout do
       response = reset_cooldown_request("reset-cool-ip-expire-second@example.com", "203.0.113.40")
       assert_http_status(response, 200)
     end

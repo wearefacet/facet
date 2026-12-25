@@ -182,7 +182,7 @@ private def deployed_artifact_mime(db, app_id : String, path : String) : String
   db.query_one("SELECT mime_type FROM artifacts WHERE id = $1", artifact_id, as: String)
 end
 
-describe "app.Deployment deploy route" do
+describe "app.Deployment deploy route", tags: "db" do
   before_each do
     with_db { |db| seed_app_doctypes(db) }
   end
@@ -202,6 +202,8 @@ describe "app.Deployment deploy route" do
       deployment_id = body["id"].as_s
       body["revision"].as_i64.should eq(1)
       body["activated"].as_bool.should be_true
+      body["served"].as_bool.should be_true
+      body["hint"]?.should be_nil
       body["files"].as_i.should eq(2)
 
       with_db do |db|
@@ -391,7 +393,10 @@ describe "app.Deployment deploy route" do
       )
       resp = call_api_as(req, deploy_operator_ctx)
       assert_http_status(resp, 201)
-      JSON.parse(resp.body)["activated"].as_bool.should be_false
+      body = JSON.parse(resp.body)
+      body["activated"].as_bool.should be_false
+      body["served"].as_bool.should be_false
+      body["hint"].as_s.should contain("activate=true")
 
       with_db do |db|
         app_content(db, app.id)["active_deployment"]?.should be_nil

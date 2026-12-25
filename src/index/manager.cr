@@ -119,6 +119,15 @@ module Facet
         @@gate_refusals.get
       end
 
+      # Counts managed index DDL attempts in this process. The spec suite uses
+      # it to skip the per-example catalog probe when no managed DDL ran since
+      # the previous cleanup.
+      @@managed_ddl_ops = Atomic(Int32).new(0)
+
+      def self.managed_ddl_ops : Int32
+        @@managed_ddl_ops.get
+      end
+
       # Out-standing background DDL fibers (CREATE INDEX CONCURRENTLY /
       # DROP INDEX CONCURRENTLY). Each async `run_batch` call increments
       # this counter; the spawned fiber decrements it in `ensure` when it
@@ -1294,6 +1303,7 @@ module Facet
         *,
         lift_timeout : Bool = true,
       ) : Nil
+        @@managed_ddl_ops.add(1)
         # Inside a caller's transaction the caller's statement budget
         # governs: lifting it there would turn a contended inline DROP
         # (e.g. a draft-domain disposal racing a live CIC) into an

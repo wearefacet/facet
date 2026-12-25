@@ -10,6 +10,7 @@ require "./error"
 require "../error"
 require "../validation_error"
 require "../iam/role_store"
+require "../iam/roles"
 
 module Facet
   module RBAC
@@ -61,6 +62,13 @@ module Facet
 
       # Role fields any caller may set freely — no authority semantics.
       SAFE_ROLE_FIELDS = %w[name description]
+
+      # The highest authority level of `iam.Roles.level` (0–100). A write to
+      # the anonymous role requires this level: the role is served to every
+      # credential-less request and every roleless account, so a lower
+      # caller must not change or delete it. The role keeps level 0 — this
+      # ceiling is the write gate, not the role's granted authority.
+      TOP_LEVEL = 100
 
       # The one entry point. `operation` is one of `create`, `update`,
       # `delete`, `action`. `previous` is the target's current content
@@ -245,12 +253,61 @@ module Facet
           next unless refs.includes?(template_name) || refs.includes?(ref)
           level = content_level(content)
           return denial(["referencing role carries no usable level"]) if level.nil?
+          level = TOP_LEVEL if anonymous_role?(content)
           ceiling = level if level > ceiling
         end
         ceiling
       end
 
       # ── iam.Roles ───────────────────────────────────────────────────────
+
+      # Public gate for preflight paths that write `iam.Roles` under the
+      # System actor on a Real caller's behalf (portable import, package
+      # install): the caller must be at the top authority level to create,
+      # update, or delete the anonymous role. Returns `nil` when the caller
+      # may proceed, a `403` denial otherwise. System, Preview, and headless
+      # (`nil`) callers stay outside this gate.
+      def self.anonymous_write_denial(auth_context : AuthContext?) : Facet::ServiceError?
+        return nil if auth_context.nil?
+        return nil if auth_context.system?
+        return nil if auth_context.preview?
+        principal = auth_context.principal
+        return nil unless principal.is_a?(Principal::Real)
+        caller_level = principal.active_role.level
+        return denial(["elected role carries no usable authority level"]) if caller_level.nil?
+        anonymous_level_denial(caller_level)
+      end
+
+      private def self.anonymous_level_denial(caller_level : Int32) : Facet::ServiceError?
+        return nil if caller_level >= TOP_LEVEL
+        denial(["the anonymous role can only be written by a caller at level #{TOP_LEVEL} (caller level: #{caller_level})"])
+      end
+
+      private def self.anonymous_role?(content : JSON::Any?) : Bool
+        IAM.anonymous_role_content?(content)
+      end
+
+      # The anonymous-role write gate: the role is held by every
+      # credential-less request and every roleless account, so it stays above
+      # any caller below the top authority level. The check covers previous
+      # and resulting content: update, action, and delete carry the role in
+      # `previous`; create (including re-create after delete) carries it in
+      # `resulting`.
+      private def self.anonymous_role_denial(previous : JSON::Any?, resulting : JSON::Any?, caller_level : Int32) : Facet::ServiceError?
+        return nil unless anonymous_role?(previous) || anonymous_role?(resulting)
+        anonymous_level_denial(caller_level)
+      end
+
+      # Target protection: the current role level gates update, action, and
+      # delete before any power comparison — a narrowing-only PATCH of a
+      # higher role is still a write to a stronger authority.
+      private def self.target_protection_denial(operation : String, previous : JSON::Any?, caller_level : Int32) : Facet::ServiceError?
+        return nil unless previous && operation != "create"
+        prev_level = content_level(previous)
+        return denial(["existing role carries no usable level"]) if prev_level.nil?
+        return denial(["existing role level (#{prev_level}) is above the caller level (#{caller_level})"]) if prev_level > caller_level
+        nil
+      end
 
       private def self.authorize_roles(
         db : DB::Connection,
@@ -261,13 +318,12 @@ module Facet
         caller_level : Int32,
         escapes : Array(ActiveRole),
       ) : Facet::ServiceError?
-        # Target protection: the current role level gates update, action,
-        # and delete before any power comparison — a narrowing-only PATCH of
-        # a higher role is still a write to a stronger authority.
-        if previous && operation != "create"
-          prev_level = content_level(previous)
-          return denial(["existing role carries no usable level"]) if prev_level.nil?
-          return denial(["existing role level (#{prev_level}) is above the caller level (#{caller_level})"]) if prev_level > caller_level
+        if err = anonymous_role_denial(previous, resulting, caller_level)
+          return err
+        end
+
+        if err = target_protection_denial(operation, previous, caller_level)
+          return err
         end
 
         return nil if resulting.nil?

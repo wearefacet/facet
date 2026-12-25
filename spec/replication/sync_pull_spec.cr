@@ -36,10 +36,11 @@ def create_person_doc(db, full_name = "Alice Liddell")
 end
 
 module Facet::Replication
-  describe SyncPull do
+  describe SyncPull, tags: "db" do
     # ── Tests ───────────────────────────────────────────────────────
 
-    it "pulls replica value into consumer content on create (source exists)" do
+    it "pulls replica values across create, update, and missing or secret source shapes" do
+      # pulls replica value into consumer content on create (source exists)
       with_db do |db|
         employee_defn = setup_sync_pull(db)
         person = create_person_doc(db, "Alice Liddell")
@@ -51,9 +52,8 @@ module Facet::Replication
 
         result.as_h["person_full_name"]?.try(&.as_s).should eq("Alice Liddell")
       end
-    end
-
-    it "leaves replica null when source is deleted (create path)" do
+      # leaves replica null when source is deleted (create path)
+      reset_spec_state
       with_db do |db|
         employee_defn = setup_sync_pull(db)
         # Use a non-existent source id.
@@ -64,9 +64,8 @@ module Facet::Replication
         # Source not found → replica field left untouched (still absent).
         result.as_h["person_full_name"]?.should be_nil
       end
-    end
-
-    it "pulls the new source field value when `via` changed (update path)" do
+      # pulls the new source field value when `via` changed (update path)
+      reset_spec_state
       with_db do |db|
         employee_defn = setup_sync_pull(db)
         # Create the original source then a second source; the update
@@ -83,9 +82,8 @@ module Facet::Replication
 
         result.as_h["person_full_name"]?.try(&.as_s).should eq("Bob Builder")
       end
-    end
-
-    it "does not touch replica when unrelated `via` field changed" do
+      # does not touch replica when unrelated `via` field changed
+      reset_spec_state
       with_db do |db|
         employee_defn = setup_sync_pull(db)
         person = create_person_doc(db, "Alice Liddell")
@@ -99,9 +97,8 @@ module Facet::Replication
         # Replica untouched — same value as before.
         result.as_h["person_full_name"]?.try(&.as_s).should eq("Alice Liddell")
       end
-    end
-
-    it "leaves replica untouched when via value is null" do
+      # leaves replica untouched when via value is null
+      reset_spec_state
       with_db do |db|
         employee_defn = setup_sync_pull(db)
 
@@ -112,9 +109,8 @@ module Facet::Replication
         # via value is null → replica left null/absent.
         result.as_h["person_full_name"]?.should be_nil
       end
-    end
-
-    it "leaves replica null when the source field is no longer declared" do
+      # leaves replica null when the source field is no longer declared
+      reset_spec_state
       with_db do |db|
         employee_defn = setup_sync_pull(db)
         # Create the source while `full_name` is still declared, so the
@@ -143,9 +139,8 @@ module Facet::Replication
         # Source field no longer declared → replica left null/absent.
         result.as_h["person_full_name"]?.should be_nil
       end
-    end
-
-    it "leaves replica null when the source field is a secret (B-164)" do
+      # leaves replica null when the source field is a secret (B-164)
+      reset_spec_state
       with_db do |db|
         # Source doctype whose token field is a secret.
         create_simple_doctype(db, "identity", "Vault", %({

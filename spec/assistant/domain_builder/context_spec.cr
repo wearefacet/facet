@@ -87,7 +87,7 @@ module Facet::Assistant::DomainBuilder
       end
     end
 
-    describe "#verify_draft_domain?" do
+    describe "#verify_draft_domain?", tags: "db" do
       it "returns true when draft_domain points at a draft core.Domain row" do
         with_db do |db|
           restore_seeded_baseline(db)

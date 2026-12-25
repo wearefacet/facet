@@ -62,16 +62,8 @@ private def post_export_view(
   call_api_raw(request)
 end
 
-private def get_status(domain : String, doctype : String, job_id : String) : HTTP::Client::Response
-  call_api(HTTP::Request.new("GET", "/Api/#{domain}/#{doctype}/import_export/#{job_id}"))
-end
-
 private def get_download(domain : String, doctype : String, job_id : String) : HTTP::Client::Response
   call_api(HTTP::Request.new("GET", "/Api/#{domain}/#{doctype}/import_export/#{job_id}/download"))
-end
-
-private def body_json(response : HTTP::Client::Response) : JSON::Any
-  JSON.parse(response.body)
 end
 
 private def create_route_doctype(
@@ -85,12 +77,6 @@ private def create_route_doctype(
   schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": #{fields}#{extra}})
   Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system)
     .should be_a(Facet::Document::Create::Result)
-end
-
-private def create_route_doc(db : DB::Connection, domain : String, doctype : String, content : String) : String
-  result = Facet::Document::Create.call(db, domain, doctype, content, Facet::RBAC::AuthContext.system)
-  result.should be_a(Facet::Document::Create::Result)
-  result.as(Facet::Document::Create::Result).projection.id
 end
 
 # One export job in pending state, exactly as the enqueue route stages it.
@@ -118,28 +104,6 @@ private def seed_pending_export(
   Facet::Jobs::Queries.insert(db, id, Facet::Document::ExportJob::KIND, JSON.parse(payload.to_json),
     max_attempts: 1, backoff: [] of Int32, lease_ttl_s: 600)
   id
-end
-
-# Creates one active app.App projection with a required read grant on
-# *target* — the minimal live app fixture the download recheck reads.
-private def create_route_app(db : DB::Connection, app_id : String, target : String) : Nil
-  content = JSON::Any.new({
-    "slug"   => JSON::Any.new(app_id),
-    "name"   => JSON::Any.new("Export Route App"),
-    "status" => JSON::Any.new("active"),
-    "grants" => JSON::Any.new([
-      JSON::Any.new({
-        "target"  => JSON::Any.new(target),
-        "actions" => JSON::Any.new([
-          JSON::Any.new({
-            "name"     => JSON::Any.new("read"),
-            "required" => JSON::Any.new(true),
-          }),
-        ]),
-      }),
-    ]),
-  })
-  Facet::Mutation::Client.create(db, "app", "App", doc_id: app_id, content: content.to_json, actioner_id: "system")
 end
 
 private def route_caller_auth(
@@ -263,7 +227,7 @@ private def with_hooked_export_worker(
   end
 end
 
-describe Facet::ImportExport::Routes do
+describe Facet::ImportExport::Routes, tags: "db" do
   before_each do
     Facet::Config.reset!
     Facet::Config.instance
@@ -280,7 +244,7 @@ describe Facet::ImportExport::Routes do
       install_enqueue_only_manager
       with_temp_doctype("rtexpok", "Invoice") do |db, domain, dt|
         create_route_doctype(db, domain, dt, %({"label": {"type": "string"}}))
-        create_route_doc(db, domain, dt, %({"label": "a"}))
+        create_doc_via_service(db, domain, dt, %({"label": "a"}))
 
         response = post_export(domain, dt, "format=csv")
         response.status_code.should eq(202)
@@ -383,9 +347,9 @@ describe Facet::ImportExport::Routes do
       install_enqueue_only_manager
       with_temp_doctype("rtexpin", "Invoice") do |db, domain, dt|
         create_route_doctype(db, domain, dt, %({"sku": {"type": "string", "filters": ["equality"]}}))
-        create_route_doc(db, domain, dt, %({"sku": "A"}))
-        create_route_doc(db, domain, dt, %({"sku": "B"}))
-        create_route_doc(db, domain, dt, %({"sku": "C"}))
+        create_doc_via_service(db, domain, dt, %({"sku": "A"}))
+        create_doc_via_service(db, domain, dt, %({"sku": "B"}))
+        create_doc_via_service(db, domain, dt, %({"sku": "C"}))
 
         payload = URI.encode_path(["A", "B"].to_json)
         response = nil
@@ -432,7 +396,7 @@ describe Facet::ImportExport::Routes do
       install_enqueue_only_manager
       with_temp_doctype("rtexpdeny", "Invoice") do |db, domain, dt|
         create_route_doctype(db, domain, dt, %({"label": {"type": "string"}}))
-        create_route_doc(db, domain, dt, %({"label": "a"}))
+        create_doc_via_service(db, domain, dt, %({"label": "a"}))
 
         headers = HTTP::Headers{
           "Content-Type"     => "application/json",
@@ -465,7 +429,7 @@ describe Facet::ImportExport::Routes do
       with_temp_doctype("rtviewok", "Invoice") do |db, domain, dt|
         create_route_doctype(db, domain, dt,
           %({"label": {"type": "string", "filters": ["equality"]}, "price": {"type": "money"}}))
-        create_route_doc(db, domain, dt, %({"label": "a", "price": {"value": "1.0", "currency": "USD"}}))
+        create_doc_via_service(db, domain, dt, %({"label": "a", "price": {"value": "1.0", "currency": "USD"}}))
 
         body = %({"columns": ["label", "price", "created_at"], "sort": ["-label", "id"], "filters": {"label__eq": "a"}, "timezone": "Europe/Paris"})
         response = post_export_view(domain, dt, body)
@@ -579,8 +543,7 @@ describe Facet::ImportExport::Routes do
 
     it "refuses sidecar and member_of doctypes" do
       install_enqueue_only_manager
-      with_temp_doctype("rtviewflat", "Host") do |db, domain, _dt|
-        ensure_domain(db, domain)
+      with_temp_domain_doctype("rtviewflat", "Host") do |db, domain, _dt|
         member_schema = %({"doctype": "Member", "domain": "#{domain}", "member_of": "Host", "fields": {"name": {"type": "string"}}})
         Facet::Document::Create.call(db, "core", "DocType", member_schema, Facet::RBAC::AuthContext.system)
           .should be_a(Facet::Document::Create::Result)
@@ -594,7 +557,7 @@ describe Facet::ImportExport::Routes do
     it "names the download .view.csv after a successful view-export run" do
       with_temp_doctype("rtviewdl", "Invoice") do |db, domain, dt|
         create_route_doctype(db, domain, dt, %({"label": {"type": "string"}}))
-        create_route_doc(db, domain, dt, %({"label": "a"}))
+        create_doc_via_service(db, domain, dt, %({"label": "a"}))
 
         payload = {
           "domain"     => JSON::Any.new(domain),
@@ -623,7 +586,7 @@ describe Facet::ImportExport::Routes do
 
       with_temp_doctype("rtviewwait", "Invoice") do |db, domain, dt|
         create_route_doctype(db, domain, dt, %({"label": {"type": "string"}, "amount": {"type": "integer"}}))
-        create_route_doc(db, domain, dt, %({"label": "a", "amount": 1}))
+        create_doc_via_service(db, domain, dt, %({"label": "a", "amount": 1}))
 
         response = nil
         with_export_worker do |_worker|
@@ -647,7 +610,7 @@ describe Facet::ImportExport::Routes do
         create_route_doctype(db, domain, dt, %({"label": {"type": "string"}}))
         job_id = seed_pending_export(db, domain, dt, "system")
 
-        response = get_status(domain, dt, job_id)
+        response = import_export_get_status(domain, dt, job_id)
         response.status_code.should eq(200)
         body = body_json(response)
         body["id"].as_s.should eq(job_id)
@@ -662,7 +625,7 @@ describe Facet::ImportExport::Routes do
         create_route_doctype(db, domain, dt, %({"label": {"type": "string"}}))
         job_id = seed_pending_export(db, domain, dt, "someone_else")
 
-        response = get_status(domain, dt, job_id)
+        response = import_export_get_status(domain, dt, job_id)
         response.status_code.should eq(404)
       end
     end
@@ -672,7 +635,7 @@ describe Facet::ImportExport::Routes do
         create_route_doctype(db, domain, dt, %({"label": {"type": "string"}}))
         job_id = seed_pending_export(db, domain, dt, "system")
 
-        get_status(domain, dt, Facet::Util::ScriptHelpers.ulid).status_code.should eq(404)
+        import_export_get_status(domain, dt, Facet::Util::ScriptHelpers.ulid).status_code.should eq(404)
         # The same job id under a mismatched doctype URL is a miss.
         request = HTTP::Request.new("GET", "/Api/#{domain}/Other/import_export/#{job_id}")
         call_api(request).status_code.should eq(404)
@@ -684,7 +647,7 @@ describe Facet::ImportExport::Routes do
     it "streams the artifact with the export headers after a successful run" do
       with_temp_doctype("rtdl", "Invoice") do |db, domain, dt|
         create_route_doctype(db, domain, dt, %({"label": {"type": "string"}}))
-        create_route_doc(db, domain, dt, %({"label": "a"}))
+        create_doc_via_service(db, domain, dt, %({"label": "a"}))
         job_id = seed_pending_export(db, domain, dt, "system")
 
         run_claimed_export(db, job_id)
@@ -715,7 +678,7 @@ describe Facet::ImportExport::Routes do
     it "binds the download to the job's full caller provenance" do
       with_temp_doctype("rtprov", "Invoice") do |db, domain, dt|
         create_route_doctype(db, domain, dt, %({"label": {"type": "string"}}))
-        create_route_doc(db, domain, dt, %({"label": "a"}))
+        create_doc_via_service(db, domain, dt, %({"label": "a"}))
 
         target = "#{domain}.#{dt}"
         role_id = create_test_role(db, "rtprov_owner", [permission_json("read", target)])
@@ -787,8 +750,8 @@ describe Facet::ImportExport::Routes do
         # Same app: allowed. Another app for the same account and role: 404.
         app_id = "rtprov_app"
         other_app_id = "rtprov_other_app"
-        create_route_app(db, app_id, target)
-        create_route_app(db, other_app_id, target)
+        create_active_app_with_read_grant(db, app_id, target, "Export Route App")
+        create_active_app_with_read_grant(db, other_app_id, target, "Export Route App")
         app_job = seed_pending_export(db, domain, dt, account_id, role_id: role_id, app_id: app_id)
         run_claimed_export(db, app_job)
         app_artifact_id = Facet::Jobs::Queries.find_outcome(db, app_job).not_nil!.result.not_nil!["artifact_id"].as_s
@@ -834,8 +797,8 @@ describe Facet::ImportExport::Routes do
           %({"label": {"type": "string"}, "owner": {"type": "string"}}),
           %(, "scopes": {"mine": {"where": {"owner": "$self"}}}))
         account_id = "rtscope_account"
-        create_route_doc(db, domain, dt, %({"label": "mine", "owner": "#{account_id}"}))
-        create_route_doc(db, domain, dt, %({"label": "theirs", "owner": "someone_else"}))
+        create_doc_via_service(db, domain, dt, %({"label": "mine", "owner": "#{account_id}"}))
+        create_doc_via_service(db, domain, dt, %({"label": "theirs", "owner": "someone_else"}))
 
         target = "#{domain}.#{dt}"
         role_id = create_test_role(db, "rtscope_role", [permission_json("read", target)])
@@ -869,7 +832,7 @@ describe Facet::ImportExport::Routes do
       with_temp_doctype("rttags", "Invoice") do |db, domain, dt|
         create_route_doctype(db, domain, dt,
           %({"label": {"type": "string"}, "salary": {"type": "integer", "tags": ["confidential"]}}))
-        create_route_doc(db, domain, dt, %({"label": "a", "salary": 99}))
+        create_doc_via_service(db, domain, dt, %({"label": "a", "salary": 99}))
 
         target = "#{domain}.#{dt}"
         role_id = create_test_role(db, "rttags_role", [permission_json("read", target)])
@@ -901,7 +864,7 @@ describe Facet::ImportExport::Routes do
         create_route_doctype(db, domain, dt,
           %({"label": {"type": "string"}, "ou": {"type": "string"}}),
           %(, "scopes": {"mine_ou": {"where": {"ou": "$organizational_unit"}}}))
-        create_route_doc(db, domain, dt, %({"label": "eng", "ou": "/engineering/"}))
+        create_doc_via_service(db, domain, dt, %({"label": "eng", "ou": "/engineering/"}))
 
         target = "#{domain}.#{dt}"
         role_id = create_test_role(db, "rtou_role", [permission_json("read", target, "$mine_ou")])
@@ -940,7 +903,7 @@ describe Facet::ImportExport::Routes do
           %({"label": {"type": "string"}, "owner": {"type": "string"}}),
           %(, "scopes": {"mine": {"where": {"owner": "$self"}}}))
         account_id = "rtsrc_account"
-        row_id = create_route_doc(db, domain, dt, %({"label": "mine", "owner": "#{account_id}"}))
+        row_id = create_doc_via_service(db, domain, dt, %({"label": "mine", "owner": "#{account_id}"}))
 
         role_id = create_test_role(db, "rtsrc_role", [permission_json("read", "#{domain}.#{dt}", "$mine")])
         create_account_projection(db, account_id, [role_id])
@@ -975,7 +938,7 @@ describe Facet::ImportExport::Routes do
           %(, "aggregate_root": false, "member_of": "Order"))
 
         account_id = "rtanc_account"
-        parent_id = create_route_doc(db, domain, "Order", %({"label": "mine", "owner": "#{account_id}"}))
+        parent_id = create_doc_via_service(db, domain, "Order", %({"label": "mine", "owner": "#{account_id}"}))
         Facet::Document::Create.call(
           db, domain, "Line", %({"label": "line"}), Facet::RBAC::AuthContext.system,
           meta_overrides: {"parent_id" => JSON::Any.new(parent_id)},
@@ -1009,7 +972,7 @@ describe Facet::ImportExport::Routes do
     it "rechecks the current read permission at download time" do
       with_temp_doctype("rtperm", "Invoice") do |db, domain, dt|
         create_route_doctype(db, domain, dt, %({"label": {"type": "string"}}))
-        create_route_doc(db, domain, dt, %({"label": "a"}))
+        create_doc_via_service(db, domain, dt, %({"label": "a"}))
 
         role_id = create_test_role(db, "rtperm_role", [permission_json("read", "#{domain}.#{dt}")])
         account_id = "rtperm_account"
@@ -1035,7 +998,7 @@ describe Facet::ImportExport::Routes do
 
       with_temp_doctype("rtwait", "Invoice") do |db, domain, dt|
         create_route_doctype(db, domain, dt, %({"label": {"type": "string"}}))
-        create_route_doc(db, domain, dt, %({"label": "a"}))
+        create_doc_via_service(db, domain, dt, %({"label": "a"}))
 
         response = nil
         with_export_worker do |_worker|
@@ -1062,7 +1025,7 @@ describe Facet::ImportExport::Routes do
 
       with_temp_doctype("rtreal", "Invoice") do |db, domain, dt|
         create_route_doctype(db, domain, dt, %({"label": {"type": "string"}}))
-        create_route_doc(db, domain, dt, %({"label": "a"}))
+        create_doc_via_service(db, domain, dt, %({"label": "a"}))
 
         Facet::Mutation::Client.create(
           db, "iam", "Roles",
@@ -1135,7 +1098,7 @@ describe Facet::ImportExport::Routes do
       with_hooked_export_worker(->(_job : Facet::Jobs::Job) { nil }) do
         with_temp_doctype("rtwaitok", "Invoice") do |db, domain, dt|
           create_route_doctype(db, domain, dt, %({"label": {"type": "string"}}))
-          create_route_doc(db, domain, dt, %({"label": "a"}))
+          create_doc_via_service(db, domain, dt, %({"label": "a"}))
 
           role_id = create_test_role(db, "rtwait_ok_role", [permission_json("read", "#{domain}.#{dt}")])
           create_account_projection(db, account_id, [role_id])
@@ -1162,7 +1125,7 @@ describe Facet::ImportExport::Routes do
       }) do
         with_temp_doctype("rtwaitacct", "Invoice") do |db, domain, dt|
           create_route_doctype(db, domain, dt, %({"label": {"type": "string"}}))
-          create_route_doc(db, domain, dt, %({"label": "a"}))
+          create_doc_via_service(db, domain, dt, %({"label": "a"}))
 
           role_id = create_test_role(db, "rtwait_acct_role", [permission_json("read", "#{domain}.#{dt}")])
           create_account_projection(db, account_id, [role_id])
@@ -1185,7 +1148,7 @@ describe Facet::ImportExport::Routes do
       }) do
         with_temp_doctype("rtwaitkey", "Invoice") do |db, domain, dt|
           create_route_doctype(db, domain, dt, %({"label": {"type": "string"}}))
-          create_route_doc(db, domain, dt, %({"label": "a"}))
+          create_doc_via_service(db, domain, dt, %({"label": "a"}))
 
           role_id = create_test_role(db, "rtwait_key_role", [permission_json("read", "#{domain}.#{dt}")])
           create_account_projection(db, account_id, [role_id])
@@ -1215,7 +1178,7 @@ describe Facet::ImportExport::Routes do
         with_temp_doctype("rtwaittags", "Invoice") do |db, domain, dt|
           create_route_doctype(db, domain, dt,
             %({"label": {"type": "string"}, "salary": {"type": "integer", "tags": ["confidential"]}}))
-          create_route_doc(db, domain, dt, %({"label": "a", "salary": 5}))
+          create_doc_via_service(db, domain, dt, %({"label": "a", "salary": 5}))
 
           create_test_role(db, "rtwait_tags_role", [permission_json("read", "#{domain}.#{dt}")])
           create_account_projection(db, account_id, [role_id])
@@ -1239,7 +1202,7 @@ describe Facet::ImportExport::Routes do
       }) do
         with_temp_doctype("rtwaitperm", "Invoice") do |db, domain, dt|
           create_route_doctype(db, domain, dt, %({"label": {"type": "string"}}))
-          create_route_doc(db, domain, dt, %({"label": "a"}))
+          create_doc_via_service(db, domain, dt, %({"label": "a"}))
 
           create_test_role(db, "rtwait_perm_role", [permission_json("read", "#{domain}.#{dt}")])
           create_account_projection(db, account_id, [role_id])

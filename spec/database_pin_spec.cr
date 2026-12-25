@@ -3,19 +3,9 @@
 
 require "./spec_helper"
 
-# Pin-model semantics of `Facet::Database` (the segregation design, §4.3).
-#
-# Every reuse row of the contract is asserted with `pg_backend_pid` — the
-# only observable that proves two Crystal objects are the same backend
-# connection. The suite runs on the back-compat single pool, so both modes
-# resolve to the same pool here; the *slot* rules are what these specs pin
-# down. Route/pool separation is covered in `database_cluster_spec.cr`.
-private def current_pid(db : DB::Connection) : Int32
-  db.query_one("SELECT pg_backend_pid()", as: Int32)
-end
-
-describe "Facet::Database pin model" do
-  it "checks out separate connections for ro and rw on one fiber" do
+describe "Facet::Database pin model", tags: "db" do
+  it "checks out separate connections and reuses pins across nested scopes" do
+    # checks out separate connections for ro and rw on one fiber
     ro_pid = nil
     rw_pid = nil
     Facet::Database.with_db(:read_only) do |ro_db|
@@ -25,9 +15,8 @@ describe "Facet::Database pin model" do
       end
     end
     ro_pid.should_not eq(rw_pid)
-  end
 
-  it "reuses the ro pin for a nested ro request" do
+    # reuses the ro pin for a nested ro request
     outer_pid = nil
     inner_pid = nil
     Facet::Database.with_db(:read_only) do |outer_db|
@@ -37,9 +26,8 @@ describe "Facet::Database pin model" do
       end
     end
     outer_pid.should eq(inner_pid)
-  end
 
-  it "reuses the rw pin for a nested rw request" do
+    # reuses the rw pin for a nested rw request
     outer_pid = nil
     inner_pid = nil
     Facet::Database.with_db do |outer_db|
@@ -49,9 +37,8 @@ describe "Facet::Database pin model" do
       end
     end
     outer_pid.should eq(inner_pid)
-  end
 
-  it "reuses the rw pin for a nested ro request (read-your-writes)" do
+    # reuses the rw pin for a nested ro request (read-your-writes)
     rw_pid = nil
     inner_pid = nil
     Facet::Database.with_db do |rw_db|
@@ -61,9 +48,8 @@ describe "Facet::Database pin model" do
       end
     end
     rw_pid.should eq(inner_pid)
-  end
 
-  it "keeps the outer ro pin alive across a nested rw block" do
+    # keeps the outer ro pin alive across a nested rw block
     ro_pid = nil
     after_rw_pid = nil
     Facet::Database.with_db(:read_only) do |ro_db|
@@ -76,9 +62,8 @@ describe "Facet::Database pin model" do
       after_rw_pid = current_pid(ro_db)
     end
     ro_pid.should eq(after_rw_pid)
-  end
 
-  it "releases nothing from an inner frame that reused a pin" do
+    # releases nothing from an inner frame that reused a pin
     outer_pid = nil
     inner_pid = nil
     after_inner_pid = nil
@@ -94,7 +79,8 @@ describe "Facet::Database pin model" do
     outer_pid.should eq(after_inner_pid)
   end
 
-  it "releases each pin at its own frame boundary" do
+  it "releases pins at frame boundaries and tracks savepoint depth per connection" do
+    # releases each pin at its own frame boundary
     # The ro role label depends on the shape: a separate ro pool (cluster
     # mode) labels its own checkout; the back-compat single pool serves ro
     # requests from the primary pool. Detect which shape is live.
@@ -130,9 +116,8 @@ describe "Facet::Database pin model" do
     else
       Facet::Metrics.value("facet_db_checkout_total", rw_key).should eq(rw_base + 3)
     end
-  end
 
-  it "keeps separate savepoint depths for two connections on one fiber" do
+    # keeps separate savepoint depths for two connections on one fiber
     Facet::Database.with_db(:read_only) do |ro_db|
       Facet::Database.with_db do |rw_db|
         # Interleaved transactions on two connections of one fiber: the
@@ -149,9 +134,8 @@ describe "Facet::Database pin model" do
         end
       end
     end
-  end
 
-  it "rolls back an inner savepoint without aborting the outer transaction" do
+    # rolls back an inner savepoint without aborting the outer transaction
     Facet::Database.with_db do |db|
       Facet::Database.with_transaction(db) do
         db.exec("INSERT INTO mutations (domain, doc_type, doc_id, action, actioner_id, arguments, channel, cause_kind, cause_trace)
@@ -167,9 +151,8 @@ describe "Facet::Database pin model" do
       count = db.query_one("SELECT COUNT(*) FROM mutations WHERE doc_id LIKE 'pin-%'", as: Int64)
       count.should eq(1)
     end
-  end
 
-  it "indexes savepoint depth by connection, not by fiber" do
+    # indexes savepoint depth by connection, not by fiber
     # A raw, unpinned connection (the seeds' pattern) shares the fiber with
     # pinned connections; each connection's depth is tracked independently.
     DB.open(ENV.fetch("DATABASE_URL")) do |raw_db|
@@ -192,6 +175,7 @@ describe "Facet::Database pin model" do
   end
 
   it "closes a failed independent connection before a later checkout" do
+    # closes a failed independent connection before a later checkout
     failed = nil
     expect_raises(Exception, "boom") do
       Facet::Database.with_independent_connection(:read_only) do |db|
@@ -208,9 +192,8 @@ describe "Facet::Database pin model" do
       db.query_all("SELECT g FROM generate_series(1, 3) AS g", as: Int32).should eq([1, 2, 3])
       db.scalar("SELECT 'clean'").should eq("clean")
     end
-  end
 
-  it "keeps a later independent checkout clean after an abandoned result set" do
+    # keeps a later independent checkout clean after an abandoned result set
     failed = nil
     expect_raises(Exception, "boom") do
       Facet::Database.with_independent_connection(:read_only) do |db|

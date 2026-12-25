@@ -131,10 +131,6 @@ ensure
   Shrine.configure { |c| c.storages[STORAGE_KEY_S3]? && c.storages.delete(STORAGE_KEY_S3) }
 end
 
-private def truncate_artifact_tables_s3
-  with_db &.exec("TRUNCATE artifact_references, artifact_grants, artifact_owners, artifacts RESTART IDENTITY CASCADE")
-end
-
 private def setup_upload_target_s3(db, doctype = "Asset", field = "file")
   ensure_domain(db, DOMAIN_S3)
   file_type = Facet::Doctype::FieldType.parse("file")
@@ -157,11 +153,12 @@ private def setup_upload_target_s3(db, doctype = "Asset", field = "file")
   {doctype, doc_res.as(Facet::Document::Create::Result).projection.id}
 end
 
-describe Facet::Artifact::Uploader do
-  before_each { truncate_artifact_tables_s3 }
+describe Facet::Artifact::Uploader, tags: "db" do
+  before_each { truncate_artifact_tables }
 
   describe "S3 storage" do
-    it "open returns a rewound, seekable IO holding the exact object bytes" do
+    it "opens, streams, uploads and reports missing S3 objects byte-exact" do
+      # open returns a rewound, seekable IO holding the exact object bytes
       fake = FakeS3.new
       begin
         with_s3_storage(fake) do
@@ -183,9 +180,8 @@ describe Facet::Artifact::Uploader do
       ensure
         fake.close
       end
-    end
 
-    it "open raises ObjectNotFound when the key is missing" do
+      # open raises ObjectNotFound when the key is missing
       fake = FakeS3.new
       begin
         with_s3_storage(fake) do
@@ -196,9 +192,8 @@ describe Facet::Artifact::Uploader do
       ensure
         fake.close
       end
-    end
 
-    it "stream_s3 copies the full object to the destination" do
+      # stream_s3 copies the full object to the destination
       fake = FakeS3.new
       begin
         with_s3_storage(fake) do
@@ -215,9 +210,8 @@ describe Facet::Artifact::Uploader do
       ensure
         fake.close
       end
-    end
 
-    it "stream_s3 honours a byte range through the server-side Range header" do
+      # stream_s3 honours a byte range through the server-side Range header
       fake = FakeS3.new
       begin
         with_s3_storage(fake) do
@@ -238,9 +232,8 @@ describe Facet::Artifact::Uploader do
       ensure
         fake.close
       end
-    end
 
-    it "stream_s3 raises ObjectNotFound when the key is missing" do
+      # stream_s3 raises ObjectNotFound when the key is missing
       fake = FakeS3.new
       begin
         with_s3_storage(fake) do
@@ -251,9 +244,8 @@ describe Facet::Artifact::Uploader do
       ensure
         fake.close
       end
-    end
 
-    it "upload stores byte-exact bytes for binary payloads and the object reads back" do
+      # upload stores byte-exact bytes for binary payloads and the object reads back
       fake = FakeS3.new
       begin
         with_s3_storage(fake) do
@@ -283,8 +275,8 @@ describe Facet::Artifact::Uploader do
             owners[0].doc_id.should eq(doc_id)
 
             # The serve path reads the object back byte-exact.
-            io = Facet::Artifact::Uploader.open(res.path, storage_key: STORAGE_KEY_S3)
-            io.gets_to_end.to_slice.should eq(bytes)
+            io2 = Facet::Artifact::Uploader.open(res.path, storage_key: STORAGE_KEY_S3)
+            io2.gets_to_end.to_slice.should eq(bytes)
           end
         end
       ensure

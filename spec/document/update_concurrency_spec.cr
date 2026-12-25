@@ -36,12 +36,6 @@ require "../../src/mutation/client"
 # never hangs the suite.
 LOCK_DOMAIN = "updatelock"
 
-# The suite's per-statement budget, for restoring a connection whose
-# timeout the example lifts.
-private def suite_statement_timeout_ms : Int32
-  Facet::Database.statement_timeout_ms || 0
-end
-
 def register_lock_doctype(db : DB::Connection) : String
   ensure_domain(db, LOCK_DOMAIN)
   doctype = "LockT#{unique_suffix}"
@@ -184,8 +178,9 @@ private def with_racer_lock(db : DB::Connection, doctype : String, doc_id : Stri
   end
 end
 
-describe "Document::Update concurrency" do
-  it "sees a competing write that commits while the update waits on the row lock" do
+describe "Document::Update concurrency", tags: "db" do
+  it "sees a committed competing write and answers 410 when the document is deleted while waiting" do
+    # sees a competing write that commits while the update waits on the row lock
     with_db do |db|
       doctype = register_lock_doctype(db)
       doc_id = lock_create_doc(db, doctype)
@@ -223,36 +218,32 @@ describe "Document::Update concurrency" do
         proj.content["note"].as_s.should eq("late")
         proj.state.should eq(result.as(Facet::Document::Update::Result).mutation_id)
       end
-    end
-  end
 
-  it "answers 410 when the visible document is deleted while the update waits" do
-    with_db do |db|
-      doctype = register_lock_doctype(db)
-      doc_id = lock_create_doc(db, doctype)
+      # answers 410 when the visible document is deleted while the update waits
+      doctype2 = register_lock_doctype(db)
+      doc_id2 = lock_create_doc(db, doctype2)
 
       # A buffered channel: the update fiber ships exactly one outcome and
       # never blocks on the send (see `spawn_raced_update`).
-      done = Channel(Facet::Document::Update::Result | Facet::ServiceError | Exception).new(1)
+      done2 = Channel(Facet::Document::Update::Result | Facet::ServiceError | Exception).new(1)
 
-      with_racer_lock(db, doctype, doc_id) do |racer|
-        spawn_raced_update(doctype, doc_id, done)
+      with_racer_lock(db, doctype2, doc_id2) do |racer|
+        spawn_raced_update(doctype2, doc_id2, done2)
 
         await_waiter(racer, "delete")
-        assert_pending(done)
+        assert_pending(done2)
 
         # Tombstone the document under the lock: a raw delete mutation,
         # the trigger tombstones the projection row.
         racer.query_one(
           "INSERT INTO mutations (domain, doc_type, id, doc_id, action, actioner_id, arguments, channel, cause_kind, cause_trace) VALUES ($1, $2, $3, $4, 'delete', 'system:racer', '{}'::jsonb, 'internal', 'request', $3) RETURNING id",
-          LOCK_DOMAIN, doctype, Facet::Util::ScriptHelpers.ulid, doc_id,
+          LOCK_DOMAIN, doctype2, Facet::Util::ScriptHelpers.ulid, doc_id2,
           as: String
         )
         racer.exec("COMMIT")
 
-        result = receive_outcome(done)
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(410)
+        result2 = receive_outcome(done2)
+        expect_service_error(result2, 410)
       end
     end
   end

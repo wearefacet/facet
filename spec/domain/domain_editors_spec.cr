@@ -21,27 +21,14 @@ private def seed_editor_infrastructure(db) : Nil
   Facet::Doctype::DefinitionStore.cache.clear
 end
 
-private def admin_ctx : Facet::RBAC::AuthContext
-  Facet::RBAC::AuthContext.system
-end
-
-# A real editor principal carrying the seeded editor role shape (blanket
-# lines with the definition-surface carve-out + scoped domain lines).
-private def editor_ctx(db, account_id : String) : Facet::RBAC::AuthContext
-  seed_test_roles(db)
-  role = Facet::RBAC::ActiveRole.from_projection_content(
-    Facet::Mutation::Client.fetch_content(db, "iam", "Roles", "iam.Roles.editor")
-  )
-  Facet::RBAC::AuthContext.authenticated(account_id, role)
-end
-
 private def create_domain_row(db, domain_id : String, content = %({})) : Nil
   Facet::Mutation::Client.create(db, "core", "Domain", doc_id: domain_id, content: content, actioner_id: "system")
 end
 
-describe "core.DomainEditor doctype" do
+describe "core.DomainEditor doctype", tags: "db" do
   describe "guard hook" do
-    it "rejects a system domain as the grant target" do
+    it "rejects system, missing, tombstoned targets and re-checks the target on update" do
+      # rejects a system domain as the grant target
       with_db do |db|
         seed_editor_infrastructure(db)
         ensure_iam_account(db, "acc_1")
@@ -49,17 +36,15 @@ describe "core.DomainEditor doctype" do
         result = Facet::Document::Create.call(
           db, "core", "DomainEditor",
           %({"account": "iam.Account.acc_1", "domain": "core"}),
-          admin_ctx,
+          system_auth_context,
         )
-        result.should be_a(Facet::ServiceError)
-        error = result.as(Facet::ServiceError)
-        error.status.should eq(422)
+        error = expect_service_error(result, 422)
         error.details.should_not be_nil
         error.details.not_nil!.first.message.should contain("system domain")
       end
-    end
 
-    it "rejects a target with no live core.Domain row" do
+      # rejects a target with no live core.Domain row
+      reset_spec_state
       with_db do |db|
         seed_editor_infrastructure(db)
         ensure_iam_account(db, "acc_1")
@@ -67,17 +52,15 @@ describe "core.DomainEditor doctype" do
         result = Facet::Document::Create.call(
           db, "core", "DomainEditor",
           %({"account": "iam.Account.acc_1", "domain": "no-such-domain"}),
-          admin_ctx,
+          system_auth_context,
         )
-        result.should be_a(Facet::ServiceError)
-        error = result.as(Facet::ServiceError)
-        error.status.should eq(422)
+        error = expect_service_error(result, 422)
         error.details.should_not be_nil
         error.details.not_nil!.first.message.should contain("does not exist")
       end
-    end
 
-    it "rejects a target whose core.Domain row is tombstoned" do
+      # rejects a target whose core.Domain row is tombstoned
+      reset_spec_state
       with_db do |db|
         seed_editor_infrastructure(db)
         ensure_iam_account(db, "acc_1")
@@ -87,14 +70,14 @@ describe "core.DomainEditor doctype" do
         result = Facet::Document::Create.call(
           db, "core", "DomainEditor",
           %({"account": "iam.Account.acc_1", "domain": "dropped"}),
-          admin_ctx,
+          system_auth_context,
         )
         result.should be_a(Facet::ServiceError)
         result.as(Facet::ServiceError).details.not_nil!.first.message.should contain("does not exist")
       end
-    end
 
-    it "re-checks the target on update" do
+      # re-checks the target on update
+      reset_spec_state
       with_db do |db|
         seed_editor_infrastructure(db)
         ensure_iam_account(db, "acc_1")
@@ -103,7 +86,7 @@ describe "core.DomainEditor doctype" do
         created = Facet::Document::Create.call(
           db, "core", "DomainEditor",
           %({"account": "iam.Account.acc_1", "domain": "live1"}),
-          admin_ctx,
+          system_auth_context,
         )
         created.should be_a(Facet::Document::Create::Result)
         doc_id = created.as(Facet::Document::Create::Result).projection.id
@@ -111,7 +94,7 @@ describe "core.DomainEditor doctype" do
         updated = Facet::Document::Update.call(
           db, "core", "DomainEditor", doc_id,
           %({"domain": "no-such-domain"}),
-          admin_ctx,
+          system_auth_context,
         )
         updated.should be_a(Facet::ServiceError)
         updated.as(Facet::ServiceError).details.not_nil!.first.message.should contain("does not exist")
@@ -129,7 +112,7 @@ describe "core.DomainEditor doctype" do
         created = Facet::Document::Create.call(
           db, "core", "DomainEditor",
           %({"account": "iam.Account.acc_1", "domain": "live1"}),
-          admin_ctx,
+          system_auth_context,
         )
         created.should be_a(Facet::Document::Create::Result)
         doc_id = created.as(Facet::Document::Create::Result).projection.id
@@ -141,18 +124,19 @@ describe "core.DomainEditor doctype" do
         updated = Facet::Document::Update.call(
           db, "core", "DomainEditor", doc_id,
           %({"domain": "live1", "account": "iam.Account.acc_1"}),
-          admin_ctx,
+          system_auth_context,
         )
         updated.should be_a(Facet::Document::Update::Result)
 
-        deleted = Facet::Document::Delete.call(db, "core", "DomainEditor", doc_id, admin_ctx)
+        deleted = Facet::Document::Delete.call(db, "core", "DomainEditor", doc_id, system_auth_context)
         deleted.should be_a(Facet::Document::Delete::Result)
       end
     end
   end
 
   describe "editor-role denial" do
-    it "denies an editor creating a grant" do
+    it "denies an editor creating, updating, and deleting a grant" do
+      # denies an editor creating a grant
       with_db do |db|
         seed_editor_infrastructure(db)
         ensure_iam_account(db, "acc_1")
@@ -161,14 +145,13 @@ describe "core.DomainEditor doctype" do
         result = Facet::Document::Create.call(
           db, "core", "DomainEditor",
           %({"account": "iam.Account.acc_1", "domain": "live1"}),
-          editor_ctx(db, "acc_1"),
+          editor_role_context(db, "acc_1"),
         )
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(403)
+        expect_service_error(result, 403)
       end
-    end
 
-    it "denies an editor updating a grant" do
+      # denies an editor updating a grant
+      reset_spec_state
       with_db do |db|
         seed_editor_infrastructure(db)
         ensure_iam_account(db, "acc_1")
@@ -177,22 +160,21 @@ describe "core.DomainEditor doctype" do
         created = Facet::Document::Create.call(
           db, "core", "DomainEditor",
           %({"account": "iam.Account.acc_1", "domain": "live1"}),
-          admin_ctx,
+          system_auth_context,
         )
         created.should be_a(Facet::Document::Create::Result)
         doc_id = created.as(Facet::Document::Create::Result).projection.id
 
-        result = Facet::Document::Update.call(
+        result_upd = Facet::Document::Update.call(
           db, "core", "DomainEditor", doc_id,
           %({"domain": "live1"}),
-          editor_ctx(db, "acc_1"),
+          editor_role_context(db, "acc_1"),
         )
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(403)
+        expect_service_error(result_upd, 403)
       end
-    end
 
-    it "denies an editor deleting a grant" do
+      # denies an editor deleting a grant
+      reset_spec_state
       with_db do |db|
         seed_editor_infrastructure(db)
         ensure_iam_account(db, "acc_1")
@@ -201,20 +183,20 @@ describe "core.DomainEditor doctype" do
         created = Facet::Document::Create.call(
           db, "core", "DomainEditor",
           %({"account": "iam.Account.acc_1", "domain": "live1"}),
-          admin_ctx,
+          system_auth_context,
         )
         created.should be_a(Facet::Document::Create::Result)
         doc_id = created.as(Facet::Document::Create::Result).projection.id
 
-        result = Facet::Document::Delete.call(db, "core", "DomainEditor", doc_id, editor_ctx(db, "acc_1"))
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(403)
+        result_del = Facet::Document::Delete.call(db, "core", "DomainEditor", doc_id, editor_role_context(db, "acc_1"))
+        expect_service_error(result_del, 403)
       end
     end
   end
 
   describe "Domain::Editors helpers" do
-    it "member? reports membership from the stored rows" do
+    it "reports membership, skips non-account grants, transfers rows, and gates doctype creation" do
+      # member? reports membership from the stored rows
       with_db do |db|
         seed_editor_infrastructure(db)
         ensure_iam_account(db, "acc_1")
@@ -225,9 +207,9 @@ describe "core.DomainEditor doctype" do
         Facet::Domain::Editors.member?(db, "live1", "acc_1").should be_true
         Facet::Domain::Editors.member?(db, "other", "acc_1").should be_false
       end
-    end
 
-    it "grant skips non-account actioners" do
+      # grant skips non-account actioners
+      reset_spec_state
       with_db do |db|
         seed_editor_infrastructure(db)
 
@@ -235,9 +217,9 @@ describe "core.DomainEditor doctype" do
         Facet::Domain::Editors.grant(db, "live1", "system:test", "system:test")
         Facet::Domain::Editors.member?(db, "live1", "system").should be_false
       end
-    end
 
-    it "transfer copies rows and skips existing pairs" do
+      # transfer copies rows and skips existing pairs
+      reset_spec_state
       with_db do |db|
         seed_editor_infrastructure(db)
         ensure_iam_account(db, "acc_1")
@@ -262,9 +244,9 @@ describe "core.DomainEditor doctype" do
         )
         count.should eq(2)
       end
-    end
 
-    it "authorize_doctype_create? allows All, gates Scoped on membership" do
+      # authorize_doctype_create? allows All, gates Scoped on membership
+      reset_spec_state
       with_db do |db|
         seed_editor_infrastructure(db)
         ensure_iam_account(db, "acc_1")
@@ -296,7 +278,7 @@ describe "core.DomainEditor doctype" do
           db, "live1", Facet::RBAC::AuthContext.authenticated("acc_2", admin_role)
         ).should be_true
         # System bypass → allowed.
-        Facet::Domain::Editors.authorize_doctype_create?(db, "live1", admin_ctx).should be_true
+        Facet::Domain::Editors.authorize_doctype_create?(db, "live1", system_auth_context).should be_true
         # Denied → fail closed.
         denied_role = Facet::RBAC::ActiveRole.new(
           role_id: "nobody",

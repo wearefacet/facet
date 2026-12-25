@@ -62,7 +62,7 @@ def seed_target_document(db, domain, doc_type, id, content)
 end
 
 module Facet
-  describe Document::ReferenceCheck do
+  describe Document::ReferenceCheck, tags: "db" do
     describe ".check" do
       it "passes when there are no reference fields with filters" do
         with_db do |conn|

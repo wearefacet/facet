@@ -40,10 +40,6 @@ require "json"
 
 DOMAIN_PRUNE = "artprune"
 
-def truncate_prune_tables
-  with_db &.exec("TRUNCATE mutations, projections, artifact_references, artifact_grants, artifact_owners, artifacts RESTART IDENTITY CASCADE")
-end
-
 # Inserts an `artifacts` row directly (no shrine put — prune operates on
 # the DB rows). `created_at` defaults to 31 days ago so the row is past the
 # standard 30-day prune window — callers that want to exercise the
@@ -104,85 +100,73 @@ private def prune_eligible_ids(db, prune_after_days : Int32) : Array(String)
   ids
 end
 
-describe Facet::Artifact::Prune do
-  before_each { truncate_prune_tables }
+private def prune_reset(db)
+  db.exec("TRUNCATE mutations, projections, artifact_references, artifact_grants, artifact_owners, artifacts RESTART IDENTITY CASCADE")
+  reset_spec_caches
+end
+
+describe Facet::Artifact::Prune, tags: "db" do
+  before_each { truncate_artifact_and_document_tables }
 
   describe ".each_eligible_id" do
-    it "returns nothing when the window is 0 (keep forever)" do
+    it "walks every eligibility rule across windows, owners and references" do
       with_db do |db|
+        # returns nothing when the window is 0 (keep forever)
         insert_prune_artifact(db, "art-ancient", created_at: Time.utc - 400.days)
         prune_eligible_ids(db, 0).should be_empty
-      end
-    end
 
-    it "keeps a dangling upload whose created_at is within the prune window (Option D)" do
-      with_db do |db|
+        # keeps a dangling upload whose created_at is within the prune window (Option D)
+        prune_reset(db)
         insert_prune_artifact(db, "art-fresh", created_at: Time.utc - 1.hour)
         prune_eligible_ids(db, 30).should be_empty
-      end
-    end
 
-    it "returns an artifact with no owners and no references" do
-      with_db do |db|
+        # returns an artifact with no owners and no references
+        prune_reset(db)
         id = insert_prune_artifact(db, "art-orphan")
         prune_eligible_ids(db, 30).should eq([id])
-      end
-    end
 
-    it "keeps an artifact with a live owner row" do
-      with_db do |db|
+        # keeps an artifact with a live owner row
+        prune_reset(db)
         id = insert_prune_artifact(db, "art-owned")
         doc_id = create_prune_document(db)
         insert_prune_owner(db, id, doc_id)
         prune_eligible_ids(db, 30).should be_empty
-      end
-    end
 
-    it "keeps an artifact with owners but no references (owner clause alone is sufficient)" do
-      with_db do |db|
+        # keeps an artifact with owners but no references (owner clause alone is sufficient)
+        prune_reset(db)
         id = insert_prune_artifact(db, "art-owned-noref")
         doc_id = create_prune_document(db)
         insert_prune_owner(db, id, doc_id)
         prune_eligible_ids(db, 30).should be_empty
-      end
-    end
 
-    it "makes an artifact eligible when all its owner docs are tombstoned" do
-      with_db do |db|
+        # makes an artifact eligible when all its owner docs are tombstoned
+        prune_reset(db)
         id = insert_prune_artifact(db, "art-deadowner")
         doc_id = create_prune_document(db)
         insert_prune_owner(db, id, doc_id)
         tombstone_document(db, doc_id)
         prune_eligible_ids(db, 30).should eq([id])
-      end
-    end
 
-    it "keeps an artifact with a recent reference" do
-      with_db do |db|
+        # keeps an artifact with a recent reference
+        prune_reset(db)
         id = insert_prune_artifact(db, "art-recentref")
         insert_prune_reference(db, id, "doc-1", Time.utc - 1.hour)
         prune_eligible_ids(db, 30).should be_empty
-      end
-    end
 
-    it "makes an artifact eligible when all references are older than the window" do
-      with_db do |db|
+        # makes an artifact eligible when all references are older than the window
+        prune_reset(db)
         id = insert_prune_artifact(db, "art-staleref")
         insert_prune_reference(db, id, "doc-1", Time.utc - 31.days)
         prune_eligible_ids(db, 30).should eq([id])
-      end
-    end
 
-    it "excludes already-soft-deleted artifacts" do
-      with_db do |db|
+        # excludes already-soft-deleted artifacts
+        prune_reset(db)
         id = insert_prune_artifact(db, "art-deleted")
         Facet::Artifact::Prune.soft_delete(db, id)
         prune_eligible_ids(db, 30).should be_empty
-      end
-    end
 
-    it "walks every eligible id across keyset page boundaries in order" do
-      with_db do |db|
+        # walks every eligible id across keyset page boundaries in order
+        prune_reset(db)
         ids = Array.new(Facet::Artifact::Prune::BATCH_SIZE + 2) do |i|
           insert_prune_artifact(db, "art-page-#{i.to_s.rjust(4, '0')}")
         end
@@ -193,23 +177,21 @@ describe Facet::Artifact::Prune do
   end
 
   describe ".soft_delete" do
-    it "sets deleted_at and leaves the row on the books" do
+    it "sets deleted_at, leaves the row on the books, and is idempotent" do
       with_db do |db|
+        # sets deleted_at and leaves the row on the books
         id = insert_prune_artifact(db, "art-soft")
         Facet::Artifact::Prune.soft_delete(db, id)
         artifact = Facet::Artifact::Store.find_artifact(db, id)
         artifact.should_not be_nil
         artifact.not_nil!.deleted_at.should_not be_nil
-      end
-    end
 
-    it "is idempotent" do
-      with_db do |db|
-        id = insert_prune_artifact(db, "art-soft2")
-        Facet::Artifact::Prune.soft_delete(db, id)
-        Facet::Artifact::Prune.soft_delete(db, id)
-        artifact = Facet::Artifact::Store.find_artifact(db, id)
-        artifact.not_nil!.deleted_at.should_not be_nil
+        # is idempotent
+        id2 = insert_prune_artifact(db, "art-soft2")
+        Facet::Artifact::Prune.soft_delete(db, id2)
+        Facet::Artifact::Prune.soft_delete(db, id2)
+        artifact2 = Facet::Artifact::Store.find_artifact(db, id2)
+        artifact2.not_nil!.deleted_at.should_not be_nil
       end
     end
   end

@@ -61,16 +61,11 @@ def issue_app_token(db, grants, role_perms, user_agent : String? = nil, ip : Str
    access_token: issued.access_token, refresh_token: issued.refresh_token}
 end
 
-describe "OAuth::Refresh" do
+describe "OAuth::Refresh", tags: ["db", "redis"] do
   before_each { redis_cleanup }
   after_each { redis_cleanup }
 
-  before_each do
-    with_db do |db|
-      seed_app_doctypes(db)
-      seed_iam_doctypes(db)
-    end
-  end
+  before_each_seed_app_iam
 
   it "refreshes and rotates the refresh token" do
     with_db do |db|

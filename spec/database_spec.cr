@@ -3,10 +3,6 @@
 
 require "./spec_helper"
 
-private def current_pid(db : DB::Connection) : Int32
-  db.query_one("SELECT pg_backend_pid()", as: Int32)
-end
-
 # The canonical millisecond value lives in `pg_settings.setting`;
 # `SHOW statement_timeout` renders units (e.g. "5s"), which would make
 # the assertions config-value-dependent.
@@ -17,7 +13,7 @@ def read_statement_timeout(db : DB::Connection) : String
   )
 end
 
-describe Facet::Database do
+describe Facet::Database, tags: "db" do
   it "with_transaction and with_db use the same connection (singleton pool)" do
     txn_pid = nil
     inner_pid = nil

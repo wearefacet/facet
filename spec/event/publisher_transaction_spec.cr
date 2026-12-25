@@ -20,7 +20,8 @@ describe "Event::Publisher transaction scopes" do
     Fiber.current.event_scope_stack = nil
   end
 
-  it "discards only the rolled-back savepoint events when the outer frame swallows the failure" do
+  it "discards rolled-back savepoint events, nested scopes and top-level rollback events", tags: "db" do
+    # discards only the rolled-back savepoint events when the outer frame swallows the failure
     with_db do |db|
       result = Facet::Database.with_transaction(db) do |txn|
         Facet::Event::Publisher.enqueue("core", "DocType", "outer-kept", "created")
@@ -44,9 +45,11 @@ describe "Event::Publisher transaction scopes" do
       event_manager.events_for("fanout:core.DocType:outer-kept").size.should eq(1)
       event_manager.events_for("fanout:core.DocType:inner-dropped").should be_empty
     end
-  end
 
-  it "discards nested scope events on an exception and outer scope events on top-level rollback" do
+    # discards nested scope events on an exception and outer scope events on top-level rollback
+    Facet::Event::Publisher.discard
+    Fiber.current.event_scope_stack = nil
+    event_manager.clear!
     with_db do |db|
       expect_raises(Exception, "outer boom") do
         Facet::Database.with_transaction(db) do |txn|
@@ -72,9 +75,11 @@ describe "Event::Publisher transaction scopes" do
       event_manager.events_for("fanout:core.DocType:outer-dropped").should be_empty
       event_manager.events_for("fanout:core.DocType:inner-dropped").should be_empty
     end
-  end
 
-  it "keeps a second connection's committed events when a savepoint rolls back" do
+    # keeps a second connection's committed events when a savepoint rolls back
+    Facet::Event::Publisher.discard
+    Fiber.current.event_scope_stack = nil
+    event_manager.clear!
     Facet::Database.with_db(:read_only) do |first|
       with_db do |second|
         result = Facet::Database.with_transaction(first) do |outer|
@@ -100,9 +105,11 @@ describe "Event::Publisher transaction scopes" do
         event_manager.events_for("fanout:core.DocType:savepoint-dropped").should be_empty
       end
     end
-  end
 
-  it "clears unscoped events on top-level rollback but keeps another connection's scope" do
+    # clears unscoped events on top-level rollback but keeps another connection's scope
+    Facet::Event::Publisher.discard
+    Fiber.current.event_scope_stack = nil
+    event_manager.clear!
     Facet::Database.with_db(:read_only) do |first|
       with_db do |second|
         Facet::Event::Publisher.enqueue("core", "DocType", "outside-dropped", "created")
@@ -136,7 +143,8 @@ describe "Event::Publisher transaction scopes" do
     event_manager.events_for("fanout:hr.Employee:outside-2").size.should eq(1)
   end
 
-  it "keeps nested successful savepoint events for the outer commit and flush" do
+  it "handles successful nested savepoints, released scopes, join frames and connection-tagged events", tags: "db" do
+    # keeps nested successful savepoint events for the outer commit and flush
     with_db do |db|
       result = Facet::Database.with_transaction(db) do |txn|
         Facet::Event::Publisher.enqueue("core", "DocType", "outer-kept", "created")
@@ -159,9 +167,11 @@ describe "Event::Publisher transaction scopes" do
       event_manager.events_for("fanout:core.DocType:outer-kept").size.should eq(1)
       event_manager.events_for("fanout:core.DocType:inner-kept").size.should eq(1)
     end
-  end
 
-  it "discards a released nested savepoint scope when the enclosing savepoint rolls back" do
+    # discards a released nested savepoint scope when the enclosing savepoint rolls back
+    Facet::Event::Publisher.discard
+    Fiber.current.event_scope_stack = nil
+    event_manager.clear!
     with_db do |db|
       result = Facet::Database.with_transaction(db) do |txn|
         Facet::Event::Publisher.enqueue("core", "DocType", "outer-kept", "created")
@@ -191,9 +201,11 @@ describe "Event::Publisher transaction scopes" do
       event_manager.events_for("fanout:core.DocType:middle-dropped").should be_empty
       event_manager.events_for("fanout:core.DocType:inner-dropped").should be_empty
     end
-  end
 
-  it "does not open a scope frame for the ignore_if_set join path" do
+    # does not open a scope frame for the ignore_if_set join path
+    Facet::Event::Publisher.discard
+    Fiber.current.event_scope_stack = nil
+    event_manager.clear!
     with_db do |db|
       stack_size_in_join = 0
       result = Facet::Database.with_transaction(db) do |txn|
@@ -217,9 +229,11 @@ describe "Event::Publisher transaction scopes" do
       event_manager.events_for("fanout:core.DocType:outer-kept").size.should eq(1)
       event_manager.events_for("fanout:core.DocType:joined-kept").size.should eq(1)
     end
-  end
 
-  it "tags an event with the writing connection scope when joined under another connection" do
+    # tags an event with the writing connection scope when joined under another connection
+    Facet::Event::Publisher.discard
+    Fiber.current.event_scope_stack = nil
+    event_manager.clear!
     Facet::Database.with_db(:read_only) do |first|
       with_db do |second|
         result = Facet::Database.with_transaction(first) do |outer|
@@ -264,7 +278,8 @@ describe "Event::Publisher transaction scopes" do
     end
   end
 
-  it "keeps the first connection's event when a second connection rolls back at top level" do
+  it "preserves connection-scoped events and flush timing across commits and rollbacks", tags: "db" do
+    # keeps the first connection's event when a second connection rolls back at top level
     Facet::Database.with_db(:read_only) do |first|
       with_db do |second|
         result = Facet::Database.with_transaction(first) do |outer|
@@ -291,9 +306,11 @@ describe "Event::Publisher transaction scopes" do
         event_manager.events_for("fanout:core.DocType:second-dropped").should be_empty
       end
     end
-  end
 
-  it "keeps open-scope events queued when flush runs before commit" do
+    # keeps open-scope events queued when flush runs before commit
+    Facet::Event::Publisher.discard
+    Fiber.current.event_scope_stack = nil
+    event_manager.clear!
     with_db do |db|
       Facet::Database.with_transaction(db) do
         Facet::Event::Publisher.enqueue("core", "DocType", "before-commit", "created")
@@ -307,9 +324,11 @@ describe "Event::Publisher transaction scopes" do
       Facet::Event::Publisher.pending_count.should eq(0)
       event_manager.events_for("fanout:core.DocType:before-commit").size.should eq(1)
     end
-  end
 
-  it "discards events flushed early when the transaction rolls back" do
+    # discards events flushed early when the transaction rolls back
+    Facet::Event::Publisher.discard
+    Fiber.current.event_scope_stack = nil
+    event_manager.clear!
     with_db do |db|
       result = Facet::Database.with_transaction(db) do
         Facet::Event::Publisher.enqueue("core", "DocType", "rolled-back", "created")
@@ -322,9 +341,11 @@ describe "Event::Publisher transaction scopes" do
       Facet::Event::Publisher.flush
       event_manager.events_for("fanout:core.DocType:rolled-back").should be_empty
     end
-  end
 
-  it "publishes committed events while an open scope stays queued" do
+    # publishes committed events while an open scope stays queued
+    Facet::Event::Publisher.discard
+    Fiber.current.event_scope_stack = nil
+    event_manager.clear!
     Facet::Database.with_db(:read_only) do |first|
       with_db do |second|
         Facet::Database.with_transaction(first) do |first_txn|

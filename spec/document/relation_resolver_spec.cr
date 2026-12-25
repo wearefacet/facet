@@ -57,10 +57,10 @@ private def relation_depth_parents(types, ids, count) : Array(Facet::Document::R
   end
 end
 
-describe "Document child relation resolution" do
-  it "verifies every actual parent link in a deep chain" do
-    with_temp_doctype("link") do |db, domain, root|
-      ensure_domain(db, domain)
+describe "Document child relation resolution", tags: "db" do
+  it "verifies parent links, enforces read/create grants and ancestry scope, and applies the ancestor limit" do
+    # verifies every actual parent link in a deep chain
+    with_temp_domain_doctype("link") do |db, domain, root|
       child = "#{root}Item"
       grand = "#{root}Note"
       composition_define_trio(db, domain, root, child, grand)
@@ -83,11 +83,10 @@ describe "Document child relation resolution" do
       err.message.should contain("Parent document")
       composition_count(db, domain, grand).should eq(0)
     end
-  end
 
-  it "refuses a tombstoned parent and a parent of the wrong doctype" do
-    with_temp_doctype("live") do |db, domain, root|
-      ensure_domain(db, domain)
+    # refuses a tombstoned parent and a parent of the wrong doctype
+    reset_spec_state
+    with_temp_domain_doctype("live") do |db, domain, root|
       child = "#{root}Item"
       grand = "#{root}Note"
       composition_define_trio(db, domain, root, child, grand)
@@ -105,11 +104,10 @@ describe "Document child relation resolution" do
       expect_create_error(wrong_type, status: 404).message.should contain("Parent document")
       composition_count(db, domain, grand).should eq(0)
     end
-  end
 
-  it "requires ancestor read access and row scope at every level" do
-    with_temp_doctype("read") do |db, domain, root|
-      ensure_domain(db, domain)
+    # requires ancestor read access and row scope at every level
+    reset_spec_state
+    with_temp_domain_doctype("read") do |db, domain, root|
       child = "#{root}Item"
       grand = "#{root}Note"
       composition_define_trio(db, domain, root, child, grand)
@@ -147,11 +145,10 @@ describe "Document child relation resolution" do
       expect_create_error(child_result, status: 403)
       composition_count(db, domain, grand).should eq(0)
     end
-  end
 
-  it "requires the create grant at every level" do
-    with_temp_doctype("grant") do |db, domain, root|
-      ensure_domain(db, domain)
+    # requires the create grant at every level
+    reset_spec_state
+    with_temp_domain_doctype("grant") do |db, domain, root|
       child = "#{root}Item"
       grand = "#{root}Note"
       composition_define_trio(db, domain, root, child, grand)
@@ -177,11 +174,10 @@ describe "Document child relation resolution" do
       expect_create_error(leaf_result, status: 403)
       composition_count(db, domain, grand).should eq(0)
     end
-  end
 
-  it "applies the app-grant ceiling to every required leg" do
-    with_temp_doctype("app") do |db, domain, root|
-      ensure_domain(db, domain)
+    # applies the app-grant ceiling to every required leg
+    reset_spec_state
+    with_temp_domain_doctype("app") do |db, domain, root|
       child = "#{root}Item"
       grand = "#{root}Note"
       composition_define_trio(db, domain, root, child, grand)
@@ -221,9 +217,9 @@ describe "Document child relation resolution" do
       success = composition_create_grand(db, domain, grand, child_id, full, [root, child, grand])
       expect_create_success(success)
     end
-  end
 
-  it "requires a live parent for trusted definition-child creates" do
+    # requires a live parent for trusted definition-child creates
+    reset_spec_state
     with_db do |db|
       restore_seeded_baseline(db)
       [true, false].each do |skip|
@@ -243,11 +239,10 @@ describe "Document child relation resolution" do
       )
       count.should eq(0)
     end
-  end
 
-  it "canonicalizes qualified parent ids before proof and persistence" do
-    with_temp_doctype("qualified") do |db, domain, root|
-      ensure_domain(db, domain)
+    # canonicalizes qualified parent ids before proof and persistence
+    reset_spec_state
+    with_temp_domain_doctype("qualified") do |db, domain, root|
       child = "#{root}Item"
       grand = "#{root}Note"
       composition_define_trio(db, domain, root, child, grand)
@@ -269,11 +264,10 @@ describe "Document child relation resolution" do
       projection = expect_create_success(result).projection
       projection.meta["parent_id"].as_s.should eq(child_id)
     end
-  end
 
-  it "prefers an exact qualified stored id over its stripped form" do
-    with_temp_doctype("exactid") do |db, domain, root|
-      ensure_domain(db, domain)
+    # prefers an exact qualified stored id over its stripped form
+    reset_spec_state
+    with_temp_domain_doctype("exactid") do |db, domain, root|
       child = "#{root}Item"
       grand = "#{root}Note"
       composition_define_trio(db, domain, root, child, grand)
@@ -289,11 +283,10 @@ describe "Document child relation resolution" do
 
       Facet::Document::RowAccess.canonical_doc_id(db, domain, root, qualified_id).should eq(qualified_id)
     end
-  end
 
-  it "counts eight ancestors separately from the target during nested writes" do
-    with_temp_doctype("depth") do |db, domain, root|
-      ensure_domain(db, domain)
+    # counts eight ancestors separately from the target during nested writes
+    reset_spec_state
+    with_temp_domain_doctype("depth") do |db, domain, root|
       types = relation_depth_define_chain(db, domain, root, 9)
       ids = relation_depth_create_rows(db, domain, types, 10)
       update_id = relation_depth_create_row(db, domain, types[8], ids[7])
@@ -331,20 +324,17 @@ describe "Document child relation resolution" do
         db, domain, types[9], ids[9], %({"name": "updated"}), composition_system,
         authorize_path: deep_path, expected_parents: deep_parents,
       )
-      update.should be_a(Facet::ServiceError)
-      update.as(Facet::ServiceError).status.should eq(404)
+      expect_service_error(update, 404)
       delete = Facet::Document::Delete.call(
         db, domain, types[9], ids[9], composition_system,
         authorize_path: deep_path, expected_parents: deep_parents,
       )
-      delete.should be_a(Facet::ServiceError)
-      delete.as(Facet::ServiceError).status.should eq(404)
+      expect_service_error(delete, 404)
     end
-  end
 
-  it "applies the same eight-ancestor limit before child insert" do
-    with_temp_doctype("createdepth") do |db, domain, root|
-      ensure_domain(db, domain)
+    # applies the same eight-ancestor limit before child insert
+    reset_spec_state
+    with_temp_domain_doctype("createdepth") do |db, domain, root|
       types = relation_depth_define_chain(db, domain, root, 9)
       ids = relation_depth_create_rows(db, domain, types, 10)
 
@@ -357,13 +347,13 @@ describe "Document child relation resolution" do
       expect_create_success(created)
 
       count = composition_count(db, domain, types[9])
-      too_deep = Facet::Document::Create.call(
+      too_deep_create = Facet::Document::Create.call(
         db, domain, types[9], %({"name": "nine"}), composition_system,
         meta_overrides: {"parent_id" => JSON::Any.new(ids[8])},
         authorize_path: types[0...10],
         expected_parents: relation_depth_parents(types, ids, 9),
       )
-      expect_create_error(too_deep, status: 404)
+      expect_create_error(too_deep_create, status: 404)
       composition_count(db, domain, types[9]).should eq(count)
     end
   end

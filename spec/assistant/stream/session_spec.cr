@@ -70,6 +70,12 @@ class MockLLMServer
 
   def initialize(@mode : Mode = Mode::Happy)
     @server = HTTP::Server.new do |ctx|
+      # Close after each response. On a reused keep-alive connection the
+      # chunked terminator is a second small write; Nagle waits for the
+      # client's delayed ACK and adds ~40 ms to every provider call (the
+      # tool-loop cap test makes 100 of them). Closing the socket avoids
+      # the wait without changing the SSE body the client reads.
+      ctx.response.headers["Connection"] = "close"
       handle(ctx)
     end
     address = @server.bind_tcp(0)
@@ -255,9 +261,9 @@ class MockLLMServer
 
   # Iteration 1 answers with a tool-call stream (a complete exchange
   # commits to the history); iteration 2 sleeps past the session's
-  # 2s checkpoint throttle, streams one content chunk, then blocks on
-  # the gate. While the gate holds, the spec observes the checkpoint of
-  # the committed first iteration in the running row.
+  # checkpoint interval, streams one content chunk, then blocks on the
+  # gate. While the gate holds, the spec observes the checkpoint of the
+  # committed first iteration in the running row.
   private def stream_checkpoint(ctx : HTTP::Server::Context) : Nil
     ctx.request.body.try(&.gets_to_end)
     @checkpoint_requests += 1
@@ -267,7 +273,7 @@ class MockLLMServer
     if @checkpoint_requests == 1
       write_tool_call_stream(ctx, "call_1")
     else
-      sleep 2.2.seconds
+      sleep 100.milliseconds
       content = {
         choices: [{
           delta: {content: "Working"},
@@ -757,14 +763,19 @@ private def seed_done_turn(db, conversation_id, content, reply) : Nil
   )
 end
 
-describe Facet::Assistant::Stream::Session do
+# Flushes the cancel-bus Redis DB between inlined scenarios in one example.
+private def assistant_stream_flush_cancel_redis(redis_url : String) : Nil
+  client = ::Redis::Client.new(URI.parse(redis_url))
+  client.flushdb
+  client.close
+end
+
+describe Facet::Assistant::Stream::Session, tags: ["db", "redis"] do
   redis_url = ENV.fetch("EVENT_REDIS_URL", "redis://localhost:6379/9")
 
   before_each do
     # Flush the cancel-bus Redis DB.
-    client = ::Redis::Client.new(URI.parse(redis_url))
-    client.flushdb
-    client.close
+    assistant_stream_flush_cancel_redis(redis_url)
   end
 
   # Builds a conversation row directly in the DB whose config endpoint points
@@ -773,7 +784,8 @@ describe Facet::Assistant::Stream::Session do
   # (moved above the describe — Crystal doesn't allow def inside describe)
 
   describe "happy path" do
-    it "emits the route-provided turn token on the meta event" do
+    it "emits the route token on meta and streams chunks to a persisted stop turn" do
+      # emits the route-provided turn token on the meta event
       server = MockLLMServer.new(MockLLMServer::Mode::Happy)
       begin
         with_db do |db|
@@ -798,13 +810,13 @@ describe Facet::Assistant::Stream::Session do
       ensure
         server.close
       end
-    end
 
-    it "streams chunks and persists a turn with finish_reason stop" do
-      server = MockLLMServer.new(MockLLMServer::Mode::Happy)
+      # streams chunks and persists a turn with finish_reason stop
+      assistant_stream_flush_cancel_redis(redis_url)
+      server2 = MockLLMServer.new(MockLLMServer::Mode::Happy)
       begin
         with_db do |db|
-          conversation_id = create_test_conversation(db, "http://localhost:#{server.port}")
+          conversation_id = create_test_conversation(db, "http://localhost:#{server2.port}")
           capture = SSECapture.new
 
           session = Facet::Assistant::Stream::Session.new(
@@ -842,7 +854,7 @@ describe Facet::Assistant::Stream::Session do
           response.last["content"].as_s.should eq("Hello world")
         end
       ensure
-        server.close
+        server2.close
       end
     end
   end
@@ -883,7 +895,8 @@ describe Facet::Assistant::Stream::Session do
   end
 
   describe "truncation path" do
-    it "persists an error turn when the stream ends without a finish reason" do
+    it "handles truncated, no-usage, hard-drop, and tool-drop streams" do
+      # persists an error turn when the stream ends without a finish reason
       server = MockLLMServer.new(MockLLMServer::Mode::Truncated)
       begin
         with_db do |db|
@@ -929,14 +942,14 @@ describe Facet::Assistant::Stream::Session do
       ensure
         server.close
       end
-    end
 
-    it "bills an estimated row for a successful turn the provider never reported on" do
-      server = MockLLMServer.new(MockLLMServer::Mode::HappyNoUsage)
+      # bills an estimated row for a successful turn the provider never reported on
+      assistant_stream_flush_cancel_redis(redis_url)
+      server2 = MockLLMServer.new(MockLLMServer::Mode::HappyNoUsage)
       Facet::Metrics.reset
       begin
         with_db do |db|
-          conversation_id = create_test_conversation(db, "http://localhost:#{server.port}")
+          conversation_id = create_test_conversation(db, "http://localhost:#{server2.port}")
           capture = SSECapture.new
 
           session = Facet::Assistant::Stream::Session.new(
@@ -973,15 +986,15 @@ describe Facet::Assistant::Stream::Session do
           ).should eq(0.0)
         end
       ensure
-        server.close
+        server2.close
       end
-    end
 
-    it "bills an estimated row for a truncated turn the provider never reported on" do
-      server = MockLLMServer.new(MockLLMServer::Mode::Truncated)
+      # bills an estimated row for a truncated turn the provider never reported on
+      assistant_stream_flush_cancel_redis(redis_url)
+      server3 = MockLLMServer.new(MockLLMServer::Mode::Truncated)
       begin
         with_db do |db|
-          conversation_id = create_test_conversation(db, "http://localhost:#{server.port}")
+          conversation_id = create_test_conversation(db, "http://localhost:#{server3.port}")
           capture = SSECapture.new
 
           session = Facet::Assistant::Stream::Session.new(
@@ -1007,14 +1020,15 @@ describe Facet::Assistant::Stream::Session do
           (input_tokens + output_tokens).should be > 0
         end
       ensure
-        server.close
+        server3.close
       end
-    end
-    it "persists the streamed partial when a hard mid-stream drop rolls history back" do
-      server = HardDropServer.new
+
+      # persists the streamed partial when a hard mid-stream drop rolls history back
+      assistant_stream_flush_cancel_redis(redis_url)
+      server4 = HardDropServer.new
       begin
         with_db do |db|
-          conversation_id = create_test_conversation(db, "http://localhost:#{server.port}")
+          conversation_id = create_test_conversation(db, "http://localhost:#{server4.port}")
           capture = SSECapture.new
 
           session = Facet::Assistant::Stream::Session.new(
@@ -1056,15 +1070,15 @@ describe Facet::Assistant::Stream::Session do
           response.first["content"].as_s.should eq("Hel")
         end
       ensure
-        server.close
+        server4.close
       end
-    end
 
-    it "persists the committed tool result when a drop delivered no text chunk" do
-      server = ToolDropServer.new
+      # persists the committed tool result when a drop delivered no text chunk
+      assistant_stream_flush_cancel_redis(redis_url)
+      server5 = ToolDropServer.new
       begin
         with_db do |db|
-          conversation_id = create_test_conversation(db, "http://localhost:#{server.port}")
+          conversation_id = create_test_conversation(db, "http://localhost:#{server5.port}")
           capture = SSECapture.new
 
           registrar = ->(agent : Agent) do
@@ -1112,7 +1126,7 @@ describe Facet::Assistant::Stream::Session do
           response.last["role"].as_s.should eq("tool")
         end
       ensure
-        server.close
+        server5.close
       end
     end
   end
@@ -1290,6 +1304,7 @@ describe Facet::Assistant::Stream::Session do
             conversation_id: conversation_id,
             content: "What is the weather in Paris?",
             tool_registrar: registrar,
+            checkpoint_interval: 50.milliseconds,
           )
 
           gate = Channel(Nil).new
@@ -1303,9 +1318,9 @@ describe Facet::Assistant::Stream::Session do
 
           # Iteration 1 committed (tool result in the history) and
           # iteration 2's first content chunk arrived (after the mock's
-          # 2.2s delay, so the checkpoint throttle window has passed) —
-          # the checkpoint of the committed exchange must be in the
-          # running row now.
+          # 100ms delay, so the checkpoint interval has passed) — the
+          # checkpoint of the committed exchange must be in the running
+          # row now.
           checkpointed = wait_for(10.0) do
             turn = Facet::Assistant::Turn.list(db, conversation_id).first
             turn.status == "running" && turn.response_messages.as_a.size == 2
@@ -1340,7 +1355,8 @@ describe Facet::Assistant::Stream::Session do
   describe "usage ledger" do
     before_each { Facet::Metrics.reset }
 
-    it "inserts one usage row for a billed turn of an account-attributed session" do
+    it "inserts, estimates, or skips usage rows according to attribution and outcome" do
+      # inserts one usage row for a billed turn of an account-attributed session
       server = MockLLMServer.new(MockLLMServer::Mode::Happy)
       begin
         with_db do |db|
@@ -1379,13 +1395,14 @@ describe Facet::Assistant::Stream::Session do
       ensure
         server.close
       end
-    end
 
-    it "inserts no usage row when the session has no account_id" do
-      server = MockLLMServer.new(MockLLMServer::Mode::Happy)
+      # inserts no usage row when the session has no account_id
+      assistant_stream_flush_cancel_redis(redis_url)
+      Facet::Metrics.reset
+      server2 = MockLLMServer.new(MockLLMServer::Mode::Happy)
       begin
         with_db do |db|
-          conversation_id = create_test_conversation(db, "http://localhost:#{server.port}")
+          conversation_id = create_test_conversation(db, "http://localhost:#{server2.port}")
           capture = SSECapture.new
 
           session = Facet::Assistant::Stream::Session.new(
@@ -1409,15 +1426,16 @@ describe Facet::Assistant::Stream::Session do
           ).should eq(0.0)
         end
       ensure
-        server.close
+        server2.close
       end
-    end
 
-    it "bills an estimated row for a cancelled turn the provider never reported on" do
-      server = MockLLMServer.new(MockLLMServer::Mode::Slow)
+      # bills an estimated row for a cancelled turn the provider never reported on
+      assistant_stream_flush_cancel_redis(redis_url)
+      Facet::Metrics.reset
+      server3 = MockLLMServer.new(MockLLMServer::Mode::Slow)
       begin
         with_db do |db|
-          conversation_id = create_test_conversation(db, "http://localhost:#{server.port}")
+          conversation_id = create_test_conversation(db, "http://localhost:#{server3.port}")
           capture = SSECapture.new
 
           session = Facet::Assistant::Stream::Session.new(
@@ -1427,7 +1445,7 @@ describe Facet::Assistant::Stream::Session do
           )
 
           gate = Channel(Nil).new
-          server.gate = gate
+          server3.gate = gate
 
           turn_id = open_test_turn(db, conversation_id, "hello")
           done = Channel(Facet::Assistant::Stream::Session::Result).new
@@ -1464,15 +1482,16 @@ describe Facet::Assistant::Stream::Session do
           (input_tokens + output_tokens).should be > 0
         end
       ensure
-        server.close
+        server3.close
       end
-    end
 
-    it "inserts no usage row for a cancelled turn with no account attribution" do
-      server = MockLLMServer.new(MockLLMServer::Mode::Slow)
+      # inserts no usage row for a cancelled turn with no account attribution
+      assistant_stream_flush_cancel_redis(redis_url)
+      Facet::Metrics.reset
+      server4 = MockLLMServer.new(MockLLMServer::Mode::Slow)
       begin
         with_db do |db|
-          conversation_id = create_test_conversation(db, "http://localhost:#{server.port}")
+          conversation_id = create_test_conversation(db, "http://localhost:#{server4.port}")
           capture = SSECapture.new
 
           session = Facet::Assistant::Stream::Session.new(
@@ -1481,7 +1500,7 @@ describe Facet::Assistant::Stream::Session do
           )
 
           gate = Channel(Nil).new
-          server.gate = gate
+          server4.gate = gate
 
           turn_id = open_test_turn(db, conversation_id, "hello")
           done = Channel(Facet::Assistant::Stream::Session::Result).new
@@ -1508,15 +1527,16 @@ describe Facet::Assistant::Stream::Session do
           usage_rows(db, conversation_id).should be_empty
         end
       ensure
-        server.close
+        server4.close
       end
-    end
 
-    it "inserts no usage row for a terminal error turn (reported-only counting)" do
-      server = MockLLMServer.new(MockLLMServer::Mode::Error)
+      # inserts no usage row for a terminal error turn (reported-only counting)
+      assistant_stream_flush_cancel_redis(redis_url)
+      Facet::Metrics.reset
+      server5 = MockLLMServer.new(MockLLMServer::Mode::Error)
       begin
         with_db do |db|
-          conversation_id = create_test_conversation(db, "http://localhost:#{server.port}")
+          conversation_id = create_test_conversation(db, "http://localhost:#{server5.port}")
           capture = SSECapture.new
 
           session = Facet::Assistant::Stream::Session.new(
@@ -1545,7 +1565,7 @@ describe Facet::Assistant::Stream::Session do
           ).should eq(0.0)
         end
       ensure
-        server.close
+        server5.close
       end
     end
   end
@@ -1618,7 +1638,8 @@ describe Facet::Assistant::Stream::Session do
   # In both cases the turn must carry on server-side and persist its full
   # result, so a reconnecting client reads the complete reply.
   describe "client disconnect" do
-    it "completes the turn when the sink dies on flush (ClientError)" do
+    it "completes turns across dead sinks and keeps running turns observable" do
+      # completes the turn when the sink dies on flush (ClientError)
       server = MockLLMServer.new(MockLLMServer::Mode::Happy)
       begin
         with_db do |db|
@@ -1646,13 +1667,13 @@ describe Facet::Assistant::Stream::Session do
       ensure
         server.close
       end
-    end
 
-    it "completes the turn when the sink dies on write (Closed stream)" do
-      server = MockLLMServer.new(MockLLMServer::Mode::Happy)
+      # completes the turn when the sink dies on write (Closed stream)
+      assistant_stream_flush_cancel_redis(redis_url)
+      server2 = MockLLMServer.new(MockLLMServer::Mode::Happy)
       begin
         with_db do |db|
-          conversation_id = create_test_conversation(db, "http://localhost:#{server.port}")
+          conversation_id = create_test_conversation(db, "http://localhost:#{server2.port}")
           capture = DeadOnWriteSSE.new
 
           session = Facet::Assistant::Stream::Session.new(
@@ -1672,15 +1693,15 @@ describe Facet::Assistant::Stream::Session do
           turn.response_messages.as_a.last["content"].as_s.should eq("Hello world")
         end
       ensure
-        server.close
+        server2.close
       end
-    end
 
-    it "completes the turn when the sink dies on write with a TLS transport error (OpenSSL::SSL::Error)" do
-      server = MockLLMServer.new(MockLLMServer::Mode::Happy)
+      # completes the turn when the sink dies on write with a TLS transport error (OpenSSL::SSL::Error)
+      assistant_stream_flush_cancel_redis(redis_url)
+      server3 = MockLLMServer.new(MockLLMServer::Mode::Happy)
       begin
         with_db do |db|
-          conversation_id = create_test_conversation(db, "http://localhost:#{server.port}")
+          conversation_id = create_test_conversation(db, "http://localhost:#{server3.port}")
           capture = DeadOnTLSWriteSSE.new
 
           session = Facet::Assistant::Stream::Session.new(
@@ -1702,15 +1723,15 @@ describe Facet::Assistant::Stream::Session do
           turn.response_messages.as_a.last["content"].as_s.should eq("Hello world")
         end
       ensure
-        server.close
+        server3.close
       end
-    end
 
-    it "carries the tool loop through a dead sink and bills the ledger" do
-      server = MockLLMServer.new(MockLLMServer::Mode::ToolLoop)
+      # carries the tool loop through a dead sink and bills the ledger
+      assistant_stream_flush_cancel_redis(redis_url)
+      server4 = MockLLMServer.new(MockLLMServer::Mode::ToolLoop)
       begin
         with_db do |db|
-          conversation_id = create_test_conversation(db, "http://localhost:#{server.port}")
+          conversation_id = create_test_conversation(db, "http://localhost:#{server4.port}")
           capture = DeadOnWriteSSE.new
 
           registrar = ->(agent : Agent) do
@@ -1742,7 +1763,7 @@ describe Facet::Assistant::Stream::Session do
 
           # The tool loop still ran to completion: the trace write could
           # not kill the agent fiber.
-          server.request_count.should eq(2)
+          server4.request_count.should eq(2)
           result.error.should be_nil
           result.finish_reason.should eq("stop")
 
@@ -1756,15 +1777,15 @@ describe Facet::Assistant::Stream::Session do
           row_turn_id.should eq(turn_id)
         end
       ensure
-        server.close
+        server4.close
       end
-    end
 
-    it "keeps a running turn row observable while the provider streams" do
-      server = MockLLMServer.new(MockLLMServer::Mode::Slow)
+      # keeps a running turn row observable while the provider streams
+      assistant_stream_flush_cancel_redis(redis_url)
+      server5 = MockLLMServer.new(MockLLMServer::Mode::Slow)
       begin
         with_db do |db|
-          conversation_id = create_test_conversation(db, "http://localhost:#{server.port}")
+          conversation_id = create_test_conversation(db, "http://localhost:#{server5.port}")
           capture = SSECapture.new
 
           session = Facet::Assistant::Stream::Session.new(
@@ -1773,7 +1794,7 @@ describe Facet::Assistant::Stream::Session do
           )
 
           gate = Channel(Nil).new
-          server.gate = gate
+          server5.gate = gate
 
           turn_id = open_test_turn(db, conversation_id, "hello")
           done = Channel(Facet::Assistant::Stream::Session::Result).new
@@ -1800,7 +1821,7 @@ describe Facet::Assistant::Stream::Session do
           done.receive
         end
       ensure
-        server.close
+        server5.close
       end
     end
   end

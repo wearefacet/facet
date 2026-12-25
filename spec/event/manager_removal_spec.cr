@@ -27,7 +27,7 @@ private def mb57_message(channel : String) : Facet::Event::Message
   )
 end
 
-describe "event subscriber removal" do
+describe "event subscriber removal", tags: "redis" do
   before_each do
     with_event_redis(MB57_REDIS_URL, &.flushdb)
     Facet::Event::ConsumerHealth.reset

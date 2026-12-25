@@ -77,8 +77,7 @@ function export.create(ctx)
   end
 
   if type(ctx.root.issuer) ~= "string" or not util.valid_issuer_url(ctx.root.issuer) then
-    ctx.error("issuer must be an absolute https URL — plain http is allowed only on a loopback host " ..
-      "(localhost, *.localhost, 127.0.0.1, ::1)")
+    ctx.error("issuer must be an absolute https URL with no query or fragment")
     return
   end
 
@@ -122,8 +121,7 @@ function export.update(ctx)
 
   if ctx.patch and ctx.patch.issuer ~= nil then
     if type(ctx.patch.issuer) ~= "string" or not util.valid_issuer_url(ctx.patch.issuer) then
-      ctx.error("issuer must be an absolute https URL — plain http is allowed only on a loopback host " ..
-        "(localhost, *.localhost, 127.0.0.1, ::1)")
+      ctx.error("issuer must be an absolute https URL with no query or fragment")
       return
     end
   end

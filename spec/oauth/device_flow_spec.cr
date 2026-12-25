@@ -105,28 +105,10 @@ private def device_poll_body(device_code : String, client_id : String) : String
   })
 end
 
-describe "OAuth — device authorization flow (RFC 8628)" do
-  around_each do |example|
-    redis_cleanup
-    cleanup_device_redis
-    Facet::HTTP::AuthHandler.enabled = true
-    Facet::OAuth::OriginCache.reset
-    begin
-      example.run
-    ensure
-      Facet::HTTP::AuthHandler.enabled = false
-      Facet::OAuth::OriginCache.reset
-      redis_cleanup
-      cleanup_device_redis
-    end
-  end
+describe "OAuth — device authorization flow (RFC 8628)", tags: ["db", "redis"] do
+  around_each { |example| with_oauth_http_auth_handler(example, device_redis: true) }
 
-  before_each do
-    with_db do |db|
-      seed_app_doctypes(db)
-      seed_iam_doctypes(db)
-    end
-  end
+  before_each_seed_app_iam
 
   it "runs the full flow: issue → pending poll → slow_down → lookup → approve → token → API" do
     with_db do |db|

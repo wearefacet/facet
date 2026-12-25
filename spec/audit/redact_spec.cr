@@ -18,10 +18,6 @@ HTTPTest.init
 # Audit redaction (execution plan Phase 6): a tagged-down Real reader never
 # sees invisible field values in the mutation log; the removed content
 # paths land in the out-of-band `redacted` metadata.
-private def redact_seed(db)
-  restore_seeded_baseline(db)
-  Facet::Doctype::DefinitionStore.cache.clear
-end
 
 private def redact_ctx(tags : Array(String))
   role = Facet::RBAC::ActiveRole.new(
@@ -94,10 +90,11 @@ private def redact_set_entry(row : Facet::Audit::List::MutationRecord, dotted : 
   found.not_nil!
 end
 
-describe "Audit::Redact" do
-  it "never exposes create values to a tagged-down caller; paths land in redacted" do
+describe "Audit::Redact", tags: "db" do
+  it "redacts create, update, unset, and nested content paths" do
+    # Case: never exposes create values to a tagged-down caller; paths land in redacted
     with_temp_doctype("redc") do |db, domain, doctype|
-      redact_seed(db)
+      restore_seeded_baseline(db)
       redact_doctype(db, domain, doctype)
       sys = Facet::RBAC::AuthContext.system
 
@@ -118,11 +115,10 @@ describe "Audit::Redact" do
       paths.should contain("salary")
       paths.should contain("profile.grade")
     end
-  end
 
-  it "removes update diff values and long-text patch contents at invisible paths" do
+    # Case: removes update diff values and long-text patch contents at invisible paths
     with_temp_doctype("redu") do |db, domain, doctype|
-      redact_seed(db)
+      restore_seeded_baseline(db)
       redact_doctype(db, domain, doctype)
       sys = Facet::RBAC::AuthContext.system
 
@@ -153,11 +149,10 @@ describe "Audit::Redact" do
       note_row.redacted.should eq([] of Array(String))
       (note_entry["value"]? || note_entry["patch"]?).should_not be_nil
     end
-  end
 
-  it "keeps unset paths visible without duplicate redaction entries" do
+    # Case: keeps unset paths visible without duplicate redaction entries
     with_temp_doctype("redx") do |db, domain, doctype|
-      redact_seed(db)
+      restore_seeded_baseline(db)
       redact_doctype(db, domain, doctype)
       sys = Facet::RBAC::AuthContext.system
 
@@ -172,11 +167,10 @@ describe "Audit::Redact" do
       update_row.arguments.as_h["diff"].as_h["unset"].as_a.should eq([JSON::Any.new([JSON::Any.new("name")])])
       update_row.redacted.should eq([] of Array(String))
     end
-  end
 
-  it "redacts a visible parent set with hidden nested values recursively" do
+    # Case: redacts a visible parent set with hidden nested values recursively
     with_temp_doctype("redp") do |db, domain, doctype|
-      redact_seed(db)
+      restore_seeded_baseline(db)
       redact_doctype(db, domain, doctype)
       sys = Facet::RBAC::AuthContext.system
 
@@ -201,9 +195,10 @@ describe "Audit::Redact" do
     end
   end
 
-  it "gives wildcard-tag and System callers raw arguments and empty redacted arrays" do
+  it "keeps privileged callers raw and fails closed on missing history definitions" do
+    # Case: gives wildcard-tag and System callers raw arguments and empty redacted arrays
     with_temp_doctype("redw") do |db, domain, doctype|
-      redact_seed(db)
+      restore_seeded_baseline(db)
       redact_doctype(db, domain, doctype)
       sys = Facet::RBAC::AuthContext.system
 
@@ -222,11 +217,10 @@ describe "Audit::Redact" do
       sys_row.arguments.as_h["content"].as_h["salary"].as_i.should eq(55)
       sys_row.redacted.should eq([] of Array(String))
     end
-  end
 
-  it "fails closed on missing definitions and unknown historical fields" do
+    # Case: fails closed on missing definitions and unknown historical fields
     with_temp_doctype("redm") do |db, domain, doctype|
-      redact_seed(db)
+      restore_seeded_baseline(db)
       redact_doctype(db, domain, doctype)
       sys = Facet::RBAC::AuthContext.system
 
@@ -265,9 +259,10 @@ describe "Audit::Redact" do
     end
   end
 
-  it "keeps money, period, dateperiod, and dictionary diff values visible to an entitled role" do
+  it "preserves entitled structured values and redacts tagged dictionaries" do
+    # Case: keeps money, period, dateperiod, and dictionary diff values visible to an entitled role
     with_temp_doctype("redv") do |db, domain, doctype|
-      redact_seed(db)
+      restore_seeded_baseline(db)
       redact_value_doctype(db, domain, doctype)
       sys = Facet::RBAC::AuthContext.system
 
@@ -316,11 +311,10 @@ describe "Audit::Redact" do
       redact_set_entry(wide_row, "attrs.k")["value"].as_s.should eq("v2")
       wide_row.redacted.should eq([] of Array(String))
     end
-  end
 
-  it "redacts dictionary diff paths for a tagged root or a tagged value descriptor" do
+    # Case: redacts dictionary diff paths for a tagged root or a tagged value descriptor
     with_temp_doctype("redt") do |db, domain, doctype|
-      redact_seed(db)
+      restore_seeded_baseline(db)
       redact_value_doctype(db, domain, doctype)
       sys = Facet::RBAC::AuthContext.system
 
@@ -357,11 +351,10 @@ describe "Audit::Redact" do
       update_paths.should contain("hidden_attrs.k")
       update_paths.should contain("sealed_attrs.k")
     end
-  end
 
-  it "keeps free-form object and any diff sub-paths visible to an entitled role" do
+    # Case: keeps free-form object and any diff sub-paths visible to an entitled role
     with_temp_doctype("redf") do |db, domain, doctype|
-      redact_seed(db)
+      restore_seeded_baseline(db)
       redact_value_doctype(db, domain, doctype)
       sys = Facet::RBAC::AuthContext.system
 
@@ -391,7 +384,7 @@ describe "Audit::Redact" do
 
   it "keeps secret marker rotation sub-paths visible to an entitled role" do
     with_temp_doctype("redk") do |db, domain, doctype|
-      redact_seed(db)
+      restore_seeded_baseline(db)
       redact_value_doctype(db, domain, doctype)
 
       # The write pipeline adopts each stage handle into a marker
@@ -424,7 +417,7 @@ describe "Audit::Redact" do
 
   it "fails closed on unknown historical diff paths" do
     with_temp_doctype("redn") do |db, domain, doctype|
-      redact_seed(db)
+      restore_seeded_baseline(db)
       redact_value_doctype(db, domain, doctype)
       sys = Facet::RBAC::AuthContext.system
 
@@ -465,7 +458,7 @@ describe "Audit::Redact" do
 
   it "keeps snapshot rows on the content-shape rules" do
     with_temp_doctype("redq") do |db, domain, doctype|
-      redact_seed(db)
+      restore_seeded_baseline(db)
       redact_value_doctype(db, domain, doctype)
       sys = Facet::RBAC::AuthContext.system
 
@@ -494,7 +487,7 @@ describe "Audit::Redact" do
 
   it "shares the contract across HTTP history, global audit, and MCP list_mutations" do
     with_temp_doctype("redh") do |db, domain, doctype|
-      redact_seed(db)
+      restore_seeded_baseline(db)
       redact_doctype(db, domain, doctype)
       sys = Facet::RBAC::AuthContext.system
 
@@ -531,7 +524,7 @@ describe "Audit::Redact" do
 
   it "does not leak the original values into the serialized HTTP response" do
     with_temp_doctype("redj") do |db, domain, doctype|
-      redact_seed(db)
+      restore_seeded_baseline(db)
       redact_doctype(db, domain, doctype)
       sys = Facet::RBAC::AuthContext.system
 

@@ -34,7 +34,7 @@ require "../support/agent_tools_helper"
 #   discover which segments a host declares.
 # - Visibility: `create_sidecar` needs a write grant; `list_sidecars` a
 #   read grant.
-describe "AgentTools::Sidecar" do
+describe "AgentTools::Sidecar", tags: "db" do
   before_each do
     with_db do |db|
       seed_iam_doctypes(db)
@@ -365,7 +365,7 @@ def build_sidecar_tool_host(db, domain : String, with_comments : Bool = true, wi
             "fields": {"name": {"type": "string"}}, #{sidecars}
             "description": "sidecar tool host"})
   Facet::Doctype::DefinitionStore.invalidate("#{domain}.#{host}")
-  expect_create_success(Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system))
+  create_doctype_service(db, defn)
   {domain, host}
 end
 

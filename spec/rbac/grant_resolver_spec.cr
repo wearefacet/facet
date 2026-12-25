@@ -16,7 +16,7 @@ require "../support/rbac_helper"
 
 # ── Spec helpers ────────────────────────────────────────────────────────────
 
-def app_scope(grants_json : String, app_id : String = "app_01")
+private def app_scope(grants_json : String, app_id : String = "app_01")
   content = JSON.parse(%({"grants": #{grants_json}}))
   Facet::RBAC::AppScope.from_content(app_id, content)
 end
@@ -26,7 +26,7 @@ end
 # concrete (domain, path), the covered actions, and the scope aliases that
 # survived on the matching role permissions. The shape emphasises what
 # downstream enforcers will actually consult.
-def decoded(scope : Facet::RBAC::EffectiveScope)
+private def decoded(scope : Facet::RBAC::EffectiveScope)
   scope.entries.map do |e|
     {
       target:  e.target,
@@ -44,7 +44,8 @@ module Facet
       # ── Grant parsing ────────────────────────────────────────────────────
 
       describe Grant do
-        it "parses a concrete target with required and optional actions" do
+        it "parses valid target and action content" do
+          # parses a concrete target with required and optional actions
           grant = Grant.from_json(JSON.parse(%({
             "target": "crm.Contact",
             "actions": [
@@ -52,35 +53,32 @@ module Facet
               {"name": "write", "required": false}
             ]
           })))
-
           grant.domain.should eq("crm")
           grant.path.should eq(["Contact"])
-          # `write` is expanded into create + update at parse time.
           grant.actions.map(&.name).should eq(["read", "create", "update"])
           grant.actions.map(&.required).should eq([true, false, false])
-        end
-
-        it "expands `write` and applies the required flag to both expansions" do
+          grant.has_required?.should be_true
+          # expands `write` and applies the required flag to both expansions
           grant = Grant.from_json(JSON.parse(%({
             "target": "crm.Comment",
             "actions": [{"name": "write", "required": true}]
           })))
-
+          grant.domain.should eq("crm")
+          grant.path.should eq(["Comment"])
           grant.actions.map(&.name).should eq(["create", "update"])
           grant.actions.map(&.required).should eq([true, true])
-        end
-
-        it "defaults `required` to false when absent" do
+          grant.has_required?.should be_true
+          # defaults `required` to false when absent
           grant = Grant.from_json(JSON.parse(%({
             "target": "crm.Contact",
             "actions": [{"name": "read"}]
           })))
-
-          grant.actions.first.required.should be_false
+          grant.domain.should eq("crm")
+          grant.path.should eq(["Contact"])
+          grant.actions.map(&.name).should eq(["read"])
+          grant.actions.map(&.required).should eq([false])
           grant.has_required?.should be_false
-        end
-
-        it "deduplicates action names after write expansion" do
+          # deduplicates action names after write expansion
           grant = Grant.from_json(JSON.parse(%({
             "target": "crm.Contact",
             "actions": [
@@ -88,50 +86,46 @@ module Facet
               {"name": "write"}
             ]
           })))
-
-          # `write` expands to {create, update}; `create` is already seen,
-          # so the canonical set is {create, update} — no doubled create.
+          grant.domain.should eq("crm")
+          grant.path.should eq(["Contact"])
           grant.actions.map(&.name).sort!.should eq(["create", "update"])
-        end
-
-        it "accepts a domain wildcard target (crm.*)" do
+          grant.actions.map(&.required).should eq([false, false])
+          grant.has_required?.should be_false
+          # accepts a domain wildcard target (crm.*)
           grant = Grant.from_json(JSON.parse(%({
             "target": "crm.*",
             "actions": [{"name": "read", "required": true}]
           })))
-
           grant.domain.should eq("crm")
           grant.path.should eq(["*"])
+          grant.actions.map(&.name).should eq(["read"])
+          grant.actions.map(&.required).should eq([true])
+          grant.has_required?.should be_true
         end
 
-        it "rejects the global '*.*' wildcard as a grant target" do
+        it "rejects invalid target and action content" do
+          # rejects the global '*.*' wildcard as a grant target
           expect_raises(ArgumentError, /concrete domain/) do
             Grant.from_json(JSON.parse(%({
               "target": "*.*",
               "actions": [{"name": "read"}]
             })))
           end
-        end
-
-        it "rejects a wildcard that is not the leaf segment" do
+          # rejects a wildcard that is not the leaf segment
           expect_raises(ArgumentError, /wildcard may only appear/) do
             Grant.from_json(JSON.parse(%({
               "target": "crm.*.Comment",
               "actions": [{"name": "read"}]
             })))
           end
-        end
-
-        it "rejects an empty actions array" do
+          # rejects an empty actions array
           expect_raises(ArgumentError, /must not be empty/) do
             Grant.from_json(JSON.parse(%({
               "target": "crm.Contact",
               "actions": []
             })))
           end
-        end
-
-        it "rejects a target without a domain" do
+          # rejects a target without a domain
           expect_raises(ArgumentError, /at least domain and doctype/) do
             Grant.from_json(JSON.parse(%({
               "target": "Contact",
@@ -144,135 +138,111 @@ module Facet
       # ── role_usable? ──────────────────────────────────────────────────────
 
       describe ".role_usable?" do
-        it "is true when the role covers every required action" do
+        it "checks required coverage for simple in-memory roles" do
+          # is true when the role covers every required action
           app = app_scope(%([
             {"target": "crm.Contact",
              "actions": [{"name": "read", "required": true}]}
           ]))
-          r = rbac_role([rbac_perm("read", "crm.Contact")])
-
-          GrantResolver.role_usable?(app, r).should be_true
-        end
-
-        it "is false when the role misses a required action" do
+          role = rbac_role([rbac_perm("read", "crm.Contact")])
+          GrantResolver.role_usable?(app, role).should be_true
+          # is false when the role misses a required action
           app = app_scope(%([
             {"target": "crm.Contact",
              "actions": [{"name": "read",  "required": true},
                          {"name": "delete", "required": true}]}
           ]))
-          r = rbac_role([rbac_perm("read", "crm.Contact")])
-
-          GrantResolver.role_usable?(app, r).should be_false
-        end
-
-        it "is false when the role misses the target doctype entirely" do
+          role = rbac_role([rbac_perm("read", "crm.Contact")])
+          GrantResolver.role_usable?(app, role).should be_false
+          # is false when the role misses the target doctype entirely
           app = app_scope(%([
             {"target": "crm.Contact",
              "actions": [{"name": "read", "required": true}]}
           ]))
-          r = rbac_role([rbac_perm("read", "crm.Other")])
-
-          GrantResolver.role_usable?(app, r).should be_false
-        end
-
-        it "is true when missing actions are all optional" do
+          role = rbac_role([rbac_perm("read", "crm.Other")])
+          GrantResolver.role_usable?(app, role).should be_false
+          # is true when missing actions are all optional
           app = app_scope(%([
             {"target": "crm.Contact",
              "actions": [{"name": "read",  "required": true},
                          {"name": "delete", "required": false}]}
           ]))
-          r = rbac_role([rbac_perm("read", "crm.Contact")])
-
-          GrantResolver.role_usable?(app, r).should be_true
-        end
-
-        it "is false when ANY of multiple required grants is not covered" do
-          # Conjunction across grant entries: both required, role covers
-          # only the first.
+          role = rbac_role([rbac_perm("read", "crm.Contact")])
+          GrantResolver.role_usable?(app, role).should be_true
+          # is false when ANY of multiple required grants is not covered
           app = app_scope(%([
             {"target": "crm.Contact",  "actions": [{"name": "read", "required": true}]},
             {"target": "crm.Pipeline", "actions": [{"name": "read", "required": true}]}
           ]))
-          r = rbac_role([rbac_perm("read", "crm.Contact")])
-
-          GrantResolver.role_usable?(app, r).should be_false
-        end
-
-        it "is true when required grants target wildcards the role covers" do
-          # Required action on `crm.*` is satisfied by a role permission on
-          # any concrete doctype within the crm domain.
+          role = rbac_role([rbac_perm("read", "crm.Contact")])
+          GrantResolver.role_usable?(app, role).should be_false
+          # is true when required grants target wildcards the role covers
           app = app_scope(%([
             {"target": "crm.*",
              "actions": [{"name": "read", "required": true}]}
           ]))
-          r = rbac_role([rbac_perm("read", "crm.Contact")])
-
-          GrantResolver.role_usable?(app, r).should be_true
-        end
-
-        it "is false when a required wildcard grant has no matching doctype" do
+          role = rbac_role([rbac_perm("read", "crm.Contact")])
+          GrantResolver.role_usable?(app, role).should be_true
+          # is false when a required wildcard grant has no matching doctype
           app = app_scope(%([
             {"target": "crm.*",
              "actions": [{"name": "read", "required": true}]}
           ]))
-          r = rbac_role([rbac_perm("read", "iam.Account")])
-
-          GrantResolver.role_usable?(app, r).should be_false
-        end
-
-        it "is true when a required write grant is covered by create+update" do
+          role = rbac_role([rbac_perm("read", "iam.Account")])
+          GrantResolver.role_usable?(app, role).should be_false
+          # is true when a required write grant is covered by create+update
           app = app_scope(%([
             {"target": "crm.Comment",
              "actions": [{"name": "write", "required": true}]}
           ]))
-          r = rbac_role([rbac_perm("create", "crm.Comment"), rbac_perm("update", "crm.Comment")])
-
-          GrantResolver.role_usable?(app, r).should be_true
-        end
-
-        it "is false when a required write grant lacks update on the role" do
+          role = rbac_role([rbac_perm("create", "crm.Comment"), rbac_perm("update", "crm.Comment")])
+          GrantResolver.role_usable?(app, role).should be_true
+          # is false when a required write grant lacks update on the role
           app = app_scope(%([
             {"target": "crm.Comment",
              "actions": [{"name": "write", "required": true}]}
           ]))
-          r = rbac_role([rbac_perm("create", "crm.Comment")])
-
-          GrantResolver.role_usable?(app, r).should be_false
-        end
-
-        it "is true when a required action is covered by the role's `*` action" do
+          role = rbac_role([rbac_perm("create", "crm.Comment")])
+          GrantResolver.role_usable?(app, role).should be_false
+          # is true when a required action is covered by the role's `*` action
           app = app_scope(%([
             {"target": "crm.Contact",
              "actions": [{"name": "delete", "required": true}]}
           ]))
-          r = rbac_role([rbac_perm("*", "crm.Contact")])
-
-          GrantResolver.role_usable?(app, r).should be_true
-        end
-
-        it "is true when a domain-wide role line reaches the grant target" do
-          # The bare-domain line (`{"on": "crm"}`) reaches every doctype in
-          # the domain — its reach contains the grant target, so it backs a
-          # concrete grant exactly like a concrete line would.
+          role = rbac_role([rbac_perm("*", "crm.Contact")])
+          GrantResolver.role_usable?(app, role).should be_true
+          # is true when a domain-wide role line reaches the grant target
           app = app_scope(%([
             {"target": "crm.Contact",
              "actions": [{"name": "read", "required": true}]}
           ]))
-          r = rbac_role([rbac_perm("*", "crm")])
-
-          GrantResolver.role_usable?(app, r).should be_true
-        end
-
-        it "is true when an ancestor role line reaches the grant target" do
-          # Same reach-overlap rule one level down: a line on `crm.Contact`
-          # reaches `crm.Contact.Comment`.
+          role = rbac_role([rbac_perm("*", "crm")])
+          GrantResolver.role_usable?(app, role).should be_true
+          # is true when an ancestor role line reaches the grant target
           app = app_scope(%([
             {"target": "crm.Contact.Comment",
              "actions": [{"name": "read", "required": true}]}
           ]))
-          r = rbac_role([rbac_perm("read", "crm.Contact")])
-
-          GrantResolver.role_usable?(app, r).should be_true
+          role = rbac_role([rbac_perm("read", "crm.Contact")])
+          GrantResolver.role_usable?(app, role).should be_true
+          # is true for an app with no required actions at all
+          app = app_scope(%([
+            {"target": "crm.Contact",
+             "actions": [{"name": "read", "required": false}]}
+          ]))
+          role = rbac_role([] of Permission)
+          GrantResolver.role_usable?(app, role).should be_true
+          # is true for an app with no grants
+          app = app_scope("[]")
+          role = rbac_role([] of Permission)
+          GrantResolver.role_usable?(app, role).should be_true
+          # is true for an admin line without carve-outs against a concrete grant
+          app = app_scope(%([
+            {"target": "core.SystemSettings",
+             "actions": [{"name": "read", "required": true}]}
+          ]))
+          role = rbac_role([rbac_perm("*", "*.*")])
+          GrantResolver.role_usable?(app, role).should be_true
         end
 
         it "is false when a domain-wide line's except carves the grant target" do
@@ -286,23 +256,6 @@ module Facet
             except: ["crm.Contact"])])
 
           GrantResolver.role_usable?(app, r).should be_false
-        end
-
-        it "is true for an app with no required actions at all" do
-          app = app_scope(%([
-            {"target": "crm.Contact",
-             "actions": [{"name": "read", "required": false}]}
-          ]))
-          r = rbac_role([] of Permission)
-
-          GrantResolver.role_usable?(app, r).should be_true
-        end
-
-        it "is true for an app with no grants" do
-          app = app_scope("[]")
-          r = rbac_role([] of Permission)
-
-          GrantResolver.role_usable?(app, r).should be_true
         end
 
         it "is false when the only covering line excepts the concrete grant target" do
@@ -347,18 +300,6 @@ module Facet
           ]))
           r = rbac_role([Permission.new(action: "read", domain: "*", path: ["*"],
             except: ["core.DocType.Comment"])])
-
-          GrantResolver.role_usable?(app, r).should be_true
-        end
-
-        it "is true for an admin line without carve-outs against a concrete grant" do
-          # The admin-like role: *.* with no except reaches every concrete
-          # target, so it can always back an application.
-          app = app_scope(%([
-            {"target": "core.SystemSettings",
-             "actions": [{"name": "read", "required": true}]}
-          ]))
-          r = rbac_role([rbac_perm("*", "*.*")])
 
           GrantResolver.role_usable?(app, r).should be_true
         end

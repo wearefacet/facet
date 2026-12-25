@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: BUSL-1.1
 # Copyright (c) 2026 Amplitude Solutions Ltd
 
+require "../../src/database"
+require "../../src/webhook/registry"
+require "../../src/webhook/handler"
 require "../../src/mutation/client"
 
 # Shared seeding helpers for the webhook specs (`handler_spec`,
@@ -28,22 +31,7 @@ end
 # it to control the allowlist exactly.
 def with_webhook_config_raw(allowed_hosts : Array(String), webhook : Facet::Config::WebhookConfig, &)
   original = Facet::Config.instance
-  temp = Facet::Config.new(
-    snapshot_every: original.snapshot_every,
-    iam: original.iam,
-    event: original.event,
-    host: original.host,
-    base_url: original.base_url,
-    artifact_base_url: original.artifact_base_url,
-    artifact_grant_secret: original.artifact_grant_secret,
-    artifact_grant_secret_previous: original.artifact_grant_secret_previous,
-    artifact: original.artifact,
-    domains: original.domains,
-    mail: original.mail,
-    assistant: original.assistant,
-    lua: original.lua,
-    hooks: original.hooks,
-    jobs: original.jobs,
+  temp = original.with(
     webhook: webhook.class.new(
       timeout_s: webhook.timeout_s,
       max_attempts: webhook.max_attempts,
@@ -53,10 +41,6 @@ def with_webhook_config_raw(allowed_hosts : Array(String), webhook : Facet::Conf
       reconcile_cron: webhook.reconcile_cron,
       reconcile_window_hours: webhook.reconcile_window_hours,
     ),
-    mcp: original.mcp,
-    sidecar: original.sidecar,
-    tombstone: original.tombstone,
-    cache: original.cache,
   )
   Facet::Config.instance = temp
   result = yield
@@ -66,7 +50,7 @@ ensure
 end
 
 # Swaps `Webhook::TargetCheck`'s resolver for a canned mapping for the
-# duration of the block, restoring the real resolver afterwards.
+# duration of the block, restoring the previous resolver afterwards.
 #
 # Hosts named in `entries` resolve to the given addresses; every other
 # host is unresolved. This is exactly the air-gapped shape — nothing
@@ -136,4 +120,17 @@ def create_bound_webhook(db, doc_id : String, source_doctype : String, account_i
     content: %({"label": "Relay", "url": "https://receiver.test/hook", "secret": "#{secret}", "source_doctype": "#{source_doctype}", "account_id": #{account_ref}, "role_id": #{role_ref}#{extra}}),
     actioner_id: "system:test",
   )
+end
+
+# Builds a webhook handler from the current registry state.
+def build_webhook_handler : Facet::Webhook::Handler
+  registry = Facet::Webhook::Registry.new
+  Facet::Database.with_db { |db| registry.build(db) }
+  Facet::Webhook::Handler.new(registry)
+end
+
+# Reads a stored core.Webhook document content.
+def webhook_content(db, doc_id : String) : Hash(String, JSON::Any)
+  content = Facet::Mutation::Client.fetch_content(db, "core", "Webhook", doc_id)
+  content.as_h.not_nil!
 end

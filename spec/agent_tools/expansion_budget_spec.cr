@@ -9,19 +9,6 @@ require "../../src/agent_tools"
 require "../support/doctype_helper"
 require "../support/agent_tools_helper"
 
-private def mb19_with_caps(rows : Int32, bytes : Int32, & : -> Nil) : Nil
-  original = Facet::Config.instance
-  begin
-    Facet::Config.instance = Facet::Config.new(
-      artifact_grant_secret: "test-secret",
-      mcp: Facet::Config::MCPConfig.new(max_result_rows: rows, max_response_bytes: bytes),
-    )
-    yield
-  ensure
-    Facet::Config.instance = original
-  end
-end
-
 private def mb19_expand_fixture(db : DB::Connection) : Tuple(String, String, String, Array(String))
   domain = "mb19#{unique_suffix}"
   ensure_domain(db, domain)
@@ -50,17 +37,13 @@ private def mb19_expand_fixture(db : DB::Connection) : Tuple(String, String, Str
   {domain, source_id, "Source", target_ids}
 end
 
-describe "AgentTools expansion budgets" do
-  before_each do
-    with_db do |db|
-      seed_iam_doctypes(db)
-    end
-  end
+describe "AgentTools expansion budgets", tags: "db" do
+  before_each_seed_iam
 
   it "stops reference expansion at the count cap and keeps the direct input cap" do
     with_db do |db|
       domain, source_id, source_type, target_ids = mb19_expand_fixture(db)
-      mb19_with_caps(2, 1_000_000) do
+      with_mcp_caps(2, 1_000_000) do
         ctx = build_context(db, "iam.Roles.viewer")
         error = expect_raises(Facet::AgentTools::Capped) do
           call_tool(ctx, "get_document", %({
@@ -82,7 +65,7 @@ describe "AgentTools expansion budgets" do
   it "surfaces the resolved-byte cap instead of returning a partial map" do
     with_db do |db|
       domain, source_id, source_type, _target_ids = mb19_expand_fixture(db)
-      mb19_with_caps(200, 32) do
+      with_mcp_caps(200, 32) do
         ctx = build_context(db, "iam.Roles.viewer")
         error = expect_raises(Facet::AgentTools::Capped) do
           call_tool(ctx, "get_document", %({

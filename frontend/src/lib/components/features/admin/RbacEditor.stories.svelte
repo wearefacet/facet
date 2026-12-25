@@ -179,6 +179,11 @@
 		harnessTemplates.map((t) => [t.data.name as string, t.meta.mid as string])
 	);
 
+	// Picker refresh harness: the host callback appends a template created
+	// after the page loaded, mirroring the reload an open refetch performs.
+	const pickerTemplates: TemplateListItem[] = $state([...harnessTemplates]);
+	let pickerRefreshCalls = $state(0);
+
 	type HarnessRoleData = {
 		name?: string;
 		description?: string;
@@ -561,6 +566,12 @@
 		const canvas = within(canvasElement);
 		const body = within(document.body);
 
+		// A retry re-runs against the previous attempt's side effects —
+		// start from the pristine template list and callback count.
+		pickerTemplates.length = 0;
+		pickerTemplates.push(...harnessTemplates);
+		pickerRefreshCalls = 0;
+
 		// The mode badge reads Composed.
 		await canvas.findByText(m.rbac_mode_composed());
 		await expect(canvas.getByText(m.rbac_mode_composed())).toBeVisible();
@@ -572,6 +583,20 @@
 		await expect(canvas.getByText('Employee basics')).toBeVisible();
 		await expect(canvas.getByText(m.rbac_chip_rights({ count: 4 }))).toBeVisible();
 		await expect(canvas.getByText(m.rbac_chip_rights({ count: 2 }))).toBeVisible();
+
+		// The picker refreshes its template list each time it opens: a template
+		// created after the page loaded appears without a reload, and reopening
+		// refetches again.
+		await userEvent.click(canvas.getByRole('button', { name: m.rbac_add_template() }));
+		await waitFor(() => expect(body.getByText('Fresh template')).toBeVisible());
+		expect(pickerRefreshCalls).toBe(1);
+		await userEvent.click(body.getByRole('button', { name: m.common_cancel() }));
+		await waitFor(() => expect(body.queryByRole('dialog')).toBeNull());
+		await userEvent.click(canvas.getByRole('button', { name: m.rbac_add_template() }));
+		await waitFor(() => expect(body.getByText('Fresh template')).toBeVisible());
+		expect(pickerRefreshCalls).toBe(2);
+		await userEvent.click(body.getByRole('button', { name: m.common_cancel() }));
+		await waitFor(() => expect(body.queryByRole('dialog')).toBeNull());
 
 		// The merged grant renders with origin dots on the touched rows.
 		await userEvent.click(canvas.getByRole('button', { name: 'Expand all' }));
@@ -619,10 +644,24 @@
 					registry={driver.doctypeDefinitions}
 					roles={[composedRole]}
 					{domains}
-					templates={harnessTemplates}
+					templates={pickerTemplates}
 					templateMidByName={harnessTemplateMidByName}
 					accountNames={new Map([['acc_yacine', 'Yacine']])}
 					selectedRoleId={args.selectedRoleId}
+					onTemplatePickerOpen={() => {
+						pickerRefreshCalls += 1;
+						if (!pickerTemplates.some((t) => t.data.name === 'fresh_template')) {
+							pickerTemplates.push(
+								templateItem(
+									'fresh_template',
+									'Fresh template',
+									'Created after the page loaded.',
+									salesRepPermissions,
+									'mid-fresh-v1'
+								)
+							);
+						}
+					}}
 				/>
 				<ConfirmDialog />
 			</div>

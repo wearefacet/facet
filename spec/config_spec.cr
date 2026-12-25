@@ -17,83 +17,10 @@ def build_config(host : String? = nil, domains : Facet::Config::DomainsConfig? =
   )
 end
 
-def build_mfa_config_yaml(enforcement : String?) : YAML::Any
-  if enforcement
-    YAML.parse(<<-YAML
-      event:
-        url: "redis://localhost:6379/1"
-      artifact_base_url: "http://localhost:3001"
-      artifact_grant_secret: "test-grant-secret"
-      artifact:
-        storage:
-          type: filesystem
-          directory: tmp/uploads/test/store
-      secrets:
-        master_key: "#{TEST_MASTER_KEY}"
-      iam:
-        mfa:
-          enforcement: "#{enforcement}"
-      YAML
-    )
-  else
-    YAML.parse(<<-YAML
-      event:
-        url: "redis://localhost:6379/1"
-      artifact_base_url: "http://localhost:3001"
-      artifact_grant_secret: "test-grant-secret"
-      artifact:
-        storage:
-          type: filesystem
-          directory: tmp/uploads/test/store
-      secrets:
-        master_key: "#{TEST_MASTER_KEY}"
-      YAML
-    )
-  end
-end
-
-# Builds a full YAML document carrying an optional `database:` block.
-def build_database_config_yaml(database_block : String = "") : YAML::Any
-  YAML.parse(<<-YAML
-    event:
-      url: "redis://localhost:6379/1"
-    artifact_base_url: "http://localhost:3001"
-    artifact_grant_secret: "test-grant-secret"
-    artifact:
-      storage:
-        type: filesystem
-        directory: tmp/uploads/test/store
-    secrets:
-      master_key: "#{TEST_MASTER_KEY}"
-    #{database_block}
-    YAML
-  )
-end
-
-# Builds a full YAML document carrying an `iam:` block (the block includes
-# the `iam:` key itself so callers can shape nested sections freely).
-def build_iam_config_yaml(iam_block : String) : YAML::Any
-  YAML.parse(<<-YAML
-    event:
-      url: "redis://localhost:6379/1"
-    artifact_base_url: "http://localhost:3001"
-    artifact_grant_secret: "test-grant-secret"
-    artifact:
-      storage:
-        type: filesystem
-        directory: tmp/uploads/test/store
-    secrets:
-      master_key: "#{TEST_MASTER_KEY}"
-    #{iam_block}
-    YAML
-  )
-end
-
-# Builds a full YAML document carrying an optional raw block (the block is
-# spliced verbatim after the required sections, so callers can shape any
-# top-level section; an empty block exercises the section-absent defaults).
-def build_yaml_config(raw_block : String) : YAML::Any
-  YAML.parse(<<-YAML
+# Returns the base test config YAML document with an optional raw block
+# appended after the required sections.
+def base_config_yaml(raw_block : String = "") : String
+  <<-YAML
     event:
       url: "redis://localhost:6379/1"
     artifact_base_url: "http://localhost:3001"
@@ -106,27 +33,37 @@ def build_yaml_config(raw_block : String) : YAML::Any
       master_key: "#{TEST_MASTER_KEY}"
     #{raw_block}
     YAML
-  )
+end
+
+# Builds a config document carrying an optional `iam.mfa.enforcement` value.
+def build_mfa_config_yaml(enforcement : String?) : YAML::Any
+  block = enforcement ? %(iam:\n  mfa:\n    enforcement: "#{enforcement}") : ""
+  YAML.parse(base_config_yaml(block))
+end
+
+# Builds a full YAML document carrying an optional `database:` block.
+def build_database_config_yaml(database_block : String = "") : YAML::Any
+  YAML.parse(base_config_yaml(database_block))
+end
+
+# Builds a full YAML document carrying an `iam:` block (the block includes
+# the `iam:` key itself so callers can shape nested sections freely).
+def build_iam_config_yaml(iam_block : String) : YAML::Any
+  YAML.parse(base_config_yaml(iam_block))
+end
+
+# Builds a full YAML document carrying an optional raw block (the block is
+# spliced verbatim after the required sections, so callers can shape any
+# top-level section; an empty block exercises the section-absent defaults).
+def build_yaml_config(raw_block : String) : YAML::Any
+  YAML.parse(base_config_yaml(raw_block))
 end
 
 # Builds a full YAML document carrying an optional `mail:` block (the
 # block includes the `mail:` key itself so callers can shape the section
 # freely; an empty block exercises the section-absent defaults).
 def build_mail_config_yaml(mail_block : String = "") : YAML::Any
-  YAML.parse(<<-YAML
-    event:
-      url: "redis://localhost:6379/1"
-    artifact_base_url: "http://localhost:3001"
-    artifact_grant_secret: "test-grant-secret"
-    artifact:
-      storage:
-        type: filesystem
-        directory: tmp/uploads/test/store
-    secrets:
-      master_key: "#{TEST_MASTER_KEY}"
-    #{mail_block}
-    YAML
-  )
+  YAML.parse(base_config_yaml(mail_block))
 end
 
 # Sets APP_ENV=production for the block and restores the previous value

@@ -27,14 +27,10 @@ def role_slug_params(client_id : String) : Facet::OAuth::Authorize::Params
   )
 end
 
-describe "OAuth MCP authorize role parameter (B-201)" do
+describe "OAuth MCP authorize role parameter (B-201)", tags: ["db", "redis"] do
   before_each { redis_cleanup }
   after_each { redis_cleanup }
-  before_each do
-    with_db do |db|
-      seed_iam_doctypes(db)
-    end
-  end
+  before_each_seed_iam
 
   it "answers 400 naming the qualified-id shape for a bare role name" do
     with_db do |db|

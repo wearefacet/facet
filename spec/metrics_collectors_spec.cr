@@ -44,18 +44,10 @@ private def metrics_collector_token(account_id : String) : String
 end
 
 private def metrics_collector_config_with_event_url(original : Facet::Config, url : String) : Facet::Config
-  Facet::Config.new(
-    artifact_grant_secret: original.artifact_grant_secret,
-    artifact: original.artifact,
-    secrets: original.secrets,
-    database: original.database,
-    domains: original.domains,
-    event: Facet::Event::Config.new(url: url),
-    cache: Facet::Config::CacheConfig.new(staleness_ttl_s: 0),
-  )
+  original.with(event: Facet::Event::Config.new(url: url))
 end
 
-describe "Facet::MetricsCollectors" do
+describe "Facet::MetricsCollectors", tags: ["db", "redis"] do
   describe "HTTP latency histogram" do
     it "observes non-excluded routes and skips /Ws and /metrics" do
       Facet::Metrics.reset
@@ -93,7 +85,8 @@ describe "Facet::MetricsCollectors" do
       with_redis(&.del(key))
     end
 
-    it "throttles touches to one ZADD per account per 60 seconds" do
+    it "throttles touches, skips anonymous/system and counts active-account windows" do
+      # throttles touches to one ZADD per account per 60 seconds
       account_id = "acct_throttle_#{unique_suffix}"
       Facet::MetricsCollectors::ActiveAccounts.touch(account_id)
 
@@ -105,15 +98,17 @@ describe "Facet::MetricsCollectors" do
 
       Facet::MetricsCollectors::ActiveAccounts.touch(account_id)
       with_redis { |r| r.zscore(key, account_id).to_s.should eq("42") }
-    end
 
-    it "never touches anonymous or system identities" do
+      # never touches anonymous or system identities
+      Facet::MetricsCollectors.reset!
+      with_redis(&.del(key))
       Facet::MetricsCollectors::ActiveAccounts.touch("anonymous")
       Facet::MetricsCollectors::ActiveAccounts.touch("system")
       with_redis(&.zcard(key)).should eq(0)
-    end
 
-    it "records an account when AuthHandler resolves a request context" do
+      # records an account when AuthHandler resolves a request context
+      Facet::MetricsCollectors.reset!
+      with_redis(&.del(key))
       account_id = ""
       with_db { |db| account_id = create_test_account(db, email: "metrics-touch@example.test") }
       token = metrics_collector_token(account_id)
@@ -131,9 +126,10 @@ describe "Facet::MetricsCollectors" do
       end
 
       with_redis { |r| r.zscore(key, account_id).should_not be_nil }
-    end
 
-    it "counts the windows and trims entries older than 7 days" do
+      # counts the windows and trims entries older than 7 days
+      Facet::MetricsCollectors.reset!
+      with_redis(&.del(key))
       now = Time.utc.to_unix.to_i64
       with_redis do |r|
         r.zadd(key, now - 60, "acct_window_5m")
@@ -149,9 +145,10 @@ describe "Facet::MetricsCollectors" do
       metrics_collector_series_value(body, "facet_active_accounts{window=\"1d\"}").should eq(2.0)
       metrics_collector_series_value(body, "facet_active_accounts{window=\"7d\"}").should eq(3.0)
       with_redis { |r| r.zscore(key, "acct_window_8d").should be_nil }
-    end
 
-    it "does not fail a request when Redis is unreachable" do
+      # does not fail a request when Redis is unreachable
+      Facet::MetricsCollectors.reset!
+      with_redis(&.del(key))
       account_id = ""
       with_db { |db| account_id = create_test_account(db, email: "metrics-touch-dead@example.test") }
       token = metrics_collector_token(account_id)
@@ -174,9 +171,10 @@ describe "Facet::MetricsCollectors" do
       ensure
         Facet::Config.instance = original
       end
-    end
 
-    it "keeps the last value and counts the error when a collector fails" do
+      # keeps the last value and counts the error when a collector fails
+      Facet::MetricsCollectors.reset!
+      with_redis(&.del(key))
       now = Time.utc.to_unix.to_i64
       with_redis { |r| r.zadd(key, now - 10, "acct_fail_probe") }
 
@@ -208,7 +206,8 @@ describe "Facet::MetricsCollectors" do
       with_db { |db| db.exec("TRUNCATE artifact_references, artifact_grants, artifact_owners, artifacts RESTART IDENTITY CASCADE") }
     end
 
-    it "ignores soft-deleted rows" do
+    it "counts artifacts and caches the result inside the TTL" do
+      # ignores soft-deleted rows
       with_db do |db|
         metrics_collector_insert_artifact(db, "metrics_live_1", 100_i64)
         metrics_collector_insert_artifact(db, "metrics_live_2", 50_i64)
@@ -218,9 +217,11 @@ describe "Facet::MetricsCollectors" do
       body = metrics_collector_scrape
       metrics_collector_series_value(body, "facet_artifact_bytes").should eq(150.0)
       metrics_collector_series_value(body, "facet_artifacts").should eq(2.0)
-    end
 
-    it "caches the result inside the TTL" do
+      # caches the result inside the TTL
+      Facet::MetricsCollectors.reset!
+      with_db { |db| db.exec("TRUNCATE artifact_references, artifact_grants, artifact_owners, artifacts RESTART IDENTITY CASCADE") }
+      reset_spec_state
       with_db { |db| metrics_collector_insert_artifact(db, "metrics_cache_1", 100_i64) }
       first = metrics_collector_scrape
       metrics_collector_series_value(first, "facet_artifact_bytes").should eq(100.0)
@@ -235,7 +236,8 @@ describe "Facet::MetricsCollectors" do
   describe "static gauges" do
     after_each { Facet::WriteLimiter.reset }
 
-    it "renders build info, process start, heap, and zero write-limit gauges when disabled" do
+    it "renders static gauges, write limits and valid exposition metadata" do
+      # renders build info, process start, heap, and zero write-limit gauges when disabled
       Facet::WriteLimiter.reset
       Facet::Metrics.reset
       body = metrics_collector_scrape
@@ -254,9 +256,9 @@ describe "Facet::MetricsCollectors" do
       metrics_collector_series_value(body, "facet_write_limit_burst{class=\"bulk\"}").should eq(0.0)
       metrics_collector_series_value(body, "facet_write_limit_replicas").should eq(0.0)
       metrics_collector_series_value(body, "facet_write_limit_max_concurrency").should eq(0.0)
-    end
 
-    it "renders the effective per-pod write-limit values when enabled" do
+      # renders the effective per-pod write-limit values when enabled
+      Facet::WriteLimiter.reset
       Facet::WriteLimiter.configure(
         Facet::WriteLimiter::Config.new(
           rate: 20.0,
@@ -276,9 +278,9 @@ describe "Facet::MetricsCollectors" do
       metrics_collector_series_value(body, "facet_write_limit_burst{class=\"bulk\"}").should eq(4.0)
       metrics_collector_series_value(body, "facet_write_limit_replicas").should eq(2.0)
       metrics_collector_series_value(body, "facet_write_limit_max_concurrency").should eq(7.0)
-    end
 
-    it "renders valid exposition 0.0.4 with one HELP/TYPE pair per name and sorted names" do
+      # renders valid exposition 0.0.4 with one HELP/TYPE pair per name and sorted names
+      Facet::WriteLimiter.reset
       Facet::Metrics.inc("facet_spec_exposition_total", {"kind" => "a"})
       Facet::Metrics.histogram_observe(
         "facet_http_request_duration_seconds", 0.01, {"route" => "/Healthcheck"},

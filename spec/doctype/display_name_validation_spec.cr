@@ -29,7 +29,7 @@ private def dnm_seed_core(db) : Nil
   ensure_domain(db, "dnmdom")
 end
 
-describe "Doctype display_name type gate (B-204)" do
+describe "Doctype display_name type gate (B-204)", tags: "db" do
   it "answers 422 on create when display_name is an object" do
     with_db { |db| dnm_seed_core(db) }
 

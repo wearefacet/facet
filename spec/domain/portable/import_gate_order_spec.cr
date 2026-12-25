@@ -17,11 +17,6 @@ require "../../support/http_helper"
 
 HTTPTest.init
 
-private def igo_reseed_core(db) : Nil
-  restore_seeded_baseline(db)
-  Facet::Doctype::DefinitionStore.cache.clear
-end
-
 # A small live domain with one doctype — enough for a real bundle.
 private def igo_seed_domain(db, name : String) : Nil
   Facet::Mutation::Client.create(
@@ -85,11 +80,11 @@ private def igo_import(bytes : Bytes | String, query : String, auth : Facet::RBA
   call_api_raw_as(request, auth)
 end
 
-describe "Domain import gate order (B-208)" do
+describe "Domain import gate order (B-208)", tags: "db" do
   it "answers 403 before the format contract when into names the target" do
     igo_install_manager
     with_db do |db|
-      igo_reseed_core(db)
+      restore_seeded_baseline(db)
       igo_seed_domain(db, "igosrc")
 
       resp = igo_import("this is not an archive", "into=igotgt", igo_clerk)
@@ -101,7 +96,7 @@ describe "Domain import gate order (B-208)" do
   it "answers 422 for a junk body when the target is bundle-derived" do
     igo_install_manager
     with_db do |db|
-      igo_reseed_core(db)
+      restore_seeded_baseline(db)
       igo_seed_domain(db, "igosrc2")
 
       resp = igo_import("this is not an archive", "", igo_clerk)
@@ -113,7 +108,7 @@ describe "Domain import gate order (B-208)" do
   it "a valid bundle without the grant answers 403 and stages nothing" do
     igo_install_manager
     with_db do |db|
-      igo_reseed_core(db)
+      restore_seeded_baseline(db)
       igo_seed_domain(db, "igosrc3")
       bytes = igo_bundle_zip(db, "igosrc3")
 

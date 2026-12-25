@@ -12,16 +12,6 @@ require "json"
 # Initialize HTTP handler chain once (idempotent across spec files)
 HTTPTest.init
 
-# Builds a real-principal auth context from one of the seeded roles
-# (`seed_test_roles` mirrors the production `iam.Roles` seed, carve-outs
-# included).
-private def role_context(db, role_id : String, account_id : String = "acct_" + Facet::Util::ScriptHelpers.ulid[0..10]) : Facet::RBAC::AuthContext
-  content = Facet::IAM::RoleStore.fetch(db, role_id)
-  raise "seeded role #{role_id} missing" if content.nil?
-  role = Facet::RBAC::ActiveRole.from_projection_content(content.as(JSON::Any))
-  Facet::RBAC::AuthContext.authenticated(account_id, role)
-end
-
 private def settings_get_request : HTTP::Request
   HTTP::Request.new("GET", "/Api/SystemSettings")
 end
@@ -34,7 +24,7 @@ private def settings_patch_request(body : String) : HTTP::Request
   )
 end
 
-describe "SystemSettings HTTP surface" do
+describe "SystemSettings HTTP surface", tags: "db" do
   before_each do
     Facet::SystemSettings.reset_cache!
     with_db do |db|

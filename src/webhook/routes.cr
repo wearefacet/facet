@@ -102,7 +102,7 @@ module Facet
         end
 
         if result.is_a?(Facet::ServiceError)
-          return HTTP::Helpers.error_response(env, result.status, result.message)
+          return HTTP::Helpers.write_service_error(env, result)
         end
         calls, total = result
         count, _ = HTTP::Helpers.capped_count(total.to_i64, 0)
@@ -132,7 +132,7 @@ module Facet
         end
 
         if result.is_a?(Facet::ServiceError)
-          return HTTP::Helpers.error_response(env, result.status, result.message)
+          return HTTP::Helpers.write_service_error(env, result)
         end
 
         HTTP::Helpers.write_json(env, 200, call_row(result))
@@ -176,7 +176,7 @@ module Facet
         end
 
         if prepared.is_a?(Facet::ServiceError)
-          return HTTP::Helpers.error_response(env, prepared.status, prepared.message)
+          return HTTP::Helpers.write_service_error(env, prepared)
         end
         envelope, gate = prepared
 
@@ -232,7 +232,7 @@ module Facet
         end
 
         if result.is_a?(Facet::ServiceError)
-          return HTTP::Helpers.error_response(env, result.status, result.message)
+          return HTTP::Helpers.write_service_error(env, result)
         end
 
         HTTP::Helpers.write_json(env, 200, {

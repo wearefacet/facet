@@ -66,13 +66,14 @@ private def fetch_views(doctype_id : String) : Array(JSON::Any)
   end
 end
 
-describe "No default CollectionView seed" do
-  it "creates no CollectionView child alongside the doctype" do
+describe "No default CollectionView seed", tags: "db" do
+  it "creates no CollectionView on create or re-seed, and keeps only user-created views" do
+    # creates no CollectionView child alongside the doctype
     doctype_id = create_simple_doctype("WidgetA", {"title" => "string", "notes" => "longtext"})
     fetch_views(doctype_id).should be_empty
-  end
 
-  it "creates no views for viewless doctypes on re-seed" do
+    # creates no views for viewless doctypes on re-seed
+    reset_spec_state
     doctype_id = create_simple_doctype("WidgetB", {"name" => "string"})
 
     with_db do |db|
@@ -80,9 +81,9 @@ describe "No default CollectionView seed" do
     end
 
     fetch_views(doctype_id).should be_empty
-  end
 
-  it "keeps a user-created view across a re-seed" do
+    # keeps a user-created view across a re-seed
+    reset_spec_state
     doctype_id = create_simple_doctype("WidgetC", {"name" => "string"})
 
     with_db do |db|
@@ -98,9 +99,9 @@ describe "No default CollectionView seed" do
     views = fetch_views(doctype_id)
     views.size.should eq(1)
     views.first["name"].as_s.should eq("Mine")
-  end
 
-  it "never resurrects the last deleted view" do
+    # never resurrects the last deleted view
+    reset_spec_state
     doctype_id = create_simple_doctype("WidgetD", {"name" => "string"})
 
     with_db do |db|

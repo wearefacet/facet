@@ -54,8 +54,8 @@ end
 
 module Facet
   module Document
-    describe Create do
-      it "rejects a repeated POST for a live domain (HTTP)" do
+    describe Create, tags: "db" do
+      it "rejects repeated live-domain creates, draft keys, and allows re-creating dropped domains" do
         seed_core_domain_doctype(with_db { |db| db })
         name = "crm-#{unique_suffix}"
         first = post_domain(%({"id": "#{name}", "name": "#{name}", "description": "original", "color": "#123456"}))
@@ -79,9 +79,8 @@ module Facet
             name, as: Int64)
           count.should eq(1)
         end
-      end
 
-      it "rejects a repeated create through the service layer" do
+        # rejects a repeated create through the service layer
         with_db do |db|
           name = "crm-#{unique_suffix}"
           result = Database.with_transaction do |txn|
@@ -98,12 +97,11 @@ module Facet
           err.message.should eq("Domain '#{name}' already exists")
 
           # The first create's content stands.
-          content = Mutation::Client.fetch_content(db, "core", "Domain", name)
-          content.as_h["description"]?.should be_nil
+          fetched_content = Mutation::Client.fetch_content(db, "core", "Domain", name)
+          fetched_content.as_h["description"]?.should be_nil
         end
-      end
 
-      it "rejects a draft key on the generic create route (B-177)" do
+        # rejects a draft key on the generic create route (B-177)
         with_db do |db|
           name = "draftdoor-#{unique_suffix}"
 
@@ -119,9 +117,8 @@ module Facet
             name, as: Int64)
           count.should eq(0)
         end
-      end
 
-      it "allows re-creating a dropped (tombstoned) domain" do
+        # allows re-creating a dropped (tombstoned) domain
         with_db do |db|
           name = "crm-#{unique_suffix}"
           result = Database.with_transaction do |txn|
@@ -139,8 +136,8 @@ module Facet
 
           # The projection row is live again with the new content.
           Util::Projections.exists?(db, "core", "Domain", name).should be_true
-          content = Mutation::Client.fetch_content(db, "core", "Domain", name)
-          content.as_h["description"].as_s.should eq("back")
+          recreated_content = Mutation::Client.fetch_content(db, "core", "Domain", name)
+          recreated_content.as_h["description"].as_s.should eq("back")
         end
       end
     end

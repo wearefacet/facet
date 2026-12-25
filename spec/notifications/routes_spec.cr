@@ -30,12 +30,6 @@ private def routes_post_cookie(account_id : String) : HTTP::Headers
   headers
 end
 
-private def routes_auth_context(db, account_id : String, role_id : String) : Facet::RBAC::AuthContext
-  role_content = Facet::IAM::Helpers.find_role_content(db, role_id).not_nil!
-  active_role = Facet::RBAC::ActiveRole.from_projection_content(role_content)
-  Facet::RBAC::AuthContext.authenticated(account_id, active_role)
-end
-
 private def routes_send(
   db,
   account_id : String,
@@ -52,14 +46,7 @@ end
 
 private def routes_action_doctype(db, domain : String, doctype : String) : Nil
   ensure_domain(db, domain)
-  script = <<-LUA
-    local export = {}
-    function export.create(ctx) end
-    function export.approve(ctx, args)
-      ctx.root.status = "approved"
-    end
-    return export
-  LUA
+  script = LUA_APPROVE_STATUS
   fields = %({"title": {"type": "string"}, "status": {"type": "string"}})
   actions = %({"approve": {"args": {}}})
   defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "display_name": "{{ title }}", "fields": #{fields},
@@ -67,16 +54,7 @@ private def routes_action_doctype(db, domain : String, doctype : String) : Nil
   Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system)
 end
 
-private def routes_create_leave(db, domain : String, doctype : String) : String
-  result = Facet::Document::Create.call(
-    db, domain, doctype,
-    %({"title": "Summer leave", "status": "pending"}),
-    Facet::RBAC::AuthContext.system,
-  )
-  expect_create_success(result).projection.id
-end
-
-describe "Notifications HTTP routes" do
+describe "Notifications HTTP routes", tags: "db" do
   before_each do
     # The global per-example truncate covers `mutations` / `projections`
     # and their cascade children; `notifications` is not in the truncate
@@ -351,7 +329,7 @@ describe "Notifications HTTP routes" do
     it "dispatches the action and returns the envelope plus read_at" do
       with_temp_doctype("nvrte") do |db, domain, doctype|
         routes_action_doctype(db, domain, doctype)
-        doc_id = routes_create_leave(db, domain, doctype)
+        doc_id = create_doc_via_service(db, domain, doctype, %({"title": "Summer leave", "status": "pending"}))
         account_id = create_test_account(db, email: "route-act-#{unique_suffix}@example.com")
         notification = routes_send(db, account_id, "leave_pending",
           domain: domain, doctype: doctype, doc_id: doc_id,
@@ -402,7 +380,7 @@ describe "Notifications HTTP routes" do
     it "returns 404 when the notification belongs to another account" do
       with_temp_doctype("nvrto") do |db, domain, doctype|
         routes_action_doctype(db, domain, doctype)
-        doc_id = routes_create_leave(db, domain, doctype)
+        doc_id = create_doc_via_service(db, domain, doctype, %({"title": "Summer leave", "status": "pending"}))
         owner = create_test_account(db, email: "route-own-#{unique_suffix}@example.com")
         other = create_test_account(db, email: "route-inv-#{unique_suffix}@example.com")
         notification = routes_send(db, owner, "leave_pending",
@@ -422,7 +400,7 @@ describe "Notifications HTTP routes" do
     it "returns 422 for an unknown action key" do
       with_temp_doctype("nvrtk") do |db, domain, doctype|
         routes_action_doctype(db, domain, doctype)
-        doc_id = routes_create_leave(db, domain, doctype)
+        doc_id = create_doc_via_service(db, domain, doctype, %({"title": "Summer leave", "status": "pending"}))
         account_id = create_test_account(db, email: "route-key-#{unique_suffix}@example.com")
         notification = routes_send(db, account_id, "leave_pending",
           domain: domain, doctype: doctype, doc_id: doc_id,
@@ -440,7 +418,7 @@ describe "Notifications HTTP routes" do
     it "returns 422 for the reserved __read key" do
       with_temp_doctype("nvrtr") do |db, domain, doctype|
         routes_action_doctype(db, domain, doctype)
-        doc_id = routes_create_leave(db, domain, doctype)
+        doc_id = create_doc_via_service(db, domain, doctype, %({"title": "Summer leave", "status": "pending"}))
         account_id = create_test_account(db, email: "route-rsrv-#{unique_suffix}@example.com")
         notification = routes_send(db, account_id, "leave_pending",
           domain: domain, doctype: doctype, doc_id: doc_id,
@@ -463,7 +441,7 @@ describe "Notifications HTTP routes" do
     it "returns 403 when the recipient's role lacks the action permission" do
       with_temp_doctype("nvrtb") do |db, domain, doctype|
         routes_action_doctype(db, domain, doctype)
-        doc_id = routes_create_leave(db, domain, doctype)
+        doc_id = create_doc_via_service(db, domain, doctype, %({"title": "Summer leave", "status": "pending"}))
         account_id = create_test_account(db,
           email: "route-viewer-#{unique_suffix}@example.com",
           roles: ["iam.Roles.viewer"], default_role: "iam.Roles.viewer")
@@ -474,7 +452,7 @@ describe "Notifications HTTP routes" do
         request = HTTP::Request.new(
           "POST", "/Api/notifications/#{notification.id}/actions/approve",
           headers: routes_post_cookie(account_id))
-        response = call_api_as(request, routes_auth_context(db, account_id, "iam.Roles.viewer"))
+        response = call_api_as(request, auth_context_for_role(db, account_id, "iam.Roles.viewer"))
 
         assert_http_status(response, 403)
         JSON.parse(response.body)["error"].to_s.should contain("Forbidden")

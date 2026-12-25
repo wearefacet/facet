@@ -54,8 +54,7 @@ end
 private def cas_create(db, doctype, content, parent_id = nil)
   overrides = parent_id ? {"parent_id" => JSON::Any.new(parent_id)} : nil
   result = Facet::Document::Create.call(db, CAS_DOMAIN, doctype, content, Facet::RBAC::AuthContext.system, meta_overrides: overrides)
-  result.should be_a(Facet::Document::Create::Result)
-  result.as(Facet::Document::Create::Result)
+  expect_create_success(result)
 end
 
 private def cas_delete(db, doctype, doc_id) : Nil
@@ -67,7 +66,7 @@ private def cas_post_restore(domain : String, doctype : String, doc_id : String)
   call_api(HTTP::Request.new("POST", "/Api/#{domain}/#{doctype}/#{doc_id}/restore"))
 end
 
-describe "Audit cascade_restored HTTP response field" do
+describe "Audit cascade_restored HTTP response field", tags: "db" do
   it "restore of a cascade-deleted composition parent returns 200 with cascade_restored entries" do
     parent_dt = ""
     child_dt = ""

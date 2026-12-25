@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: BUSL-1.1
 # Copyright (c) 2026 Amplitude Solutions Ltd
 
+require "../../src/doctype/definition_store"
+require "../../src/doctype/seed"
 # ── IAM test helpers ─────────────────────────────────────────────────────────
 #
 # Helpers for creating test accounts and setting up IAM state in specs.
@@ -9,6 +11,7 @@
 require "../../src/mutation/client"
 require "../../src/iam"
 require "../../src/secrets"
+require "../../src/util/script_helpers"
 
 # Ensures a bare `iam.Account` projection row exists with the given id,
 # ensuring the `iam.Account` doctype definition when missing. Lighter than
@@ -35,14 +38,18 @@ end
 # documents (including `iam.Roles.anonymous`); specs that only need
 # admin/editor/viewer rows can use the lighter `seed_test_roles`.
 def ensure_seed_roles_with_dependencies(db) : Nil
+  return if SeededBaseline.restore_seed_dependencies(db)
+
   %w[
-    core.DocType core.Domain core.Comment core.Attachment
+    core.DocType core.Comment core.Attachment
     core.DocumentView core.Currency core.DomainGrant core.Webhook
     core.SchematicLayout
   ].each do |dir|
     domain, doctype = dir.split(".", 2)
-    Facet::Doctype::Seed.ensure_doctype(db, domain, doctype)
+    Facet::Doctype::Seed.ensure_doctype_definition(db, domain, doctype)
   end
+  # The `core.Domain` seed documents create the core, iam and app domain rows.
+  Facet::Doctype::Seed.ensure_doctype(db, "core", "Domain")
   Facet::Doctype::Seed.ensure_doctype(db, "iam", "Roles")
 end
 
@@ -150,14 +157,7 @@ def with_invite_cooldown(cfg : Facet::Config, seconds : Int32) : Facet::Config
     password_reset_cooldown_seconds: iam.password_reset_cooldown_seconds,
     secure_cookies: iam.secure_cookies,
   )
-  Facet::Config.new(
-    iam: new_iam,
-    host: cfg.host,
-    base_url: cfg.base_url,
-    artifact_grant_secret: cfg.artifact_grant_secret,
-    mail: cfg.mail,
-    secrets: cfg.secrets,
-  )
+  cfg.with(iam: new_iam)
 end
 
 # Returns a copy of `cfg` with `iam.password_reset_cooldown_seconds` set to
@@ -174,14 +174,7 @@ def with_password_reset_cooldown(cfg : Facet::Config, seconds : Int32) : Facet::
     password_reset_cooldown_seconds: seconds,
     secure_cookies: iam.secure_cookies,
   )
-  Facet::Config.new(
-    iam: new_iam,
-    host: cfg.host,
-    base_url: cfg.base_url,
-    artifact_grant_secret: cfg.artifact_grant_secret,
-    mail: cfg.mail,
-    secrets: cfg.secrets,
-  )
+  cfg.with(iam: new_iam)
 end
 
 # All LoginEvent names currently in the projections table.
@@ -455,4 +448,32 @@ ensure
   # The per-example truncation wipes the projection, but the process cache
   # may hold the pinned value — reset like the truncation-aware specs do.
   Facet::SystemSettings.reset_cache!
+end
+
+# Creates an `iam.Account` projection with the given roles and returns its id.
+def create_budget_account(db, role_ids : Array(String)) : String
+  content : Hash(String, JSON::Any) = {
+    "roles" => JSON::Any.new(role_ids.map { |r| JSON::Any.new(r) }),
+  }
+  doc_id = Facet::Util::ScriptHelpers.ulid
+  Facet::Mutation::Client.create(
+    db, "iam", "Account",
+    doc_id: doc_id,
+    content: content.to_json,
+    actioner_id: "system",
+  )
+  doc_id
+end
+
+# Seeds the `iam.LoginEvent` doctype and clears the definition cache.
+def seed_login_event_doctype(db) : Nil
+  Facet::Doctype::Seed.ensure_doctype(db, "iam", "LoginEvent")
+  Facet::Doctype::DefinitionStore.cache.clear
+end
+
+# Signs a test access token for the `/Api/iam/me` cookie flow.
+def me_token(account_id : String, role : String) : String
+  pem_key = Facet::IAM::TokenEmitter.signing_key
+  payload, _exp = Facet::IAM::JWT.build_access_payload(account_id, "fake-sid", role)
+  Facet::IAM::JWT.sign(payload, pem_key, "facet-1")
 end

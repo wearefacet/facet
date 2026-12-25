@@ -26,15 +26,6 @@ private def register_action_doctype(db, domain : String, doctype : String) : Nil
   Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system)
 end
 
-private def create_leave_request(db, domain : String, doctype : String) : String
-  result = Facet::Document::Create.call(
-    db, domain, doctype,
-    %({"title": "Summer leave", "status": "pending"}),
-    Facet::RBAC::AuthContext.system,
-  )
-  expect_create_success(result).projection.id
-end
-
 private def send_pending_notification(db, account_id : String, domain : String, doctype : String, doc_id : String)
   Facet::Notification::Send.send(
     db, account_id, domain, doctype, doc_id,
@@ -43,13 +34,7 @@ private def send_pending_notification(db, account_id : String, domain : String, 
   )
 end
 
-private def auth_context(db, account_id : String, role_id : String) : Facet::RBAC::AuthContext
-  role_content = Facet::IAM::Helpers.find_role_content(db, role_id).not_nil!
-  active_role = Facet::RBAC::ActiveRole.from_projection_content(role_content)
-  Facet::RBAC::AuthContext.authenticated(account_id, active_role)
-end
-
-describe Facet::Notification::InvokeAction do
+describe Facet::Notification::InvokeAction, tags: "db" do
   before_each do
     # The global per-example truncate covers `mutations` / `projections`
     # and their cascade children; `notifications` is not in the truncate
@@ -58,14 +43,14 @@ describe Facet::Notification::InvokeAction do
   end
 
   describe ".invoke_action" do
-    it "dispatches the action, returns the result envelope, and marks the notification read" do
-      with_temp_doctype("nvokhp") do |db, domain, doctype|
-        ensure_domain(db, domain)
+    it "dispatches actions and enforces ownership, unknown keys, RBAC, one-shot and blanks" do
+      # dispatches the action, returns the result envelope, and marks the notification read
+      with_temp_domain_doctype("nvokhp") do |db, domain, doctype|
         register_action_doctype(db, domain, doctype)
-        doc_id = create_leave_request(db, domain, doctype)
+        doc_id = create_doc_via_service(db, domain, doctype, %({"title": "Summer leave", "status": "pending"}))
         account_id = create_test_account(db, email: "approver-#{unique_suffix}@example.com")
         notification = send_pending_notification(db, account_id, domain, doctype, doc_id)
-        auth = auth_context(db, account_id, "iam.Roles.admin")
+        auth = auth_context_for_role(db, account_id, "iam.Roles.admin")
 
         outcome = Facet::Notification::InvokeAction.invoke_action(
           db, account_id, notification.id, "approve", auth,
@@ -83,12 +68,13 @@ describe Facet::Notification::InvokeAction do
         # Decision 10: a successful action always marks the notification read.
         Facet::Notification::List.unread_count(db, account_id).should eq(0)
       end
-    end
 
-    it "raises NotFound for an unknown id" do
+      reset_notification_scenario!
+
+      # raises NotFound for an unknown id
       with_db do |db|
         account_id = create_test_account(db, email: "unknown-#{unique_suffix}@example.com")
-        auth = auth_context(db, account_id, "iam.Roles.admin")
+        auth = auth_context_for_role(db, account_id, "iam.Roles.admin")
 
         expect_raises(Facet::Notification::InvokeAction::NotFound) do
           Facet::Notification::InvokeAction.invoke_action(
@@ -96,17 +82,17 @@ describe Facet::Notification::InvokeAction do
           )
         end
       end
-    end
 
-    it "raises NotFound when the notification is owned by another account" do
-      with_temp_doctype("nvokow") do |db, domain, doctype|
-        ensure_domain(db, domain)
+      reset_notification_scenario!
+
+      # raises NotFound when the notification is owned by another account
+      with_temp_domain_doctype("nvokow") do |db, domain, doctype|
         register_action_doctype(db, domain, doctype)
-        doc_id = create_leave_request(db, domain, doctype)
+        doc_id = create_doc_via_service(db, domain, doctype, %({"title": "Summer leave", "status": "pending"}))
         owner = create_test_account(db, email: "owner-#{unique_suffix}@example.com")
         other = create_test_account(db, email: "other-#{unique_suffix}@example.com")
         notification = send_pending_notification(db, owner, domain, doctype, doc_id)
-        other_auth = auth_context(db, other, "iam.Roles.admin")
+        other_auth = auth_context_for_role(db, other, "iam.Roles.admin")
 
         expect_raises(Facet::Notification::InvokeAction::NotFound) do
           Facet::Notification::InvokeAction.invoke_action(
@@ -116,21 +102,21 @@ describe Facet::Notification::InvokeAction do
 
         # The row is untouched: still unread, still invocable by the owner.
         Facet::Notification::List.unread_count(db, owner).should eq(1)
-        owner_auth = auth_context(db, owner, "iam.Roles.admin")
+        owner_auth = auth_context_for_role(db, owner, "iam.Roles.admin")
         Facet::Notification::InvokeAction.invoke_action(
           db, owner, notification.id, "approve", owner_auth,
         ).read_at.should_not be_nil
       end
-    end
 
-    it "raises UnknownAction when the key is absent from actions" do
-      with_temp_doctype("nvokua") do |db, domain, doctype|
-        ensure_domain(db, domain)
+      reset_notification_scenario!
+
+      # raises UnknownAction when the key is absent from actions
+      with_temp_domain_doctype("nvokua") do |db, domain, doctype|
         register_action_doctype(db, domain, doctype)
-        doc_id = create_leave_request(db, domain, doctype)
+        doc_id = create_doc_via_service(db, domain, doctype, %({"title": "Summer leave", "status": "pending"}))
         account_id = create_test_account(db, email: "ua-#{unique_suffix}@example.com")
         notification = send_pending_notification(db, account_id, domain, doctype, doc_id)
-        auth = auth_context(db, account_id, "iam.Roles.admin")
+        auth = auth_context_for_role(db, account_id, "iam.Roles.admin")
 
         ex = expect_raises(Facet::Notification::InvokeAction::UnknownAction) do
           Facet::Notification::InvokeAction.invoke_action(
@@ -139,16 +125,16 @@ describe Facet::Notification::InvokeAction do
         end
         ex.status.should eq(422)
       end
-    end
 
-    it "raises UnknownAction for the reserved __read dismiss key" do
-      with_temp_doctype("nvokrd") do |db, domain, doctype|
-        ensure_domain(db, domain)
+      reset_notification_scenario!
+
+      # raises UnknownAction for the reserved __read dismiss key
+      with_temp_domain_doctype("nvokrd") do |db, domain, doctype|
         register_action_doctype(db, domain, doctype)
-        doc_id = create_leave_request(db, domain, doctype)
+        doc_id = create_doc_via_service(db, domain, doctype, %({"title": "Summer leave", "status": "pending"}))
         account_id = create_test_account(db, email: "rd-#{unique_suffix}@example.com")
         notification = send_pending_notification(db, account_id, domain, doctype, doc_id)
-        auth = auth_context(db, account_id, "iam.Roles.admin")
+        auth = auth_context_for_role(db, account_id, "iam.Roles.admin")
 
         ex = expect_raises(Facet::Notification::InvokeAction::UnknownAction) do
           Facet::Notification::InvokeAction.invoke_action(
@@ -158,13 +144,13 @@ describe Facet::Notification::InvokeAction do
         ex.status.should eq(422)
         Facet::Notification::List.unread_count(db, account_id).should eq(1)
       end
-    end
 
-    it "raises RBAC::NotAuthorized when the recipient's role lacks the action permission" do
-      with_temp_doctype("nvokrb") do |db, domain, doctype|
-        ensure_domain(db, domain)
+      reset_notification_scenario!
+
+      # raises RBAC::NotAuthorized when the recipient's role lacks the action permission
+      with_temp_domain_doctype("nvokrb") do |db, domain, doctype|
         register_action_doctype(db, domain, doctype)
-        doc_id = create_leave_request(db, domain, doctype)
+        doc_id = create_doc_via_service(db, domain, doctype, %({"title": "Summer leave", "status": "pending"}))
         account_id = create_test_account(
           db,
           email: "viewer-#{unique_suffix}@example.com",
@@ -172,7 +158,7 @@ describe Facet::Notification::InvokeAction do
           default_role: "iam.Roles.viewer",
         )
         notification = send_pending_notification(db, account_id, domain, doctype, doc_id)
-        auth = auth_context(db, account_id, "iam.Roles.viewer")
+        auth = auth_context_for_role(db, account_id, "iam.Roles.viewer")
 
         ex = expect_raises(Facet::RBAC::NotAuthorized) do
           Facet::Notification::InvokeAction.invoke_action(
@@ -184,16 +170,16 @@ describe Facet::Notification::InvokeAction do
         # A denied action is not a dismissal.
         Facet::Notification::List.unread_count(db, account_id).should eq(1)
       end
-    end
 
-    it "consumes every action after the first successful one (AlreadyActioned, 409)" do
-      with_temp_doctype("nvokrp") do |db, domain, doctype|
-        ensure_domain(db, domain)
+      reset_notification_scenario!
+
+      # consumes every action after the first successful one (AlreadyActioned, 409)
+      with_temp_domain_doctype("nvokrp") do |db, domain, doctype|
         register_action_doctype(db, domain, doctype)
-        doc_id = create_leave_request(db, domain, doctype)
+        doc_id = create_doc_via_service(db, domain, doctype, %({"title": "Summer leave", "status": "pending"}))
         account_id = create_test_account(db, email: "repeat-#{unique_suffix}@example.com")
         notification = send_pending_notification(db, account_id, domain, doctype, doc_id)
-        auth = auth_context(db, account_id, "iam.Roles.admin")
+        auth = auth_context_for_role(db, account_id, "iam.Roles.admin")
 
         first = Facet::Notification::InvokeAction.invoke_action(
           db, account_id, notification.id, "approve", auth,
@@ -223,12 +209,13 @@ describe Facet::Notification::InvokeAction do
         items[0].actioned_at.should eq(first.actioned_at)
         items[0].read_at.should eq(first.read_at)
       end
-    end
 
-    it "raises ArgumentError on a blank account_id, id, or action key" do
+      reset_notification_scenario!
+
+      # raises ArgumentError on a blank account_id, id, or action key
       with_db do |db|
         account_id = create_test_account(db, email: "blank-#{unique_suffix}@example.com")
-        auth = auth_context(db, account_id, "iam.Roles.admin")
+        auth = auth_context_for_role(db, account_id, "iam.Roles.admin")
 
         expect_raises(ArgumentError, "account_id") do
           Facet::Notification::InvokeAction.invoke_action(db, "", Facet::Util::ScriptHelpers.ulid, "approve", auth)

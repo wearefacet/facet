@@ -54,16 +54,7 @@ private def restore_delete_doc(db, doctype, doc_id)
   result.as(Facet::Document::Delete::Result).mutation_id
 end
 
-private def restore_role(db, role_id : String, permissions_json : String) : Facet::RBAC::AuthContext
-  content = %({"name": "#{role_id}", "visible_tags": ["default"], "permissions": [#{permissions_json}]})
-  Facet::Mutation::Client.create(db, "iam", "Role", doc_id: role_id, content: content, actioner_id: "system")
-  role = Facet::RBAC::ActiveRole.from_projection_content(
-    Facet::Mutation::Client.fetch_content(db, "iam", "Role", role_id)
-  )
-  Facet::RBAC::AuthContext.authenticated(role_id, role)
-end
-
-describe Facet::Audit::Restore do
+describe Facet::Audit::Restore, tags: "db" do
   describe ".resolve_target" do
     it "returns the mutation immediately before the delete (prior history)" do
       with_db do |db|
@@ -145,7 +136,7 @@ describe Facet::Audit::Restore do
         live = restore_create_doc(db, doctype)
         tomb = restore_insert_doc(db, doctype, %({"name": "tomb", "count": 0}))
         restore_delete_doc(db, doctype, tomb[:id])
-        auth = restore_role(db, "restore_no_update", %({"action": "read", "on": "audit.#{doctype}"}))
+        auth = restore_role_context(db, "restore_no_update", %({"action": "read", "on": "audit.#{doctype}"}))
 
         [live[:id], tomb[:id], "01NOSUCHRESTORETARGET000"].each do |doc_id|
           error = Facet::Audit::Restore.preflight(db, RESTORE_DOMAIN, doctype, doc_id, auth).as(Facet::ServiceError)
@@ -162,7 +153,7 @@ describe Facet::Audit::Restore do
         live = restore_create_doc(db, doctype, content, scopes)
         tomb = restore_insert_doc(db, doctype, content)
         restore_delete_doc(db, doctype, tomb[:id])
-        auth = restore_role(db, "restore_scoped_update",
+        auth = restore_role_context(db, "restore_scoped_update",
           %({"action": "update", "on": "audit.#{doctype}", "scope": "$eng"}))
 
         errors = [live[:id], tomb[:id], "01NOSUCHRESTORETARGET001"].map do |doc_id|

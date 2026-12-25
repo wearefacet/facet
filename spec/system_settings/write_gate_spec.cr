@@ -46,70 +46,70 @@ private def build_production_hatch_config : Facet::Config
 end
 
 describe Facet::SystemSettings::WriteGate do
-  describe "kind checks" do
-    it "accepts every registered kind when unset — nulls follow the file" do
+  describe "kind checks", tags: "db" do
+    it "checks registered kinds, rejects mismatched types, and skips secret paths" do
       errors_for(%({
         "assistant": {"model": null, "max_tokens": null, "temperature": null,
                       "auto_execute_tools": null, "system_prompt": null},
         "mail": {"adapter": null, "smtp": {"use_tls": null}}
       })).should be_empty
-    end
 
-    it "rejects a string where a number belongs" do
+      # rejects a string where a number belongs
+      reset_spec_state
       errors = errors_for(%({"assistant": {"temperature": "hot"}}))
       errors.should_not be_empty
       errors.first.code.should eq("invalid_type")
-    end
 
-    it "rejects a boolean where a number belongs" do
+      # rejects a boolean where a number belongs
+      reset_spec_state
       errors_for(%({"assistant": {"temperature": true}})).should_not be_empty
-    end
 
-    it "rejects a number where a string belongs" do
+      # rejects a number where a string belongs
+      reset_spec_state
       errors_for(%({"mail": {"from_address": 42}})).should_not be_empty
-    end
 
-    it "rejects a string where a boolean belongs" do
+      # rejects a string where a boolean belongs
+      reset_spec_state
       errors_for(%({"assistant": {"auto_execute_tools": "yes"}})).should_not be_empty
-    end
 
-    it "accepts integer and float forms on a number path" do
+      # accepts integer and float forms on a number path
+      reset_spec_state
       errors_for(%({"assistant": {"temperature": 1, "max_tokens": 4096}})).should be_empty
       errors_for(%({"assistant": {"temperature": 0.5}})).should be_empty
-    end
 
-    it "skips secret paths — the adoption pipeline owns their shape" do
+      # skips secret paths — the adoption pipeline owns their shape
+      reset_spec_state
       errors_for(%({"assistant": {"api_key": "totally-not-a-handle"}})).should be_empty
     end
   end
 
-  describe "bounds" do
-    it "rejects a non-positive max_tokens" do
+  describe "bounds", tags: "db" do
+    it "enforces numeric bounds, ports, artifact TTLs, and retention windows" do
       errors_for(%({"assistant": {"max_tokens": 0}})).should_not be_empty
       errors_for(%({"assistant": {"max_tokens": -5}})).should_not be_empty
       errors_for(%({"assistant": {"max_tokens": 100}})).should be_empty
-    end
 
-    it "rejects a negative max_history but accepts zero" do
+      # rejects a negative max_history but accepts zero
+      reset_spec_state
       errors_for(%({"assistant": {"max_history": -1}})).should_not be_empty
       errors_for(%({"assistant": {"max_history": 0}})).should be_empty
-    end
 
-    it "rejects a temperature outside 0.0..2.0" do
+      # rejects a temperature outside 0.0..2.0
+      reset_spec_state
       errors = errors_for(%({"assistant": {"temperature": 2.5}}))
       field_messages(errors, "assistant.temperature").should_not be_empty
 
       errors_for(%({"assistant": {"temperature": 0.0}})).should be_empty
       errors_for(%({"assistant": {"temperature": 2.0}})).should be_empty
-    end
 
-    it "rejects a port outside 1..65535" do
+      # rejects a port outside 1..65535
+      reset_spec_state
       errors_for(%({"mail": {"smtp": {"port": 0}}})).should_not be_empty
       errors_for(%({"mail": {"smtp": {"port": 70000}}})).should_not be_empty
       errors_for(%({"mail": {"smtp": {"port": 587}}})).should be_empty
-    end
 
-    it "rejects non-positive artifact TTLs but lets the prune windows be zero (keep forever)" do
+      # rejects non-positive artifact TTLs but lets the prune windows be zero (keep forever)
+      reset_spec_state
       errors_for(%({"artifact": {"grant_ttl_seconds": 0}})).should_not be_empty
       errors_for(%({"artifact": {"grant_ttl_media_seconds": -1}})).should_not be_empty
       errors_for(%({"artifact": {"prune_after_days": 0}})).should be_empty
@@ -119,9 +119,9 @@ describe Facet::SystemSettings::WriteGate do
       errors_for(%({
         "artifact": {"grant_ttl_seconds": 3600, "grant_ttl_media_seconds": 21600, "grant_prune_days": 7, "prune_after_days": 7}
       })).should be_empty
-    end
 
-    it "lets the retention windows be zero (keep forever) but rejects negatives" do
+      # lets the retention windows be zero (keep forever) but rejects negatives
+      reset_spec_state
       errors_for(%({"mutations": {"retention_days": 0}, "tombstone": {"content_retention_days": 0}}))
         .should be_empty
       errors_for(%({"mutations": {"retention_days": -1}})).should_not be_empty
@@ -131,17 +131,17 @@ describe Facet::SystemSettings::WriteGate do
     end
   end
 
-  describe "assistant name rules" do
-    it "accepts a normal name" do
+  describe "assistant name rules", tags: "db" do
+    it "validates assistant names and the chrome length bound" do
       errors_for(%({"assistant": {"name": "Jeeves"}})).should be_empty
-    end
 
-    it "refuses a blank name — whitespace only counts as blank" do
+      # refuses a blank name — whitespace only counts as blank
+      reset_spec_state
       errors = errors_for(%({"assistant": {"name": "   "}}))
       field_messages(errors, "assistant.name").should_not be_empty
-    end
 
-    it "refuses a name over the 40-character chrome bound" do
+      # refuses a name over the 40-character chrome bound
+      reset_spec_state
       long_name = "a" * 41
       errors = errors_for(%({"assistant": {"name": "#{long_name}"}}))
       field_messages(errors, "assistant.name").should_not be_empty
@@ -150,43 +150,43 @@ describe Facet::SystemSettings::WriteGate do
     end
   end
 
-  describe "mail adapter rules" do
-    it "requires a host in the merged state when the adapter is smtp" do
+  describe "mail adapter rules", tags: "db" do
+    it "enforces mail adapter host rules and dev adapter outside production" do
       errors = errors_for(%({"mail": {"adapter": "smtp"}}))
       field_messages(errors, "mail.smtp.host").should_not be_empty
-    end
 
-    it "accepts an smtp switch when the merged state carries a host" do
+      # accepts an smtp switch when the merged state carries a host
+      reset_spec_state
       errors_for(%({"mail": {"adapter": "smtp", "smtp": {"host": "smtp.example.test"}}})).should be_empty
-    end
 
-    it "keeps a previously pinned host through a patch that only switches the adapter" do
+      # keeps a previously pinned host through a patch that only switches the adapter
+      reset_spec_state
       # The deep merge is the caller's job (Document::Update); the gate sees
       # the merged state — here the host survives from the existing content.
       errors_for(%({"mail": {"adapter": "smtp", "smtp": {"host": "kept-host"}}})).should be_empty
-    end
 
-    it "rejects an empty host as missing" do
+      # rejects an empty host as missing
+      reset_spec_state
       errors = errors_for(%({"mail": {"adapter": "smtp", "smtp": {"host": ""}}}))
       field_messages(errors, "mail.smtp.host").should_not be_empty
-    end
 
-    it "ignores the rule when the adapter stays null (follows the file)" do
+      # ignores the rule when the adapter stays null (follows the file)
+      reset_spec_state
       errors_for(%({"mail": {"smtp": {"host": null}}})).should be_empty
-    end
 
-    it "allows the dev adapter outside production" do
+      # allows the dev adapter outside production
+      reset_spec_state
       errors_for(%({"mail": {"adapter": "dev"}})).should be_empty
     end
   end
 
   describe "artifact deployment rules" do
-    it "refuses any pinned artifact.storage.type — the adapter wires at boot" do
+    it "refuses any pinned artifact.storage.type and accepts a null type", tags: "db" do
       errors = errors_for(%({"artifact": {"storage": {"type": "s3"}}}))
       field_messages(errors, "artifact.storage.type").should_not be_empty
-    end
 
-    it "accepts a null storage type — the document never pins it" do
+      # accepts a null storage type — the document never pins it
+      reset_spec_state
       errors_for(%({"artifact": {"storage": {"type": null}}})).should be_empty
     end
 
@@ -205,33 +205,33 @@ describe Facet::SystemSettings::WriteGate do
     end
   end
 
-  describe "localization rules" do
-    it "accepts a loadable IANA timezone and an allowlisted language" do
+  describe "localization rules", tags: "db" do
+    it "validates localization timezone, language, and unset values" do
       errors_for(%({"localization": {"default_timezone": "Europe/Paris", "default_language": "en"}}))
         .should be_empty
-    end
 
-    it "accepts the auto sentinel for the timezone" do
+      # accepts the auto sentinel for the timezone
+      reset_spec_state
       errors_for(%({"localization": {"default_timezone": "auto"}})).should be_empty
-    end
 
-    it "refuses a timezone the runtime cannot load" do
+      # refuses a timezone the runtime cannot load
+      reset_spec_state
       errors = errors_for(%({"localization": {"default_timezone": "Bogus/Nowhere"}}))
       field_messages(errors, "localization.default_timezone").should_not be_empty
-    end
 
-    it "refuses a language outside the allowlist" do
+      # refuses a language outside the allowlist
+      reset_spec_state
       errors = errors_for(%({"localization": {"default_language": "xx"}}))
       field_messages(errors, "localization.default_language").should_not be_empty
-    end
 
-    it "ignores unset values (follow the file)" do
+      # ignores unset values (follow the file)
+      reset_spec_state
       errors_for(%({"localization": {"default_timezone": null, "default_language": null}})).should be_empty
     end
   end
 
-  describe "iam policy rules" do
-    it "accepts the enum values" do
+  describe "iam policy rules", tags: "db" do
+    it "enforces iam enum values and oidc_only provider requirements" do
       errors_for(%({
         "iam": {
           "mfa": {"type": "totp", "enforcement": "always"},
@@ -244,29 +244,29 @@ describe Facet::SystemSettings::WriteGate do
           "auth": {"mode": "hybrid"}
         }
       })).should be_empty
-    end
 
-    it "refuses a factor type outside none/totp" do
+      # refuses a factor type outside none/totp
+      reset_spec_state
       errors = errors_for(%({"iam": {"mfa": {"type": "sms"}}}))
       field_messages(errors, "iam.mfa.type").should_not be_empty
-    end
 
-    it "refuses an enforcement outside preferred/always" do
+      # refuses an enforcement outside preferred/always
+      reset_spec_state
       errors = errors_for(%({"iam": {"mfa": {"enforcement": "sometimes"}}}))
       field_messages(errors, "iam.mfa.enforcement").should_not be_empty
-    end
 
-    it "refuses an auth mode outside hybrid/oidc_only" do
+      # refuses an auth mode outside hybrid/oidc_only
+      reset_spec_state
       errors = errors_for(%({"iam": {"auth": {"mode": "passwords_only"}}}))
       field_messages(errors, "iam.auth.mode").should_not be_empty
-    end
 
-    it "refuses oidc_only with zero enabled providers" do
+      # refuses oidc_only with zero enabled providers
+      reset_spec_state
       errors = errors_for(%({"iam": {"auth": {"mode": "oidc_only"}}}))
       field_messages(errors, "iam.auth.mode").should_not be_empty
-    end
 
-    it "accepts oidc_only when one enabled provider document exists" do
+      # accepts oidc_only when one enabled provider document exists
+      reset_spec_state
       with_db do |db|
         Facet::Doctype::Seed.ensure_doctype(db, "iam", "OIDCProvider")
         handle = "sh_" + Facet::Util::ScriptHelpers.ulid
@@ -286,28 +286,28 @@ describe Facet::SystemSettings::WriteGate do
     end
   end
 
-  describe "iam.oidc.provision_roles" do
-    it "accepts an unset value and an empty list" do
+  describe "iam.oidc.provision_roles", tags: "db" do
+    it "validates iam.oidc.provision_roles list shape and live roles" do
       errors_for(%({"iam": {"oidc": {"provision_roles": null}}})).should be_empty
       errors_for(%({"iam": {"oidc": {"provision_roles": []}}})).should be_empty
-    end
 
-    it "accepts a list of live role references" do
+      # accepts a list of live role references
+      reset_spec_state
       with_db do |db|
         seed_test_roles(db)
         errors_for(%({"iam": {"oidc": {"provision_roles": ["iam.Roles.editor", "iam.Roles.viewer"]}}}))
           .should be_empty
       end
-    end
 
-    it "rejects a non-array and a non-string entry" do
+      # rejects a non-array and a non-string entry
+      reset_spec_state
       errors = errors_for(%({"iam": {"oidc": {"provision_roles": "iam.Roles.admin"}}}))
       errors.first.code.should eq("invalid_type")
       errors_for(%({"iam": {"oidc": {"provision_roles": ["iam.Roles.admin", 42]}}}))
         .should_not be_empty
-    end
 
-    it "refuses an entry that names no live iam.Roles document" do
+      # refuses an entry that names no live iam.Roles document
+      reset_spec_state
       with_db do |db|
         seed_test_roles(db)
         errors = errors_for(%({"iam": {"oidc": {"provision_roles": ["iam.Roles.employee"]}}}))
@@ -315,9 +315,9 @@ describe Facet::SystemSettings::WriteGate do
         messages.should_not be_empty
         messages.first.should contain("iam.Roles.employee")
       end
-    end
 
-    it "refuses a duplicated role" do
+      # refuses a duplicated role
+      reset_spec_state
       with_db do |db|
         seed_test_roles(db)
         errors = errors_for(%({"iam": {"oidc": {"provision_roles": ["iam.Roles.editor", "iam.Roles.editor"]}}}))
@@ -326,8 +326,8 @@ describe Facet::SystemSettings::WriteGate do
     end
   end
 
-  describe "production dev-adapter gate" do
-    it "refuses a dev switch under APP_ENV=production unless the file hatch is set" do
+  describe "production dev-adapter gate", tags: "db" do
+    it "gates dev adapter in production with the config file escape hatch" do
       previous = ENV["APP_ENV"]?
       ENV["APP_ENV"] = "production"
       begin
@@ -340,9 +340,9 @@ describe Facet::SystemSettings::WriteGate do
           ENV.delete("APP_ENV")
         end
       end
-    end
 
-    it "honors the file escape hatch with the same parity as the loader" do
+      # honors the file escape hatch with the same parity as the loader
+      reset_spec_state
       previous = ENV["APP_ENV"]?
       ENV["APP_ENV"] = "production"
       config = Facet::Config.instance

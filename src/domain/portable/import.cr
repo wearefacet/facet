@@ -13,15 +13,18 @@ require "../../doctype/composition"
 require "../../doctype/validation"
 require "../../doctype/script_validator"
 require "../../doctype/draft_target_check"
+require "../../doctype/seed"
 require "../../mutation/client"
 require "../../mutation/json_diff"
 require "../../grants/publish_tickets"
 require "../../hooks/definition"
 require "../../index"
 require "../../rbac"
+require "../../iam/roles"
 require "../../event"
 require "../../error"
 require "../../util/script_helpers"
+require "../../util/qualified_ref"
 require "../../document/projection_gucs"
 require "../../document/display_name"
 require "../../document/unique_constraint"
@@ -358,16 +361,23 @@ module Facet
           checked = Set(String).new
           documents.each_doctype do |source_qualified|
             target_qualified = Portable::Rewrite.leading_segment(source_qualified, rewrite_map)
-            next if checked.includes?(target_qualified)
-            domain_segment, _, doctype_segment = target_qualified.partition('.')
+            domain_segment, doctype_segment = Util::QualifiedRef.split_doctype(target_qualified)
             documents.each_document(source_qualified) do |doc|
-              next if checked.includes?(target_qualified)
               target_id = Portable::Rewrite.leading_segment(doc.id, rewrite_map)
+              anonymous_row = IAM.anonymous_role_row?(target_qualified, target_id, doc.entry.content)
+              next if checked.includes?(target_qualified) && !anonymous_row
               next if document_exists?(db, target_qualified, target_id)
-              unless RBAC::WriteEnforcer.authorize_create(db, domain_segment, doctype_segment, caller)
-                return Facet::ServiceError.new(403, "Forbidden — missing create on #{target_qualified}")
+              unless checked.includes?(target_qualified)
+                unless RBAC::WriteEnforcer.authorize_create(db, domain_segment, doctype_segment, caller)
+                  return Facet::ServiceError.new(403, "Forbidden — missing create on #{target_qualified}")
+                end
+                checked << target_qualified
               end
-              checked << target_qualified
+              if anonymous_row
+                if err = RBAC::RoleAuthority.anonymous_write_denial(caller)
+                  return err
+                end
+              end
             end
           end
           nil
@@ -883,6 +893,11 @@ module Facet
             # `target_qualified`, so a disagreeing definition would land
             # the inconsistent state the REST door cannot re-save.
             validate_bundle_identity!(definition, target_qualified)
+
+            # The seed corpus owns seeded/system doctype definitions. A
+            # bundle may re-declare one only with content that matches the
+            # canonical seed definition.
+            validate_seeded_doctype_unchanged!(target_qualified, rewritten)
 
             if fresh
               # Authoring gate before the first persist (B-302) — the same
@@ -1450,7 +1465,7 @@ module Facet
           source_file : String? = nil,
           actioner_id : String = ACTIONER_ID,
         ) : String
-          domain_segment, _, doctype_segment = target_qualified.partition('.')
+          domain_segment, doctype_segment = Util::QualifiedRef.split_doctype(target_qualified)
           # Authoring gate (B-277) — the same validators the document
           # pipeline runs on the RBAC-relevant doctypes. Runs before the
           # unique-constraint check, the same order `Document::Create`
@@ -1878,6 +1893,47 @@ module Facet
             "the doctype file name and the definition's domain and doctype fields must agree")
         end
 
+        # Seed-ownership gate on bundled definitions. The embedded seed
+        # corpus is the source of truth for seeded/system doctype
+        # definitions (`Doctype::Seed.seeded_doctype?`). A bundle that
+        # re-declares a seeded doctype must match the canonical seed
+        # definition: content identical to the seed passes (the `iam`
+        # fixture bundle re-declares `iam.Account`, `iam.LoginEvent`, and
+        # `iam.Roles` unchanged), and a bundle that restores the seed over
+        # drifted live data converges. Any other bundled definition is
+        # rejected with 422. Raises `ImportError`; the caller's transaction
+        # rolls the import back.
+        private def self.validate_seeded_doctype_unchanged!(
+          qualified : String,
+          new_content : JSON::Any,
+        ) : Nil
+          canonical = Doctype::Seed.canonical_definition_for(qualified)
+          return if canonical.nil?
+          return if same_definition?(JSON.parse(canonical), new_content)
+
+          raise ImportError.new(
+            422,
+            "#{qualified}: seeded/system doctype definitions are owned by the seed corpus and cannot be changed by import",
+          )
+        end
+
+        # True when two doctype definition contents describe the same
+        # definition. Canonical JSON equality is tried first (key order
+        # ignored); when it fails, both sides are round-tripped through
+        # `DoctypeDefinition` and compared canonically, so normalizable
+        # shape noise (default booleans, field order) between the authored
+        # seed shape and a bundle is ignored. An unparseable seed (e.g.
+        # `core.Domain`) answers from the raw comparison only.
+        private def self.same_definition?(a : JSON::Any, b : JSON::Any) : Bool
+          return true if content_identical?(a, b)
+
+          a_form = JSON.parse(Doctype::DoctypeDefinition.from_json(a.to_json).to_json)
+          b_form = JSON.parse(Doctype::DoctypeDefinition.from_json(b.to_json).to_json)
+          content_identical?(a_form, b_form)
+        rescue ArgumentError
+          false
+        end
+
         # Authoring gate on the import door (B-302). Runs the checks a
         # `Doctype::Create` save runs before it persists — schema
         # validation, script validation, the draft-target gate, and
@@ -2126,7 +2182,7 @@ module Facet
           target_qualified : String,
           doc_id : String,
         ) : Bool
-          domain_segment, _, doctype_segment = target_qualified.partition('.')
+          domain_segment, doctype_segment = Util::QualifiedRef.split_doctype(target_qualified)
           Util::Projections.exists?(db, domain_segment, doctype_segment, doc_id)
         end
 

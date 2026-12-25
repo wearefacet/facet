@@ -8,39 +8,6 @@ require "../support/http_helper"
 
 HTTPTest.init
 
-# A server-shaped connection-closure error (SQLSTATE 57P01,
-# `admin_shutdown`) with no constraint fields, built from the wire fields
-# the server sends. Terminating a live backend to produce the error is a
-# kernel race — the socket can close before the client reads the error
-# frame, and the pool then answers `DB::PoolRetryAttemptsExceeded` — so
-# the classification specs build the error directly.
-private def admin_shutdown_error : PQ::PQError
-  PQ::PQError.new([
-    PQ::Frame::ErrorResponse::Field.new(:severity, "FATAL", 'S'.ord.to_u8),
-    PQ::Frame::ErrorResponse::Field.new(:code, "57P01", 'C'.ord.to_u8),
-    PQ::Frame::ErrorResponse::Field.new(:message, "terminating connection due to administrator command", 'M'.ord.to_u8),
-  ])
-end
-
-# A real `DB::ConnectionLost` — the class the driver raises when a pooled
-# connection dies mid-statement (the server restarted under the request).
-# It wraps the socket `IO::Error` and carries no SQLSTATE. Built on a
-# throwaway standalone connection so the singleton spec pool is untouched:
-# the constructor closes the connection it wraps, and the pool discards a
-# closed resource on release.
-private def lost_connection_error : DB::ConnectionLost
-  raised = nil
-  db = db_open
-  begin
-    db.using_connection do |conn|
-      raised = DB::ConnectionLost.new(conn, cause: IO::EOFError.new("connection lost"))
-    end
-  ensure
-    db.close
-  end
-  raised.not_nil!
-end
-
 describe Facet::HTTP::Helpers do
   describe ".json_error" do
     it "returns a JSON string with error message" do
@@ -107,7 +74,7 @@ describe Facet::HTTP::Helpers do
     end
   end
 
-  describe ".canonical_doc_id" do
+  describe ".canonical_doc_id", tags: "db" do
     it "returns a bare id without checking out a primary connection" do
       cluster = Facet::Database::ClusterConfig.new(
         databases: [
@@ -137,7 +104,7 @@ describe Facet::HTTP::Helpers do
     end
   end
 
-  describe ".lock_chain" do
+  describe ".lock_chain", tags: "db" do
     it "uses the stored parent id and locks the parent and child" do
       with_temp_doctype("hr") do |db, domain, parent_dt|
         child_dt = "C#{unique_suffix(8)}"
@@ -216,7 +183,7 @@ describe Facet::HTTP::Helpers do
               'internal', 'request', $1, 1)
     SQL
 
-    it "is true for a real 23505 on idx_mutations_doc_id_idx" do
+    it "is true for a real 23505 on idx_mutations_doc_id_idx", tags: "db" do
       doc_id = "spec.idxconflict.#{unique_suffix(8)}"
       raised = nil
       with_db do |db|
@@ -243,7 +210,7 @@ describe Facet::HTTP::Helpers do
       Facet::HTTP::Helpers.mutation_write_conflict?(ex).should be_true
     end
 
-    it "is false for a 23505 on a different constraint" do
+    it "is false for a 23505 on a different constraint", tags: "db" do
       fixed_id = Facet::Util::ScriptHelpers.ulid
       doc_id = "spec.pkeyconflict.#{unique_suffix(8)}"
       raised = nil
@@ -308,7 +275,7 @@ describe Facet::HTTP::Helpers do
 
     # F09-N4: a pooled connection that died mid-statement carries no
     # SQLSTATE, so only the exception class names the outage.
-    it "maps a lost pooled connection (DB::ConnectionLost) to postgresql" do
+    it "maps a lost pooled connection (DB::ConnectionLost) to postgresql", tags: "db" do
       Facet::HTTP::Helpers.dependency_unavailable?(lost_connection_error).should eq("postgresql")
     end
 

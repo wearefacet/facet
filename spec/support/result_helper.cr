@@ -1,13 +1,36 @@
 # SPDX-License-Identifier: BUSL-1.1
 # Copyright (c) 2026 Amplitude Solutions Ltd
 
+require "../../src/doctype/update"
+require "../../src/doctype/create"
 # ── Result unwrapping helpers ────────────────────────────────────────────
 #
 # Shortcuts for asserting success or error on the union result types used
 # by Document::Create, Document::Action, etc.
 
 require "../../src/document/action"
+require "../../src/document/create"
 require "../../src/rbac"
+
+# Creates one document of the given doctype under `system` via
+# `Document::Create` and returns its projection id.
+def create_doc_via_service(db, domain : String, doctype : String, content : String) : String
+  res = Facet::Document::Create.call(db, domain, doctype, content, Facet::RBAC::AuthContext.system)
+  case res
+  in Facet::Document::Create::Result
+    res.projection.id
+  in Facet::ServiceError
+    raise "setup create failed for #{domain}.#{doctype}: #{res.message}"
+  end
+end
+
+# Generic service error helper for services without a typed result alias.
+def expect_service_error(result, status : Int32? = nil) : Facet::ServiceError
+  result.should be_a(Facet::ServiceError)
+  err = result.as(Facet::ServiceError)
+  err.status.should eq(status) if status
+  err
+end
 
 # Document::Create result helpers
 def expect_create_success(result : Facet::Document::Create::Result | Facet::ServiceError) : Facet::Document::Create::Result
@@ -87,4 +110,34 @@ def expect_update_error(result : Facet::Document::Update::Result | Facet::Servic
   err = result.as(Facet::ServiceError)
   err.status.should eq(status) if status
   err
+end
+
+# Returns the projection id of a successful document create, or fails.
+def result_created_id(result : Facet::Document::Create::Result | Facet::ServiceError) : String
+  case result
+  when Facet::Document::Create::Result
+    result.projection.id
+  else
+    fail "expected the create to succeed: #{result}"
+  end
+end
+
+# Asserts that a doctype create result is successful.
+def expect_doctype_create_success(result : Facet::Doctype::Create::Result | Facet::ServiceError) : Nil
+  case result
+  in Facet::Doctype::Create::Result
+    nil
+  in Facet::ServiceError
+    fail "Expected success, got #{result.status}: #{result.message} (#{result.details.try(&.to_json)})"
+  end
+end
+
+# Asserts that a doctype update result is successful.
+def expect_doctype_update_success(result : Facet::Doctype::Update::Result | Facet::ServiceError) : Nil
+  case result
+  in Facet::Doctype::Update::Result
+    nil
+  in Facet::ServiceError
+    fail "Expected success, got #{result.status}: #{result.message} (#{result.details.try(&.to_json)})"
+  end
 end

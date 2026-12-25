@@ -6,6 +6,7 @@ require "../database"
 require "../util/script_helpers"
 require "../artifact/uploader"
 require "../artifact/store"
+require "../jobs/handler"
 
 module Facet
   module ImportExport
@@ -91,6 +92,38 @@ module Facet
           Put.new(artifact_id: artifact_id, path: path, size: size)
         rescue ex
           Artifact::Uploader.delete(path_uploaded) if path_uploaded
+          raise ex
+        end
+      end
+
+      # Spools one stored artifact to a fresh temp file and returns its
+      # path. A missing or pruned artifact is a crash-class defect (the
+      # grace window outlives the job's queue wait by far) and raises
+      # `Jobs::JobError`. *label* names the consumed object in the error;
+      # *prefix* names the temp file.
+      def self.spool(
+        db : DB::Connection,
+        artifact_id : String,
+        *,
+        prefix : String,
+        label : String,
+      ) : String
+        artifact = Artifact::Store.find_artifact(db, artifact_id)
+        raise Jobs::JobError.new("#{label} artifact #{artifact_id} is gone") if artifact.nil? || artifact.deleted_at
+
+        path = File.tempname(prefix)
+        begin
+          io = Artifact::Uploader.open(artifact.path)
+          begin
+            File.open(path, "wb") do |file|
+              IO.copy(io, file)
+            end
+          ensure
+            io.close
+          end
+          path
+        rescue ex
+          File.delete?(path)
           raise ex
         end
       end

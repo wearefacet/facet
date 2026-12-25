@@ -13,39 +13,34 @@ module Facet
       end
 
       describe "#validate" do
-        fd = FieldDefinition.new(type: StringType.new)
-
-        it "passes for string values" do
+        it "checks scalars, patterns, and length bounds" do
+          # checks scalar input by case
+          # passes for string values
           errors = [] of Facet::ValidationError
-          subject.validate(JSON::Any.new("hello"), fd, "name", errors)
+          subject.validate(JSON::Any.new("hello"), FieldDefinition.new(type: StringType.new), "name", errors)
           errors.should be_empty
-        end
 
-        it "rejects non-string values" do
+          # rejects non-string values
           errors = [] of Facet::ValidationError
-          subject.validate(JSON::Any.new(42), fd, "name", errors)
+          subject.validate(JSON::Any.new(42), FieldDefinition.new(type: StringType.new), "name", errors)
           errors.map(&.message).should eq(["must be a string"])
-        end
 
-        it "rejects boolean values" do
+          # rejects boolean values
           errors = [] of Facet::ValidationError
-          subject.validate(JSON::Any.new(true), fd, "active", errors)
+          subject.validate(JSON::Any.new(true), FieldDefinition.new(type: StringType.new), "active", errors)
           errors.map(&.message).should eq(["must be a string"])
-        end
 
-        it "rejects array values" do
+          # rejects array values
           errors = [] of Facet::ValidationError
-          subject.validate(JSON.parse(%(["a", "b"])), fd, "tags", errors)
+          subject.validate(JSON.parse(%(["a", "b"])), FieldDefinition.new(type: StringType.new), "tags", errors)
           errors.map(&.message).should eq(["must be a string"])
-        end
 
-        it "rejects null values" do
+          # rejects null values
           errors = [] of Facet::ValidationError
-          subject.validate(JSON::Any.new(nil), fd, "name", errors)
+          subject.validate(JSON::Any.new(nil), FieldDefinition.new(type: StringType.new), "name", errors)
           errors.map(&.message).should eq(["must be a string"])
-        end
 
-        it "validates pattern when present" do
+          # validates pattern when present
           fd_with_pattern = FieldDefinition.new(type: StringType.new, pattern: "^[a-z]+$")
           errors = [] of Facet::ValidationError
           subject.validate(JSON::Any.new("hello"), fd_with_pattern, "slug", errors)
@@ -54,11 +49,11 @@ module Facet
           errors = [] of Facet::ValidationError
           subject.validate(JSON::Any.new("Hello123"), fd_with_pattern, "slug", errors)
           errors.map(&.message).should eq(["does not match pattern '^[a-z]+$'"])
-        end
 
-        # B-57: min/max are length bounds for text types — declared but
-        # inert constraints are the silent-success class.
-        it "rejects a value shorter than the declared min" do
+          # B-57: min/max are length bounds for text types — declared but
+          # inert constraints are the silent-success class.
+          # enforces length bounds by case
+          # rejects a value shorter than the declared min
           fd_with_min = FieldDefinition.new(type: StringType.new, min: 2)
           errors = [] of Facet::ValidationError
           subject.validate(JSON::Any.new("a"), fd_with_min, "code", errors)
@@ -66,23 +61,24 @@ module Facet
           errors[0].message.should eq("must be at least 2 characters")
           errors[0].code.should eq("out_of_range")
           errors[0].params.should eq({"value" => "a", "min" => "2"})
-        end
 
-        it "rejects a value longer than the declared max" do
+          # rejects a value longer than the declared max
           fd_with_max = FieldDefinition.new(type: StringType.new, max: 4)
           errors = [] of Facet::ValidationError
           subject.validate(JSON::Any.new("abcde"), fd_with_max, "code", errors)
           errors.size.should eq(1)
           errors[0].message.should eq("must be at most 4 characters")
           errors[0].code.should eq("out_of_range")
-        end
+          errors[0].params.should eq({"value" => "abcde", "max" => "4"})
 
-        it "passes boundary values" do
           fd_bounded = FieldDefinition.new(type: StringType.new, min: 2, max: 4)
+
+          # passes boundary values: minimum
           errors = [] of Facet::ValidationError
           subject.validate(JSON::Any.new("ab"), fd_bounded, "code", errors)
           errors.should be_empty
 
+          # passes boundary values: maximum
           errors = [] of Facet::ValidationError
           subject.validate(JSON::Any.new("abcd"), fd_bounded, "code", errors)
           errors.should be_empty

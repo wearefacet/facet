@@ -27,48 +27,6 @@ module Facet::Doctype
       defn.qualified_name.should eq("production.WorkOrder")
     end
 
-    it "rejects doctype starting with a digit" do
-      json = %({ "doctype": "1BadOrder", "domain": "production" })
-      expect_raises(JSON::ParseException, /CamelCase/) do
-        DoctypeDefinition.from_json(json)
-      end
-    end
-
-    it "rejects doctype with lowercase start" do
-      json = %({ "doctype": "workOrder", "domain": "production" })
-      expect_raises(JSON::ParseException, /CamelCase/) do
-        DoctypeDefinition.from_json(json)
-      end
-    end
-
-    it "rejects domain starting with uppercase" do
-      json = %({ "doctype": "WorkOrder", "domain": "Production" })
-      expect_raises(JSON::ParseException, /lowercase/) do
-        DoctypeDefinition.from_json(json)
-      end
-    end
-
-    it "rejects missing doctype" do
-      json = %({ "domain": "production" })
-      expect_raises(JSON::ParseException, /Missing required field 'doctype'/) do
-        DoctypeDefinition.from_json(json)
-      end
-    end
-
-    it "rejects missing domain" do
-      json = %({ "doctype": "WorkOrder" })
-      expect_raises(JSON::ParseException, /Missing required field 'domain'/) do
-        DoctypeDefinition.from_json(json)
-      end
-    end
-
-    it "rejects invalid schema_version" do
-      json = %({ "doctype": "WorkOrder", "domain": "production", "schema_version": 0 })
-      expect_raises(JSON::ParseException, />= 1/) do
-        DoctypeDefinition.from_json(json)
-      end
-    end
-
     # ── aggregate_root / member_of ──────────────────────────────────
 
     it "parses an aggregate_root doctype" do
@@ -95,7 +53,44 @@ module Facet::Doctype
       defn.child_doctype?.should be_true
     end
 
-    it "rejects invalid member_of format" do
+    it "rejects invalid identity fields by case" do
+      # Case: rejects doctype starting with a digit
+      json = %({ "doctype": "1BadOrder", "domain": "production" })
+      expect_raises(JSON::ParseException, /CamelCase/) do
+        DoctypeDefinition.from_json(json)
+      end
+
+      # Case: rejects doctype with lowercase start
+      json = %({ "doctype": "workOrder", "domain": "production" })
+      expect_raises(JSON::ParseException, /CamelCase/) do
+        DoctypeDefinition.from_json(json)
+      end
+
+      # Case: rejects domain starting with uppercase
+      json = %({ "doctype": "WorkOrder", "domain": "Production" })
+      expect_raises(JSON::ParseException, /lowercase/) do
+        DoctypeDefinition.from_json(json)
+      end
+
+      # Case: rejects missing doctype
+      json = %({ "domain": "production" })
+      expect_raises(JSON::ParseException, /Missing required field 'doctype'/) do
+        DoctypeDefinition.from_json(json)
+      end
+
+      # Case: rejects missing domain
+      json = %({ "doctype": "WorkOrder" })
+      expect_raises(JSON::ParseException, /Missing required field 'domain'/) do
+        DoctypeDefinition.from_json(json)
+      end
+
+      # Case: rejects invalid schema_version
+      json = %({ "doctype": "WorkOrder", "domain": "production", "schema_version": 0 })
+      expect_raises(JSON::ParseException, />= 1/) do
+        DoctypeDefinition.from_json(json)
+      end
+
+      # Case: rejects invalid member_of format
       json = %({ "doctype": "Operation", "domain": "production", "member_of": "workOrder" })
       expect_raises(JSON::ParseException, /CamelCase/) do
         DoctypeDefinition.from_json(json)
@@ -139,9 +134,22 @@ module Facet::Doctype
       defn.surface.should be_nil
     end
 
-    it "still answers 422 when an optional string carries the wrong type" do
+    it "rejects invalid optional scalar values by case" do
+      # Case: still answers 422 when an optional string carries the wrong type
       json = %({ "doctype": "WorkOrder", "domain": "production", "icon": 42 })
       expect_raises(JSON::ParseException, /'icon' must be a string/) do
+        DoctypeDefinition.from_json(json)
+      end
+
+      # Case: rejects a non-string label
+      json = %({ "doctype": "WorkOrder", "domain": "production", "label": 5 })
+      expect_raises(JSON::ParseException, /'label' must be a string/) do
+        DoctypeDefinition.from_json(json)
+      end
+
+      # Case: rejects a non-string doctype color
+      json = %({ "doctype": "WorkOrder", "domain": "production", "color": 5 })
+      expect_raises(JSON::ParseException, /color must be a string/) do
         DoctypeDefinition.from_json(json)
       end
     end
@@ -176,40 +184,21 @@ module Facet::Doctype
       defn.actions["release"].args["comment"].type.type_name.should eq("string")
     end
 
-    it "rejects reserved action names" do
-      json = %({
-        "doctype": "WorkOrder",
-        "domain": "production",
-        "actions": {
-          "validate": { "args": {} }
-        }
-      })
+    it "rejects reserved action names by case" do
+      # Case: rejects reserved action names
+      json = %({ "doctype": "WorkOrder", "domain": "production", "actions": { "validate": { "args": {} } } })
       expect_raises(JSON::ParseException, /reserved/) do
         DoctypeDefinition.from_json(json)
       end
-    end
 
-    it "rejects create action" do
-      json = %({
-        "doctype": "WorkOrder",
-        "domain": "production",
-        "actions": {
-          "create": { "args": {} }
-        }
-      })
+      # Case: rejects create action
+      json = %({ "doctype": "WorkOrder", "domain": "production", "actions": { "create": { "args": {} } } })
       expect_raises(JSON::ParseException, /reserved/) do
         DoctypeDefinition.from_json(json)
       end
-    end
 
-    it "rejects update action" do
-      json = %({
-        "doctype": "WorkOrder",
-        "domain": "production",
-        "actions": {
-          "update": { "args": {} }
-        }
-      })
+      # Case: rejects update action
+      json = %({ "doctype": "WorkOrder", "domain": "production", "actions": { "update": { "args": {} } } })
       expect_raises(JSON::ParseException, /reserved/) do
         DoctypeDefinition.from_json(json)
       end
@@ -217,22 +206,14 @@ module Facet::Doctype
 
     # ── Display / icon ────────────────────────────────────────────────
 
-    it "parses an optional label" do
-      json = %({
-        "doctype": "CompanyMembership",
-        "domain": "crm",
-        "label": "Membership"
-      })
+    it "checks optional label parser and serializer cases" do
+      # Case: parses an optional label
+      json = %({ "doctype": "CompanyMembership", "domain": "crm", "label": "Membership" })
       defn = DoctypeDefinition.from_json(json)
       defn.label.should eq("Membership")
-    end
 
-    it "round-trips label through to_json when present" do
-      json = %({
-        "doctype": "CompanyMembership",
-        "domain": "crm",
-        "label": "Membership"
-      })
+      # Case: round-trips label through to_json when present
+      json = %({ "doctype": "CompanyMembership", "domain": "crm", "label": "Membership" })
       defn = DoctypeDefinition.from_json(json)
       serialized = defn.to_json
       serialized.should contain("\"label\":\"Membership\"")
@@ -244,29 +225,14 @@ module Facet::Doctype
       defn.to_json.should_not contain("\"label\"")
     end
 
-    it "rejects a non-string label" do
-      json = %({ "doctype": "WorkOrder", "domain": "production", "label": 5 })
-      expect_raises(JSON::ParseException, /'label' must be a string/) do
-        DoctypeDefinition.from_json(json)
-      end
-    end
-
-    it "parses an optional icon identifier" do
-      json = %({
-        "doctype": "WorkOrder",
-        "domain": "production",
-        "icon": "wrench"
-      })
+    it "checks optional icon parser and serializer cases" do
+      # Case: parses an optional icon identifier
+      json = %({ "doctype": "WorkOrder", "domain": "production", "icon": "wrench" })
       defn = DoctypeDefinition.from_json(json)
       defn.icon.should eq("wrench")
-    end
 
-    it "round-trips icon through to_json when present" do
-      json = %({
-        "doctype": "WorkOrder",
-        "domain": "production",
-        "icon": "building-2"
-      })
+      # Case: round-trips icon through to_json when present
+      json = %({ "doctype": "WorkOrder", "domain": "production", "icon": "building-2" })
       defn = DoctypeDefinition.from_json(json)
       serialized = defn.to_json
       serialized.should contain("\"icon\":\"building-2\"")
@@ -280,22 +246,14 @@ module Facet::Doctype
 
     # ── plural_label / sensitive ──────────────────────────────────────
 
-    it "parses an optional plural_label" do
-      json = %({
-        "doctype": "Contact",
-        "domain": "crm",
-        "plural_label": "contacts"
-      })
+    it "checks optional plural label parser and serializer cases" do
+      # Case: parses an optional plural_label
+      json = %({ "doctype": "Contact", "domain": "crm", "plural_label": "contacts" })
       defn = DoctypeDefinition.from_json(json)
       defn.plural_label.should eq("contacts")
-    end
 
-    it "round-trips plural_label through to_json when present" do
-      json = %({
-        "doctype": "CompanyMembership",
-        "domain": "crm",
-        "plural_label": "company memberships"
-      })
+      # Case: round-trips plural_label through to_json when present
+      json = %({ "doctype": "CompanyMembership", "domain": "crm", "plural_label": "company memberships" })
       defn = DoctypeDefinition.from_json(json)
       serialized = defn.to_json
       serialized.should contain("\"plural_label\":\"company memberships\"")
@@ -309,22 +267,14 @@ module Facet::Doctype
 
     # ── doctype-level color ─────────────────────────────────────────
 
-    it "parses a doctype-level color" do
-      json = %({
-        "doctype": "DocType",
-        "domain": "core",
-        "color": "#1565C0"
-      })
+    it "checks doctype color parser and serializer cases" do
+      # Case: parses a doctype-level color
+      json = %({ "doctype": "DocType", "domain": "core", "color": "#1565C0" })
       defn = DoctypeDefinition.from_json(json)
       defn.color.should eq("#1565C0")
-    end
 
-    it "round-trips a doctype-level color through to_json" do
-      json = %({
-        "doctype": "DocType",
-        "domain": "core",
-        "color": "#1565C0"
-      })
+      # Case: round-trips a doctype-level color through to_json
+      json = %({ "doctype": "DocType", "domain": "core", "color": "#1565C0" })
       defn = DoctypeDefinition.from_json(json)
       defn.to_json.should contain("\"color\":\"#1565C0\"")
       roundtrip = DoctypeDefinition.from_json(defn.to_json)
@@ -338,85 +288,52 @@ module Facet::Doctype
       defn.to_json.should_not contain("\"color\"")
     end
 
-    it "rejects a non-string doctype color" do
-      json = %({ "doctype": "WorkOrder", "domain": "production", "color": 5 })
-      expect_raises(JSON::ParseException, /color must be a string/) do
-        DoctypeDefinition.from_json(json)
-      end
-    end
-
-    it "defaults sensitive to false when absent" do
+    it "checks sensitive flag parser and serializer cases" do
+      # Case: defaults sensitive to false when absent
       json = %({ "doctype": "WorkOrder", "domain": "production" })
+      defn = DoctypeDefinition.from_json(json)
+      defn.sensitive.should be_false
+      defn.to_json.should_not contain("\"sensitive\"")
+
+      # Case: parses and round-trips sensitive when true
+      json = %({ "doctype": "Contact", "domain": "crm", "sensitive": true })
+      defn = DoctypeDefinition.from_json(json)
+      defn.sensitive.should be_true
+      serialized = defn.to_json
+      serialized.should contain("\"sensitive\":true")
+
+      # Case: treats sensitive: false as absent on the wire
+      json = %({ "doctype": "Contact", "domain": "crm", "sensitive": false })
       defn = DoctypeDefinition.from_json(json)
       defn.sensitive.should be_false
       defn.to_json.should_not contain("\"sensitive\"")
     end
 
-    it "omits field tags from to_json when unset" do
-      json = %({
-        "doctype": "WorkOrder",
-        "domain": "production",
-        "fields": {
-          "code": { "type": "string" }
-        }
-      })
+    it "checks field tag parser and serializer cases" do
+      # Case: omits field tags from to_json when unset
+      json = %({ "doctype": "WorkOrder", "domain": "production", "fields": { "code": { "type": "string" } } })
       defn = DoctypeDefinition.from_json(json)
       defn.fields["code"].tags.should be_nil
       defn.to_json.should_not contain("\"tags\"")
-    end
 
-    it "round-trips field tags through to_json when present" do
-      json = %({
-        "doctype": "WorkOrder",
-        "domain": "production",
-        "fields": {
-          "salary": { "type": "money", "tags": ["confidential"] }
-        }
-      })
+      # Case: round-trips field tags through to_json when present
+      json = %({ "doctype": "WorkOrder", "domain": "production", "fields": { "salary": { "type": "money", "tags": ["confidential"] } } })
       defn = DoctypeDefinition.from_json(json)
       defn.fields["salary"].tags.should eq(["confidential"])
       defn.to_json.should contain("\"tags\":[\"confidential\"]")
     end
 
-    it "parses and round-trips sensitive when true" do
-      json = %({
-        "doctype": "Contact",
-        "domain": "crm",
-        "sensitive": true
-      })
-      defn = DoctypeDefinition.from_json(json)
-      defn.sensitive.should be_true
-      serialized = defn.to_json
-      serialized.should contain("\"sensitive\":true")
-    end
-
-    it "treats sensitive: false as absent on the wire" do
-      json = %({
-        "doctype": "Contact",
-        "domain": "crm",
-        "sensitive": false
-      })
-      defn = DoctypeDefinition.from_json(json)
-      defn.sensitive.should be_false
-      defn.to_json.should_not contain("\"sensitive\"")
-    end
-
     # ── nav_visible ──────────────────────────────────────────────────
 
-    it "defaults nav_visible to false when absent" do
+    it "checks nav_visible parser and serializer cases" do
+      # Case: defaults nav_visible to false when absent
       json = %({ "doctype": "WorkOrder", "domain": "production" })
       defn = DoctypeDefinition.from_json(json)
       defn.nav_visible.should be_false
       defn.to_json.should_not contain("\"nav_visible\"")
-    end
 
-    it "parses and round-trips nav_visible when true" do
-      json = %({
-        "doctype": "CompanyMembership",
-        "domain": "crm",
-        "member_of": "Company",
-        "nav_visible": true
-      })
+      # Case: parses and round-trips nav_visible when true
+      json = %({ "doctype": "CompanyMembership", "domain": "crm", "member_of": "Company", "nav_visible": true })
       defn = DoctypeDefinition.from_json(json)
       defn.nav_visible.should be_true
       serialized = defn.to_json
@@ -526,7 +443,7 @@ module Facet::Doctype
     # `eq`, so the derived metadata advertises them whenever `eq` is
     # declared — the frontend filter bar mirrors exactly this set.
     describe "derived operators" do
-      it "advertises in on an enum field and keeps the declaration order" do
+      it "derives and stamps in/ne operators from filters" do
         fd = FieldDefinition.from_json(
           %({"type": "enum", "values": ["a", "b"], "filters": ["comparison", "text_search"]}))
         fd.operators.should eq([
@@ -534,15 +451,11 @@ module Facet::Doctype
           Operator::Lt, Operator::Lte, Operator::Between, Operator::In,
           Operator::Match, Operator::StartsWith,
         ])
-      end
-
-      it "advertises in on an enum field that declares equality" do
+        # advertises in on an enum field that declares equality
         fd = FieldDefinition.from_json(
           %({"type": "enum", "values": ["a", "b"], "filters": ["equality"]}))
         fd.operators.should eq([Operator::Eq, Operator::In])
-      end
-
-      it "advertises ne and in on boolean and reference fields that declare equality" do
+        # advertises ne and in on boolean and reference fields that declare equality
         boolean_fd = FieldDefinition.from_json(%({"type": "boolean", "filters": ["equality"]}))
         boolean_fd.operators.should eq([Operator::Eq, Operator::Ne])
 
@@ -551,9 +464,7 @@ module Facet::Doctype
         reference_fd = FieldDefinition.from_json(
           %({"type": "reference", "doctype": "iam.Account", "filters": ["equality"]}))
         reference_fd.operators.should eq([Operator::Eq, Operator::Ne, Operator::In])
-      end
-
-      it "does not advertise in on a boolean, range, container or money field" do
+        # does not advertise in on a boolean, range, container or money field
         # A two-state field serves equality only; the other families have
         # their own set operators (`contains` / `overlaps`).
         boolean_fd = FieldDefinition.from_json(%({"type": "boolean", "filters": ["equality"]}))
@@ -564,9 +475,7 @@ module Facet::Doctype
 
         period_fd = FieldDefinition.from_json(%({"type": "period", "filters": ["interval"]}))
         period_fd.operators.should_not contain(Operator::In)
-      end
-
-      it "does not advertise in from a bare comparison capability alone" do
+        # does not advertise in from a bare comparison capability alone
         # `in` is not part of the `comparison` family — the metadata offers
         # it only through the type supplements (enum, reference) or a field
         # that carries it from the backend-stamped set.
@@ -574,20 +483,14 @@ module Facet::Doctype
           %({"type": "string", "filters": ["comparison"]}))
         string_fd.operators.should_not contain(Operator::In)
         string_fd.operators.should contain(Operator::Ne)
-      end
-
-      it "keeps the empty set for a field with no declared filters" do
+        # keeps the empty set for a field with no declared filters
         fd = FieldDefinition.from_json(%({"type": "enum", "values": ["a"]}))
         fd.operators.should be_empty
-      end
-
-      it "parses the in suffix" do
+        # parses the in suffix
         Operator.parse_suffix("__in").should eq(Operator::In)
         Operator.parse("in").should eq(Operator::In)
         Operator::In.suffix.should eq("__in")
-      end
-
-      it "stamps in onto raw definition content like the struct derivation" do
+        # stamps in onto raw definition content like the struct derivation
         raw = JSON.parse(%({
           "doctype": "WorkOrder",
           "domain": "production",
@@ -632,29 +535,17 @@ module Facet::Doctype
       field.min.should eq(1_i64)
     end
 
-    it "parses a datetime field and derives the comparison operator family" do
-      json = %({
-        "doctype": "WorkOrder",
-        "domain": "production",
-        "fields": {
-          "due_at": { "type": "datetime", "filters": ["comparison"] }
-        }
-      })
+    it "parses datetime comparison operator cases" do
+      # Case: parses a datetime field and derives the comparison operator family
+      json = %({ "doctype": "WorkOrder", "domain": "production", "fields": { "due_at": { "type": "datetime", "filters": ["comparison"] } } })
       defn = DoctypeDefinition.from_json(json)
       field = defn.fields["due_at"]
       field.type.not_nil!.type_name.should eq("datetime")
       # `comparison` fans out to the full filter family.
       field.operators.should eq([Operator::Eq, Operator::Ne, Operator::Gt, Operator::Gte, Operator::Lt, Operator::Lte, Operator::Between])
-    end
 
-    it "parses a datetime field and derives the between operator from comparison" do
-      json = %({
-        "doctype": "WorkOrder",
-        "domain": "production",
-        "fields": {
-          "due_at": { "type": "datetime", "filters": ["comparison"] }
-        }
-      })
+      # Case: parses a datetime field and derives the between operator from comparison
+      json = %({ "doctype": "WorkOrder", "domain": "production", "fields": { "due_at": { "type": "datetime", "filters": ["comparison"] } } })
       defn = DoctypeDefinition.from_json(json)
       field = defn.fields["due_at"]
       # `comparison` includes `between` in its derived family.
@@ -970,40 +861,26 @@ module Facet::Doctype
 
     # ── Unknown top-level keys ──────────────────────────────────────
 
-    it "rejects unknown top-level keys" do
-      json = %({
-        "doctype": "WorkOrder",
-        "domain": "production",
-        "colour": "#1565C0"
-      })
+    it "rejects unknown top-level keys by case" do
+      # Case: rejects unknown top-level keys
+      json = %({ "doctype": "WorkOrder", "domain": "production", "colour": "#1565C0" })
       ex = expect_raises(JSON::ParseException, /Unknown key\(s\) in doctype definition/) do
         DoctypeDefinition.from_json(json)
       end
       ex.message.not_nil!.should contain("'colour'")
-    end
 
-    it "names every unknown top-level key in the rejection" do
-      json = %({
-        "doctype": "WorkOrder",
-        "domain": "production",
-        "totally_bogus_key": 1,
-        "colour": "#1565C0"
-      })
+      # Case: names every unknown top-level key in the rejection
+      json = %({ "doctype": "WorkOrder", "domain": "production", "totally_bogus_key": 1, "colour": "#1565C0" })
       ex = expect_raises(JSON::ParseException, /Unknown key/) do
         DoctypeDefinition.from_json(json)
       end
       ex.message.not_nil!.should contain("'colour'")
       ex.message.not_nil!.should contain("'totally_bogus_key'")
-    end
 
-    it "rejects unknown top-level keys before any value parsing" do
+      # Case: rejects unknown top-level keys before any value parsing
       # A typo'd key must surface as unknown-key, not as a downstream
       # type error on the value it carries.
-      json = %({
-        "doctype": "WorkOrder",
-        "domain": "production",
-        "sensative": "yes"
-      })
+      json = %({ "doctype": "WorkOrder", "domain": "production", "sensative": "yes" })
       ex = expect_raises(JSON::ParseException, /'sensative'/) do
         DoctypeDefinition.from_json(json)
       end
@@ -1012,256 +889,111 @@ module Facet::Doctype
 
     # ── Unknown nested keys (B-13) ──────────────────────────────────
 
-    it "rejects an unknown key inside a field definition, naming the field" do
-      json = %({
-        "doctype": "WorkOrder",
-        "domain": "production",
-        "fields": {
-          "name": { "type": "string", "reqired": true }
-        }
-      })
+    it "rejects unknown keys inside nested containers and reports precision and round-trip cases" do
+      json = %({ "doctype": "WorkOrder", "domain": "production", "fields": { "name": { "type": "string", "reqired": true } } })
       ex = expect_raises(DefinitionError, /Unknown key\(s\) in field 'name'/) do
         DoctypeDefinition.from_json(json)
       end
       ex.message.not_nil!.should contain("'reqired'")
       ex.message.not_nil!.should contain("(did you mean 'required'?)")
-    end
-
-    it "names the nested property path inside a field definition" do
-      json = %({
-        "doctype": "WorkOrder",
-        "domain": "production",
-        "fields": {
-          "address": {
-            "type": "object",
-            "properties": {
-              "city": { "type": "string", "requird": true }
-            }
-          }
-        }
-      })
+      # names the nested property path inside a field definition
+      json = %({ "doctype": "WorkOrder", "domain": "production", "fields": { "address": { "type": "object", "properties": { "city": { "type": "string", "requird": true } } } } })
       ex = expect_raises(DefinitionError, /field 'address\.properties\.city'/) do
         DoctypeDefinition.from_json(json)
       end
       ex.message.not_nil!.should contain("'requird'")
-    end
-
-    it "names the items path for unknown keys inside an array field" do
-      json = %({
-        "doctype": "WorkOrder",
-        "domain": "production",
-        "fields": {
-          "tags": { "type": "array", "items": { "type": "string", "unique_key": true } }
-        }
-      })
+      # names the items path for unknown keys inside an array field
+      json = %({ "doctype": "WorkOrder", "domain": "production", "fields": { "tags": { "type": "array", "items": { "type": "string", "unique_key": true } } } })
       ex = expect_raises(DefinitionError, /field 'tags\.items'/) do
         DoctypeDefinition.from_json(json)
       end
       ex.message.not_nil!.should contain("'unique_key'")
-    end
-
-    it "names the values path for unknown keys inside a dictionary field" do
-      json = %({
-        "doctype": "WorkOrder",
-        "domain": "production",
-        "fields": {
-          "prices": { "type": "dictionary", "values": { "type": "money", "curncy": "EUR" } }
-        }
-      })
+      # names the values path for unknown keys inside a dictionary field
+      json = %({ "doctype": "WorkOrder", "domain": "production", "fields": { "prices": { "type": "dictionary", "values": { "type": "money", "curncy": "EUR" } } } })
       ex = expect_raises(DefinitionError, /field 'prices\.values'/) do
         DoctypeDefinition.from_json(json)
       end
       ex.message.not_nil!.should contain("'curncy'")
       ex.message.not_nil!.should contain("(did you mean 'currency'?)")
-    end
-
-    it "rejects a non-object nested container with a definition error, not a crash" do
-      # `items` of a scalar shape would otherwise surface as a bare
-      # RuntimeError / TypeCastError — an HTTP 500.
-      json = %({
-        "doctype": "WorkOrder",
-        "domain": "production",
-        "fields": {
-          "tags": { "type": "array", "items": "string" }
-        }
-      })
-      ex = expect_raises(DefinitionError, /field 'tags\.items' must be a JSON object/) do
-        DoctypeDefinition.from_json(json)
-      end
-      ex.message.not_nil!.should contain("string")
-    end
-
-    it "rejects an unknown key inside an enum value entry" do
-      json = %({
-        "doctype": "WorkOrder",
-        "domain": "production",
-        "fields": {
-          "status": {
-            "type": "enum",
-            "values": [
-              { "key": "open", "colour": "#FF0000" },
-              { "key": "closed" }
-            ]
-          }
-        }
-      })
+      # rejects an unknown key inside an enum value entry
+      json = %({ "doctype": "WorkOrder", "domain": "production", "fields": { "status": { "type": "enum", "values": [{ "key": "open", "colour": "#FF0000" }, { "key": "closed" }] } } })
       ex = expect_raises(DefinitionError, /field 'status'\.values\[0\]/) do
         DoctypeDefinition.from_json(json)
       end
       ex.message.not_nil!.should contain("'colour'")
-    end
-
-    it "rejects an unknown key inside an action definition, naming the action" do
-      json = %({
-        "doctype": "WorkOrder",
-        "domain": "production",
-        "fields": { "name": { "type": "string" } },
-        "actions": {
-          "approve": { "args": {}, "when": "always" }
-        }
-      })
+      # rejects an unknown key inside an action definition, naming the action
+      json = %({ "doctype": "WorkOrder", "domain": "production", "fields": { "name": { "type": "string" } }, "actions": { "approve": { "args": {}, "when": "always" } } })
       ex = expect_raises(DefinitionError, /Unknown key\(s\) in action 'approve'/) do
         DoctypeDefinition.from_json(json)
       end
       ex.message.not_nil!.should contain("'when'")
-    end
-
-    it "rejects an unknown key inside an action argument, naming the path" do
-      json = %({
-        "doctype": "WorkOrder",
-        "domain": "production",
-        "fields": { "name": { "type": "string" } },
-        "actions": {
-          "approve": { "args": { "note": { "type": "string", "reqired": true } } }
-        }
-      })
+      # rejects an unknown key inside an action argument, naming the path
+      json = %({ "doctype": "WorkOrder", "domain": "production", "fields": { "name": { "type": "string" } }, "actions": { "approve": { "args": { "note": { "type": "string", "reqired": true } } } } })
       ex = expect_raises(DefinitionError, /action 'approve'\.args\.note/) do
         DoctypeDefinition.from_json(json)
       end
       ex.message.not_nil!.should contain("'reqired'")
-    end
-
-    it "rejects a non-object args container with a definition error, not a crash" do
-      json = %({
-        "doctype": "WorkOrder",
-        "domain": "production",
-        "fields": { "name": { "type": "string" } },
-        "actions": {
-          "approve": { "args": ["note"] }
-        }
-      })
-      expect_raises(DefinitionError, /action 'approve'\.args must be an object/) do
-        DoctypeDefinition.from_json(json)
-      end
-    end
-
-    it "rejects an unknown key inside a named scope" do
-      json = %({
-        "doctype": "WorkOrder",
-        "domain": "production",
-        "fields": { "owner_id": { "type": "reference", "doctype": "iam.Account" } },
-        "scopes": {
-          "mine": { "where": { "owner_id": "$self" }, "filter": "x" }
-        }
-      })
+      # rejects an unknown key inside a named scope
+      json = %({ "doctype": "WorkOrder", "domain": "production", "fields": { "owner_id": { "type": "reference", "doctype": "iam.Account" } }, "scopes": { "mine": { "where": { "owner_id": "$self" }, "filter": "x" } } })
       ex = expect_raises(DefinitionError, /Unknown key\(s\) in scope 'mine'/) do
         DoctypeDefinition.from_json(json)
       end
       ex.message.not_nil!.should contain("'filter'")
-    end
-
-    it "rejects an unknown key inside a children entry" do
-      json = %({
-        "doctype": "WorkOrder",
-        "domain": "production",
-        "aggregate_root": true,
-        "fields": { "name": { "type": "string" } },
-        "children": {
-          "operations": { "doctype": "Operation", "on_delete": "cascade" }
-        }
-      })
+      # rejects an unknown key inside a children entry
+      json = %({ "doctype": "WorkOrder", "domain": "production", "aggregate_root": true, "fields": { "name": { "type": "string" } }, "children": { "operations": { "doctype": "Operation", "on_delete": "cascade" } } })
       ex = expect_raises(DefinitionError, /Unknown key\(s\) in child 'operations'/) do
         DoctypeDefinition.from_json(json)
       end
       ex.message.not_nil!.should contain("'on_delete'")
-    end
-
-    it "rejects an unknown key inside a sidecar entry" do
-      json = %({
-        "doctype": "WorkOrder",
-        "domain": "production",
-        "aggregate_root": true,
-        "fields": { "name": { "type": "string" } },
-        "sidecars": {
-          "comments": { "doctype": "core.Comment", "colum": "target" }
-        }
-      })
+      # rejects an unknown key inside a sidecar entry
+      json = %({ "doctype": "WorkOrder", "domain": "production", "aggregate_root": true, "fields": { "name": { "type": "string" } }, "sidecars": { "comments": { "doctype": "core.Comment", "colum": "target" } } })
       ex = expect_raises(DefinitionError, /Unknown key\(s\) in sidecar 'comments'/) do
         DoctypeDefinition.from_json(json)
       end
       ex.message.not_nil!.should contain("'colum'")
       ex.message.not_nil!.should contain("(did you mean 'column'?)")
-    end
-
-    it "rejects an unknown key inside a replicate config" do
-      json = %({
-        "doctype": "WorkOrder",
-        "domain": "production",
-        "fields": {
-          "customer_name": {
-            "type": "string",
-            "replicate": { "via": "customer_id", "feild": "full_name" }
-          },
-          "customer_id": { "type": "reference", "doctype": "crm.Customer" }
-        }
-      })
+      # rejects an unknown key inside a replicate config
+      json = %({ "doctype": "WorkOrder", "domain": "production", "fields": { "customer_name": { "type": "string", "replicate": { "via": "customer_id", "feild": "full_name" } }, "customer_id": { "type": "reference", "doctype": "crm.Customer" } } })
       ex = expect_raises(DefinitionError, /field 'customer_name'\.replicate/) do
         DoctypeDefinition.from_json(json)
       end
       ex.message.not_nil!.should contain("'feild'")
       ex.message.not_nil!.should contain("(did you mean 'field'?)")
-    end
-
-    it "rejects an unknown key inside the identifier block" do
-      json = %({
-        "doctype": "WorkOrder",
-        "domain": "production",
-        "identifier": { "template": "WO-####", "gen_only": true }
-      })
+      # rejects an unknown key inside the identifier block
+      json = %({ "doctype": "WorkOrder", "domain": "production", "identifier": { "template": "WO-####", "gen_only": true } })
       ex = expect_raises(DefinitionError, /Unknown key\(s\) in identifier/) do
         DoctypeDefinition.from_json(json)
       end
       ex.message.not_nil!.should contain("'gen_only'")
       ex.message.not_nil!.should contain("(did you mean 'genonly'?)")
-    end
+      # rejects non-object nested containers by case
+      # Case: rejects a non-object nested container with a definition error, not a crash
+      # `items` of a scalar shape would otherwise surface as a bare
+      # RuntimeError / TypeCastError — an HTTP 500.
+      json = %({ "doctype": "WorkOrder", "domain": "production", "fields": { "tags": { "type": "array", "items": "string" } } })
+      ex = expect_raises(DefinitionError, /field 'tags\.items' must be a JSON object/) do
+        DoctypeDefinition.from_json(json)
+      end
+      ex.message.not_nil!.should contain("string")
 
-    it "rejects a non-integer precision" do
-      json = %({
-        "doctype": "WorkOrder",
-        "domain": "production",
-        "fields": {
-          "revenue": { "type": "money", "precision": "2" }
-        }
-      })
+      # Case: rejects a non-object args container with a definition error, not a crash
+      json = %({ "doctype": "WorkOrder", "domain": "production", "fields": { "name": { "type": "string" } }, "actions": { "approve": { "args": ["note"] } } })
+      expect_raises(DefinitionError, /action 'approve'\.args must be an object/) do
+        DoctypeDefinition.from_json(json)
+      end
+      # rejects invalid precision values by case
+      # Case: rejects a non-integer precision
+      json = %({ "doctype": "WorkOrder", "domain": "production", "fields": { "revenue": { "type": "money", "precision": "2" } } })
       expect_raises(DefinitionError, /'precision' must be an integer/) do
         DoctypeDefinition.from_json(json)
       end
-    end
 
-    it "rejects a negative precision" do
-      json = %({
-        "doctype": "WorkOrder",
-        "domain": "production",
-        "fields": {
-          "revenue": { "type": "money", "precision": -1 }
-        }
-      })
+      # Case: rejects a negative precision
+      json = %({ "doctype": "WorkOrder", "domain": "production", "fields": { "revenue": { "type": "money", "precision": -1 } } })
       expect_raises(DefinitionError, /'precision' must be >= 0/) do
         DoctypeDefinition.from_json(json)
       end
-    end
-
-    it "round-trips precision and action description" do
+      # round-trips precision and action description
       json = %({
         "doctype": "WorkOrder",
         "domain": "production",
@@ -1278,9 +1010,7 @@ module Facet::Doctype
       roundtrip = DoctypeDefinition.from_json(defn.to_json)
       roundtrip.fields["revenue"].precision.should eq(0)
       roundtrip.actions["approve"].description.should eq("Approve the order")
-    end
-
-    it "re-parses round-tripped content carrying the derived operators member" do
+      # re-parses round-tripped content carrying the derived operators member
       json = %({
         "doctype": "WorkOrder",
         "domain": "production",
@@ -1298,37 +1028,18 @@ module Facet::Doctype
 
     # ── Named scopes ────────────────────────────────────────────────────
 
-    it "parses named scopes declared on the definition" do
-      json = %({
-        "doctype": "WorkOrder",
-        "domain": "production",
-        "fields": {
-          "owner_id": { "type": "string" },
-          "status": { "type": "string" }
-        },
-        "scopes": {
-          "mine": {
-            "description": "Mine",
-            "where": { "owner_id": "$self" }
-          },
-          "active": { "where": { "status": "open" } }
-        }
-      })
+    it "parses and round-trips named scope cases" do
+      # Case: parses named scopes declared on the definition
+      json = %({ "doctype": "WorkOrder", "domain": "production", "fields": { "owner_id": { "type": "string" }, "status": { "type": "string" } }, "scopes": { "mine": { "description": "Mine", "where": { "owner_id": "$self" } }, "active": { "where": { "status": "open" } } } })
       defn = DoctypeDefinition.from_json(json)
       defn.scopes.size.should eq(2)
       defn.scopes["mine"].where.should eq({"owner_id" => "$self"})
       defn.scopes["mine"].description.should eq("Mine")
       defn.scopes["active"].where.should eq({"status" => "open"})
       defn.scopes["active"].description.should be_nil
-    end
 
-    it "round-trips named scopes through serialisation" do
-      json = %({
-        "doctype": "WorkOrder",
-        "domain": "production",
-        "fields": { "owner_id": { "type": "string" } },
-        "scopes": { "mine": { "where": { "owner_id": "$self" } } }
-      })
+      # Case: round-trips named scopes through serialisation
+      json = %({ "doctype": "WorkOrder", "domain": "production", "fields": { "owner_id": { "type": "string" } }, "scopes": { "mine": { "where": { "owner_id": "$self" } } } })
       defn = DoctypeDefinition.from_json(json)
       roundtrip = DoctypeDefinition.from_json(defn.to_json)
       roundtrip.scopes.size.should eq(1)
@@ -1385,75 +1096,39 @@ module Facet::Doctype
       roundtrip.scopes["mine"].where.should eq(defn.scopes["mine"].where)
     end
 
-    it "rejects an array with a non-string entry in a where map, naming the scope and the key" do
-      json = %({
-        "doctype": "WorkOrder",
-        "domain": "production",
-        "fields": { "owner_id": { "type": "string" } },
-        "scopes": {
-          "mine": { "where": { "owner_id": ["a", 3] } }
-        }
-      })
+    it "rejects invalid named scope values by case" do
+      # Case: rejects an array with a non-string entry in a where map, naming the scope and the key
+      json = %({ "doctype": "WorkOrder", "domain": "production", "fields": { "owner_id": { "type": "string" } }, "scopes": { "mine": { "where": { "owner_id": ["a", 3] } } } })
       ex = expect_raises(JSON::ParseException, /Named scope 'mine'/) do
         DoctypeDefinition.from_json(json)
       end
       ex.message.not_nil!.should contain("owner_id")
       ex.message.not_nil!.should contain("array of strings")
-    end
 
-    it "rejects an object value in a where map, naming the scope and the key" do
-      json = %({
-        "doctype": "WorkOrder",
-        "domain": "production",
-        "fields": { "owner_id": { "type": "string" } },
-        "scopes": {
-          "mine": { "where": { "owner_id": { "id": "x" } } }
-        }
-      })
+      # Case: rejects an object value in a where map, naming the scope and the key
+      json = %({ "doctype": "WorkOrder", "domain": "production", "fields": { "owner_id": { "type": "string" } }, "scopes": { "mine": { "where": { "owner_id": { "id": "x" } } } } })
       ex = expect_raises(JSON::ParseException, /Named scope 'mine'/) do
         DoctypeDefinition.from_json(json)
       end
       ex.message.not_nil!.should contain("owner_id")
       ex.message.not_nil!.should contain("object")
-    end
 
-    it "rejects a null value in a where map, naming the scope and the key" do
-      json = %({
-        "doctype": "WorkOrder",
-        "domain": "production",
-        "fields": { "owner_id": { "type": "string" } },
-        "scopes": {
-          "mine": { "where": { "owner_id": null } }
-        }
-      })
+      # Case: rejects a null value in a where map, naming the scope and the key
+      json = %({ "doctype": "WorkOrder", "domain": "production", "fields": { "owner_id": { "type": "string" } }, "scopes": { "mine": { "where": { "owner_id": null } } } })
       ex = expect_raises(JSON::ParseException, /Named scope 'mine'/) do
         DoctypeDefinition.from_json(json)
       end
       ex.message.not_nil!.should contain("owner_id")
       ex.message.not_nil!.should contain("null")
-    end
 
-    it "rejects a where section that is not an object" do
-      json = %({
-        "doctype": "WorkOrder",
-        "domain": "production",
-        "scopes": {
-          "mine": { "where": ["owner_id"] }
-        }
-      })
+      # Case: rejects a where section that is not an object
+      json = %({ "doctype": "WorkOrder", "domain": "production", "scopes": { "mine": { "where": ["owner_id"] } } })
       expect_raises(JSON::ParseException, /Named scope 'mine': 'where' must be an object/) do
         DoctypeDefinition.from_json(json)
       end
-    end
 
-    it "rejects a scope entry that is not an object" do
-      json = %({
-        "doctype": "WorkOrder",
-        "domain": "production",
-        "scopes": {
-          "mine": "owner_id = me"
-        }
-      })
+      # Case: rejects a scope entry that is not an object
+      json = %({ "doctype": "WorkOrder", "domain": "production", "scopes": { "mine": "owner_id = me" } })
       expect_raises(JSON::ParseException, /'scopes' entry 'mine' must be an object/) do
         DoctypeDefinition.from_json(json)
       end
@@ -1461,28 +1136,16 @@ module Facet::Doctype
 
     # ── Pattern field attribute ────────────────────────────────────────
 
-    it "parses pattern and pattern_flags on a field" do
-      json = %({
-        "doctype": "WorkOrder",
-        "domain": "production",
-        "fields": {
-          "code": { "type": "string", "pattern": "^WO-[0-9]+$", "pattern_flags": "i" }
-        }
-      })
+    it "parses and round-trips pattern attribute cases" do
+      # Case: parses pattern and pattern_flags on a field
+      json = %({ "doctype": "WorkOrder", "domain": "production", "fields": { "code": { "type": "string", "pattern": "^WO-[0-9]+$", "pattern_flags": "i" } } })
       defn = DoctypeDefinition.from_json(json)
       field = defn.fields["code"]
       field.pattern.should eq("^WO-[0-9]+$")
       field.pattern_flags.should eq("i")
-    end
 
-    it "serializes and deserializes pattern attribute" do
-      json = %({
-        "doctype": "WorkOrder",
-        "domain": "production",
-        "fields": {
-          "code": { "type": "string", "pattern": "^WO-[0-9]+$" }
-        }
-      })
+      # Case: serializes and deserializes pattern attribute
+      json = %({ "doctype": "WorkOrder", "domain": "production", "fields": { "code": { "type": "string", "pattern": "^WO-[0-9]+$" } } })
       defn = DoctypeDefinition.from_json(json)
       roundtrip = DoctypeDefinition.from_json(defn.to_json)
       roundtrip.fields["code"].pattern.should eq("^WO-[0-9]+$")
@@ -1804,27 +1467,15 @@ module Facet::Doctype
       roundtrip.surface.should eq("comment")
     end
 
-    it "rejects a sidecar entry with an unqualified doctype" do
-      json = %({
-        "doctype": "Contact",
-        "domain": "crm",
-        "sidecars": {
-          "comments": { "doctype": "Comment" }
-        }
-      })
+    it "rejects invalid sidecar entries by case" do
+      # Case: rejects a sidecar entry with an unqualified doctype
+      json = %({ "doctype": "Contact", "domain": "crm", "sidecars": { "comments": { "doctype": "Comment" } } })
       expect_raises(JSON::ParseException, /qualified/) do
         DoctypeDefinition.from_json(json)
       end
-    end
 
-    it "rejects a sidecar entry with a missing doctype" do
-      json = %({
-        "doctype": "Contact",
-        "domain": "crm",
-        "sidecars": {
-          "comments": { "column": "target" }
-        }
-      })
+      # Case: rejects a sidecar entry with a missing doctype
+      json = %({ "doctype": "Contact", "domain": "crm", "sidecars": { "comments": { "column": "target" } } })
       expect_raises(JSON::ParseException, /Missing 'doctype' in sidecar entry/) do
         DoctypeDefinition.from_json(json)
       end
@@ -1837,165 +1488,83 @@ module Facet::Doctype
     # and the got-type — never an uncaught cast error that surfaces as an
     # HTTP 500 with a compiler path in the body.
 
-    it "rejects fields as an array, naming the key and the got type" do
-      json = %({
-        "doctype": "WorkOrder",
-        "domain": "production",
-        "fields": [{ "fieldname": "name", "type": "string" }]
-      })
+    it "rejects wrong container-key types with a definition error naming the key and got type" do
+      json = %({ "doctype": "WorkOrder", "domain": "production", "fields": [{ "fieldname": "name", "type": "string" }] })
       ex = expect_raises(JSON::ParseException, /'fields' must be an object/) do
         DoctypeDefinition.from_json(json)
       end
       ex.message.not_nil!.should contain("array")
       ex.message.not_nil!.should_not contain(" at line")
-    end
-
-    it "rejects fields as a scalar" do
-      json = %({
-        "doctype": "WorkOrder",
-        "domain": "production",
-        "fields": "name"
-      })
+      # rejects fields as a scalar
+      json = %({ "doctype": "WorkOrder", "domain": "production", "fields": "name" })
       ex = expect_raises(JSON::ParseException, /'fields' must be an object/) do
         DoctypeDefinition.from_json(json)
       end
       ex.message.not_nil!.should contain("string")
-    end
-
-    it "rejects scopes as an array" do
-      json = %({
-        "doctype": "WorkOrder",
-        "domain": "production",
-        "scopes": ["mine"]
-      })
+      # rejects scopes as an array
+      json = %({ "doctype": "WorkOrder", "domain": "production", "scopes": ["mine"] })
       expect_raises(JSON::ParseException, /'scopes' must be an object keyed by name \(got array\)/) do
         DoctypeDefinition.from_json(json)
       end
-    end
-
-    it "rejects children as an array" do
-      json = %({
-        "doctype": "WorkOrder",
-        "domain": "production",
-        "children": ["operations"]
-      })
+      # rejects children as an array
+      json = %({ "doctype": "WorkOrder", "domain": "production", "children": ["operations"] })
       expect_raises(JSON::ParseException, /'children' must be an object keyed by name \(got array\)/) do
         DoctypeDefinition.from_json(json)
       end
-    end
-
-    it "rejects sidecars as an array" do
-      json = %({
-        "doctype": "Contact",
-        "domain": "crm",
-        "sidecars": ["comments"]
-      })
+      # rejects sidecars as an array
+      json = %({ "doctype": "Contact", "domain": "crm", "sidecars": ["comments"] })
       expect_raises(JSON::ParseException, /'sidecars' must be an object keyed by name \(got array\)/) do
         DoctypeDefinition.from_json(json)
       end
-    end
-
-    it "rejects actions as an array" do
-      json = %({
-        "doctype": "WorkOrder",
-        "domain": "production",
-        "actions": ["release"]
-      })
+      # rejects actions as an array
+      json = %({ "doctype": "WorkOrder", "domain": "production", "actions": ["release"] })
       expect_raises(JSON::ParseException, /'actions' must be an object keyed by action name \(got array\)/) do
         DoctypeDefinition.from_json(json)
       end
-    end
-
-    it "rejects migrations as an array" do
-      json = %({
-        "doctype": "WorkOrder",
-        "domain": "production",
-        "schema_version": 2,
-        "migrations": ["migrate_from_1"]
-      })
+      # rejects migrations as an array
+      json = %({ "doctype": "WorkOrder", "domain": "production", "schema_version": 2, "migrations": ["migrate_from_1"] })
       expect_raises(JSON::ParseException, /'migrations' must be an object mapping schema version to Lua function name \(got array\)/) do
         DoctypeDefinition.from_json(json)
       end
-    end
-
-    it "rejects migrations as a scalar" do
-      json = %({
-        "doctype": "WorkOrder",
-        "domain": "production",
-        "schema_version": 2,
-        "migrations": "migrate_from_1"
-      })
+      # rejects migrations as a scalar
+      json = %({ "doctype": "WorkOrder", "domain": "production", "schema_version": 2, "migrations": "migrate_from_1" })
       expect_raises(JSON::ParseException, /'migrations' must be an object mapping schema version to Lua function name \(got string\)/) do
         DoctypeDefinition.from_json(json)
       end
-    end
-
-    it "rejects a non-string migrations value, naming the version" do
-      json = %({
-        "doctype": "WorkOrder",
-        "domain": "production",
-        "schema_version": 2,
-        "migrations": { "1": 42 }
-      })
+      # rejects a non-string migrations value, naming the version
+      json = %({ "doctype": "WorkOrder", "domain": "production", "schema_version": 2, "migrations": { "1": 42 } })
       ex = expect_raises(JSON::ParseException, /'migrations' entry for version '1' must be a string/) do
         DoctypeDefinition.from_json(json)
       end
       ex.message.not_nil!.should contain("number")
-    end
-
-    it "rejects a scalar entry in a named map, naming key, entry and got type" do
-      json = %({
-        "doctype": "WorkOrder",
-        "domain": "production",
-        "children": { "operations": "Operation" }
-      })
+      # rejects a scalar entry in a named map, naming key, entry and got type
+      json = %({ "doctype": "WorkOrder", "domain": "production", "children": { "operations": "Operation" } })
       ex = expect_raises(JSON::ParseException, /'children' entry 'operations' must be an object/) do
         DoctypeDefinition.from_json(json)
       end
       ex.message.not_nil!.should contain("string")
-    end
-
-    it "rejects a non-object identifier block" do
-      json = %({
-        "doctype": "WorkOrder",
-        "domain": "production",
-        "identifier": "WO-1"
-      })
+      # rejects a non-object identifier block
+      json = %({ "doctype": "WorkOrder", "domain": "production", "identifier": "WO-1" })
       expect_raises(JSON::ParseException, /'identifier' must be an object/) do
         DoctypeDefinition.from_json(json)
       end
-    end
-
-    it "rejects a whole-body array" do
+      # rejects a whole-body array
+      json = %([{ "doctype": "WorkOrder" }])
       ex = expect_raises(JSON::ParseException, /doctype definition must be a JSON object/) do
-        DoctypeDefinition.from_json("[{\"doctype\": \"WorkOrder\"}]")
+        DoctypeDefinition.from_json(json)
       end
       ex.message.not_nil!.should contain("array")
-    end
-
-    it "rejects a non-boolean aggregate_root" do
-      json = %({
-        "doctype": "WorkOrder",
-        "domain": "production",
-        "aggregate_root": "true"
-      })
+      # rejects a non-boolean aggregate_root
+      json = %({ "doctype": "WorkOrder", "domain": "production", "aggregate_root": "true" })
       expect_raises(JSON::ParseException, /'aggregate_root' must be a boolean \(got string\)/) do
         DoctypeDefinition.from_json(json)
       end
-    end
-
-    it "rejects a non-integer schema_version" do
-      json = %({
-        "doctype": "WorkOrder",
-        "domain": "production",
-        "schema_version": "2"
-      })
+      # rejects a non-integer schema_version
+      json = %({ "doctype": "WorkOrder", "domain": "production", "schema_version": "2" })
       expect_raises(JSON::ParseException, /'schema_version' must be an integer/) do
         DoctypeDefinition.from_json(json)
       end
-    end
-
-    it "rejects a non-string doctype" do
+      # rejects a non-string doctype
       json = %({ "doctype": 42, "domain": "production" })
       expect_raises(JSON::ParseException, /'doctype' must be a string.*\(got number\)/) do
         DoctypeDefinition.from_json(json)

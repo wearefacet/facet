@@ -50,8 +50,7 @@ private def create_fanout_doc_on(db : DB::Connection, domain : String, doctype :
   result = Facet::Document::Create.call(
     db, domain, doctype, content.to_json, Facet::RBAC::AuthContext.system
   )
-  result.should be_a(Facet::Document::Create::Result)
-  result.as(Facet::Document::Create::Result).projection.id
+  expect_create_success(result).projection.id
 end
 
 private def create_fanout_definition(db : DB::Connection, domain : String, doctype : String, scoped : Bool = false) : Nil
@@ -76,18 +75,6 @@ private def create_fanout_definition_json(db : DB::Connection, domain : String, 
   result.should be_a(Facet::Document::Create::Result)
 end
 
-private def create_fanout_json_doc(db : DB::Connection, domain : String, doctype : String, content : String) : String
-  result = Facet::Document::Create.call(db, domain, doctype, content, Facet::RBAC::AuthContext.system)
-  result.should be_a(Facet::Document::Create::Result)
-  result.as(Facet::Document::Create::Result).projection.id
-end
-
-private def fanout_admin_url : String
-  uri = URI.parse(ENV.fetch("DATABASE_URL"))
-  uri.path = "/postgres"
-  uri.to_s
-end
-
 private def fanout_database_url(database : String) : String
   uri = URI.parse(ENV.fetch("DATABASE_URL"))
   uri.path = "/#{database}"
@@ -95,7 +82,7 @@ private def fanout_database_url(database : String) : String
 end
 
 private def drop_fanout_database(database : String) : Nil
-  DB.open(fanout_admin_url) do |db|
+  DB.open(admin_database_url) do |db|
     db.exec(
       "SELECT pg_terminate_backend(pg_stat_activity.pid) " \
       "FROM pg_stat_activity WHERE pg_stat_activity.datname = $1 AND pid <> pg_backend_pid()",
@@ -106,12 +93,12 @@ private def drop_fanout_database(database : String) : Nil
 end
 
 private def create_fanout_database(database : String) : Nil
-  DB.open(fanout_admin_url) do |db|
+  DB.open(admin_database_url) do |db|
     db.exec(%(CREATE DATABASE "#{database}" TEMPLATE "#{TEMPLATE_DB}"))
   end
 end
 
-describe "Search app-wide fan-out" do
+describe "Search app-wide fan-out", tags: "db" do
   after_each do
     # Restore the suite setup — configured timeout + session tuning — for
     # every example that follows.
@@ -292,10 +279,10 @@ describe "Search app-wide fan-out" do
           )
           create_fanout_definition_json(conn, domain, client_user_definition)
           create_fanout_definition_json(conn, domain, client_definition)
-          create_fanout_json_doc(conn, domain, client_user_dt, %({
+          create_doc_via_service(conn, domain, client_user_dt, %({
             "name": "Membership", "account_id": "#{account}", "client_id": "client-1"
           }))
-          doc_id = create_fanout_json_doc(conn, domain, client_dt, %({
+          doc_id = create_doc_via_service(conn, domain, client_dt, %({
             "name": "Routed Context Client", "client_id": "client-1"
           }))
           # Keep both definitions and the context definition on core only.

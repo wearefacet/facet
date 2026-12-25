@@ -59,7 +59,7 @@ module Facet
           env.response.content_type = "application/json"
           {data: result.content, meta: HTTP::Helpers.document_meta(result, mutation_id: result.state)}.to_json
         in Facet::ServiceError
-          HTTP::Helpers.error_response(env, result.status, result.message)
+          HTTP::Helpers.write_service_error(env, result)
         end
       end
 

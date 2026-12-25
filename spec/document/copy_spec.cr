@@ -53,11 +53,12 @@ def create_parent_with_children(db, domain, parent_dt, child_dt, count)
   {parent_id, child_ids}
 end
 
-describe Facet::Document::Copy do
+describe Facet::Document::Copy, tags: "db" do
   # ── deep_copy ────────────────────────────────────────────────────────────────
 
   describe ".deep_copy" do
-    it "copies a document into a different domain with a fresh doc_id" do
+    it "copies across domains, recursively remaps children, honors parent, and transforms content" do
+      # copies a document into a different domain with a fresh doc_id
       with_db do |_db|
         Facet::Database.with_transaction do |txn|
           ensure_domain(txn, "src")
@@ -85,9 +86,9 @@ describe Facet::Document::Copy do
           proj.content["name"].as_s.should eq("Parent")
         end
       end
-    end
 
-    it "recursively copies owned children and remaps parent_id" do
+      # recursively copies owned children and remaps parent_id
+      reset_spec_state
       with_db do |_db|
         Facet::Database.with_transaction do |txn|
           ensure_domain(txn, "src")
@@ -121,9 +122,9 @@ describe Facet::Document::Copy do
           end
         end
       end
-    end
 
-    it "respects new_parent_id for the top-level copy" do
+      # respects new_parent_id for the top-level copy
+      reset_spec_state
       with_db do |_db|
         Facet::Database.with_transaction do |txn|
           ensure_domain(txn, "src")
@@ -148,9 +149,9 @@ describe Facet::Document::Copy do
           proj.meta["parent_id"].as_s.should eq("custom-parent")
         end
       end
-    end
 
-    it "applies the content_transformer to copied documents" do
+      # applies the content_transformer to copied documents
+      reset_spec_state
       with_db do |_db|
         Facet::Database.with_transaction do |txn|
           ensure_domain(txn, "src")

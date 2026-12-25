@@ -15,12 +15,6 @@ require "../../src/domain"
 # fingerprint canonicalizes both through the struct, so one definition
 # gets one fingerprint.
 
-def pkg_fp_reseed(db)
-  restore_seeded_baseline(db)
-  Facet::Doctype::Seed.ensure_doctype_definition(db, "core", "InstalledPackage")
-  Facet::Doctype::DefinitionStore.cache.clear
-end
-
 # A minimal hand-authored doctype: no `aggregate_root`, no `actions`, no
 # field defaults. The struct writer adds all three on publish.
 PKG_FP_WIDGET = %({
@@ -97,9 +91,9 @@ module Facet
           .should eq(Domain::Portable::Import.fingerprint(canonical))
       end
 
-      it "reports no drift after a clean draft round-trip on a packaged domain" do
+      it "reports no drift after a clean draft round-trip on a packaged domain", tags: "db" do
         with_db do |db|
-          pkg_fp_reseed(db)
+          reseed_installed_package(db)
           Install.call(db, pkg_fp_envelope("1.0.0")).should be_a(Install::Result)
 
           # The install stored the raw bundle content: no materialized

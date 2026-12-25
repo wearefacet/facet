@@ -52,8 +52,22 @@ private def insert_delivery_row(db, mutation_id, webhook_id, status) : Nil
   )
 end
 
+private def reset_webhook_reconcile_state
+  Facet::Jobs::Manager.reset!
+  Facet::Webhook::Manager.reset!
+  db_truncate_mutations
+  with_db(&.exec("DELETE FROM background_jobs"))
+  reset_spec_caches
+  redis_cleanup
+  Facet::Jobs::Manager.instance = Facet::Jobs::Manager.new
+  Facet::Webhook::Manager.instance = Facet::Webhook::Manager.new(
+    config: Facet::Config.instance,
+    service_id: "webhook-reconcile-spec",
+  )
+end
+
 module Facet
-  describe Cron::WebhookReconcile do
+  describe Cron::WebhookReconcile, tags: ["db", "redis"] do
     # `background_jobs` is not in the global truncation list — clean it per
     # example (mirrors `spec/webhook/handler_spec.cr`). The jobs manager is
     # installed in enqueue-only mode (no worker) so enqueues insert rows
@@ -79,7 +93,8 @@ module Facet
 
     # ── Repair ─────────────────────────────────────────────────────────
 
-    it "repairs a missed enqueue with the derived event and original ids" do
+    it "repairs missed deliveries, dedupes, skips non-eligible mutations, maps events, and honours bounds" do
+      # repairs a missed enqueue with the derived event and original ids
       with_db do |db|
         seed_bound_pipeline(db)
 
@@ -106,9 +121,9 @@ module Facet
         payload["content"]["id"].as_s.should eq("inv-2")
         payload["url"].as_s.should eq("https://receiver.test/hook")
       end
-    end
 
-    it "is idempotent: a second pass adds no duplicate delivery" do
+      # is idempotent: a second pass adds no duplicate delivery
+      reset_webhook_reconcile_state
       with_db do |db|
         seed_bound_pipeline(db)
 
@@ -123,11 +138,9 @@ module Facet
 
         reconcile_delivery_count(db).should eq(before)
       end
-    end
 
-    # ── Dedupe ────────────────────────────────────────────────────────
-
-    it "skips an enqueued pair in any job status" do
+      # skips an enqueued pair in any job status
+      reset_webhook_reconcile_state
       with_db do |db|
         seed_bound_pipeline(db)
 
@@ -151,9 +164,9 @@ module Facet
           )
         end
       end
-    end
 
-    it "repairs only the binding whose pair is missing" do
+      # repairs only the binding whose pair is missing
+      reset_webhook_reconcile_state
       with_db do |db|
         seed_bound_pipeline(db)
         role_id = seed_role(db, "inv_reader_2", [{"action" => "read", "on" => "sales.Invoice"}])
@@ -172,11 +185,9 @@ module Facet
         payloads.size.should eq(2)
         payloads.map(&.["webhook_id"].as_s).sort!.should eq(["wh-1", "wh-2"])
       end
-    end
 
-    # ── Reentrancy ────────────────────────────────────────────────────
-
-    it "skips hook and replication writes (own cause kind)" do
+      # skips hook and replication writes (own cause kind)
+      reset_webhook_reconcile_state
       with_db do |db|
         seed_bound_pipeline(db)
 
@@ -203,9 +214,9 @@ module Facet
 
         reconcile_delivery_count(db).should eq(0)
       end
-    end
 
-    it "skips a cascade child under a hook-driven delete (cluster root lookup)" do
+      # skips a cascade child under a hook-driven delete (cluster root lookup)
+      reset_webhook_reconcile_state
       with_db do |db|
         # Seed the source doctype and the two documents the cluster will
         # tombstone BEFORE the webhook exists, so their create mutations
@@ -251,11 +262,9 @@ module Facet
         reconcile_delivery_payloads_for(db, child_mut).should be_empty
         reconcile_delivery_count(db).should eq(0)
       end
-    end
 
-    # ── Selection exclusions ──────────────────────────────────────────
-
-    it "skips core-domain mutations" do
+      # skips core-domain mutations
+      reset_webhook_reconcile_state
       with_db do |db|
         seed_bound_pipeline(db)
 
@@ -271,9 +280,9 @@ module Facet
 
         reconcile_delivery_count(db).should eq(0)
       end
-    end
 
-    it "skips periodic_snapshot and webhook_test mutations" do
+      # skips periodic_snapshot and webhook_test mutations
+      reset_webhook_reconcile_state
       with_db do |db|
         seed_bound_pipeline(db)
 
@@ -294,11 +303,9 @@ module Facet
         reconcile_delivery_payloads_for(db, tested).should be_empty
         reconcile_delivery_count(db).should eq(0)
       end
-    end
 
-    # ── Event-name map ────────────────────────────────────────────────
-
-    it "maps each mutation shape to the event name the stream published" do
+      # maps each mutation shape to the event name the stream published
+      reset_webhook_reconcile_state
       with_db do |db|
         seed_bound_pipeline(db)
 
@@ -367,11 +374,9 @@ module Facet
         event_of.call(rolled_back).should eq("rolled_back")
         reconcile_delivery_payloads_for(db, compacted).should be_empty
       end
-    end
 
-    # ── Bounds ────────────────────────────────────────────────────────
-
-    it "respects the reconcile window" do
+      # respects the reconcile window
+      reset_webhook_reconcile_state
       with_db do |db|
         seed_bound_pipeline(db)
 
@@ -393,9 +398,9 @@ module Facet
 
         reconcile_delivery_payloads_for(db, mut_id).should be_empty
       end
-    end
 
-    it "respects the binding created_at bound" do
+      # respects the binding created_at bound
+      reset_webhook_reconcile_state
       with_db do |db|
         # Seed everything except the webhook, emit a mutation, THEN create
         # the webhook — the new binding must not receive the window's
@@ -422,9 +427,9 @@ module Facet
         reconcile_delivery_payloads_for(db, before_mut).should be_empty
         reconcile_delivery_payloads_for(db, after_mut).size.should eq(1)
       end
-    end
 
-    it "does nothing when no webhook manager is installed" do
+      # does nothing when no webhook manager is installed
+      reset_webhook_reconcile_state
       with_db do |db|
         seed_bound_pipeline(db)
         Facet::Mutation::Client.create(

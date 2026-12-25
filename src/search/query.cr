@@ -10,6 +10,7 @@ require "../rbac"
 require "../util/diacritic_fold"
 require "../util/like_escape"
 require "../util/keyset_cursor"
+require "../util/qualified_ref"
 
 module Facet
   module Search
@@ -395,16 +396,16 @@ module Facet
         rows.each do |row|
           owner = row.domain
           next if owner.nil?
-          parts = row.id.split('.', 2)
-          next unless parts.size == 2
-          doctype = parts[1]
+          split = Util::QualifiedRef.split_doctype?(row.id)
+          next unless split
+          doctype = split[1]
           next unless readable?(auth_context, owner, doctype)
           definition = fetch_core_definition(db, row.id)
           next if definition.nil?
           # A corpus derived from a hidden tagged field cannot be matched
           # without leaking that field. Omit the doctype for callers whose
           # visible_tags do not cover the template's references.
-          next if shared_column_leaks(definition, auth_context)[:search]
+          next if RBAC::FieldVisibility.shared_column_leaks(definition, auth_context)[:search]
           contributions << Contribution.new(owner, doctype, definition)
         end
         contributions
@@ -423,7 +424,7 @@ module Facet
         contributions.each do |contribution|
           key = "#{contribution.domain}.#{contribution.doctype}"
           definitions[key] = contribution.definition
-          label_leaks[{contribution.domain, contribution.doctype}] = shared_column_leaks(contribution.definition, auth_context)
+          label_leaks[{contribution.domain, contribution.doctype}] = RBAC::FieldVisibility.shared_column_leaks(contribution.definition, auth_context)
           preload_definition_chain(core_db, contribution.domain, contribution.doctype, definitions, label_leaks, auth_context)
         end
 
@@ -464,7 +465,7 @@ module Facet
         definition = definitions[key]? || fetch_core_definition(core_db, key)
         return if definition.nil?
         definitions[key] = definition
-        label_leaks[{domain, doctype}] = shared_column_leaks(definition, auth_context)
+        label_leaks[{domain, doctype}] = RBAC::FieldVisibility.shared_column_leaks(definition, auth_context)
 
         parent = definition.member_of
         depth = 0
@@ -474,7 +475,7 @@ module Facet
           parent_definition = definitions[key]? || fetch_core_definition(core_db, key)
           break if parent_definition.nil?
           definitions[key] = parent_definition
-          label_leaks[{domain, parent_name}] = shared_column_leaks(parent_definition, auth_context)
+          label_leaks[{domain, parent_name}] = RBAC::FieldVisibility.shared_column_leaks(parent_definition, auth_context)
           parent = parent_definition.member_of
           depth += 1
         end
@@ -650,15 +651,6 @@ module Facet
 
         root = parent.nil? ? current : nil
         {chain, root, root.nil? ? nil : root_def}
-      end
-
-      # Returns whether the doctype's shared `display_name` / `search` columns
-      # expose hidden tagged fields to this caller.
-      private def self.shared_column_leaks(
-        definition : Doctype::DoctypeDefinition,
-        auth_context : RBAC::AuthContext,
-      ) : NamedTuple(display_name: Bool, search: Bool)
-        Doctype::Validation.shared_column_leaks(definition, RBAC::FieldVisibility.visible_tags_for(auth_context, definition))
       end
 
       # ── Statement shapes ────────────────────────────────────────────────

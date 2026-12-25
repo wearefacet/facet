@@ -8,55 +8,46 @@ require "../../src/cron"
 REF = Time.utc(2024, 1, 1, 0, 0, 0)
 
 describe Facet::Cron::Parser do
-  it "computes the next minute for an every-minute expression" do
+  it "computes next and previous occurrences, handles aliases and rejects invalid expressions" do
+    # computes the next minute for an every-minute expression
     parser = Facet::Cron::Parser.new("* * * * *")
     parser.next(REF).should eq Time.utc(2024, 1, 1, 0, 1, 0)
-  end
 
-  it "honours a specific minute and hour" do
+    # honours a specific minute and hour
     parser = Facet::Cron::Parser.new("30 5 * * *")
     parser.next(REF).should eq Time.utc(2024, 1, 1, 5, 30, 0)
-  end
 
-  it "rolls into the next day when the time has passed" do
+    # rolls into the next day when the time has passed
     parser = Facet::Cron::Parser.new("30 5 * * *")
     parser.next(Time.utc(2024, 1, 1, 6, 0, 0)).should eq Time.utc(2024, 1, 2, 5, 30, 0)
-  end
 
-  it "respects the day-of-month field" do
+    # respects the day-of-month field
     parser = Facet::Cron::Parser.new("0 0 15 * *")
     parser.next(REF).should eq Time.utc(2024, 1, 15, 0, 0, 0)
-  end
 
-  it "respects the month field and rolls the year" do
+    # respects the month field and rolls the year
     parser = Facet::Cron::Parser.new("0 0 1 6 *")
     parser.next(Time.utc(2024, 7, 1, 0, 0, 0)).should eq Time.utc(2025, 6, 1, 0, 0, 0)
-  end
 
-  it "computes the last occurrence before the reference" do
+    # computes the last occurrence before the reference
     parser = Facet::Cron::Parser.new("30 5 * * *")
     parser.last(Time.utc(2024, 1, 1, 6, 0, 0)).should eq Time.utc(2024, 1, 1, 5, 30, 0)
-  end
 
-  it "expands the @hourly alias" do
+    # expands the @hourly alias
     parser = Facet::Cron::Parser.new("@hourly")
     parser.next(Time.utc(2024, 1, 1, 0, 30, 0)).should eq Time.utc(2024, 1, 1, 1, 0, 0)
-  end
 
-  it "supports a 6-field expression with seconds" do
+    # supports a 6-field expression with seconds
     parser = Facet::Cron::Parser.new("30 0 * * * *")
     parser.next(Time.utc(2024, 1, 1, 0, 0, 0)).should eq Time.utc(2024, 1, 1, 0, 0, 30)
-  end
 
-  it "raises ArgumentError on a malformed expression" do
+    # raises ArgumentError on a malformed expression
     expect_raises(ArgumentError) { Facet::Cron::Parser.new("not a cron") }
-  end
 
-  it "raises ArgumentError on @reboot (unpredictable)" do
+    # raises ArgumentError on @reboot (unpredictable)
     expect_raises(ArgumentError) { Facet::Cron::Parser.new("@reboot") }
-  end
 
-  it "exposes the raw expression" do
+    # exposes the raw expression
     parser = Facet::Cron::Parser.new("*/5 * * * *")
     parser.expression.should eq "*/5 * * * *"
   end

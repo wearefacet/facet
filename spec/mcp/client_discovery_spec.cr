@@ -53,17 +53,8 @@ def discovery_authorize_post(token : String, body : String) : HTTP::Client::Resp
   call_api(HTTP::Request.new("POST", "/OAuth/authorize", headers: headers, body: body))
 end
 
-describe "MCP client discovery over HTTP" do
-  around_each do |example|
-    redis_cleanup
-    Facet::HTTP::AuthHandler.enabled = true
-    begin
-      example.run
-    ensure
-      Facet::HTTP::AuthHandler.enabled = false
-      redis_cleanup
-    end
-  end
+describe "MCP client discovery over HTTP", tags: ["db", "redis"] do
+  around_each { |example| with_http_auth_handler(example) }
 
   before_each do
     with_db do |db|

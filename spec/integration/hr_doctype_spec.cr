@@ -361,7 +361,7 @@ describe "HR / Identity integration" do
 
   # ── Integration scenarios that need the mutation engine ──────────────────
 
-  describe "promote action" do
+  describe "promote action", tags: "db" do
     before_each do
       register_hr_doctypes!
     end
@@ -404,7 +404,7 @@ describe "HR / Identity integration" do
     end
   end
 
-  describe "change_salary action" do
+  describe "change_salary action", tags: "db" do
     before_each do
       register_hr_doctypes!
     end
@@ -448,7 +448,7 @@ describe "HR / Identity integration" do
     end
   end
 
-  describe "terminate action" do
+  describe "terminate action", tags: "db" do
     before_each do
       register_hr_doctypes!
     end
@@ -507,7 +507,7 @@ describe "HR / Identity integration" do
   # ──────────────────────────────────────────────────────────────────────────
   # 5. Validation invariants
   # ──────────────────────────────────────────────────────────────────────────
-  describe "validation invariants" do
+  describe "validation invariants", tags: "db" do
     it "duplicate email on Person is rejected (unique constraint)" do
       register_hr_doctypes!
 
@@ -645,7 +645,7 @@ describe "HR / Identity integration" do
       field.compute_when.should eq(["job_title"])
     end
 
-    it "tenure_days recomputes when termination_date is set" do
+    it "tenure_days recomputes when termination_date is set", tags: "db" do
       register_hr_doctypes!
 
       with_db do |db|
@@ -668,7 +668,7 @@ describe "HR / Identity integration" do
       end
     end
 
-    it "current_title returns job_title after a promote" do
+    it "current_title returns job_title after a promote", tags: "db" do
       register_hr_doctypes!
 
       with_db do |db|
@@ -692,7 +692,7 @@ describe "HR / Identity integration" do
   # ──────────────────────────────────────────────────────────────────────────
   # 7. Cross-domain behaviour
   # ──────────────────────────────────────────────────────────────────────────
-  describe "cross-domain" do
+  describe "cross-domain", tags: "db" do
     it "Employee can read Person's fields (full_name, email) but cannot write them" do
       register_hr_doctypes!
 
@@ -753,9 +753,7 @@ describe "HR / Identity integration" do
         # Attempt to write to the replicate field directly — should be rejected.
         update_body = %({"person_full_name": "Hacked Name"})
         update_result = Facet::Document::Update.call(db, "hr", "Employee", employee_id, update_body, Facet::RBAC::AuthContext.system)
-        update_result.should be_a(Facet::ServiceError)
-        err = update_result.as(Facet::ServiceError)
-        err.status.should eq(422)
+        err = expect_service_error(update_result, 422)
         err.details.not_nil!.map(&.message).join(", ").should contain("replicated")
       end
     end
@@ -863,7 +861,7 @@ describe "HR / Identity integration" do
   # ──────────────────────────────────────────────────────────────────────────
   # 8. Derived events
   # ──────────────────────────────────────────────────────────────────────────
-  describe "derived events" do
+  describe "derived events", tags: "db" do
     it "nothing custom is persisted beyond created/updated/deleted in the event log" do
       register_hr_doctypes!
 
@@ -897,7 +895,7 @@ describe "HR / Identity integration" do
   # ──────────────────────────────────────────────────────────────────────────
   # 10. Deletion and cascade
   # ──────────────────────────────────────────────────────────────────────────
-  describe "deletion" do
+  describe "deletion", tags: "db" do
     it "deleting an Employee tombstones it" do
       register_hr_doctypes!
 
@@ -920,9 +918,7 @@ describe "HR / Identity integration" do
 
         # Verify Read returns 410 Gone with a notice it was deleted
         read_result = Facet::Document::Read.call(db, "hr", "Employee", employee_id, Facet::RBAC::AuthContext.system)
-        read_result.should be_a(Facet::ServiceError)
-        err = read_result.as(Facet::ServiceError)
-        err.status.should eq(410)
+        err = expect_service_error(read_result, 410)
         err.message.should contain("was deleted")
       end
     end
@@ -1006,7 +1002,7 @@ describe "HR / Identity integration" do
   # ──────────────────────────────────────────────────────────────────────────
   # 11. Field type round-trips
   # ──────────────────────────────────────────────────────────────────────────
-  describe "field type round-trips" do
+  describe "field type round-trips", tags: "db" do
     it "round-trips enum, money, boolean, date, and integer values" do
       register_hr_doctypes!
 
@@ -1157,7 +1153,7 @@ end
 # ──────────────────────────────────────────────────────────────────────────
 # 12. DocType registration via service
 # ──────────────────────────────────────────────────────────────────────────
-describe "Document::Create (via core.DocType)" do
+describe "Document::Create (via core.DocType)", tags: "db" do
   # No local before_each needed — global truncation handles data reset
 
   it "persists identity.Person via the service and returns its projection" do

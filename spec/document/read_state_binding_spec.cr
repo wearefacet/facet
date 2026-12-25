@@ -19,7 +19,7 @@ private def read_state_binding_unscoped_ctx : Facet::RBAC::AuthContext
   Facet::RBAC::AuthContext.authenticated("alice", role)
 end
 
-describe "Read state binding" do
+describe "Read state binding", tags: "db" do
   before_each do
     with_db do |db|
       ensure_domain(db, "crm")
@@ -27,7 +27,8 @@ describe "Read state binding" do
     end
   end
 
-  it "binds EnforcerSupport.row_authorized? to the projection state" do
+  it "binds EnforcerSupport and ReadEnforcer authorization to the projection state" do
+    # binds EnforcerSupport.row_authorized? to the projection state
     with_db do |db|
       doc_id = create_rbac_test_doc(db, "crm", "Project", {"owner_id" => "alice"})
       state = Facet::Mutation::Client.fetch_projection(db, "crm", "Project", doc_id).state
@@ -40,9 +41,13 @@ describe "Read state binding" do
       Facet::RBAC::EnforcerSupport.row_authorized?(db, "read", "crm", "Project", doc_id, unscoped, expected_state: state).should be_true
       Facet::RBAC::EnforcerSupport.row_authorized?(db, "read", "crm", "Project", doc_id, unscoped, expected_state: "stale-state").should be_false
     end
-  end
 
-  it "binds ReadEnforcer.authorized? to the projection state" do
+    # binds ReadEnforcer.authorized? to the projection state
+    reset_spec_state
+    with_db do |db|
+      ensure_domain(db, "crm")
+      create_rbac_project_doctype(db)
+    end
     with_db do |db|
       doc_id = create_rbac_test_doc(db, "crm", "Project", {"owner_id" => "alice"})
       state = Facet::Mutation::Client.fetch_projection(db, "crm", "Project", doc_id).state

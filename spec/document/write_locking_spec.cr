@@ -48,29 +48,53 @@ end
 private def write_lock_during_slow_migration(
   doctype : String,
   id : String,
-  &block : DB::Connection -> T
-) : {String, T} forall T
+  &block : DB::Connection -> WriteLockOutcome
+) : {String, WriteLockOutcome}
   with_db do |admin|
-    admin.exec("CREATE OR REPLACE FUNCTION spec_write_lock_slow_migration() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN PERFORM pg_sleep(0.6); RETURN NEW; END $f$")
-    admin.exec("CREATE TRIGGER aaa_spec_write_lock_slow_migration BEFORE INSERT ON mutations FOR EACH ROW WHEN (NEW.cause_kind = 'migration') EXECUTE FUNCTION spec_write_lock_slow_migration()")
+    suffix = unique_suffix
+    function = "spec_write_lock_slow_migration_#{suffix}"
+    trigger = "aaa_spec_write_lock_slow_migration_#{suffix}"
+    # The migration's snapshot insert waits on a transaction advisory lock
+    # instead of sleeping for a fixed time. The gate owner commits once the
+    # concurrent write is queued behind the migration's row lock, so the
+    # ordering is the same without paying 0.8 s of real sleeps per scenario.
+    admin.exec("CREATE OR REPLACE FUNCTION #{function}() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN PERFORM pg_advisory_xact_lock(#{WRITE_LOCK_GATE_KEY}); RETURN NEW; END $f$")
+    admin.exec("CREATE TRIGGER #{trigger} BEFORE INSERT ON mutations FOR EACH ROW WHEN (NEW.cause_kind = 'migration') EXECUTE FUNCTION #{function}()")
+    gate_pool, gate = write_lock_checkout_gate
+    migrated = Channel(String).new(1)
+    write_outcome = Channel(WriteLockOutcome).new(1)
     begin
-      migrated = Channel(String).new(1)
       spawn do
         state = begin
           Facet::Database.with_db(:read_write) do |db|
-            result = Facet::Document::Read.call(db, WRITE_LOCK_DOMAIN, doctype, id, Facet::RBAC::AuthContext.system)
-            result.is_a?(Facet::ServiceError) ? "error: #{result.message}" : "ok"
+            db.exec("SELECT set_config('application_name', $1, false)", "write-lock-migration")
+            begin
+              result = Facet::Document::Read.call(db, WRITE_LOCK_DOMAIN, doctype, id, Facet::RBAC::AuthContext.system)
+              result.is_a?(Facet::ServiceError) ? "error: #{result.message}" : "ok"
+            ensure
+              write_lock_reset_worker_connection(db)
+            end
           end
         rescue ex
           "exception: #{ex.class}: #{ex.message}"
         end
         migrated.send(state)
       end
-      sleep 200.milliseconds
-      main_result = block.call(admin)
-      {migrated.receive, main_result}
+      write_lock_wait_for_waiter(admin, "write-lock-migration", migrated, "the migration trigger gate", wait_event: "advisory")
+
+      write_lock_spawn("write-lock-direct", write_outcome) do |conn|
+        block.call(conn)
+      end
+      write_lock_wait_for_waiter(admin, "write-lock-direct", write_outcome, "the direct write lock")
+
+      gate.exec("COMMIT")
+      {migrated.receive, write_lock_receive(write_outcome, "the direct write")}
     ensure
-      admin.exec("DROP TRIGGER IF EXISTS aaa_spec_write_lock_slow_migration ON mutations")
+      (gate.exec("ROLLBACK") rescue nil)
+      gate.close
+      gate_pool.close
+      admin.exec("DROP TRIGGER IF EXISTS #{trigger} ON mutations")
+      admin.exec("DROP FUNCTION IF EXISTS #{function}()")
     end
   end
 end
@@ -228,10 +252,10 @@ end
 private def write_lock_wait_for_waiter(
   db : DB::Connection,
   app_name : String,
-  done : Channel(WriteLockOutcome),
+  done : Channel(T),
   description : String,
   wait_event : String? = nil,
-) : Nil
+) : Nil forall T
   deadline = Time.utc + WRITE_LOCK_WAIT_TIMEOUT
   loop do
     return if write_lock_waiting?(db, app_name, wait_event)
@@ -484,8 +508,8 @@ private def write_lock_check_direct_lock_order(operation : String) : Nil
   end
 end
 
-describe "Document write locking" do
-  it "completes a direct delete while lazy migration runs" do
+describe "Document write locking", tags: "db" do
+  it "completes direct writes and outer transactions while lazy migration runs and locks root first" do
     doctype, id = write_lock_stale_document
     migration_state, result = write_lock_during_slow_migration(doctype, id) do |db|
       Facet::Document::Delete.call(db, WRITE_LOCK_DOMAIN, doctype, id, Facet::RBAC::AuthContext.system)
@@ -498,9 +522,8 @@ describe "Document write locking" do
       proj.deleted_at.should_not be_nil
       proj.content["priority"].as_s.should eq("normal")
     end
-  end
 
-  it "completes a direct action while lazy migration runs" do
+    # completes a direct action while lazy migration runs
     doctype, id = write_lock_stale_document
     migration_state, result = write_lock_during_slow_migration(doctype, id) do |db|
       Facet::Document::Action.call(
@@ -514,9 +537,8 @@ describe "Document write locking" do
     proj = result.as(Facet::Document::Action::Result).projection
     proj.content["priority"].as_s.should eq("normal")
     proj.content["status"].as_s.should eq("boosted")
-  end
 
-  it "joins an outer transaction for action and delete" do
+    # joins an outer transaction for action and delete
     doctype, id = write_lock_stale_document
     with_db do |db|
       Facet::Database.with_transaction(db) do |txn|
@@ -535,11 +557,9 @@ describe "Document write locking" do
       proj = Facet::Mutation::Client.fetch_projection(db, WRITE_LOCK_DOMAIN, doctype, id)
       proj.deleted_at.should_not be_nil
     end
-  end
 
-  it "locks the root ancestor before the immediate parent during child create" do
-    with_temp_doctype("lock") do |db, domain, root|
-      ensure_domain(db, domain)
+    # locks the root ancestor before the immediate parent during child create
+    with_temp_domain_doctype("lock") do |db, domain, root|
       child = "#{root}Item"
       grand = "#{root}Note"
       composition_define_trio(db, domain, root, child, grand)
@@ -577,8 +597,8 @@ describe "Document write locking" do
   end
 end
 
-describe "Document root-first write locking" do
-  it "reports the real target and ancestors root-first" do
+describe "Document root-first write locking", tags: "db" do
+  it "locks chains root-first, serializes writers and rejects reparented nested updates" do
     with_temp_doctype("lock") do |db, domain, root|
       fixture = write_lock_setup_fixture(db, domain, root)
       grand_id = composition_create_grand_id(db, domain, fixture.grand, fixture.child_id)
@@ -601,9 +621,8 @@ describe "Document root-first write locking" do
         chain.ancestors.map(&.deleted).should eq([false, false])
       end
     end
-  end
 
-  it "locks multiple chains in one root-first lock set" do
+    # locks multiple chains in one root-first lock set
     with_temp_doctype("lock") do |db, domain, root|
       fixture = write_lock_setup_fixture(db, domain, root)
       child_one = composition_create_child(db, domain, fixture.child, fixture.root_id)
@@ -628,9 +647,8 @@ describe "Document root-first write locking" do
         chains[3].target.try(&.id).should eq(fixture.root_id)
       end
     end
-  end
 
-  it "does not deadlock a grandchild create against a child writer that recomputes the root" do
+    # does not deadlock a grandchild create against a child writer that recomputes the root
     with_temp_doctype("lock") do |db, domain, root|
       fixture = write_lock_setup_fixture(db, domain, root)
       update_outcome, create_outcome = write_lock_run_grand_create_race(db, fixture)
@@ -643,9 +661,8 @@ describe "Document root-first write locking" do
       child_proj.content["summary"].as_s.should eq("Note")
       composition_count(db, domain, fixture.grand).should eq(1)
     end
-  end
 
-  it "does not deadlock when two grandchild writes recompute their shared parent" do
+    # does not deadlock when two grandchild writes recompute their shared parent
     with_temp_doctype("lock") do |db, domain, root|
       fixture = write_lock_setup_fixture(db, domain, root)
       first_id = composition_create_grand_id(db, domain, fixture.grand, fixture.child_id)
@@ -663,9 +680,8 @@ describe "Document root-first write locking" do
       child_proj = Facet::Mutation::Client.fetch_projection(db, domain, fixture.child, fixture.child_id)
       child_proj.content["summary"].as_s.split(',').sort!.should eq(["A", "B"])
     end
-  end
 
-  it "serializes writes to different children of one root and then succeeds" do
+    # serializes writes to different children of one root and then succeeds
     with_temp_doctype("lock") do |db, domain, root|
       fixture = write_lock_setup_fixture(db, domain, root)
       first_id = composition_create_child(db, domain, fixture.child, fixture.root_id)
@@ -683,21 +699,17 @@ describe "Document root-first write locking" do
       root_proj = Facet::Mutation::Client.fetch_projection(db, domain, fixture.root, fixture.root_id)
       root_proj.content["summary"].as_s.split(',').sort!.should eq(["A", "B", "Child"])
     end
-  end
 
-  it "locks real ancestors root-first before the target during update" do
+    # locks real ancestors root-first before the target during update
     write_lock_check_direct_lock_order("update")
-  end
 
-  it "locks real ancestors root-first before the target during delete" do
+    # locks real ancestors root-first before the target during delete
     write_lock_check_direct_lock_order("delete")
-  end
 
-  it "locks real ancestors root-first before the target during action" do
+    # locks real ancestors root-first before the target during action
     write_lock_check_direct_lock_order("action")
-  end
 
-  it "locks rows in byte order regardless of the database collation" do
+    # locks rows in byte order regardless of the database collation
     with_temp_doctype("lock") do |db, domain, doctype|
       %w[a B].each do |doc_id|
         db.exec(
@@ -777,9 +789,8 @@ describe "Document root-first write locking" do
         probe_pool.close
       end
     end
-  end
 
-  it "keeps a live-row lock-order index matching the keyset lock order" do
+    # keeps a live-row lock-order index matching the keyset lock order
     with_db do |db|
       definition = db.query_one?(
         "SELECT indexdef FROM pg_indexes WHERE schemaname = 'public' " \
@@ -789,9 +800,8 @@ describe "Document root-first write locking" do
       definition.to_s.should contain("COLLATE \"C\"")
       definition.to_s.should contain("deleted_at IS NULL")
     end
-  end
 
-  it "rejects a nested update when the parent link changes while it waits" do
+    # rejects a nested update when the parent link changes while it waits
     with_temp_doctype("lock") do |db, domain, root|
       fixture = write_lock_setup_fixture(db, domain, root)
       grand_id = composition_create_grand_id(db, domain, fixture.grand, fixture.child_id)
@@ -815,8 +825,7 @@ describe "Document root-first write locking" do
         racer.exec("COMMIT")
 
         outcome = write_lock_receive(done, "the reparented nested update")
-        outcome.should be_a(Facet::ServiceError)
-        outcome.as(Facet::ServiceError).status.should eq(404)
+        expect_service_error(outcome, 404)
         projection = Facet::Mutation::Client.fetch_projection(db, domain, fixture.grand, grand_id)
         projection.content["body"].as_s.should eq("Note")
       ensure

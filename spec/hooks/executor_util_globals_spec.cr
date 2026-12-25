@@ -77,7 +77,7 @@ def util_event_payload : JSON::Any
   JSON::Any.new(h)
 end
 
-describe "Hooks::Executor sandbox globals (B-203)" do
+describe "Hooks::Executor sandbox globals (B-203)", tags: "db" do
   it "exposes util.ulid to a domain hook" do
     with_db do |db|
       hook = util_event_hook("util-ulid", UTIL_SCRIPT)

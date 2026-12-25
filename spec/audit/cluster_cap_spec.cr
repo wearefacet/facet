@@ -18,7 +18,7 @@ private def cluster_cap_trace : String
   "01" + "Z" * 24
 end
 
-describe "Audit::Rollback cluster cap" do
+describe "Audit::Rollback cluster cap", tags: "db" do
   it "refuses a cluster above the cap and leaves the connection clean" do
     before = Facet::Metrics.value("facet_db_poisoned_discards_total")
     trace = cluster_cap_trace
@@ -50,8 +50,7 @@ describe "Audit::Rollback cluster cap" do
       )
 
       result = Facet::Audit::Rollback.call(db, root_id, Facet::RBAC::AuthContext.system, scope: Facet::Audit::Rollback::Scope::Cluster)
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
+      err = expect_service_error(result)
       err.status.should eq 422
       err.message.should contain "more than #{cap} mutations"
 

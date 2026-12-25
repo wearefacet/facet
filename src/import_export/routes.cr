@@ -15,6 +15,7 @@ require "../iam/helpers"
 require "../doctype/definition_store"
 require "../document/filter_compiler"
 require "../jobs/queries"
+require "../jobs/route_support"
 require "../artifact/uploader"
 require "../artifact/store"
 require "../iam/api_key"
@@ -48,6 +49,7 @@ module Facet
     # Any mismatch, unknown job, or pruned artifact answers `404`, never
     # `403`, so job ids do not leak.
     module Routes
+      extend Jobs::RouteSupport
       # Query params the export route owns. `format` selects the output
       # format and `wait` is the mode switch; `sort` / `page` / `per_page`
       # / `items` are pagination knobs the list action accepts but export
@@ -136,7 +138,7 @@ module Facet
 
         payload = case outcome
                   in ServiceError
-                    return HTTP::Helpers.error_response(env, outcome.status, outcome.message)
+                    return HTTP::Helpers.write_service_error(env, outcome)
                   in JSON::Any
                     outcome
                   end
@@ -179,19 +181,19 @@ module Facet
         end
 
         body = parse_view_body(env)
-        return HTTP::Helpers.error_response(env, body.status, body.message) if body.is_a?(ServiceError)
+        return HTTP::Helpers.write_service_error(env, body) if body.is_a?(ServiceError)
 
         columns = parse_view_columns(body)
-        return HTTP::Helpers.error_response(env, columns.status, columns.message) if columns.is_a?(ServiceError)
+        return HTTP::Helpers.write_service_error(env, columns) if columns.is_a?(ServiceError)
 
         sort = parse_view_sort(body)
-        return HTTP::Helpers.error_response(env, sort.status, sort.message) if sort.is_a?(ServiceError)
+        return HTTP::Helpers.write_service_error(env, sort) if sort.is_a?(ServiceError)
 
         filters = parse_view_filters(body)
-        return HTTP::Helpers.error_response(env, filters.status, filters.message) if filters.is_a?(ServiceError)
+        return HTTP::Helpers.write_service_error(env, filters) if filters.is_a?(ServiceError)
 
         timezone = parse_view_timezone(body)
-        return HTTP::Helpers.error_response(env, timezone.status, timezone.message) if timezone.is_a?(ServiceError)
+        return HTTP::Helpers.write_service_error(env, timezone) if timezone.is_a?(ServiceError)
 
         outcome = resolve_export_target(ExportRequest.new(
           domain: domain,
@@ -206,7 +208,7 @@ module Facet
 
         payload = case outcome
                   in ServiceError
-                    return HTTP::Helpers.error_response(env, outcome.status, outcome.message)
+                    return HTTP::Helpers.write_service_error(env, outcome)
                   in JSON::Any
                     outcome
                   end
@@ -488,7 +490,7 @@ module Facet
 
         staged = Database.with_db { |db| Staging.stage_import(db, domain, doc_type, format, file_text) }
         if staged.is_a?(ServiceError)
-          return HTTP::Helpers.error_response(env, staged.status, staged.message)
+          return HTTP::Helpers.write_service_error(env, staged)
         end
 
         payload = import_payload(auth, domain, doc_type, format,
@@ -763,18 +765,6 @@ module Facet
         job
       end
 
-      private def self.terminal?(status : String) : Bool
-        status == "succeeded" || status == "failed"
-      end
-
-      # The stored authorization binding of an export result. A result
-      # without one (a legacy job) is rejected: the route fails closed rather
-      # than serving an unbound artifact.
-      private def self.authorization_fingerprint_of(result : JSON::Any?) : String?
-        value = result.try(&.as_h?).try(&.["authorization_fingerprint"]?).try(&.as_s?)
-        value.nil? || value.empty? ? nil : value
-      end
-
       # Rebuilds the stored caller's live principal and rechecks the read
       # permission at download and wait-mode stream time — provenance
       # matching alone must not keep the file reachable after authorization
@@ -842,14 +832,6 @@ module Facet
       private def self.export_filename(domain : String, doc_type : String, format : String, view : Bool = false) : String
         marker = view ? ".view" : ""
         "#{domain}.#{doc_type}#{marker}.#{format}"
-      end
-
-      private def self.enqueue_body(env, job_id : String, status_url : String, row_count : Int32? = nil) : String
-        if row_count.nil?
-          Facet::HTTP::Helpers.write_json(env, 202, {job_id: job_id, status_url: status_url})
-        else
-          Facet::HTTP::Helpers.write_json(env, 202, {job_id: job_id, row_count: row_count, status_url: status_url})
-        end
       end
     end
   end

@@ -34,8 +34,7 @@ def with_notification_config(
   &block
 )
   original = Facet::Config.instance
-  Facet::Config.instance = Facet::Config.new(
-    artifact_grant_secret: "test-secret",
+  Facet::Config.instance = original.with(
     notifications: Facet::Config::NotificationsConfig.new(
       enabled: enabled,
       digest_min_age_s: digest_min_age_s,
@@ -92,7 +91,7 @@ def run_digest(db, account_id : String, cutoff : Time) : Facet::Jobs::Handler::R
   Facet::Notification::DigestEmailJob.new.execute(job)
 end
 
-describe "notification email channel" do
+describe "notification email channel", tags: "db" do
   around_each do |example|
     Carbon::DevAdapter.reset
     Facet::BaseEmail.reset_configuration!

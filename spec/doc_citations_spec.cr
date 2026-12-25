@@ -75,14 +75,14 @@ private def number_citation_violations(names : Array(String)) : Array(String)
 end
 
 describe "doc migration citations" do
-  it "cites only migration files that exist in db/migrations" do
+  it "cites only migration files that exist and resolves every bare migration number" do
+    # cites only migration files that exist in db/migrations
     violations = file_citation_violations
     unless violations.empty?
       fail "stale migration file citations:\n#{violations.join("\n")}"
     end
-  end
 
-  it "resolves every bare migration number to an existing migration file" do
+    # resolves every bare migration number to an existing migration file
     violations = number_citation_violations(migration_names)
     unless violations.empty?
       fail "unresolved migration numbers:\n#{violations.join("\n")}"

@@ -26,7 +26,8 @@ module Facet::RBAC
     # ── dependencies ───────────────────────────────────────────────────────
 
     describe "#dependencies" do
-      it "returns empty when where has no $set references" do
+      it "extracts $set dependencies and excludes $self" do
+        # returns empty when where has no $set references
         cs = ContextSet.new(
           name: "my_teams",
           from: "TeamMembership",
@@ -34,9 +35,8 @@ module Facet::RBAC
           select_field: "team",
         )
         cs.dependencies.should be_empty
-      end
 
-      it "returns a single dependency" do
+        # returns a single dependency
         cs = ContextSet.new(
           name: "my_projects",
           from: "Project",
@@ -44,9 +44,8 @@ module Facet::RBAC
           select_field: "id",
         )
         cs.dependencies.should eq(["my_teams"])
-      end
 
-      it "returns multiple dependencies" do
+        # returns multiple dependencies
         cs = ContextSet.new(
           name: "complex",
           from: "Task",
@@ -54,9 +53,8 @@ module Facet::RBAC
           select_field: "id",
         )
         cs.dependencies.should eq(["my_teams", "my_projects"])
-      end
 
-      it "excludes $self from dependencies" do
+        # excludes $self from dependencies
         cs = ContextSet.new(
           name: "mixed",
           from: "Task",

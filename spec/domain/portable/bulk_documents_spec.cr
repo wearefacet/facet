@@ -17,7 +17,7 @@ require "../../../src/mutation/client"
 # multi-row chunk must leave nothing behind — the probe replays the chunk
 # inside one transaction that rolls back — and the failure must name the
 # row that failed.
-describe Facet::Domain::Portable::BulkDocuments do
+describe Facet::Domain::Portable::BulkDocuments, tags: "db" do
   it "commits nothing from a failed multi-row chunk and names the failing row" do
     path = File.join(Dir.tempdir, "facet-portable-bulk-spec-#{Random::Secure.hex(8)}")
     bundle : Facet::Domain::Portable::Archive::Bundle? = nil
@@ -84,34 +84,3 @@ end
 
 # Seeds a domain whose `Widget` doctype carries a unique string field and
 # three rows — the same shape the import bulk specs import.
-private def seed_unique_widget_domain(db, name : String)
-  Facet::Mutation::Client.create(
-    db, "core", "Domain",
-    doc_id: name,
-    content: %({"description": "unique test #{name}", "color": "#abc123"}),
-    actioner_id: "system:test",
-  )
-  Facet::Mutation::Client.create(
-    db, "core", "DocType",
-    doc_id: "#{name}.Widget",
-    content: %({
-      "doctype": "Widget",
-      "domain": "#{name}",
-      "schema_version": 1,
-      "display_name": "{{ reg_no }}",
-      "fields": {
-        "reg_no": {"type": "string", "unique": true}
-      }
-    }),
-    meta: %({"parent_id": "#{name}"}),
-    actioner_id: "system:test",
-  )
-  {"1" => "A-001", "2" => "B-002", "3" => "C-003"}.each do |n, reg|
-    Facet::Mutation::Client.create(
-      db, name, "Widget",
-      doc_id: "#{name}.Widget.#{n}",
-      content: %({"reg_no": "#{reg}"}),
-      actioner_id: "system:test",
-    )
-  end
-end

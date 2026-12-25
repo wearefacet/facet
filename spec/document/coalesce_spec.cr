@@ -22,14 +22,9 @@ COALESCE_DOMAIN = "coalescetest"
 
 def with_coalesce_window(minutes : Int32, &)
   original = Facet::Config.instance
-  Facet::Config.instance = Facet::Config.new(
-    artifact_grant_secret: "test-secret",
+  Facet::Config.instance = original.with(
     secrets: Facet::Secrets::Config.new(master_key: COALESCE_MASTER_KEY),
     mutations: Facet::Config::MutationsConfig.new(coalesce_window_minutes: minutes),
-    # The suite runs with the staleness bound disabled; a swap that
-    # defaulted it to 300 would let the process caches rebuild from the
-    # truncated projections mid-suite.
-    cache: Facet::Config::CacheConfig.new(staleness_ttl_s: 0),
   )
   yield
 ensure
@@ -91,7 +86,7 @@ end
 
 # ── Specs ─────────────────────────────────────────────────────────────────
 
-describe Facet::Document::Coalesce do
+describe Facet::Document::Coalesce, tags: "db" do
   describe "write-time coalescing" do
     it "deletes the folded row by its primary key (domain, doc_type, id)" do
       with_coalesce_window(3) do

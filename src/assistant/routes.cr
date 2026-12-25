@@ -218,7 +218,7 @@ module Facet
         in Conversation::Result::Created
           Facet::HTTP::Helpers.write_json(env, 201, {data: Conversation.api_hash(result.record)})
         in Facet::ServiceError
-          Facet::HTTP::Helpers.error_response(env, result.status, result.message)
+          Facet::HTTP::Helpers.write_service_error(env, result)
         end
       end
 
@@ -653,7 +653,7 @@ module Facet
             env, 409, "Another assistant turn is already running for this conversation")
           nil
         when Facet::ServiceError
-          Facet::HTTP::Helpers.error_response(env, open_result.status, open_result.message)
+          Facet::HTTP::Helpers.write_service_error(env, open_result)
           nil
         end
       end
@@ -854,7 +854,7 @@ module Facet
         in Turn::Result::Created
           Facet::HTTP::Helpers.write_json(env, 201, {data: turn_hash(result.record)})
         in Facet::ServiceError
-          Facet::HTTP::Helpers.error_response(env, result.status, result.message)
+          Facet::HTTP::Helpers.write_service_error(env, result)
         end
       end
 

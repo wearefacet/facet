@@ -48,14 +48,7 @@ end
 # Bumps the doctype to v2 with a failing migration body. Includes the
 # `migrations` map — a breaking (version-bumping) update may carry one.
 private def maintenance_http_bump(db, domain, dt) : Nil
-  script = <<-LUA
-    local export = {}
-    function export.create(ctx) end
-    function export.migrate_from_1(ctx)
-      ctx.error('boom')
-    end
-    return export
-  LUA
+  script = LUA_MIGRATE_RAISE_BOOM
   fields_json = %({"title": {"type": "string", "required": true}, "priority": {"type": "string"}})
   v2 = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 2, "fields": #{fields_json}, "migrations": {"1": "migrate_from_1"}, "script": #{script.to_json}})
   Facet::Doctype::Update.call(db, "#{domain}.#{dt}", v2, Facet::RBAC::AuthContext.system).should be_a(Facet::Doctype::Update::Result)
@@ -94,15 +87,7 @@ private def post_maintenance(path : String, csrf : Bool = true) : HTTP::Client::
   call_api_raw(HTTP::Request.new("POST", path, headers))
 end
 
-private def get_maintenance(path : String) : HTTP::Client::Response
-  call_api(HTTP::Request.new("GET", path))
-end
-
-private def body_json(response : HTTP::Client::Response) : JSON::Any
-  JSON.parse(response.body)
-end
-
-describe Facet::Doctype::MaintenanceRoutes do
+describe Facet::Doctype::MaintenanceRoutes, tags: "db" do
   before_each do
     Facet::Config.reset!
     Facet::Config.instance
@@ -113,7 +98,7 @@ describe Facet::Doctype::MaintenanceRoutes do
   end
 
   describe "enqueue" do
-    it "answers 202 with job_id and status_url and stages a pending job" do
+    it "answers 202 with job_id and status_url and stages a pending job", tags: "redis" do
       with_db do |db|
         domain = "maint#{unique_suffix(4)}"
         dt = "T#{unique_suffix(4)}"
@@ -142,7 +127,7 @@ describe Facet::Doctype::MaintenanceRoutes do
       end
     end
 
-    it "replaces a live reproject instead of deduping — the newer run owns the cancel key" do
+    it "replaces a live reproject instead of deduping — the newer run owns the cancel key", tags: "redis" do
       with_db do |db|
         domain = "maint#{unique_suffix(4)}"
         dt = "T#{unique_suffix(4)}"
@@ -265,7 +250,7 @@ describe Facet::Doctype::MaintenanceRoutes do
         qualified = "#{domain}.#{dt}"
 
         # Before the bump: nothing is ahead, nothing is blocked.
-        before = get_maintenance("/Api/core/DocType/#{qualified}/maintenance_status")
+        before = get_with_headers("/Api/core/DocType/#{qualified}/maintenance_status")
         before.status_code.should eq(200)
         body_json(before)["replicated_fields"].as_i.should eq(0)
         body = body_json(before)
@@ -279,7 +264,7 @@ describe Facet::Doctype::MaintenanceRoutes do
         read = Facet::Document::Read.call(db, domain, dt, ids.first, Facet::RBAC::AuthContext.system)
         read.should be_a(Facet::Document::Read::Result)
 
-        after = get_maintenance("/Api/core/DocType/#{qualified}/maintenance_status")
+        after = get_with_headers("/Api/core/DocType/#{qualified}/maintenance_status")
         after.status_code.should eq(200)
         body = body_json(after)
         body["ahead_count"].as_i.should eq(2)
@@ -290,13 +275,13 @@ describe Facet::Doctype::MaintenanceRoutes do
 
     it "answers 404 for an unknown doctype" do
       ghost = "ghost.T#{unique_suffix(4)}"
-      response = get_maintenance("/Api/core/DocType/#{ghost}/maintenance_status")
+      response = get_with_headers("/Api/core/DocType/#{ghost}/maintenance_status")
       response.status_code.should eq(404)
     end
   end
 
   describe "jobs list" do
-    it "lists the doctype's maintenance jobs, newest first" do
+    it "lists the doctype's maintenance jobs, newest first", tags: "redis" do
       with_db do |db|
         domain = "maint#{unique_suffix(4)}"
         dt = "T#{unique_suffix(4)}"
@@ -308,7 +293,7 @@ describe Facet::Doctype::MaintenanceRoutes do
         first_id = body_json(first)["job_id"].as_s
         second_id = body_json(second)["job_id"].as_s
 
-        response = get_maintenance("/Api/core/DocType/#{qualified}/maintenance_jobs")
+        response = get_with_headers("/Api/core/DocType/#{qualified}/maintenance_jobs")
         response.status_code.should eq(200)
         body = body_json(response)
         body["meta"]["more"].as_bool.should be_false
@@ -322,7 +307,7 @@ describe Facet::Doctype::MaintenanceRoutes do
       end
     end
 
-    it "paginates with the capped count and more flag" do
+    it "paginates with the capped count and more flag", tags: "redis" do
       with_db do |db|
         domain = "maint#{unique_suffix(4)}"
         dt = "T#{unique_suffix(4)}"
@@ -335,14 +320,14 @@ describe Facet::Doctype::MaintenanceRoutes do
 
         # Two jobs fit under the cap, so `more` stays false and `count` is
         # the real number from each page's offset.
-        response = get_maintenance("/Api/core/DocType/#{qualified}/maintenance_jobs?page=1&items=1")
+        response = get_with_headers("/Api/core/DocType/#{qualified}/maintenance_jobs?page=1&items=1")
         response.status_code.should eq(200)
         body = body_json(response)
         body["data"].as_a.size.should eq(1)
         body["meta"]["count"].as_i.should eq(2)
         body["meta"]["more"].as_bool.should be_false
 
-        page2 = get_maintenance("/Api/core/DocType/#{qualified}/maintenance_jobs?page=2&items=1")
+        page2 = get_with_headers("/Api/core/DocType/#{qualified}/maintenance_jobs?page=2&items=1")
         body2 = body_json(page2)
         body2["data"].as_a.size.should eq(1)
         body2["meta"]["count"].as_i.should eq(1)
@@ -353,7 +338,7 @@ describe Facet::Doctype::MaintenanceRoutes do
     it "answers 404 for an unknown doctype and 403 without update permission" do
       with_db do |db|
         ghost = "ghost.T#{unique_suffix(4)}"
-        response = get_maintenance("/Api/core/DocType/#{ghost}/maintenance_jobs")
+        response = get_with_headers("/Api/core/DocType/#{ghost}/maintenance_jobs")
         response.status_code.should eq(404)
 
         domain = "maint#{unique_suffix(4)}"

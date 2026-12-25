@@ -80,11 +80,13 @@ module Facet
 
       @sync_stop_channel : Channel(Nil)? = nil
       @wired_domains : Set(String)
+      @subscriber_sync_interval : Time::Span
 
       def initialize(
         config : Facet::Config,
         service_id : String,
         domain_enabled : String -> Bool = ->(d : String) { Facet::Config.instance.domain_enabled?(d) },
+        @subscriber_sync_interval : Time::Span = SUBSCRIBER_SYNC_INTERVAL,
       )
         @mutex = Mutex.new
         @wired_domains = Set(String).new
@@ -216,7 +218,7 @@ module Facet
           select
           when stop_channel.receive?
             break
-          when timeout(SUBSCRIBER_SYNC_INTERVAL)
+          when timeout(@subscriber_sync_interval)
             # next tick
           end
         end

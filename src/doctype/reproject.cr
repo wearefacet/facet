@@ -179,13 +179,9 @@ module Facet
       # `call` gives before it writes: 400 for a malformed qualified name,
       # 404 for an unknown doctype.
       def self.count(db : DB::Connection, qualified_doctype : String, *, limit : Int32? = nil) : Count | Facet::ServiceError
-        dot = qualified_doctype.index('.')
-        return Facet::ServiceError.new(400, "Invalid qualified doctype '#{qualified_doctype}' (expected 'domain.Doctype')") unless dot && dot > 0
-        domain = qualified_doctype[0...dot]
-        doc_type = qualified_doctype[(dot + 1)..]
-
-        defn = Doctype::DefinitionStore.fetch(db, qualified_doctype)
-        return Facet::ServiceError.new(404, "Doctype #{qualified_doctype} not found") unless defn
+        resolved = DefinitionStore.resolve_qualified(db, qualified_doctype)
+        return resolved if resolved.is_a?(Facet::ServiceError)
+        domain, doc_type, _defn = resolved
 
         total = count_live(db, domain, doc_type)
         total = limit if limit && limit < total
@@ -230,20 +226,15 @@ module Facet
           span["workers"] = workers.to_s
           span["batch_size"] = batch_size.to_s
 
-          dot = qualified_doctype.index('.')
-          return Facet::ServiceError.new(400, "Invalid qualified doctype '#{qualified_doctype}' (expected 'domain.Doctype')") unless dot && dot > 0
-          domain = qualified_doctype[0...dot]
-          doc_type = qualified_doctype[(dot + 1)..]
-
-          # Fetch the definition and the definition row's state in one read,
-          # bypassing the definition cache. Without a definition we cannot
-          # know which field paths to compute — fail loudly rather than
-          # clearing every row's derived columns. The state is the drift
-          # anchor: the run may only write values derived from the
-          # definition this exact row read produced.
-          fetched = DefinitionStore.fetch_with_state(db, qualified_doctype)
-          return Facet::ServiceError.new(404, "Doctype #{qualified_doctype} not found") unless fetched
-          defn, start_state = fetched
+          # Resolve the definition and its row state in one read, bypassing
+          # the definition cache. Without a definition we cannot know which
+          # field paths to compute — fail loudly rather than clearing every
+          # row's derived columns. The state is the drift anchor: the run may
+          # only write values derived from the definition this exact row
+          # read produced.
+          resolved = DefinitionStore.resolve_qualified_with_state(db, qualified_doctype)
+          return resolved if resolved.is_a?(Facet::ServiceError)
+          domain, doc_type, defn, start_state = resolved
 
           total = count_live(db, domain, doc_type)
           span["total"] = total.to_s

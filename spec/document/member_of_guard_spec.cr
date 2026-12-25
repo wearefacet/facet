@@ -9,10 +9,9 @@ require "../../src/document"
 require "../../src/rbac"
 
 describe Facet::Document::Create do
-  describe "member_of flat-create guard" do
+  describe "member_of flat-create guard", tags: "db" do
     it "refuses a member_of child created without parent linkage" do
-      with_temp_doctype("mogbasic") do |db, domain, doctype|
-        ensure_domain(db, domain)
+      with_temp_domain_doctype("mogbasic") do |db, domain, doctype|
         child_dt = "#{doctype}Kid"
         parent_defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "aggregate_root": true, "search": "{{ display_name }}", "fields": {"name": {"type": "string"}}, "children": {"items": {"doctype": "#{child_dt}", "collection": true}}})
         Facet::Document::Create.call(db, "core", "DocType", parent_defn, Facet::RBAC::AuthContext.system)
@@ -26,8 +25,7 @@ describe Facet::Document::Create do
     end
 
     it "creates a member_of child when the create carries parent linkage and stamps parent_id on the mutation" do
-      with_temp_doctype("moglink") do |db, domain, doctype|
-        ensure_domain(db, domain)
+      with_temp_domain_doctype("moglink") do |db, domain, doctype|
         child_dt = "#{doctype}Kid"
         parent_defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "aggregate_root": true, "search": "{{ display_name }}", "fields": {"name": {"type": "string"}}, "children": {"items": {"doctype": "#{child_dt}", "collection": true}}})
         Facet::Document::Create.call(db, "core", "DocType", parent_defn, Facet::RBAC::AuthContext.system)
@@ -51,8 +49,7 @@ describe Facet::Document::Create do
     end
 
     it "refuses a parentless member_of child created through the Lua document.create binding" do
-      with_temp_doctype("moglua") do |db, domain, doctype|
-        ensure_domain(db, domain)
+      with_temp_domain_doctype("moglua") do |db, domain, doctype|
         child_dt = "#{doctype}Kid"
         script = <<-LUA
           local export = {}
@@ -82,8 +79,7 @@ describe Facet::Document::Create do
     end
 
     it "answers an uncaught nested create refusal in a create hook with the guard's native 422" do
-      with_temp_doctype("moghook") do |db, domain, doctype|
-        ensure_domain(db, domain)
+      with_temp_domain_doctype("moghook") do |db, domain, doctype|
         child_dt = "#{doctype}Kid"
         script = <<-LUA
           local export = {}
@@ -109,8 +105,7 @@ describe Facet::Document::Create do
     end
 
     it "keeps the compound-create path working with parent linkage on children" do
-      with_temp_doctype("mogcmp") do |db, domain, doctype|
-        ensure_domain(db, domain)
+      with_temp_domain_doctype("mogcmp") do |db, domain, doctype|
         child_dt = "#{doctype}Kid"
         parent_defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "aggregate_root": true, "search": "{{ display_name }}", "fields": {"name": {"type": "string"}}, "children": {"items": {"doctype": "#{child_dt}", "collection": true}}})
         Facet::Document::Create.call(db, "core", "DocType", parent_defn, Facet::RBAC::AuthContext.system)
@@ -133,8 +128,7 @@ describe Facet::Document::Create do
     end
 
     it "keeps the sidecar flat-create path working (sidecars declare no member_of)" do
-      with_temp_doctype("mogside") do |db, domain, doctype|
-        ensure_domain(db, domain)
+      with_temp_domain_doctype("mogside") do |db, domain, doctype|
         parent_defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "aggregate_root": true, "search": "{{ display_name }}", "fields": {"name": {"type": "string"}}})
         Facet::Document::Create.call(db, "core", "DocType", parent_defn, Facet::RBAC::AuthContext.system)
         host = expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"name": "Host"}), Facet::RBAC::AuthContext.system)).projection
@@ -146,7 +140,7 @@ describe Facet::Document::Create do
         ensure_domain(db, "core")
         sidecar_dt = "Side#{unique_suffix(8)}"
         sidecar_defn = %({"doctype": "#{sidecar_dt}", "domain": "core", "sidecar": true, "surface": "note", "aggregate_root": true, "search": "{{ display_name }}", "fields": {"target": {"type": "reference", "required": true, "read_only": true}, "body": {"type": "string"}}})
-        expect_create_success(Facet::Document::Create.call(db, "core", "DocType", sidecar_defn, Facet::RBAC::AuthContext.system))
+        create_doctype_service(db, sidecar_defn)
 
         # The SidecarHandler delegation shape: allow_system_writes (the route
         # owns the read-only `target`) and skip_authorization (the handler's

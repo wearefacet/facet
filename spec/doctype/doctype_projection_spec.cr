@@ -22,7 +22,7 @@ require "../../src/rbac"
 # doctype every definition row is written under — never from the
 # definition being registered or edited.
 module Facet::Doctype
-  describe "Doctype service projection staging" do
+  describe "Doctype service projection staging", tags: "db" do
     it "renders derived columns for a REST-registered doctype" do
       with_db do |db|
         restore_seeded_baseline(db)

@@ -8,6 +8,7 @@ require "../document/presenter"
 require "../document/sidecar_handler"
 require "../event"
 require "../agent_tools"
+require "./args"
 require "./discover"
 require "./errors"
 require "./read"
@@ -114,8 +115,8 @@ module Facet
         doctype = Discover.string_arg(args, "doctype")
         doc_id = Discover.string_arg(args, "doc_id")
         segment = Discover.string_arg(args, "segment")
-        page = Read.page_arg(args)
-        items = Read.items_arg(args)
+        page = Args.page(args)
+        items = Args.items(args)
 
         resolve_segment!(ctx, domain, doctype, segment)
 

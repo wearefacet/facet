@@ -22,11 +22,7 @@ private def build_pending(
   )
 end
 
-private def notification_count(db) : Int64
-  db.query_one("SELECT count(*) FROM notifications", as: Int64)
-end
-
-describe Facet::Notification::Queue do
+describe Facet::Notification::Queue, tags: "db" do
   before_each do
     # The global per-example truncate covers `mutations` / `projections`
     # and their cascade children; `notifications` is not in the truncate
@@ -35,8 +31,9 @@ describe Facet::Notification::Queue do
   end
 
   describe ".enqueue" do
-    it "returns a Pending carrying every field for a valid entry" do
+    it "returns every field and appends validated entries in order" do
       with_db do |db|
+        # Original case: "returns a Pending carrying every field for a valid entry"
         account_id = create_test_account(db)
         doc_ref = "hr.LeaveRequest.#{Facet::Util::ScriptHelpers.ulid}"
         data = JSON.parse(%({"previous_status": "pending"}))
@@ -57,12 +54,8 @@ describe Facet::Notification::Queue do
         entry.data.should eq(data)
         entry.actions.should eq(actions)
         entry.doc_ref.should eq(doc_ref)
-      end
-    end
 
-    it "appends the validated entry to the queue" do
-      with_db do |db|
-        account_id = create_test_account(db)
+        # Original case: "appends the validated entry to the queue"
         queue = [] of Facet::Notification::Pending
 
         Facet::Notification::Queue.enqueue(queue, db, account_id, "k", "t", doc_ref: "hr.LeaveRequest.#{Facet::Util::ScriptHelpers.ulid}")
@@ -72,10 +65,12 @@ describe Facet::Notification::Queue do
         queue[0].kind.should eq("k")
         queue[1].kind.should eq("k2")
       end
-    end
 
-    it "rejects a blank account_id, kind, or title" do
+      reset_notification_scenario!
+
+      # rejects invalid entries without staging or inserting
       with_db do |db|
+        # Original case: "rejects a blank account_id, kind, or title"
         account_id = create_test_account(db)
         doc_ref = "hr.LeaveRequest.#{Facet::Util::ScriptHelpers.ulid}"
         queue = [] of Facet::Notification::Pending
@@ -90,15 +85,8 @@ describe Facet::Notification::Queue do
           Facet::Notification::Queue.enqueue(queue, db, account_id, "k", "", doc_ref: doc_ref)
         end
         queue.should be_empty
-      end
-    end
 
-    it "rejects oversized kind, icon, and title" do
-      with_db do |db|
-        account_id = create_test_account(db)
-        doc_ref = "hr.LeaveRequest.#{Facet::Util::ScriptHelpers.ulid}"
-        queue = [] of Facet::Notification::Pending
-
+        # Original case: "rejects oversized kind, icon, and title"
         expect_raises(ArgumentError, "kind exceeds") do
           Facet::Notification::Queue.enqueue(queue, db, account_id, "k" * 65, "t", doc_ref: doc_ref)
         end
@@ -109,14 +97,8 @@ describe Facet::Notification::Queue do
           Facet::Notification::Queue.enqueue(queue, db, account_id, "k", "t" * 257, doc_ref: doc_ref)
         end
         queue.should be_empty
-      end
-    end
 
-    it "rejects __-prefixed action keys" do
-      with_db do |db|
-        account_id = create_test_account(db)
-        queue = [] of Facet::Notification::Pending
-
+        # Original case: "rejects __-prefixed action keys"
         expect_raises(ArgumentError, "reserved __ prefix") do
           Facet::Notification::Queue.enqueue(
             queue, db, account_id, "k", "t",
@@ -124,14 +106,8 @@ describe Facet::Notification::Queue do
           )
         end
         queue.should be_empty
-      end
-    end
 
-    it "rejects a malformed doc_ref" do
-      with_db do |db|
-        account_id = create_test_account(db)
-        queue = [] of Facet::Notification::Pending
-
+        # Original case: "rejects a malformed doc_ref"
         # A bare id without the domain.Doctype prefix.
         expect_raises(ArgumentError, "must be qualified") do
           Facet::Notification::Queue.enqueue(queue, db, account_id, "k", "t", doc_ref: "01BAREIDNOPREFIX")
@@ -141,15 +117,9 @@ describe Facet::Notification::Queue do
           Facet::Notification::Queue.enqueue(queue, db, account_id, "k", "t", doc_ref: "hr.LeaveRequest.bad id!")
         end
         queue.should be_empty
-      end
-    end
 
-    it "rejects an unknown account_id before any insert" do
-      with_db do |db|
+        # Original case: "rejects an unknown account_id before any insert"
         missing_account_id = Facet::Util::ScriptHelpers.ulid
-        doc_ref = "hr.LeaveRequest.#{Facet::Util::ScriptHelpers.ulid}"
-        queue = [] of Facet::Notification::Pending
-
         expect_raises(ArgumentError, "does not match an existing account") do
           Facet::Notification::Queue.enqueue(queue, db, missing_account_id, "k", "t", doc_ref: doc_ref)
         end
@@ -160,7 +130,8 @@ describe Facet::Notification::Queue do
   end
 
   describe ".drain" do
-    it "inserts entries in FIFO order with concrete coordinates" do
+    it "inserts entries in FIFO order, logs failures, and handles empty and self refs" do
+      # inserts entries in FIFO order with concrete coordinates
       with_db do |db|
         account_id = create_test_account(db)
         first_ref = "hr.LeaveRequest.#{Facet::Util::ScriptHelpers.ulid}"
@@ -188,28 +159,10 @@ describe Facet::Notification::Queue do
         rows[0][3].should eq(first_ref.split('.')[2])
         rows[1][3].should eq(second_ref.split('.')[2])
       end
-    end
 
-    it "resolves doc_ref = nil to the owning operation's (domain, doc_type, self_doc_id)" do
-      with_db do |db|
-        account_id = create_test_account(db)
-        self_doc_id = Facet::Util::ScriptHelpers.ulid
+      reset_notification_scenario!
 
-        pending = [build_pending(account_id, doc_ref: nil)]
-
-        Facet::Notification::Queue.drain(db, pending, "doc-test", "T1", self_doc_id)
-
-        n_domain, n_doc_type, n_doc_id = db.query_one(
-          "SELECT domain, doc_type, doc_id FROM notifications",
-          as: {String, String, String},
-        )
-        n_domain.should eq("doc-test")
-        n_doc_type.should eq("T1")
-        n_doc_id.should eq(self_doc_id)
-      end
-    end
-
-    it "logs and drops a failing entry; later entries still insert" do
+      # logs and drops a failing entry; later entries still insert
       with_db do |db|
         doomed_account_id = create_test_account(db)
         live_account_id = create_test_account(db, email: "drain-#{unique_suffix}@example.com")
@@ -234,12 +187,30 @@ describe Facet::Notification::Queue do
         rows[0][0].should eq(live_account_id)
         rows[0][1].should eq("will_pass")
       end
-    end
 
-    it "does nothing for an empty queue" do
+      reset_notification_scenario!
+
+      # does nothing for an empty queue and resolves nil doc_ref to self coordinates
       with_db do |db|
+        # Original case: "does nothing for an empty queue"
         Facet::Notification::Queue.drain(db, [] of Facet::Notification::Pending, "doc-test", "T1", nil)
         notification_count(db).should eq(0)
+
+        # Original case: "resolves doc_ref = nil to the owning operation's (domain, doc_type, self_doc_id)"
+        account_id = create_test_account(db)
+        self_doc_id = Facet::Util::ScriptHelpers.ulid
+
+        pending = [build_pending(account_id, doc_ref: nil)]
+
+        Facet::Notification::Queue.drain(db, pending, "doc-test", "T1", self_doc_id)
+
+        n_domain, n_doc_type, n_doc_id = db.query_one(
+          "SELECT domain, doc_type, doc_id FROM notifications",
+          as: {String, String, String},
+        )
+        n_domain.should eq("doc-test")
+        n_doc_type.should eq("T1")
+        n_doc_id.should eq(self_doc_id)
       end
     end
   end

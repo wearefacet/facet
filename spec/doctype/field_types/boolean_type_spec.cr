@@ -15,31 +15,28 @@ module Facet
       describe "#validate" do
         fd = FieldDefinition.new(type: BooleanType.new)
 
-        it "passes for true" do
+        it "checks each boolean input by case" do
+          # passes for true
           errors = [] of Facet::ValidationError
           subject.validate(JSON::Any.new(true), fd, "active", errors)
           errors.should be_empty
-        end
 
-        it "passes for false" do
+          # passes for false
           errors = [] of Facet::ValidationError
           subject.validate(JSON::Any.new(false), fd, "active", errors)
           errors.should be_empty
-        end
 
-        it "rejects integer values" do
+          # rejects integer values
           errors = [] of Facet::ValidationError
           subject.validate(JSON::Any.new(1), fd, "active", errors)
           errors.map(&.message).should eq(["must be a boolean"])
-        end
 
-        it "rejects string values" do
+          # rejects string values
           errors = [] of Facet::ValidationError
           subject.validate(JSON::Any.new("true"), fd, "active", errors)
           errors.map(&.message).should eq(["must be a boolean"])
-        end
 
-        it "rejects null values" do
+          # rejects null values
           errors = [] of Facet::ValidationError
           subject.validate(JSON::Any.new(nil), fd, "active", errors)
           errors.map(&.message).should eq(["must be a boolean"])

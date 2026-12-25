@@ -33,7 +33,7 @@ private def arg_doctype_body(name : String, arg_type : String) : String
      "script": "local export = {}\\nfunction export.release(ctx, args) end\\nreturn export"})
 end
 
-describe "Doctype definition field-type validation (B-37)" do
+describe "Doctype definition field-type validation (B-37)", tags: "db" do
   it "answers 422 — not a 500 — when a field declares an unknown type" do
     with_db do |db|
       ensure_domain(db, "b37dom")

@@ -7,6 +7,7 @@ require "pg"
 require "../doctype/doctype_definition"
 require "../grants"
 require "../mutation/client"
+require "../util/qualified_ref"
 require "./binding"
 
 module Facet
@@ -234,12 +235,9 @@ module Facet
       # Splits "domain.Doctype" into {domain, doctype}. Returns {nil, nil}
       # on malformed input.
       private def self.parse_qualified(qualified : String) : {String?, String?}
-        parts = qualified.split('.', 2)
-        if parts.size == 2
-          {parts[0], parts[1]}
-        else
-          {nil, nil}
-        end
+        split = Util::QualifiedRef.split_doctype?(qualified)
+        return {nil, nil} unless split
+        {split[0], split[1]}
       end
     end
   end

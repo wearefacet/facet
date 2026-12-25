@@ -23,16 +23,16 @@ end
 
 describe Facet::Assistant::DomainBuilder::Routes do
   describe ".authorized_for_draft?" do
-    it "admits a real principal holding create on core.Domain and core.DocType" do
+    it "admits principals holding both create grants and the system bypass, denies missing grants and anonymous", tags: "db" do
+      # admits a real principal holding create on core.Domain and core.DocType
       ctx = builder_auth_with("acct_builder", [
         {"create", "core.Domain"},
         {"create", "core.DocType"},
       ])
 
       Facet::Assistant::DomainBuilder::Routes.authorized_for_draft?(ctx, "_draft").should be_true
-    end
 
-    it "denies a real principal missing either create permission" do
+      # denies a real principal missing either create permission
       missing_doctype = builder_auth_with("acct_builder", [{"create", "core.Domain"}])
       missing_domain = builder_auth_with("acct_builder", [{"create", "core.DocType"}])
       no_permissions = builder_auth_with("acct_builder", [] of {String, String})
@@ -40,11 +40,13 @@ describe Facet::Assistant::DomainBuilder::Routes do
       Facet::Assistant::DomainBuilder::Routes.authorized_for_draft?(missing_doctype, "_draft").should be_false
       Facet::Assistant::DomainBuilder::Routes.authorized_for_draft?(missing_domain, "_draft").should be_false
       Facet::Assistant::DomainBuilder::Routes.authorized_for_draft?(no_permissions, "_draft").should be_false
-    end
 
-    it "admits the system bypass" do
-      ctx = Facet::RBAC::AuthContext.system
-      Facet::Assistant::DomainBuilder::Routes.authorized_for_draft?(ctx, "_draft").should be_true
+      # admits the system bypass
+      system_ctx = Facet::RBAC::AuthContext.system
+      Facet::Assistant::DomainBuilder::Routes.authorized_for_draft?(system_ctx, "_draft").should be_true
+
+      # denies the anonymous principal
+      Facet::Assistant::DomainBuilder::Routes.authorized_for_draft?(Facet::RBAC::AuthContext.denied, "_draft").should be_false
     end
 
     it "admits a preview capability bound to the draft and denies another draft" do
@@ -52,10 +54,6 @@ describe Facet::Assistant::DomainBuilder::Routes do
 
       Facet::Assistant::DomainBuilder::Routes.authorized_for_draft?(ctx, "_draft").should be_true
       Facet::Assistant::DomainBuilder::Routes.authorized_for_draft?(ctx, "_other").should be_false
-    end
-
-    it "denies the anonymous principal" do
-      Facet::Assistant::DomainBuilder::Routes.authorized_for_draft?(Facet::RBAC::AuthContext.denied, "_draft").should be_false
     end
   end
 end

@@ -49,7 +49,7 @@ fields:
     type: string
     required: true
     title: Issuer
-    description: "IdP issuer URL — the base of the discovery fetch. Must be an absolute https URL; plain http is accepted only on a loopback host (localhost, *.localhost, 127.0.0.1, ::1) for dev/e2e mock IdPs (validated by the create/update hook)."
+    description: "IdP issuer URL — the base of the discovery fetch. Must be an absolute https URL with no query or fragment (validated by the create/update hook); the runtime destination gate requires the host to resolve to a public address."
   client_id:
     type: string
     required: true

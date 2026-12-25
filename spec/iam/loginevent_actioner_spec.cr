@@ -26,11 +26,6 @@ private def lea_last_login_event(db) : {String, String}
   )
 end
 
-private def lea_seed_login_event_doctype(db) : Nil
-  Facet::Doctype::Seed.ensure_doctype(db, "iam", "LoginEvent")
-  Facet::Doctype::DefinitionStore.cache.clear
-end
-
 private def lea_last_login_event_display_name(db) : String?
   db.query_one(
     "SELECT display_name FROM projections WHERE domain = 'iam' AND doc_type = 'LoginEvent' " \
@@ -46,7 +41,7 @@ private def lea_seed_oidc_world(db, auto_provision : Bool) : Nil
     domain, doctype = dir.split(".", 2)
     Facet::Doctype::Seed.ensure_doctype_definition(db, domain, doctype)
   end
-  lea_seed_login_event_doctype(db)
+  seed_login_event_doctype(db)
   seed_test_roles(db)
   seed_oidc_provider(db, auto_provision: auto_provision)
 end
@@ -61,7 +56,7 @@ private def lea_claims(sub : String, email : String) : Facet::IAM::OIDC::Identit
   Facet::IAM::OIDC::Identity::Claims.new(sub: sub, email: email, email_verified: true, display_name: nil)
 end
 
-describe "iam.LoginEvent actioner attribution" do
+describe "iam.LoginEvent actioner attribution", tags: ["db", "redis"] do
   before_each do
     redis_cleanup
   end
@@ -73,7 +68,7 @@ describe "iam.LoginEvent actioner attribution" do
 
   it "stamps the subject account as the actioner of a resolved event" do
     with_db do |db|
-      lea_seed_login_event_doctype(db)
+      seed_login_event_doctype(db)
       account_id = create_test_account(db, email: "actor@example.com")
 
       Facet::IAM::Helpers.write_login_event(db, account_id, "login", "spec probe")
@@ -85,7 +80,7 @@ describe "iam.LoginEvent actioner attribution" do
 
   it "stages the display_name from the event template" do
     with_db do |db|
-      lea_seed_login_event_doctype(db)
+      seed_login_event_doctype(db)
       account_id = create_test_account(db, email: "label@example.com")
 
       Facet::IAM::Helpers.write_login_event(db, account_id, "logout", "spec probe")
@@ -99,7 +94,7 @@ describe "iam.LoginEvent actioner attribution" do
 
   it "keeps the system actioner for a synthetic principal" do
     with_db do |db|
-      lea_seed_login_event_doctype(db)
+      seed_login_event_doctype(db)
 
       Facet::IAM::Helpers.write_login_event(db, "system:password",
         "password_login_denied", "spec probe", subject_resolved: false)
@@ -158,7 +153,7 @@ describe "iam.LoginEvent actioner attribution" do
       ensure_seed_roles_with_dependencies(db)
       Facet::Doctype::Seed.ensure_doctype(db, "iam", "OIDCProvider")
       seed_oidc_provider(db)
-      lea_seed_login_event_doctype(db)
+      seed_login_event_doctype(db)
       Facet::SystemSettings.reset_cache!
 
       Facet::Document::Update.call(
@@ -173,8 +168,7 @@ describe "iam.LoginEvent actioner attribution" do
         password: "whatever",
         cookie: false,
       )
-      result.should be_a(Facet::ServiceError)
-      result.as(Facet::ServiceError).status.should eq(403)
+      expect_service_error(result, 403)
 
       actioner, _doc_id = lea_last_login_event(db)
       actioner.should eq("system")

@@ -17,12 +17,13 @@ require "../support/http_helper"
 HTTPTest.init
 
 describe "global precondition handler" do
-  it "answers 400 for a PATCH carrying If-Match" do
+  it "rejects If-Match on write and read requests and lets a clean request through" do
+    # answers 400 for a PATCH carrying If-Match
     request = HTTP::Request.new(
       "PATCH", "/PreconditionSpec/Probe",
       HTTP::Headers{
         "Content-Type" => "application/json",
-        "If-Match"     => "\"01JZZZZZZZZZZZZZZZZZZZZZZZ\"",
+        "If-Match"     => "\"01JZZZZZZZZZZZZZZZZZZZZZZZZ\"",
       },
       "{}",
     )
@@ -30,17 +31,15 @@ describe "global precondition handler" do
 
     assert_http_status(resp, 400)
     JSON.parse(resp.body)["error"].as_s.should eq("If-Match is not supported by this server")
-  end
 
-  it "answers 400 for a read carrying If-Match" do
+    # answers 400 for a read carrying If-Match
     request = HTTP::Request.new("GET", "/PreconditionSpec/Probe", HTTP::Headers{"If-Match" => "*"})
     resp = call_api_raw(request)
 
     assert_http_status(resp, 400)
     JSON.parse(resp.body)["error"].as_s.should eq("If-Match is not supported by this server")
-  end
 
-  it "lets a request without If-Match through to the router" do
+    # lets a request without If-Match through to the router
     request = HTTP::Request.new(
       "PATCH", "/PreconditionSpec/Probe",
       HTTP::Headers{"Content-Type" => "application/json"},

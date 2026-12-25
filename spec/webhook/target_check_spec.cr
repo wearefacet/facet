@@ -4,13 +4,12 @@
 require "../spec_helper"
 require "../support/webhook_helper"
 
-# Unit specs for the B-76 target gate. The URL-level examples ride IP
-# literals (no DNS) and one RFC 2606 name that can never resolve, so the
-# file passes in any environment; the address-classification examples are
-# pure (no resolution at all).
-# The address classifier through the public gate: every resolved-form
-# family the deny-list covers, as literals (no DNS anywhere).
-def target_rejected?(url : String) : Bool
+# Unit specs for the B-76 target gate. IP literals use local parsing and
+# hostname examples install a fake resolver (the suite default resolves
+# nothing). No example uses PostgreSQL, Redis, outbound HTTP, or network DNS.
+# No redirect is followed in this file. The address classifier through the
+# public gate covers every resolved-form family the deny-list covers.
+private def target_rejected?(url : String) : Bool
   with_webhook_config_raw([] of String, Facet::Config::WebhookConfig.new(allow_insecure_urls: true)) do
     Facet::Webhook::TargetCheck.check(url) == Facet::Webhook::TargetCheck::PRIVATE_TARGET_MESSAGE
   end
@@ -18,63 +17,77 @@ end
 
 module Facet
   describe Webhook::TargetCheck do
-    describe ".check" do
-      it "passes a public IP-literal https target" do
-        with_webhook_config_raw([] of String, Config::WebhookConfig.new) do
-          Webhook::TargetCheck.check("https://1.1.1.1/hook").should be_nil
-        end
+    describe "invalid target shapes" do
+      it "rejects invalid URLs across the public gates" do
+        # Case: rejects a URL without a host
+        Webhook::TargetCheck.check("https:///hook").should eq(Webhook::TargetCheck::INVALID_TARGET_MESSAGE)
+        # Case: rejects a non-http(s) scheme
+        Webhook::TargetCheck.check("ftp://1.1.1.1/hook").should eq(Webhook::TargetCheck::INVALID_TARGET_MESSAGE)
+        # Case: rejects a URL with no host after the scheme
+        Webhook::TargetCheck.check("https://").should eq(Webhook::TargetCheck::INVALID_TARGET_MESSAGE)
+        # Case: answers false for a URL without a host
+        Webhook::TargetCheck.host_safe?("https:///hook").should be_false
+        # Case: rejects an invalid or non-http(s) URL
+        decision = Webhook::TargetCheck.dial_target("ftp://1.1.1.1/hook")
+        rejected = decision.as(Webhook::TargetCheck::RejectedTarget)
+        rejected.message.should eq(Webhook::TargetCheck::INVALID_TARGET_MESSAGE)
       end
+    end
 
-      it "passes a public IPv6-literal target" do
+    describe ".check" do
+      it "checks default-config literal targets" do
         with_webhook_config_raw([] of String, Config::WebhookConfig.new) do
+          # Case: passes a public IP-literal https target
+          Webhook::TargetCheck.check("https://1.1.1.1/hook").should be_nil
+          # Case: passes a public IPv6-literal target
           # 2606:4700:4700::1111 — a public Cloudflare resolver address.
           Webhook::TargetCheck.check("https://[2606:4700:4700::1111]/hook").should be_nil
-        end
-      end
-
-      it "rejects a non-https target with the B-77 message" do
-        with_webhook_config_raw([] of String, Config::WebhookConfig.new) do
+          # Case: rejects a non-https target with the B-77 message
           Webhook::TargetCheck.check("http://1.1.1.1/hook")
             .should eq(Webhook::TargetCheck::INSECURE_TARGET_MESSAGE)
-        end
-      end
-
-      it "skips the scheme check when allow_insecure_urls is on" do
-        with_webhook_config_raw([] of String, Config::WebhookConfig.new(allow_insecure_urls: true)) do
-          Webhook::TargetCheck.check("http://1.1.1.1/hook").should be_nil
-        end
-      end
-
-      it "rejects a URL without a host" do
-        Webhook::TargetCheck.check("https:///hook").should eq(Webhook::TargetCheck::INVALID_TARGET_MESSAGE)
-      end
-
-      it "rejects a non-http(s) scheme" do
-        Webhook::TargetCheck.check("ftp://1.1.1.1/hook").should eq(Webhook::TargetCheck::INVALID_TARGET_MESSAGE)
-      end
-
-      it "rejects a URL with no host after the scheme" do
-        Webhook::TargetCheck.check("https://").should eq(Webhook::TargetCheck::INVALID_TARGET_MESSAGE)
-      end
-
-      it "rejects an out-of-range port via the dial-time socket error class" do
-        # URI.parse accepts a huge port; the gate must not crash on it —
-        # it classifies by host, and the host here is public.
-        with_webhook_config_raw([] of String, Config::WebhookConfig.new) do
+          # Case: rejects an out-of-range port via the dial-time socket error class
+          # URI.parse accepts a huge port; the gate must not crash on it —
+          # it classifies by host, and the host here is public.
           Webhook::TargetCheck.check("https://1.1.1.1:99999999/hook").should be_nil
+          # Case: rejects the run-27 metadata literal
+          Webhook::TargetCheck.check("https://169.254.169.254/latest/meta-data/")
+            .should eq(Webhook::TargetCheck::PRIVATE_TARGET_MESSAGE)
         end
       end
 
-      it "rejects the run-27 loopback literal with the private message" do
+      it "checks insecure and loopback literals when insecure URLs are allowed" do
         with_webhook_config_raw([] of String, Config::WebhookConfig.new(allow_insecure_urls: true)) do
+          # Case: skips the scheme check when allow_insecure_urls is on
+          Webhook::TargetCheck.check("http://1.1.1.1/hook").should be_nil
+          # Case: rejects the run-27 loopback literal with the private message
           Webhook::TargetCheck.check("http://127.0.0.1:9/hook")
             .should eq(Webhook::TargetCheck::PRIVATE_TARGET_MESSAGE)
         end
       end
 
-      it "rejects the run-27 metadata literal" do
-        with_webhook_config_raw([] of String, Config::WebhookConfig.new) do
-          Webhook::TargetCheck.check("https://169.254.169.254/latest/meta-data/")
+      it "applies literal allowlist entries only to matching targets" do
+        # Case: passes a private target named on the allowlist (hostname entry)
+        with_webhook_config_raw(["127.0.0.1"], Config::WebhookConfig.new(allow_insecure_urls: true)) do
+          Webhook::TargetCheck.check("http://127.0.0.1:9/hook").should be_nil
+        end
+        # Case: passes a private target whose resolved address matches an allowlist CIDR
+        with_webhook_config_raw(["127.0.0.0/8"], Config::WebhookConfig.new(allow_insecure_urls: true)) do
+          Webhook::TargetCheck.check("http://127.0.0.1:9/hook").should be_nil
+        end
+        # Case: rejects a private target when the allowlist names a different host
+        with_webhook_config_raw(["10.0.0.0/8"], Config::WebhookConfig.new(allow_insecure_urls: true)) do
+          Webhook::TargetCheck.check("http://127.0.0.1:9/hook")
+            .should eq(Webhook::TargetCheck::PRIVATE_TARGET_MESSAGE)
+        end
+        # Case: still passes the literal host text without DNS
+        with_webhook_config_raw(["127.0.0.1"], Config::WebhookConfig.new(allow_insecure_urls: true)) do
+          Webhook::TargetCheck.check("http://127.0.0.1:9/sink").should be_nil
+        end
+        # Case: does not widen: the entry passes only hosts that resolve to it
+        with_webhook_config_raw(["127.0.0.1"], Config::WebhookConfig.new(allow_insecure_urls: true)) do
+          Webhook::TargetCheck.check("http://169.254.169.254/sink")
+            .should eq(Webhook::TargetCheck::PRIVATE_TARGET_MESSAGE)
+          Webhook::TargetCheck.check("http://10.1.2.3/sink")
             .should eq(Webhook::TargetCheck::PRIVATE_TARGET_MESSAGE)
         end
       end
@@ -85,25 +98,6 @@ module Facet
             Webhook::TargetCheck.check("https://b76-does-not-resolve.invalid/hook")
               .should eq(Webhook::TargetCheck::UNRESOLVED_TARGET_MESSAGE)
           end
-        end
-      end
-
-      it "passes a private target named on the allowlist (hostname entry)" do
-        with_webhook_config_raw(["127.0.0.1"], Config::WebhookConfig.new(allow_insecure_urls: true)) do
-          Webhook::TargetCheck.check("http://127.0.0.1:9/hook").should be_nil
-        end
-      end
-
-      it "passes a private target whose resolved address matches an allowlist CIDR" do
-        with_webhook_config_raw(["127.0.0.0/8"], Config::WebhookConfig.new(allow_insecure_urls: true)) do
-          Webhook::TargetCheck.check("http://127.0.0.1:9/hook").should be_nil
-        end
-      end
-
-      it "rejects a private target when the allowlist names a different host" do
-        with_webhook_config_raw(["10.0.0.0/8"], Config::WebhookConfig.new(allow_insecure_urls: true)) do
-          Webhook::TargetCheck.check("http://127.0.0.1:9/hook")
-            .should eq(Webhook::TargetCheck::PRIVATE_TARGET_MESSAGE)
         end
       end
     end
@@ -128,21 +122,6 @@ module Facet
         end
       end
 
-      it "still passes the literal host text without DNS" do
-        with_webhook_config_raw(["127.0.0.1"], Config::WebhookConfig.new(allow_insecure_urls: true)) do
-          Webhook::TargetCheck.check("http://127.0.0.1:9/sink").should be_nil
-        end
-      end
-
-      it "does not widen: the entry passes only hosts that resolve to it" do
-        with_webhook_config_raw(["127.0.0.1"], Config::WebhookConfig.new(allow_insecure_urls: true)) do
-          Webhook::TargetCheck.check("http://169.254.169.254/sink")
-            .should eq(Webhook::TargetCheck::PRIVATE_TARGET_MESSAGE)
-          Webhook::TargetCheck.check("http://10.1.2.3/sink")
-            .should eq(Webhook::TargetCheck::PRIVATE_TARGET_MESSAGE)
-        end
-      end
-
       it "passes a multi-answer host when one resolved address matches the allowlist" do
         with_fake_resolver({"localhost" => ["127.0.0.1", "10.0.0.5"]}) do
           with_webhook_config_raw(["10.0.0.5/32"], Config::WebhookConfig.new(allow_insecure_urls: true)) do
@@ -159,10 +138,6 @@ module Facet
           Webhook::TargetCheck.host_safe?("http://[::ffff:127.0.0.1]/hook").should be_false
           Webhook::TargetCheck.host_safe?("https://1.1.1.1/hook").should be_true
         end
-      end
-
-      it "answers false for a URL without a host" do
-        Webhook::TargetCheck.host_safe?("https:///hook").should be_false
       end
     end
 
@@ -233,12 +208,6 @@ module Facet
             rejected.message.should eq(Webhook::TargetCheck::UNRESOLVED_TARGET_MESSAGE)
           end
         end
-      end
-
-      it "rejects an invalid or non-http(s) URL" do
-        decision = Webhook::TargetCheck.dial_target("ftp://1.1.1.1/hook")
-        rejected = decision.as(Webhook::TargetCheck::RejectedTarget)
-        rejected.message.should eq(Webhook::TargetCheck::INVALID_TARGET_MESSAGE)
       end
 
       it "allows an unpinned dial only for an allowlisted hostname with no DNS answer" do
@@ -312,64 +281,73 @@ module Facet
     # The address classifier through the public gate: every resolved-form
     # family the deny-list covers, as literals (no DNS anywhere).
     describe "address classification (via .check with allow_insecure_urls)" do
-      it "denies every deny-listed IPv4 family" do
-        [
-          "http://127.0.0.1/hook",                    # loopback
-          "http://127.254.9.9/hook",                  # loopback /8 edge
-          "http://10.1.2.3/hook",                     # RFC 1918
-          "http://172.16.0.1/hook",                   # RFC 1918
-          "http://172.31.255.255/hook",               # RFC 1918 top edge
-          "http://192.168.1.1/hook",                  # RFC 1918
-          "http://169.254.169.254/latest/meta-data/", # link-local / metadata
-          "http://100.64.1.1/hook",                   # carrier NAT
-          "http://0.0.0.0/hook",                      # unspecified
-          "http://224.0.0.1/hook",                    # multicast
-          "http://240.0.0.1/hook",                    # reserved
-          "http://255.255.255.255/hook",              # broadcast
-          "http://192.0.2.1/hook",                    # TEST-NET-1
-          "http://198.18.0.1/hook",                   # benchmarking
-        ].each do |url|
-          target_rejected?(url).should be_true, "expected denied: #{url}"
-        end
+      it "denies private families and passes public literals" do
+        # Case: denies every deny-listed IPv4 family
+        url = "http://127.0.0.1/hook" # loopback
+        target_rejected?(url).should be_true, "expected denied: #{url}"
+        url = "http://127.254.9.9/hook" # loopback /8 edge
+        target_rejected?(url).should be_true, "expected denied: #{url}"
+        url = "http://10.1.2.3/hook" # RFC 1918
+        target_rejected?(url).should be_true, "expected denied: #{url}"
+        url = "http://172.16.0.1/hook" # RFC 1918
+        target_rejected?(url).should be_true, "expected denied: #{url}"
+        url = "http://172.31.255.255/hook" # RFC 1918 top edge
+        target_rejected?(url).should be_true, "expected denied: #{url}"
+        url = "http://192.168.1.1/hook" # RFC 1918
+        target_rejected?(url).should be_true, "expected denied: #{url}"
+        url = "http://169.254.169.254/latest/meta-data/" # link-local / metadata
+        target_rejected?(url).should be_true, "expected denied: #{url}"
+        url = "http://100.64.1.1/hook" # carrier NAT
+        target_rejected?(url).should be_true, "expected denied: #{url}"
+        url = "http://0.0.0.0/hook" # unspecified
+        target_rejected?(url).should be_true, "expected denied: #{url}"
+        url = "http://224.0.0.1/hook" # multicast
+        target_rejected?(url).should be_true, "expected denied: #{url}"
+        url = "http://240.0.0.1/hook" # reserved
+        target_rejected?(url).should be_true, "expected denied: #{url}"
+        url = "http://255.255.255.255/hook" # broadcast
+        target_rejected?(url).should be_true, "expected denied: #{url}"
+        url = "http://192.0.2.1/hook" # TEST-NET-1
+        target_rejected?(url).should be_true, "expected denied: #{url}"
+        url = "http://198.18.0.1/hook" # benchmarking
+        target_rejected?(url).should be_true, "expected denied: #{url}"
+        # Case: denies IPv4-mapped IPv6 spellings of private targets
+        url = "http://[::ffff:127.0.0.1]/hook"
+        target_rejected?(url).should be_true, "expected denied: #{url}"
+        url = "http://[::ffff:10.0.0.1]/hook"
+        target_rejected?(url).should be_true, "expected denied: #{url}"
+        url = "http://[::ffff:169.254.169.254]/hook"
+        target_rejected?(url).should be_true, "expected denied: #{url}"
+        # Case: denies the deny-listed IPv6 families
+        url = "http://[::1]/hook" # loopback
+        target_rejected?(url).should be_true, "expected denied: #{url}"
+        url = "http://[fe80::1]/hook" # link-local
+        target_rejected?(url).should be_true, "expected denied: #{url}"
+        url = "http://[fc00::1]/hook" # unique local
+        target_rejected?(url).should be_true, "expected denied: #{url}"
+        url = "http://[fd12:3456::1]/hook" # unique local (fd00::/8)
+        target_rejected?(url).should be_true, "expected denied: #{url}"
+        url = "http://[ff02::1]/hook" # multicast
+        target_rejected?(url).should be_true, "expected denied: #{url}"
+        url = "http://[2001:db8::1]/hook" # documentation
+        target_rejected?(url).should be_true, "expected denied: #{url}"
+        # Case: passes public literals of both families
+        url = "http://8.8.8.8/hook"
+        target_rejected?(url).should be_false, "expected allowed: #{url}"
+        url = "http://1.0.0.1/hook"
+        target_rejected?(url).should be_false, "expected allowed: #{url}"
+        url = "http://[2606:4700:4700::1111]/hook"
+        target_rejected?(url).should be_false, "expected allowed: #{url}"
+        url = "http://[2620:fe::fe]/hook"
+        target_rejected?(url).should be_false, "expected allowed: #{url}"
       end
+    end
 
-      it "denies IPv4-mapped IPv6 spellings of private targets" do
-        [
-          "http://[::ffff:127.0.0.1]/hook",
-          "http://[::ffff:10.0.0.1]/hook",
-          "http://[::ffff:169.254.169.254]/hook",
-        ].each do |url|
-          target_rejected?(url).should be_true, "expected denied: #{url}"
-        end
-      end
-
-      it "denies the deny-listed IPv6 families" do
-        [
-          "http://[::1]/hook",          # loopback
-          "http://[fe80::1]/hook",      # link-local
-          "http://[fc00::1]/hook",      # unique local
-          "http://[fd12:3456::1]/hook", # unique local (fd00::/8)
-          "http://[ff02::1]/hook",      # multicast
-          "http://[2001:db8::1]/hook",  # documentation
-        ].each do |url|
-          target_rejected?(url).should be_true, "expected denied: #{url}"
-        end
-      end
-
-      it "passes public literals of both families" do
-        [
-          "http://8.8.8.8/hook",
-          "http://1.0.0.1/hook",
-          "http://[2606:4700:4700::1111]/hook",
-          "http://[2620:fe::fe]/hook",
-        ].each do |url|
-          target_rejected?(url).should be_false, "expected allowed: #{url}"
-        end
-      end
-
+    describe "address classification with resolved hostnames" do
       it "judges a hostname by its resolved addresses" do
-        # `localhost` resolves to loopback in every environment.
-        target_rejected?("http://localhost/hook").should be_true
+        with_fake_resolver({"localhost" => ["127.0.0.1"]}) do
+          target_rejected?("http://localhost/hook").should be_true
+        end
       end
     end
   end

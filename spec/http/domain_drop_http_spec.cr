@@ -44,14 +44,22 @@ def drop_via_api(id : String) : HTTP::Client::Response
   ))
 end
 
-describe "POST /Api/core/Domain/:id/drop" do
+private def reset_domain_drop_http_state
+  reset_spec_state
+  with_db { |db| seed_live_domain_with_data(db) }
+  Facet::Event::Publisher.flush
+  Facet::Doctype::DefinitionStore.cache.clear
+end
+
+describe "POST /Api/core/Domain/:id/drop", tags: "db" do
   before_each do
     with_db { |db| seed_live_domain_with_data(db) }
     Facet::Event::Publisher.flush
     Facet::Doctype::DefinitionStore.cache.clear
   end
 
-  it "tears down the whole domain and records a delete mutation" do
+  it "drops domains and rejects missing, protected or branched domains" do
+    # tears down the whole domain and records a delete mutation
     resp = drop_via_api("hr")
     assert_http_status(resp, 200)
     data = JSON.parse(resp.body)["data"].as_h
@@ -96,9 +104,9 @@ describe "POST /Api/core/Domain/:id/drop" do
       )
       audit.nil?.should be_false
     end
-  end
 
-  it "discards a draft domain" do
+    # discards a draft domain
+    reset_domain_drop_http_state
     draft = call_api(HTTP::Request.new(
       "POST",
       "/Api/core/Domain/draft",
@@ -120,23 +128,23 @@ describe "POST /Api/core/Domain/:id/drop" do
       )
       alive.nil?.should be_true
     end
-  end
 
-  it "rejects with 404 when the domain does not exist" do
+    # rejects with 404 when the domain does not exist
+    reset_domain_drop_http_state
     resp = drop_via_api("_ghost")
     assert_http_status(resp, 404)
     JSON.parse(resp.body)["error"].as_s.should contain("not found")
-  end
 
-  it "rejects with 422 for the protected system domains" do
+    # rejects with 422 for the protected system domains
+    reset_domain_drop_http_state
     ["core", "iam", "app"].each do |name|
       resp = drop_via_api(name)
       assert_http_status(resp, 422)
       JSON.parse(resp.body)["error"].as_s.should contain("system domain")
     end
-  end
 
-  it "rejects with 409 while a draft branched from the domain is live" do
+    # rejects with 409 while a draft branched from the domain is live
+    reset_domain_drop_http_state
     draft = call_api(HTTP::Request.new(
       "POST",
       "/Api/core/Domain/hr/draft",
@@ -160,7 +168,7 @@ describe "POST /Api/core/Domain/:id/drop" do
   end
 end
 
-describe "DELETE /Api/core/Domain/:id (generic document route)" do
+describe "DELETE /Api/core/Domain/:id (generic document route)", tags: "db" do
   before_each do
     with_db { |db| seed_live_domain_with_data(db) }
     Facet::Event::Publisher.flush

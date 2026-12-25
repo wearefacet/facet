@@ -18,12 +18,8 @@ require "../support/agent_tools_helper"
 # - Every mutation of a batch shares one `cause_trace`.
 # - The op cap raises (`Capped`).
 # - A malformed op fails before any transaction opens.
-describe "AgentTools::Batch" do
-  before_each do
-    with_db do |db|
-      seed_iam_doctypes(db)
-    end
-  end
+describe "AgentTools::Batch", tags: "db" do
+  before_each_seed_iam
 
   it "applies three creates atomically" do
     with_db do |db|
@@ -209,7 +205,7 @@ describe "AgentTools::Batch" do
           end
           b_done.send(outcome)
         end
-        batch_lock_wait(db, b_app, b_done, "the first batch lock wait")
+        lock_wait(db, b_app, b_done, "the first batch lock wait")
 
         spawn do
           outcome = begin
@@ -228,11 +224,11 @@ describe "AgentTools::Batch" do
           end
           a_done.send(outcome)
         end
-        batch_lock_wait(db, a_app, a_done, "the second batch lock wait")
+        lock_wait(db, a_app, a_done, "the second batch lock wait")
 
         blocker.exec("COMMIT")
-        batch_lock_receive(b_done, "the first batch result").should eq("ok")
-        batch_lock_receive(a_done, "the second batch result").should eq("ok")
+        lock_receive(b_done, "the first batch result").should eq("ok")
+        lock_receive(a_done, "the second batch result").should eq("ok")
 
         names = db.query_all(
           "SELECT content->>'name' FROM projections WHERE id IN ($1, $2)",
@@ -408,7 +404,7 @@ describe "AgentTools::Batch" do
           rbac_perm("create", "#{domain}.#{child}"),
           rbac_perm("create", "#{domain}.#{grand}"),
         ], "batch_child_role"))
-        before = batch_child_count(db, domain, root)
+        before = child_doctype_count(db, domain, root)
 
         ex = expect_raises(Facet::AgentTools::InvalidParams, /op 1/) do
           call_tool(ctx, "batch", %({
@@ -420,8 +416,8 @@ describe "AgentTools::Batch" do
           }))
         end
         ex.data.not_nil!.as_h["op_index"].as_i64.should eq(1)
-        batch_child_count(db, domain, root).should eq(before)
-        batch_child_count(db, domain, grand).should eq(0)
+        child_doctype_count(db, domain, root).should eq(before)
+        child_doctype_count(db, domain, grand).should eq(0)
       end
     end
 
@@ -436,7 +432,7 @@ describe "AgentTools::Batch" do
           rbac_perm("create", "#{domain}.#{child}"),
           rbac_perm("create", "#{domain}.#{grand}"),
         ], "batch_child_role"))
-        before = batch_child_count(db, domain, root)
+        before = child_doctype_count(db, domain, root)
 
         ex = expect_raises(Facet::AgentTools::InvalidParams, /op 1/) do
           call_tool(ctx, "batch", %({
@@ -448,44 +444,10 @@ describe "AgentTools::Batch" do
           }))
         end
         ex.data.not_nil!.as_h["op_index"].as_i64.should eq(1)
-        batch_child_count(db, domain, root).should eq(before)
-        batch_child_count(db, domain, grand).should eq(0)
+        child_doctype_count(db, domain, root).should eq(before)
+        child_doctype_count(db, domain, grand).should eq(0)
       end
     end
-  end
-end
-
-private def batch_lock_waiting?(db : DB::Connection, app_name : String) : Bool
-  db.query_one(
-    "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() " \
-    "AND application_name = $1 AND wait_event_type = 'Lock'",
-    app_name, as: Int64) > 0
-end
-
-private def batch_lock_wait(
-  db : DB::Connection,
-  app_name : String,
-  done : Channel(String),
-  description : String,
-) : Nil
-  deadline = Time.utc + 10.seconds
-  loop do
-    return if batch_lock_waiting?(db, app_name)
-    select
-    when outcome = done.receive
-      raise "#{description}: worker finished before its lock wait: #{outcome}"
-    when timeout 10.milliseconds
-    end
-    raise "Timed out waiting for #{description}" if Time.utc >= deadline
-  end
-end
-
-private def batch_lock_receive(done : Channel(String), description : String) : String
-  select
-  when outcome = done.receive
-    outcome
-  when timeout 20.seconds
-    raise "Timed out waiting for #{description}"
   end
 end
 
@@ -502,13 +464,7 @@ private def batch_child_chain_fixture(db, domain : String)
   }
   definitions.each do |doctype, defn|
     Facet::Doctype::DefinitionStore.invalidate("#{domain}.#{doctype}")
-    expect_create_success(Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system))
+    create_doctype_service(db, defn)
   end
   {root, child, grand}
-end
-
-private def batch_child_count(db, domain : String, doctype : String) : Int64
-  db.query_one(
-    "SELECT count(*) FROM projections WHERE domain = $1 AND doc_type = $2 AND deleted_at IS NULL",
-    domain, doctype, as: Int64)
 end

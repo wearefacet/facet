@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: BUSL-1.1
 # Copyright (c) 2026 Amplitude Solutions Ltd
 
+require "yaml"
+
 # ── Seeded baseline restore ────────────────────────────────────────────────
 #
 # Fast fixture re-seed for specs that need the production corpus after the
@@ -32,7 +34,28 @@ module SeededBaseline
   # CASCADE, exactly as the spec hook does.
   TABLES = %w[mutations projections agent_conversations agent_turns assistant_usage account_settings secret_staging oauth_clients]
 
-  TRUNCATE_SQL = "TRUNCATE #{TABLES.join(", ")} RESTART IDENTITY CASCADE"
+  # Deleting small tables in one simple-query round trip is much faster than
+  # TRUNCATE (`projections` has many indexes and FK children); the tables use
+  # opaque text ids, so there is no sequence to restart.
+  CLEAR_SQL = TABLES.map { |table| "DELETE FROM #{table}" }.join("; ")
+
+  # Clears every table the per-example cleanup covers.
+  def self.clear(db : DB::Database) : Nil
+    db.using_connection { |conn| clear(conn) }
+  end
+
+  def self.clear(db : DB::Connection) : Nil
+    exec_script(db, CLEAR_SQL)
+  end
+
+  # The doctypes `ensure_seed_roles_with_dependencies` registers: the core
+  # definitions every IAM role scope needs plus the production role set.
+  SEED_DEPENDENCY_DOCTYPES = %w[
+    core.DocType core.Domain core.Comment core.Attachment core.DocumentView
+    core.Currency core.DomainGrant core.Webhook core.SchematicLayout iam.Roles
+  ]
+
+  private SEED_DEPENDENCY_IDS_SQL = SEED_DEPENDENCY_DOCTYPES.map { |id| "'#{id}'" }.join(", ")
 
   # Copies the worker database's seeded baseline into snapshot tables.
   # Runs once per suite, before any example can truncate the corpus.
@@ -51,20 +74,33 @@ module SeededBaseline
     ) == 1
   end
 
+  # Runs *block* in a transaction with both harness GUCs armed and resets them
+  # in an `ensure`. The GUCs are set at session scope, NOT with `SET LOCAL`: a
+  # restore inside a caller's outer transaction would otherwise keep the
+  # bypass armed until that transaction ends and silently swallow every later
+  # projection upsert in the example (observed: `Draft.create` failed with
+  # `DB::NoResultsError`). `harness.bypass_projection_triggers` must be set
+  # while the baseline `mutations` rows go back in, or the projection upsert
+  # trigger re-fires on all 72 rows.
+  private def self.with_bypass_gucs(db : DB::Connection, &)
+    Facet::Database.with_transaction(db, ignore_if_set: true) do |conn|
+      conn.exec("SET harness.bypass_projection_triggers = 'baseline_restore'")
+      conn.exec("SET harness.explicit_mutation_idx = 'baseline_restore'")
+      begin
+        yield conn
+      ensure
+        conn.exec("RESET harness.bypass_projection_triggers")
+        conn.exec("RESET harness.explicit_mutation_idx")
+      end
+    end
+  end
+
   # Restores the seeded baseline on *db*. Additive and idempotent, exactly
   # like `Seed.seed`: baseline rows are inserted with `ON CONFLICT DO
   # NOTHING` and example-created rows are left alone. The per-example
   # TRUNCATE hook provides the clean slate; when the helper runs mid-example
   # (after `ensure_domain`, account fixtures, ...), earlier fixture rows
   # must survive — the seed preserved them, and so does the restore.
-  #
-  # `harness.bypass_projection_triggers` must be set while the baseline
-  # `mutations` rows go back in, or the projection upsert trigger re-fires
-  # on all 72 rows. The GUC is set at session scope and reset in an `ensure`,
-  # NOT with `SET LOCAL`: a restore inside a caller's outer transaction
-  # would otherwise keep the bypass armed until that outer transaction ends
-  # and silently swallow every later projection upsert in the example
-  # (observed: `Draft.create` failed with `DB::NoResultsError`).
   #
   # Falls back to the real seed on databases without a snapshot (e.g. a
   # scratch database a spec repointed `DATABASE_URL` at).
@@ -74,19 +110,52 @@ module SeededBaseline
       return
     end
 
-    Facet::Database.with_transaction(db, ignore_if_set: true) do |conn|
-      conn.exec("SET harness.bypass_projection_triggers = 'baseline_restore'")
-      begin
-        TABLES.each do |table|
-          conn.exec("INSERT INTO #{table} SELECT * FROM spec_baseline_#{table} ON CONFLICT DO NOTHING")
-        end
-      ensure
-        conn.exec("RESET harness.bypass_projection_triggers")
-      end
+    with_bypass_gucs(db) do |conn|
+      inserts = TABLES.map { |table| "INSERT INTO #{table} SELECT * FROM spec_baseline_#{table} ON CONFLICT DO NOTHING" }
+      exec_script(conn, inserts.join(";\n"))
     end
 
     # The restore bypasses the seed's per-doctype cache invalidations.
     Facet::Doctype::DefinitionStore.cache.clear
+  end
+
+  # Restores the seeded definitions and role documents that
+  # `ensure_seed_roles_with_dependencies` needs. Returns false when the
+  # database has no snapshot (a scratch database), so the caller falls back to
+  # the seed helpers.
+  def self.restore_seed_dependencies(db : DB::Connection) : Bool
+    return false unless snapshot_present?(db)
+
+    with_bypass_gucs(db) do |conn|
+      exec_script(conn, <<-SQL)
+        INSERT INTO mutations SELECT * FROM spec_baseline_mutations
+        WHERE (domain = 'core' AND doc_type = 'DocType' AND doc_id IN (#{SEED_DEPENDENCY_IDS_SQL}))
+           OR (domain = 'core' AND doc_type = 'Domain')
+           OR (domain = 'iam' AND doc_type = 'Roles')
+        ON CONFLICT DO NOTHING;
+        INSERT INTO projections SELECT * FROM spec_baseline_projections
+        WHERE (domain = 'core' AND doc_type = 'DocType' AND id IN (#{SEED_DEPENDENCY_IDS_SQL}))
+           OR (domain = 'core' AND doc_type = 'Domain')
+           OR (domain = 'iam' AND doc_type = 'Roles')
+        ON CONFLICT DO NOTHING
+        SQL
+    end
+
+    Facet::Doctype::DefinitionStore.cache.clear
+    true
+  end
+
+  # Runs a semicolon-separated script in one simple-query round trip when the
+  # driver supports it (`PG::Connection#exec_all`).
+  def self.exec_script(conn : DB::Connection, sql : String) : Nil
+    if pg = conn.as?(PG::Connection)
+      pg.exec_all(sql)
+    else
+      sql.split(';').each do |statement|
+        stripped = statement.strip
+        conn.exec(stripped) unless stripped.empty?
+      end
+    end
   end
 end
 
@@ -95,4 +164,10 @@ end
 # that only need the corpus present.
 def restore_seeded_baseline(db : DB::Connection) : Nil
   SeededBaseline.restore(db)
+end
+
+# Returns the seeded core.Currency tickers.
+def seed_currency_tickers : Array(String)
+  path = File.join(__DIR__, "..", "..", "data", "seeds", "core.Currency", "documents.yml")
+  YAML.parse(File.read(path)).as_a.map(&.["content"]["ticker"].as_s)
 end

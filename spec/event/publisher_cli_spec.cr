@@ -44,7 +44,7 @@ module Facet
         Event::Publisher.manager.should eq(suite_manager)
       end
 
-      it "installs a manager when the process has none" do
+      it "installs a manager when the process has none", tags: "redis" do
         previous = Event::Publisher.manager
         Event::Publisher.manager = nil
         begin

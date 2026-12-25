@@ -57,7 +57,7 @@ end
 # the non-disclosing 404 on a missing target, the class-level 403 on a
 # denied target, list-visibility filtering of referrer rows, the `items`
 # cap, and the QUERY transport.
-describe "Backrefs HTTP endpoint" do
+describe "Backrefs HTTP endpoint", tags: "db" do
   it "GET returns { data, meta:{target,total,capped} } with stub rows" do
     team_id, _keep_id = seed_backrefs_fixture
 

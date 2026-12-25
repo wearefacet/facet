@@ -52,7 +52,7 @@ private def chr_history(parent_dt : String, parent_id : String, segment : String
   call_api(HTTP::Request.new("GET", "/Api/audit/#{parent_dt}/#{parent_id}/#{segment}/#{child_id}/history"))
 end
 
-describe "Child history route resolves the relationship name (B-197)" do
+describe "Child history route resolves the relationship name (B-197)", tags: "db" do
   it "returns the child rows for the relationship-name segment" do
     with_db do |db|
       parent_dt, child_dt, parent_id, child_id = chr_seed_pair(db, unique_suffix(6))

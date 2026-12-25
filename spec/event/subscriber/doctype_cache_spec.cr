@@ -23,7 +23,8 @@ describe Facet::Event::Subscriber::DoctypeCache do
     register_seed_currencies
   end
 
-  it "subscribes to five patterns, one per cached registry" do
+  it "subscribes to five patterns, marks currency stale and dispatches other fanouts" do
+    # subscribes to five patterns, one per cached registry
     patterns = Facet::Event::Subscriber::DoctypeCache.new("redis://localhost:6379/9", "spec").patterns
 
     patterns.size.should eq(5)
@@ -32,18 +33,19 @@ describe Facet::Event::Subscriber::DoctypeCache do
     patterns[2].should eq("fanout:core.DomainGrant:*")
     patterns[3].should eq("fanout:core.Webhook:*")
     patterns[4].should eq("fanout:core.Currency:*")
-  end
 
-  it "marks the currency registry stale on a currency fanout" do
+    # marks the currency registry stale on a currency fanout
     Facet::Currency::Registry.mark_fresh
 
     subscriber = Facet::Event::Subscriber::DoctypeCache.new("redis://localhost:6379/9", "spec")
     subscriber.handle_message("fanout:core.Currency:EUR", "{}")
 
     Facet::Currency::Registry.stale?.should be_true
-  end
 
-  it "dispatches the other fanout families without a manager or a connection" do
+    # restore the warm seed registration between inlined scenarios
+    register_seed_currencies
+
+    # dispatches the other fanout families without a manager or a connection
     subscriber = Facet::Event::Subscriber::DoctypeCache.new("redis://localhost:6379/9", "spec")
 
     # The hooks / webhook managers are singletons that stay unset in the

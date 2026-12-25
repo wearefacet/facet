@@ -11,16 +11,16 @@ require "../../src/webhook/transport"
 # hostname lookup, while an accepted target still dials its pinned address.
 module Facet
   describe Webhook::Transport do
-    it "aborts the dial for a rejected private target" do
+    it "gates dials on target checks and keeps the hostname on the pinned address" do
+      # aborts the dial for a rejected private target
       with_webhook_config_raw([] of String, Config::WebhookConfig.new(allow_insecure_urls: true)) do
         ex = expect_raises(Webhook::TargetCheck::TargetRejectedError) do
           Webhook::Transport.post(URI.parse("http://127.0.0.1:9/hook"), "{}", ::HTTP::Headers.new)
         end
         ex.message.should eq(Webhook::TargetCheck::PRIVATE_TARGET_MESSAGE)
       end
-    end
 
-    it "aborts the dial for an unresolved target" do
+      # aborts the dial for an unresolved target
       with_fake_resolver do
         with_webhook_config_raw([] of String, Config::WebhookConfig.new) do
           ex = expect_raises(Webhook::TargetCheck::TargetRejectedError) do
@@ -29,9 +29,8 @@ module Facet
           ex.message.should eq(Webhook::TargetCheck::UNRESOLVED_TARGET_MESSAGE)
         end
       end
-    end
 
-    it "dials the accepted pinned address while keeping the original hostname" do
+      # dials the accepted pinned address while keeping the original hostname
       received_host = Channel(String?).new(1)
       server = ::HTTP::Server.new do |ctx|
         received_host.send(ctx.request.headers["Host"]?)

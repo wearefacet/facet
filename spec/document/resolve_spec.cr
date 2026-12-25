@@ -18,8 +18,10 @@ require "../support/iam_helper"
 # - A denied scope omits the target (non-disclosing).
 # - A tombstone omits the target.
 # - A masked field is absent from the returned content.
-describe Facet::Document::Resolve do
-  it "resolves a batch of refs to masked projections keyed by URN" do
+
+describe Facet::Document::Resolve, tags: "db" do
+  it "resolves batches while omitting denied, tombstoned, and malformed targets and enforcing budgets" do
+    # resolves a batch of refs to masked projections keyed by URN
     with_db do |db|
       ensure_domain(db, "mcpresolve")
       Facet::Document::Create.call(db, "core", "DocType", %({
@@ -43,9 +45,9 @@ describe Facet::Document::Resolve do
       result[Facet::Document::DocURI.from_projection_id("mcpresolve", "Gadget", a.id).to_s].content["title"].as_s.should eq("A")
       result[Facet::Document::DocURI.from_projection_id("mcpresolve", "Gadget", b.id).to_s].content["title"].as_s.should eq("B")
     end
-  end
 
-  it "omits a target outside the caller's scope (non-disclosing)" do
+    # omits a target outside the caller's scope (non-disclosing)
+    reset_spec_state
     with_db do |db|
       fields = %({"title": {"type": "string", "required": true}, "owner": {"type": "reference", "doctype": "iam.Account"}})
       scopes = %({"mine": {"where": {"owner": "$self"}}})
@@ -71,9 +73,9 @@ describe Facet::Document::Resolve do
       result[Facet::Document::DocURI.from_projection_id("mcpresolve", doctype, visible.id).to_s].content["title"].as_s.should eq("mine")
       result.has_key?(Facet::Document::DocURI.from_projection_id("mcpresolve", doctype, hidden.id).to_s).should be_false
     end
-  end
 
-  it "omits a tombstoned target" do
+    # omits a tombstoned target
+    reset_spec_state
     with_db do |db|
       ensure_domain(db, "mcpresolve")
       Facet::Document::Create.call(db, "core", "DocType", %({
@@ -92,9 +94,9 @@ describe Facet::Document::Resolve do
       result.size.should eq(1)
       result.has_key?(Facet::Document::DocURI.from_projection_id("mcpresolve", "Thing", gone.id).to_s).should be_false
     end
-  end
 
-  it "masks a view-tagged field out of the returned content" do
+    # masks a view-tagged field out of the returned content
+    reset_spec_state
     with_db do |db|
       ensure_domain(db, "mcpresolve")
       Facet::Document::Create.call(db, "core", "DocType", %({
@@ -121,16 +123,16 @@ describe Facet::Document::Resolve do
       proj.content["title"].as_s.should eq("R1")
       proj.content.as_h.has_key?("salary").should be_false
     end
-  end
 
-  it "returns an empty hash for unparseable refs" do
+    # returns an empty hash for unparseable refs
+    reset_spec_state
     with_db do |db|
       result = Facet::Document::Resolve.call(db, ["not a urn", ""], Facet::RBAC::AuthContext.system)
       result.should be_empty
     end
-  end
 
-  it "enforces reference and byte budgets without dropping batch rows" do
+    # enforces reference and byte budgets without dropping batch rows
+    reset_spec_state
     with_db do |db|
       ensure_domain(db, "mcpresolve")
       Facet::Document::Create.call(db, "core", "DocType", %({

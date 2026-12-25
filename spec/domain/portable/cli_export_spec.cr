@@ -19,26 +19,17 @@ require "../../../src/mutation/client"
 # file through a child process and inspects the archive the child wrote —
 # the same trick `cli_import_spec.cr` uses.
 
-private def run_export_child(args : Array(String)) : {Int32, String, String}
-  stdout_io = IO::Memory.new
-  stderr_io = IO::Memory.new
-  status = Process.run(
-    Process.executable_path.not_nil!,
-    ["--example", ".run_export"],
-    env: {"FACET_CLI_EXPORT_CHILD" => args.to_json},
-    output: stdout_io,
-    error: stderr_io,
-  )
-  {status.exit_code, stdout_io.to_s, stderr_io.to_s}
-end
-
 # The child half. Never runs in the normal suite (the env var is absent).
 if child_args = ENV["FACET_CLI_EXPORT_CHILD"]?
-  exit Facet::Domain::Portable::CLI.run_export(Array(String).from_json(child_args))
+  # Child process: the CLI runs before any example, so it needs an explicit
+  # resource context. The parent owns the worker database via DATABASE_URL.
+  SpecResourceContext.suite do
+    exit_spec_child(Facet::Domain::Portable::CLI.run_export(Array(String).from_json(child_args)))
+  end
 end
 
 describe Facet::Domain::Portable::CLI do
-  describe ".run_export" do
+  describe ".run_export", tags: "db" do
     it "writes the bundle for a definition-only export in all output forms" do
       dir = File.join(Dir.tempdir, "facet-portable-cli-export-#{Random::Secure.hex(8)}")
       Dir.mkdir_p(dir)
@@ -48,14 +39,17 @@ describe Facet::Domain::Portable::CLI do
           portable_seed_doc_shaped_domain(db, "clisrc")
         end
 
-        targets = {
-          "tar.gz"    => File.join(dir, "bundle.tar.gz"),
-          "zip"       => File.join(dir, "bundle.zip"),
-          "directory" => File.join(dir, "bundle"),
-        }
+        targets = [
+          {"tar.gz", File.join(dir, "bundle.tar.gz")},
+          {"zip", File.join(dir, "bundle.zip")},
+          {"directory", File.join(dir, "bundle")},
+        ]
+        results = run_spec_children(".run_export", targets.map do |_label, path|
+          {"FACET_CLI_EXPORT_CHILD" => ["clisrc", "--output", path].to_json}
+        end)
 
-        targets.each do |label, path|
-          code, stdout, stderr = run_export_child(["clisrc", "--output", path])
+        targets.each_with_index do |(label, path), idx|
+          code, stdout, stderr = results[idx]
 
           code.should eq(0), "#{label}: stderr=#{stderr}"
           stdout.should contain("[clisrc] Exported to #{path}")

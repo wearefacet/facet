@@ -16,11 +16,6 @@ MIGRATEDOWN_SCRATCH_DB = "facet_test_migratedown_#{Process.pid}"
 MIGRATEDOWN_MIGRATIONS_DIR = File.expand_path("../../db/migrations", __DIR__)
 
 # Builds the admin (`postgres` database) URL from the current DATABASE_URL.
-private def migratedown_admin_url : String
-  uri = URI.parse(ENV.fetch("DATABASE_URL"))
-  uri.path = "/postgres"
-  uri.to_s
-end
 
 # Builds the scratch database URL from the current DATABASE_URL.
 private def migratedown_scratch_url : String
@@ -31,7 +26,7 @@ end
 
 # Terminates stray backends and drops the scratch database. Idempotent.
 private def migratedown_drop_scratch : Nil
-  DB.open(migratedown_admin_url) do |db|
+  DB.open(admin_database_url) do |db|
     db.exec(
       "SELECT pg_terminate_backend(pg_stat_activity.pid) " \
       "FROM pg_stat_activity " \
@@ -43,7 +38,7 @@ private def migratedown_drop_scratch : Nil
 end
 
 private def migratedown_create_scratch : Nil
-  DB.open(migratedown_admin_url) do |db|
+  DB.open(admin_database_url) do |db|
     db.exec(%(CREATE DATABASE "#{MIGRATEDOWN_SCRATCH_DB}"))
   end
 end
@@ -79,7 +74,7 @@ private def migratedown_index_count(url : String, index_name : String) : Int64
   end
 end
 
-describe "Facet::Migrate.down" do
+describe "Facet::Migrate.down", tags: "db" do
   it "reverts migrations in reverse filename order with down-to-target semantics" do
     original_url = ENV.fetch("DATABASE_URL")
     migratedown_drop_scratch
@@ -147,7 +142,8 @@ describe "Facet::Migrate.down" do
 end
 
 describe "Facet::Migrate sections" do
-  it "splits the UP and DOWN sections" do
+  it "splits UP and DOWN sections and ignores prose or trailing spaces" do
+    # splits the UP and DOWN sections
     sql = "-- UP\nCREATE TABLE a(id int);\n\n-- DOWN\nDROP TABLE a;\n"
     up = Facet::Migrate.up_section(sql)
     up.should contain("CREATE TABLE a")
@@ -156,23 +152,20 @@ describe "Facet::Migrate sections" do
     down = Facet::Migrate.down_section(sql)
     down.should_not be_nil
     down.not_nil!.should contain("DROP TABLE a")
-  end
 
-  it "treats a missing or whitespace-only DOWN section as nil" do
+    # treats a missing or whitespace-only DOWN section as nil
     Facet::Migrate.down_section("-- UP\nCREATE TABLE a;").should be_nil
     Facet::Migrate.down_section("-- UP\nCREATE TABLE a;\n-- DOWN\n\n").should be_nil
-  end
 
-  it "ignores prose that starts with the marker word" do
+    # ignores prose that starts with the marker word
     sql = "-- UP\n-- DOWN restores the function body from 0001.\nCREATE TABLE a;\n-- DOWN\nDROP TABLE a;\n"
 
     up = Facet::Migrate.up_section(sql)
     up.should contain("DOWN restores the function body")
     up.should contain("CREATE TABLE a")
     Facet::Migrate.down_section(sql).not_nil!.should contain("DROP TABLE a")
-  end
 
-  it "treats a marker with trailing spaces as a marker" do
+    # treats a marker with trailing spaces as a marker
     sql = "-- UP\nCREATE TABLE a;\n-- DOWN   \nDROP TABLE a;\n"
     Facet::Migrate.down_section(sql).not_nil!.should contain("DROP TABLE a")
   end

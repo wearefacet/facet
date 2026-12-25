@@ -55,8 +55,7 @@ def create_backend_app_with_role(db, role_id, grants : Array(String))
     "grants": [#{grants.join(",")}]
   })
   result = Facet::Document::Create.call(db, "app", "App", body, Facet::RBAC::AuthContext.system)
-  result.should be_a(Facet::Document::Create::Result)
-  result.as(Facet::Document::Create::Result).projection.id
+  expect_create_success(result).projection.id
 end
 
 # Creates the crm.Contact doctype and one row so the enforcement round-trip
@@ -76,8 +75,7 @@ def create_crm_contact(db)
 
   row = Facet::Document::Create.call(db, "crm", "Contact", %({"name": "Ada"}),
     Facet::RBAC::AuthContext.system)
-  row.should be_a(Facet::Document::Create::Result)
-  row.as(Facet::Document::Create::Result).projection
+  expect_create_success(row).projection
 end
 
 # Builds the app-scoped AuthContext the request path builds for a verified
@@ -105,15 +103,10 @@ def operator_headers(db) : HTTP::Headers
   with_xrw(bearer_headers(token))
 end
 
-describe "App::ApiKeys" do
+describe "App::ApiKeys", tags: "db" do
   # The per-example TRUNCATE wipes projections, so the doctype definitions
   # the fixtures write through must be re-registered before each example.
-  before_each do
-    with_db do |db|
-      seed_app_doctypes(db)
-      seed_iam_doctypes(db)
-    end
-  end
+  before_each_seed_app_iam
 
   it "issues against a provisioned service account and verifies app-scoped" do
     with_db do |db|
@@ -277,8 +270,7 @@ describe "App::ApiKeys" do
       public_id = result.as(Facet::Document::Create::Result).projection.id
 
       err = Facet::App::ApiKeys.issue(db, public_id)
-      err.should be_a(Facet::ServiceError)
-      err.as(Facet::ServiceError).status.should eq(422)
+      expect_service_error(err, 422)
 
       no_role_body = %({
         "slug": "no-role-#{unique_suffix}",
@@ -292,8 +284,7 @@ describe "App::ApiKeys" do
       no_role_id = result.as(Facet::Document::Create::Result).projection.id
 
       err = Facet::App::ApiKeys.issue(db, no_role_id)
-      err.should be_a(Facet::ServiceError)
-      err.as(Facet::ServiceError).status.should eq(422)
+      expect_service_error(err, 422)
     end
   end
 
@@ -322,9 +313,7 @@ describe "App::ApiKeys" do
       app_id = result.as(Facet::Document::Create::Result).projection.id
 
       err = Facet::App::ApiKeys.issue(db, app_id)
-      err.should be_a(Facet::ServiceError)
-      denial = err.as(Facet::ServiceError)
-      denial.status.should eq(422)
+      denial = expect_service_error(err, 422)
       denial.message.should contain("connectivity")
     end
   end
@@ -372,25 +361,11 @@ describe "App::ApiKeys" do
   end
 end
 
-describe "App API-key routes" do
+describe "App API-key routes", tags: ["db", "redis"] do
   # Login + the AuthHandler JWT path need a live handler and Redis sessions.
-  around_each do |example|
-    redis_cleanup
-    Facet::HTTP::AuthHandler.enabled = true
-    begin
-      example.run
-    ensure
-      Facet::HTTP::AuthHandler.enabled = false
-      redis_cleanup
-    end
-  end
+  around_each { |example| with_http_auth_handler(example) }
 
-  before_each do
-    with_db do |db|
-      seed_app_doctypes(db)
-      seed_iam_doctypes(db)
-    end
-  end
+  before_each_seed_app_iam
 
   it "issues, reports status, rotates, and revokes over HTTP as an operator" do
     with_db do |db|
@@ -510,9 +485,7 @@ describe "App API-key routes" do
       ])
 
       result = Facet::App::ApiKeys.issue(db, app_id)
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(422)
+      err = expect_service_error(result, 422)
       err.message.should contain("do not intersect")
       # The remedy names both qualifying line forms: the domain-wide line
       # and the concrete target repeated on the role.
@@ -565,9 +538,7 @@ describe "App API-key routes" do
       ])
 
       result = Facet::App::ApiKeys.issue(db, app_id)
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(422)
+      err = expect_service_error(result, 422)
       err.message.should contain("required grant actions")
       err.message.should contain("update on crm.Contact")
 
@@ -609,6 +580,12 @@ describe "App API-key routes" do
 
       resp = call_api(HTTP::Request.new("GET", "/Api/app/#{missing}/api-key", headers: headers))
       assert_http_status(resp, 404)
+      JSON.parse(resp.body)["error"].as_s.should contain("projection id")
+      JSON.parse(resp.body)["error"].as_s.should contain("slug")
+      # POST takes the ApiKeys.issue path; the 404 carries the same hint.
+      post_resp = call_api(HTTP::Request.new("POST", "/Api/app/#{missing}/api-key", headers: with_xrw(headers)))
+      assert_http_status(post_resp, 404)
+      JSON.parse(post_resp.body)["error"].as_s.should contain("projection id")
     end
   end
 end
@@ -689,26 +666,12 @@ private def session_token(db) : String
   JSON.parse(resp.body)["token"].as_s
 end
 
-describe "App-key mutation attribution over HTTP" do
+describe "App-key mutation attribution over HTTP", tags: ["db", "redis"] do
   # The flat create / action routes run through the full Kemal chain, so the
   # AuthHandler JWT/api-key path must be live for these examples.
-  around_each do |example|
-    redis_cleanup
-    Facet::HTTP::AuthHandler.enabled = true
-    begin
-      example.run
-    ensure
-      Facet::HTTP::AuthHandler.enabled = false
-      redis_cleanup
-    end
-  end
+  around_each { |example| with_http_auth_handler(example) }
 
-  before_each do
-    with_db do |db|
-      seed_app_doctypes(db)
-      seed_iam_doctypes(db)
-    end
-  end
+  before_each_seed_app_iam
 
   it "attributes an app-key create to the service account, the app, and the app_api_key channel" do
     with_db do |db|

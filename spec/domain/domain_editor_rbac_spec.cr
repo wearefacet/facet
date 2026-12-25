@@ -36,14 +36,6 @@ private def seed_rbac_infrastructure(db) : Nil
   restore_seeded_baseline(db)
 end
 
-private def role_ctx(db, account_id : String) : Facet::RBAC::AuthContext
-  seed_test_roles(db)
-  role = Facet::RBAC::ActiveRole.from_projection_content(
-    Facet::Mutation::Client.fetch_content(db, "iam", "Roles", "iam.Roles.editor")
-  )
-  Facet::RBAC::AuthContext.authenticated(account_id, role)
-end
-
 private def create_account_row(db, account_id : String) : Nil
   ensure_iam_account(db, account_id)
 end
@@ -64,14 +56,6 @@ end
 
 private def create_domain(db, name : String) : Nil
   Facet::Mutation::Client.create(db, "core", "Domain", doc_id: name, content: %({}), actioner_id: "system")
-end
-
-private def create_domain_editor_row(db, account_id : String, domain_id : String) : Nil
-  Facet::Document::Create.call(
-    db, "core", "DomainEditor",
-    %({"account": "iam.Account.#{account_id}", "domain": "#{domain_id}"}),
-    Facet::RBAC::AuthContext.system,
-  )
 end
 
 private def create_view(db, qualified_doctype : String, kind = "view")
@@ -117,7 +101,7 @@ private def draft_view_row(db, draft_id : String, doctype : String = "Widget", k
   )
 end
 
-describe "domain-editor RBAC enforcement matrix" do
+describe "domain-editor RBAC enforcement matrix", tags: "db" do
   before_each do
     with_db do |db|
       seed_rbac_infrastructure(db)
@@ -132,11 +116,11 @@ describe "domain-editor RBAC enforcement matrix" do
         seed_live_domain(db, "crm")
         create_domain_editor_row(db, "acc_member", "crm")
 
-        member = role_ctx(db, "acc_member")
+        member = editor_role_context(db, "acc_member")
         patch = Facet::Document::Update.call(db, "core", "Domain", "crm", %({"description": "ok"}), member)
         patch.should be_a(Facet::Document::Update::Result)
 
-        outsider = role_ctx(db, "acc_outsider")
+        outsider = editor_role_context(db, "acc_outsider")
         denied = Facet::Document::Update.call(db, "core", "Domain", "crm", %({"description": "no"}), outsider)
         denied.should be_a(Facet::ServiceError)
         # The editor role holds the scoped `update core.Domain $domain_editor`
@@ -150,7 +134,7 @@ describe "domain-editor RBAC enforcement matrix" do
       with_db do |db|
         seed_live_domain(db, "crm")
         create_domain_editor_row(db, "acc_member", "crm")
-        member = role_ctx(db, "acc_member")
+        member = editor_role_context(db, "acc_member")
 
         # The service itself is caller-gated; the route runs authorize_delete.
         # Enforce the route's gate here: the member editor may not drop a
@@ -164,7 +148,7 @@ describe "domain-editor RBAC enforcement matrix" do
         Facet::RBAC::WriteEnforcer.authorize_delete(db, "core", "Domain", draft_id, member).should be_true
 
         # The non-member cannot discard the same draft.
-        outsider = role_ctx(db, "acc_outsider")
+        outsider = editor_role_context(db, "acc_outsider")
         Facet::RBAC::WriteEnforcer.authorize_delete(db, "core", "Domain", draft_id, outsider).should be_false
 
         # Cleanup for the next assertion: drop the draft through the service.
@@ -176,8 +160,8 @@ describe "domain-editor RBAC enforcement matrix" do
       with_db do |db|
         seed_live_domain(db, "crm")
         create_domain_editor_row(db, "acc_member", "crm")
-        member = role_ctx(db, "acc_member")
-        outsider = role_ctx(db, "acc_outsider")
+        member = editor_role_context(db, "acc_member")
+        outsider = editor_role_context(db, "acc_outsider")
 
         Facet::RBAC::WriteEnforcer.authorize_update(db, "core", "Domain", "crm", member).should be_true
         Facet::RBAC::WriteEnforcer.authorize_update(db, "core", "Domain", "crm", outsider).should be_false
@@ -209,7 +193,7 @@ describe "domain-editor RBAC enforcement matrix" do
       with_db do |db|
         result = Facet::Document::Create.call(
           db, "core", "Domain", %({"id": "freshdom", "description": "x"}),
-          role_ctx(db, "acc_member"),
+          editor_role_context(db, "acc_member"),
         )
         result.should be_a(Facet::Document::Create::Result)
         Facet::Domain::Editors.member?(db, "freshdom", "acc_member").should be_true
@@ -224,8 +208,7 @@ describe "domain-editor RBAC enforcement matrix" do
         )
         ctx = Facet::RBAC::AuthContext.authenticated("acc_outsider", role)
         result = Facet::Document::Create.call(db, "core", "Domain", %({"id": "sneaky"}), ctx)
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(403)
+        expect_service_error(result, 403)
       end
     end
   end
@@ -236,8 +219,8 @@ describe "domain-editor RBAC enforcement matrix" do
         seed_live_domain(db, "crm")
         seed_live_domain(db, "hr")
 
-        member = role_ctx(db, "acc_member")
-        outsider = role_ctx(db, "acc_outsider")
+        member = editor_role_context(db, "acc_member")
+        outsider = editor_role_context(db, "acc_outsider")
 
         # Member of crm → may register a doctype in crm…
         create_domain_editor_row(db, "acc_member", "crm")
@@ -254,8 +237,7 @@ describe "domain-editor RBAC enforcement matrix" do
           %({"doctype": "Gadget", "domain": "hr", "schema_version": 1, "search": "{{ display_name }}", "fields": {}}),
           member,
         )
-        denied.should be_a(Facet::ServiceError)
-        denied.as(Facet::ServiceError).status.should eq(403)
+        expect_service_error(denied, 403)
 
         # The non-member is denied everywhere.
         denied2 = Facet::Doctype::Create.call(
@@ -263,8 +245,7 @@ describe "domain-editor RBAC enforcement matrix" do
           %({"doctype": "Gadget", "domain": "crm", "schema_version": 1, "search": "{{ display_name }}", "fields": {}}),
           outsider,
         )
-        denied2.should be_a(Facet::ServiceError)
-        denied2.as(Facet::ServiceError).status.should eq(403)
+        expect_service_error(denied2, 403)
       end
     end
 
@@ -272,8 +253,8 @@ describe "domain-editor RBAC enforcement matrix" do
       with_db do |db|
         seed_live_domain(db, "crm")
         create_domain_editor_row(db, "acc_member", "crm")
-        member = role_ctx(db, "acc_member")
-        outsider = role_ctx(db, "acc_outsider")
+        member = editor_role_context(db, "acc_member")
+        outsider = editor_role_context(db, "acc_outsider")
 
         Facet::RBAC::WriteEnforcer.authorize_update(db, "core", "DocType", "crm.Widget", member).should be_true
         Facet::RBAC::WriteEnforcer.authorize_delete(db, "core", "DocType", "crm.Widget", member).should be_true
@@ -287,8 +268,8 @@ describe "domain-editor RBAC enforcement matrix" do
       with_db do |db|
         seed_live_domain(db, "crm")
         create_domain_editor_row(db, "acc_member", "crm")
-        member = role_ctx(db, "acc_member")
-        outsider = role_ctx(db, "acc_outsider")
+        member = editor_role_context(db, "acc_member")
+        outsider = editor_role_context(db, "acc_outsider")
 
         member_view = Facet::Document::Create.call(
           db, "core", "DocumentView",
@@ -304,9 +285,7 @@ describe "domain-editor RBAC enforcement matrix" do
           outsider,
           meta_overrides: {"parent_id" => JSON::Any.new("crm.Widget")},
         )
-        outsider_view.should be_a(Facet::ServiceError)
-        error = outsider_view.as(Facet::ServiceError)
-        error.status.should eq(422)
+        error = expect_service_error(outsider_view, 422)
         error.details.not_nil!.first.message.should contain("does not belong to a domain you edit")
       end
     end
@@ -318,13 +297,12 @@ describe "domain-editor RBAC enforcement matrix" do
 
         # The seeded editor role holds a blanket `create core.Domain` (All).
         # That must not let a non-member fork a foreign domain's definition.
-        outsider = role_ctx(db, "acc_outsider")
+        outsider = editor_role_context(db, "acc_outsider")
         denied = Facet::Domain::Draft.create_from(db, "crm", "acc_outsider", outsider)
-        denied.should be_a(Facet::ServiceError)
-        denied.as(Facet::ServiceError).status.should eq(403)
+        expect_service_error(denied, 403)
 
         # A member of the source domain still forks it.
-        member = role_ctx(db, "acc_member")
+        member = editor_role_context(db, "acc_member")
         allowed = Facet::Domain::Draft.create_from(db, "crm", "acc_member", member)
         allowed.should be_a(Facet::Domain::Draft::Result)
         allowed.as(Facet::Domain::Draft::Result).projection.content["source_domain"].as_s.should eq("crm")
@@ -334,7 +312,7 @@ describe "domain-editor RBAC enforcement matrix" do
     it "denies a non-member's view update with 403 (scope) while create denies with 422 (hook)" do
       with_db do |db|
         seed_live_domain(db, "crm")
-        outsider = role_ctx(db, "acc_outsider")
+        outsider = editor_role_context(db, "acc_outsider")
         view = create_view(db, "crm.Widget")
         view_id = view.as(Facet::Document::Create::Result).projection.id
 
@@ -358,8 +336,8 @@ describe "domain-editor RBAC enforcement matrix" do
         create_domain_editor_row(db, "acc_member", "crm")
         view = create_view(db, "crm.Widget")
         view_id = view.as(Facet::Document::Create::Result).projection.id
-        member = role_ctx(db, "acc_member")
-        outsider = role_ctx(db, "acc_outsider")
+        member = editor_role_context(db, "acc_member")
+        outsider = editor_role_context(db, "acc_outsider")
 
         Facet::RBAC::WriteEnforcer.authorize_update(db, "core", "DocumentView", view_id, member).should be_true
         Facet::RBAC::WriteEnforcer.authorize_update(db, "core", "DocumentView", view_id, outsider).should be_false
@@ -371,8 +349,8 @@ describe "domain-editor RBAC enforcement matrix" do
     it "publishes a member's fresh draft, carries editors over, and cleans the draft's rows" do
       with_db do |db|
         seed_live_domain(db, "crm")
-        member = role_ctx(db, "acc_member")
-        outsider = role_ctx(db, "acc_outsider")
+        member = editor_role_context(db, "acc_member")
+        outsider = editor_role_context(db, "acc_outsider")
 
         draft = Facet::Domain::Draft.create(db, "{}", "acc_member")
         draft_id = draft.as(Facet::Domain::Draft::Result).projection.id
@@ -401,8 +379,7 @@ describe "domain-editor RBAC enforcement matrix" do
           db, draft2_id, "published-dom",
           actioner_id: "acc_outsider", overwrite: true, auth_context: outsider,
         )
-        denied.should be_a(Facet::ServiceError)
-        denied.as(Facet::ServiceError).status.should eq(403)
+        expect_service_error(denied, 403)
       end
     end
 
@@ -427,8 +404,7 @@ describe "domain-editor RBAC enforcement matrix" do
           db, draft_id, "fresh-denied",
           actioner_id: "acc_member", auth_context: editor,
         )
-        denied.should be_a(Facet::ServiceError)
-        denied.as(Facet::ServiceError).status.should eq(403)
+        expect_service_error(denied, 403)
 
         # Nothing was created and the draft survives.
         Facet::Util::Projections.exists?(db, "core", "Domain", "fresh-denied").should be_false
@@ -475,9 +451,7 @@ describe "domain-editor RBAC enforcement matrix" do
           db, draft_id, "crm",
           actioner_id: "acc_member", overwrite: true, auth_context: editor,
         )
-        denied.should be_a(Facet::ServiceError)
-        error = denied.as(Facet::ServiceError)
-        error.status.should eq(403)
+        error = expect_service_error(denied, 403)
         error.message.should contain("update on core.DocType")
 
         Facet::Util::Projections.exists?(db, "core", "Domain", draft_id).should be_true
@@ -499,9 +473,7 @@ describe "domain-editor RBAC enforcement matrix" do
           db, draft_id, "fresh-doctype-deny",
           actioner_id: "acc_member", auth_context: editor,
         )
-        denied.should be_a(Facet::ServiceError)
-        error = denied.as(Facet::ServiceError)
-        error.status.should eq(403)
+        error = expect_service_error(denied, 403)
         error.message.should contain("create on core.DocType")
 
         Facet::Util::Projections.exists?(db, "core", "Domain", "fresh-doctype-deny").should be_false
@@ -525,9 +497,7 @@ describe "domain-editor RBAC enforcement matrix" do
           db, draft_id, "fresh-view-deny",
           actioner_id: "acc_member", auth_context: editor,
         )
-        denied.should be_a(Facet::ServiceError)
-        error = denied.as(Facet::ServiceError)
-        error.status.should eq(403)
+        error = expect_service_error(denied, 403)
         error.message.should contain("create on core.DocumentView")
 
         Facet::Util::Projections.exists?(db, "core", "Domain", "fresh-view-deny").should be_false
@@ -551,9 +521,7 @@ describe "domain-editor RBAC enforcement matrix" do
           db, draft_id, "crm",
           actioner_id: "acc_member", overwrite: true, auth_context: editor,
         )
-        denied.should be_a(Facet::ServiceError)
-        error = denied.as(Facet::ServiceError)
-        error.status.should eq(403)
+        error = expect_service_error(denied, 403)
         error.message.should contain("update on core.DocumentView")
 
         Facet::Util::Projections.exists?(db, "core", "Domain", draft_id).should be_true
@@ -577,9 +545,7 @@ describe "domain-editor RBAC enforcement matrix" do
           db, draft_id, "crm",
           actioner_id: "acc_member", overwrite: true, auth_context: editor,
         )
-        denied.should be_a(Facet::ServiceError)
-        error = denied.as(Facet::ServiceError)
-        error.status.should eq(403)
+        error = expect_service_error(denied, 403)
         error.message.should contain("delete on core.DocumentView")
 
         Facet::Util::Projections.exists?(db, "core", "Domain", draft_id).should be_true
@@ -608,9 +574,7 @@ describe "domain-editor RBAC enforcement matrix" do
           actioner_id: "acc_member", auth_context: editor,
           documents: Facet::Domain::PublishDocuments::Selection.new,
         )
-        denied.should be_a(Facet::ServiceError)
-        error = denied.as(Facet::ServiceError)
-        error.status.should eq(403)
+        error = expect_service_error(denied, 403)
         error.message.should contain("create on freshdoc.Widget")
 
         Facet::Util::Projections.exists?(db, "core", "Domain", "freshdoc").should be_false
@@ -622,7 +586,7 @@ describe "domain-editor RBAC enforcement matrix" do
       with_db do |db|
         seed_live_domain(db, "crm")
         create_domain_editor_row(db, "acc_member", "crm")
-        member = role_ctx(db, "acc_member")
+        member = editor_role_context(db, "acc_member")
 
         draft = Facet::Domain::Draft.create_from(db, "crm", "acc_member")
         draft_id = draft.as(Facet::Domain::Draft::Result).projection.id
@@ -669,7 +633,7 @@ describe "domain-editor RBAC enforcement matrix" do
     it "lets a non-member editor CRUD business documents (blanket lines unchanged)" do
       with_db do |db|
         seed_live_domain(db, "crm")
-        outsider = role_ctx(db, "acc_outsider")
+        outsider = editor_role_context(db, "acc_outsider")
 
         created = Facet::Document::Create.call(db, "crm", "Widget", %({"name": "w2"}), outsider)
         created.should be_a(Facet::Document::Create::Result)

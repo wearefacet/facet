@@ -43,27 +43,6 @@ end
 
 # Writes a hooks array onto a `core.Domain` document, bypassing the
 # authoring gate (this spec covers the runtime dispatch path).
-private def f07n6_upsert_domain_with_hook(db, owning_domain : String, hooks_array : Array) : Nil
-  exists = db.query_one?(
-    "SELECT 1 FROM projections WHERE domain='core' AND doc_type='Domain' AND id=$1 AND deleted_at IS NULL",
-    owning_domain,
-    as: Int32,
-  )
-  body = {"hooks" => hooks_array}.to_json
-  if exists.nil?
-    Facet::Mutation::Client.create(
-      db, "core", "Domain",
-      doc_id: owning_domain,
-      content: body,
-      actioner_id: "system:test",
-    )
-  else
-    Facet::Mutation::Client.update(
-      db, "core", "Domain", owning_domain,
-      diff_json: %({"set": [{"path": ["hooks"], "value": #{hooks_array.to_json}}]}),
-    )
-  end
-end
 
 # Files one active grant from `producer` to `consumer` on `doctype`.
 # `upsert_grant` keys on the producer alone, so two consumers of the same
@@ -136,10 +115,10 @@ private def f07n6_seed_two_owners(db) : Nil
   f07n6_seed_note(db, "support")
   clear_grants(db)
 
-  f07n6_upsert_domain_with_hook(db, "sales", [
+  upsert_domain_with_hooks(db, "sales", [
     f07n6_hook_entry("h-sales", f07n6_script("sales"), "crm", "Contact"),
   ])
-  f07n6_upsert_domain_with_hook(db, "support", [
+  upsert_domain_with_hooks(db, "support", [
     f07n6_hook_entry("h-support", f07n6_script("support"), "crm", "Contact"),
   ])
 
@@ -177,7 +156,7 @@ describe "F07-N6 — one hook fire per source event" do
 
   # ── Handler scope ───────────────────────────────────────────────────
 
-  describe Facet::Hooks::Handler do
+  describe Facet::Hooks::Handler, tags: "db" do
     it "runs only the consuming domain's hook when two domains hook one source" do
       with_db do |db|
         restore_seeded_baseline(db)
@@ -204,7 +183,7 @@ describe "F07-N6 — one hook fire per source event" do
         f07n6_seed_source(db)
         f07n6_seed_note(db, "sales")
         clear_grants(db)
-        f07n6_upsert_domain_with_hook(db, "sales", [
+        upsert_domain_with_hooks(db, "sales", [
           f07n6_hook_entry("h-sales", f07n6_script("sales"), "crm", "Contact"),
         ])
         f07n6_grant(db, "crm", "sales", "Contact")
@@ -227,7 +206,7 @@ describe "F07-N6 — one hook fire per source event" do
 
   # ── Manager wiring ──────────────────────────────────────────────────
 
-  describe Facet::Hooks::Manager do
+  describe Facet::Hooks::Manager, tags: ["db", "redis"] do
     it "wires one subscription per owning domain and each read runs one hook" do
       with_db do |db|
         restore_seeded_baseline(db)

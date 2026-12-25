@@ -135,7 +135,7 @@ module Facet
         begin
           spooled = spool_account_file(env, content_type, tempfile, max_bytes)
           if spooled.is_a?(Facet::ServiceError)
-            return Facet::HTTP::Helpers.error_response(env, spooled.status, spooled.message)
+            return Facet::HTTP::Helpers.write_service_error(env, spooled)
           end
           filename = spooled
 
@@ -159,7 +159,7 @@ module Facet
 
           case result
           in Facet::ServiceError
-            Facet::HTTP::Helpers.error_response(env, result.status, result.message)
+            Facet::HTTP::Helpers.write_service_error(env, result)
           in ::Facet::Artifact::Uploader::Result
             Facet::HTTP::Helpers.write_json(env, 201, {
               id:        result.artifact_id,
@@ -392,7 +392,7 @@ module Facet
 
         body = Facet::HTTP::Helpers.parse_body_capped(env, UploadLimits::PUBLISH_JSON_BYTES)
         if body.is_a?(Facet::ServiceError)
-          return Facet::HTTP::Helpers.error_response(env, body.status, body.message)
+          return Facet::HTTP::Helpers.write_service_error(env, body)
         end
         if body.nil? || body.empty?
           return Facet::HTTP::Helpers.error_response(env, 422, "Request body is required")
@@ -527,7 +527,7 @@ module Facet
         reason : String? = nil
         body = Facet::HTTP::Helpers.parse_body_capped(env, UploadLimits::PURGE_JSON_BYTES)
         if body.is_a?(Facet::ServiceError)
-          return Facet::HTTP::Helpers.error_response(env, body.status, body.message)
+          return Facet::HTTP::Helpers.write_service_error(env, body)
         end
         if body && !body.empty?
           begin
@@ -546,7 +546,7 @@ module Facet
         in Artifact::Purge::Result
           Facet::HTTP::Helpers.write_no_content(env)
         in Facet::ServiceError
-          Facet::HTTP::Helpers.error_response(env, result.status, result.message)
+          Facet::HTTP::Helpers.write_service_error(env, result)
         end
       end
 
@@ -569,7 +569,7 @@ module Facet
             meta: {count: count, more: more, next_cursor: result.next_cursor},
           })
         in Facet::ServiceError
-          HTTP::Helpers.error_response(env, result.status, result.message)
+          HTTP::Helpers.write_service_error(env, result)
         end
       end
 
@@ -592,7 +592,7 @@ module Facet
             meta: {count: count, more: more, next_cursor: result.next_cursor},
           })
         in Facet::ServiceError
-          HTTP::Helpers.error_response(env, result.status, result.message)
+          HTTP::Helpers.write_service_error(env, result)
         end
       end
 
@@ -621,7 +621,7 @@ module Facet
             meta: {count: count, more: more},
           })
         in Facet::ServiceError
-          HTTP::Helpers.error_response(env, result.status, result.message)
+          HTTP::Helpers.write_service_error(env, result)
         end
       end
 

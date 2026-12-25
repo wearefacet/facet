@@ -32,7 +32,7 @@ def idx_list_count(domain : String) : Int64
   end
 end
 
-describe Facet::Index::List do
+describe Facet::Index::List, tags: "db" do
   before_each do
     with_db do |db|
       db.exec("DELETE FROM doctype_indexes WHERE domain = $1", IDX_DOMAIN)
@@ -198,9 +198,7 @@ describe Facet::Index::List do
       idx_list_insert(db, IDX_DOMAIN, "LDenied", "name", "btree", "active", "idx_env_idxlist_d")
 
       result = Facet::Index::List.call(db, auth_context: Facet::RBAC::AuthContext.denied)
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(403)
+      expect_service_error(result, 403)
     end
   end
 
@@ -216,8 +214,7 @@ describe Facet::Index::List do
       idx_list_insert(db, IDX_DOMAIN, "LScoped", "name", "btree", "active", "idx_env_idxlist_s")
 
       result = Facet::Index::List.call(db, auth_context: auth)
-      result.should be_a(Facet::ServiceError)
-      result.as(Facet::ServiceError).status.should eq(403)
+      expect_service_error(result, 403)
     end
   end
 
@@ -232,8 +229,7 @@ describe Facet::Index::List do
       auth = Facet::RBAC::AuthContext.app_scoped("idxlist_app_acc", role, grant, "app_idx")
 
       result = Facet::Index::List.call(db, auth_context: auth)
-      result.should be_a(Facet::ServiceError)
-      result.as(Facet::ServiceError).status.should eq(403)
+      expect_service_error(result, 403)
     end
   end
 
@@ -255,7 +251,7 @@ describe Facet::Index::List do
   end
 end
 
-describe "GET /Api/Indexes" do
+describe "GET /Api/Indexes", tags: "db" do
   before_each do
     with_db do |db|
       db.exec("DELETE FROM doctype_indexes WHERE domain = $1", IDX_DOMAIN)
@@ -358,7 +354,7 @@ describe "GET /Api/Indexes" do
   end
 end
 
-describe "QUERY /Api/Indexes" do
+describe "QUERY /Api/Indexes", tags: "db" do
   before_each do
     with_db do |db|
       db.exec("DELETE FROM doctype_indexes WHERE domain = $1", IDX_DOMAIN)
@@ -464,7 +460,7 @@ private def idx_retry_row_status(index_name : String) : {String, String?}
   end
 end
 
-describe "POST /Api/Indexes/:id/retry" do
+describe "POST /Api/Indexes/:id/retry", tags: "db" do
   before_each do
     with_db do |db|
       db.exec("DELETE FROM doctype_indexes WHERE domain = $1", IDX_DOMAIN)

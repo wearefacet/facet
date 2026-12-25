@@ -18,17 +18,8 @@ HTTPTest.init
 # decoded JWT claims only. The response names the channel that served the
 # request: `api` for a key caller, `session` for a browser session.
 
-describe "GET /Api/iam/me — auth channels (B-136)" do
-  around_each do |example|
-    redis_cleanup
-    Facet::HTTP::AuthHandler.enabled = true
-    begin
-      example.run
-    ensure
-      Facet::HTTP::AuthHandler.enabled = false
-      redis_cleanup
-    end
-  end
+describe "GET /Api/iam/me — auth channels (B-136)", tags: ["db", "redis"] do
+  around_each { |example| with_http_auth_handler(example) }
 
   before_each do
     with_db { |db| seed_iam_doctypes(db) }

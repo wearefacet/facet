@@ -9,7 +9,8 @@ require "../../src/doctype/yaml_helper"
 module Facet::Doctype
   describe YamlHelper do
     describe ".to_json_any" do
-      it "converts a simple mapping" do
+      it "converts mappings, arrays and nulls and rejects boolean-coerced keys" do
+        # converts a simple mapping
         yaml = YAML.parse(%(
           name: admin
           count: 42
@@ -17,9 +18,8 @@ module Facet::Doctype
         result = YamlHelper.to_json_any(yaml)
         result["name"].as_s.should eq("admin")
         result["count"].as_i.should eq(42)
-      end
 
-      it "converts nested mappings and arrays" do
+        # converts nested mappings and arrays
         yaml = YAML.parse(%(
           permissions:
             - action: "*"
@@ -29,24 +29,22 @@ module Facet::Doctype
         perms = result["permissions"].as_a
         perms[0]["action"].as_s.should eq("*")
         perms[0]["scope"].as_s.should eq("$mine")
-      end
 
-      it "preserves null values" do
+        # preserves null values
         yaml = YAML.parse(%(
           description: null
         ))
         result = YamlHelper.to_json_any(yaml)
         result["description"].raw.should be_nil
-      end
 
-      # ── YAML 1.1 boolean-coerced keys ────────────────────────────────
-      #
-      # Crystal's YAML parser follows YAML 1.1: the bare words on, off, yes,
-      # no, true, false are parsed as booleans. When used as hash keys, they
-      # are stored as Bool, not String. yml files that use `on:` as a key
-      # (e.g. RBAC permission definitions) silently lose the key name.
+        # ── YAML 1.1 boolean-coerced keys ────────────────────────────────
+        #
+        # Crystal's YAML parser follows YAML 1.1: the bare words on, off, yes,
+        # no, true, false are parsed as booleans. When used as hash keys, they
+        # are stored as Bool, not String. yml files that use `on:` as a key
+        # (e.g. RBAC permission definitions) silently lose the key name.
 
-      it "raises on the bare word 'on' used as a key" do
+        # raises on the bare word 'on' used as a key
         yaml = YAML.parse(%(
           permissions:
             - action: "*"
@@ -55,37 +53,32 @@ module Facet::Doctype
         expect_raises(ArgumentError, /boolean/i) do
           YamlHelper.to_json_any(yaml)
         end
-      end
 
-      it "raises when 'on' appears at the top level" do
+        # raises when 'on' appears at the top level
         yaml = YAML.parse(%(on: value))
         expect_raises(ArgumentError, /boolean/i) do
           YamlHelper.to_json_any(yaml)
         end
-      end
 
-      it "raises on 'off' used as a key" do
+        # raises on 'off' used as a key
         yaml = YAML.parse(%(off: value))
         expect_raises(ArgumentError, /boolean/i) do
           YamlHelper.to_json_any(yaml)
         end
-      end
 
-      it "raises on 'yes' used as a key" do
+        # raises on 'yes' used as a key
         yaml = YAML.parse(%(yes: value))
         expect_raises(ArgumentError, /boolean/i) do
           YamlHelper.to_json_any(yaml)
         end
-      end
 
-      it "raises on 'no' used as a key" do
+        # raises on 'no' used as a key
         yaml = YAML.parse(%(no: value))
         expect_raises(ArgumentError, /boolean/i) do
           YamlHelper.to_json_any(yaml)
         end
-      end
 
-      it "allows 'on' as a key when quoted" do
+        # allows 'on' as a key when quoted
         # Quoting forces string interpretation
         yaml = YAML.parse(%(
           permissions:

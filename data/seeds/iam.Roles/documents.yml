@@ -170,7 +170,7 @@
   content:
     level: 0
     name: anonymous
-    description: "Unauthenticated API callers. A request that carries no credential runs under this role, so its read grants are the public API surface. Edit the grants like any other role; deleting the role re-disables unauthenticated access (401)."
+    description: "Unauthenticated API callers. A request that carries no credential runs under this role, so its read grants are the public API surface. Only a role at level 100 can edit or delete it; deleting the role re-disables unauthenticated access (401)."
     visible_tags:
       "*.*": [default]
     connectivity: []

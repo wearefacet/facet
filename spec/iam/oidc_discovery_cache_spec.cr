@@ -6,56 +6,7 @@ ENV["DATABASE_URL"] ||= "postgres://postgres:postgres@localhost:5433/facet_test?
 
 require "spec"
 require "../../src/iam/oidc/discovery"
-
-private def install_oidc_cache_spec_fetcher(calls : Hash(String, Int32)) : Nil
-  Facet::Webhook::TargetCheck.resolver = ->(_host : String) do
-    [Socket::IPAddress.new("93.184.216.34", 0)]
-  end
-
-  Facet::IAM::OIDC::Fetcher.impl = ->(_method : String, url : String?, _headers : ::HTTP::Headers, _body : String?) do
-    address = url.as(String)
-    calls[address] = calls.fetch(address, 0) + 1
-    if address.ends_with?("/.well-known/openid-configuration")
-      suffix = "/.well-known/openid-configuration"
-      issuer = address[0, address.size - suffix.size]
-      body = {
-        "issuer"                 => issuer,
-        "authorization_endpoint" => "#{issuer}/authorize",
-        "token_endpoint"         => "#{issuer}/token",
-        "jwks_uri"               => "#{issuer}/jwks",
-      }.to_json
-      {status: 200, body: body}
-    elsif address.ends_with?("/jwks")
-      body = {
-        "keys" => [
-          {"kty" => "RSA", "kid" => "k1", "n" => "AQAB", "e" => "AQAB"},
-        ],
-      }.to_json
-      {status: 200, body: body}
-    else
-      {status: 404, body: ""}
-    end
-  end
-end
-
-private def reset_oidc_cache_spec : Nil
-  Facet::IAM::OIDC::Fetcher.reset!
-  Facet::IAM::OIDC::Discovery.configure
-  Facet::Webhook::TargetCheck.resolver = ->(host : String) do
-    Facet::Webhook::TargetCheck.resolve_real(host)
-  end
-  nil
-end
-
-private def oidc_cache_spec_count(calls : Hash(String, Int32), address : String) : Int32
-  calls.fetch(address, 0)
-end
-
-private def warm_oidc_cache_spec(issuer : String) : Nil
-  Facet::IAM::OIDC::Discovery.endpoints(issuer)
-  Facet::IAM::OIDC::Discovery.keys(issuer, "#{issuer}/jwks")
-  nil
-end
+require "../support/oidc_cache_helper"
 
 describe Facet::IAM::OIDC::Discovery do
   before_each do
@@ -66,7 +17,8 @@ describe Facet::IAM::OIDC::Discovery do
     reset_oidc_cache_spec
   end
 
-  it "caches both entry types and performs one explicit forced refresh" do
+  it "uses and participates in the TTL and invalidation sweep cache" do
+    # caches both entry types and performs one explicit forced refresh
     calls = Hash(String, Int32).new(0)
     install_oidc_cache_spec_fetcher(calls)
     issuer = "https://a.example.test"
@@ -78,9 +30,8 @@ describe Facet::IAM::OIDC::Discovery do
 
     Facet::IAM::OIDC::Discovery.keys(issuer, "#{issuer}/jwks", refresh: true)
     oidc_cache_spec_count(calls, "#{issuer}/jwks").should eq(2)
-  end
-
-  it "evicts the least recently used endpoint issuer at the cap" do
+    # evicts the least recently used endpoint issuer at the cap
+    reset_oidc_cache_spec
     calls = Hash(String, Int32).new(0)
     install_oidc_cache_spec_fetcher(calls)
     Facet::IAM::OIDC::Discovery.configure(max_issuers: 2)
@@ -98,9 +49,8 @@ describe Facet::IAM::OIDC::Discovery do
     oidc_cache_spec_count(calls, "#{a}/.well-known/openid-configuration").should eq(1)
     oidc_cache_spec_count(calls, "#{b}/.well-known/openid-configuration").should eq(2)
     oidc_cache_spec_count(calls, "#{c}/.well-known/openid-configuration").should eq(1)
-  end
-
-  it "evicts the least recently used JWKS issuer at the cap" do
+    # evicts the least recently used JWKS issuer at the cap
+    reset_oidc_cache_spec
     calls = Hash(String, Int32).new(0)
     install_oidc_cache_spec_fetcher(calls)
     Facet::IAM::OIDC::Discovery.configure(max_issuers: 2)
@@ -118,62 +68,58 @@ describe Facet::IAM::OIDC::Discovery do
     oidc_cache_spec_count(calls, "#{a}/jwks").should eq(1)
     oidc_cache_spec_count(calls, "#{b}/jwks").should eq(2)
     oidc_cache_spec_count(calls, "#{c}/jwks").should eq(1)
-  end
-
-  it "sweeps untouched endpoint and JWKS entries after expiry" do
+    # sweeps untouched endpoint and JWKS entries after expiry
+    reset_oidc_cache_spec
     calls = Hash(String, Int32).new(0)
     install_oidc_cache_spec_fetcher(calls)
     now = Time.instant
     Facet::IAM::OIDC::Discovery.configure(ttl: 5.seconds, clock: -> { now })
     issuer = "https://a.example.test"
-    warm_oidc_cache_spec(issuer)
+    warm_oidc_cache(issuer)
 
     now += 6.seconds
     report = Facet::IAM::OIDC::Discovery.sweep_expired
     report[:endpoints].should eq(1)
     report[:keys].should eq(1)
 
-    warm_oidc_cache_spec(issuer)
+    warm_oidc_cache(issuer)
     oidc_cache_spec_count(calls, "#{issuer}/.well-known/openid-configuration").should eq(2)
     oidc_cache_spec_count(calls, "#{issuer}/jwks").should eq(2)
-  end
-
-  it "invalidates one issuer or all issuers in both maps" do
+    # invalidates one issuer or all issuers in both maps
+    reset_oidc_cache_spec
     calls = Hash(String, Int32).new(0)
     install_oidc_cache_spec_fetcher(calls)
     a = "https://a.example.test"
     b = "https://b.example.test"
-    warm_oidc_cache_spec(a)
-    warm_oidc_cache_spec(b)
+    warm_oidc_cache(a)
+    warm_oidc_cache(b)
 
     Facet::IAM::OIDC::Discovery.invalidate(a)
-    warm_oidc_cache_spec(a)
-    warm_oidc_cache_spec(b)
+    warm_oidc_cache(a)
+    warm_oidc_cache(b)
     oidc_cache_spec_count(calls, "#{a}/.well-known/openid-configuration").should eq(2)
     oidc_cache_spec_count(calls, "#{a}/jwks").should eq(2)
     oidc_cache_spec_count(calls, "#{b}/.well-known/openid-configuration").should eq(1)
     oidc_cache_spec_count(calls, "#{b}/jwks").should eq(1)
 
     Facet::IAM::OIDC::Discovery.invalidate
-    warm_oidc_cache_spec(a)
-    warm_oidc_cache_spec(b)
+    warm_oidc_cache(a)
+    warm_oidc_cache(b)
     oidc_cache_spec_count(calls, "#{a}/.well-known/openid-configuration").should eq(3)
     oidc_cache_spec_count(calls, "#{a}/jwks").should eq(3)
     oidc_cache_spec_count(calls, "#{b}/.well-known/openid-configuration").should eq(2)
     oidc_cache_spec_count(calls, "#{b}/jwks").should eq(2)
-  end
-
-  it "rejects invalid cache bounds" do
+    # rejects invalid cache bounds
+    reset_oidc_cache_spec
     expect_raises(ArgumentError, "max_issuers") do
       Facet::IAM::OIDC::Discovery.configure(max_issuers: 0)
     end
     expect_raises(ArgumentError, "ttl") do
       Facet::IAM::OIDC::Discovery.configure(ttl: Time::Span.zero)
     end
-  end
-
-  it "does not reinsert an in-flight fetch after invalidation" do
-    calls = 0
+    # does not reinsert an in-flight fetch after invalidation
+    reset_oidc_cache_spec
+    call_count = 0
     started = Channel(Nil).new
     release = Channel(Nil).new
     done = Channel(String).new
@@ -183,8 +129,8 @@ describe Facet::IAM::OIDC::Discovery do
       [Socket::IPAddress.new("93.184.216.34", 0)]
     end
     Facet::IAM::OIDC::Fetcher.impl = ->(_method : String, _url : String?, _headers : ::HTTP::Headers, _body : String?) do
-      calls += 1
-      if calls == 1
+      call_count += 1
+      if call_count == 1
         started.send(nil)
         release.receive
       end
@@ -212,6 +158,6 @@ describe Facet::IAM::OIDC::Discovery do
     done.receive.should eq("ok")
 
     Facet::IAM::OIDC::Discovery.endpoints(issuer)
-    calls.should eq(2)
+    call_count.should eq(2)
   end
 end

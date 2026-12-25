@@ -26,7 +26,7 @@ end
 
 # Webhook::Calls — the read side over `webhook_calls`: newest first per
 # webhook, paginated, optional status filter, webhook-scoped find.
-describe Facet::Webhook::Calls do
+describe Facet::Webhook::Calls, tags: "db" do
   before_each do
     # `webhook_calls` (like `background_jobs`) is not in the global
     # truncation list; each spec cleans up its own rows.
@@ -35,7 +35,8 @@ describe Facet::Webhook::Calls do
 
   # ── list ─────────────────────────────────────────────────────────────────
 
-  it "lists rows newest first, paginated, scoped to the webhook" do
+  it "lists rows newest first, paginated, scoped to the webhook, applies the status filter and ties order by id" do
+    # lists rows newest first, paginated, scoped to the webhook
     with_db do |db|
       insert_call(db, "c-1", age_seconds: 30)
       insert_call(db, "c-2", age_seconds: 20)
@@ -56,9 +57,9 @@ describe Facet::Webhook::Calls do
       total.should eq(1)
       calls.map(&.id).should eq(["c-1"])
     end
-  end
 
-  it "orders same-instant rows by id descending" do
+    with_db(&.exec("DELETE FROM webhook_calls"))
+    # orders same-instant rows by id descending
     with_db do |db|
       insert_call(db, "c-a", age_seconds: 10)
       insert_call(db, "c-b", age_seconds: 10)
@@ -66,9 +67,9 @@ describe Facet::Webhook::Calls do
       calls, _total = Facet::Webhook::Calls.list(db, "wh-log", nil, 1, 10)
       calls.map(&.id).should eq(["c-b", "c-a"])
     end
-  end
 
-  it "applies the status filter to rows and count" do
+    with_db(&.exec("DELETE FROM webhook_calls"))
+    # applies the status filter to rows and count
     with_db do |db|
       insert_call(db, "c-1", status: "succeeded", http_status: 200)
       insert_call(db, "c-2", status: "failed", http_status: 500, error: "boom", age_seconds: 20)
@@ -89,7 +90,8 @@ describe Facet::Webhook::Calls do
 
   # ── find ─────────────────────────────────────────────────────────────────
 
-  it "finds one row by id" do
+  it "finds one row by id and returns nil for a missing row or another webhook's row" do
+    # finds one row by id
     with_db do |db|
       insert_call(db, "c-1", job_id: "job-9", status: "succeeded", http_status: 200)
 
@@ -107,9 +109,9 @@ describe Facet::Webhook::Calls do
       call.duration_ms.should eq(12)
       call.created_at.should be_a(Time)
     end
-  end
 
-  it "returns nil for a missing row or another webhook's row" do
+    with_db(&.exec("DELETE FROM webhook_calls"))
+    # returns nil for a missing row or another webhook's row
     with_db do |db|
       insert_call(db, "c-1", "wh-other")
 

@@ -17,7 +17,7 @@ HTTPTest.init
 # all-null settings document) the backend is unchanged: login emits tokens
 # directly.
 
-describe Facet::IAM::Enroll do
+describe Facet::IAM::Enroll, tags: ["db", "redis"] do
   before_each do
     redis_cleanup
   end
@@ -126,8 +126,7 @@ describe Facet::IAM::Enroll do
         # Single use: the token is gone, a second verify is a 401 re-login.
         Facet::IAM::EnrollToken.load_enroll_token(enroll.enroll_token).should be_nil
         replay = Facet::IAM::Enroll.verify(db, enroll.enroll_token, code)
-        replay.should be_a(Facet::ServiceError)
-        replay.as(Facet::ServiceError).status.should eq(401)
+        expect_service_error(replay, 401)
       end
     end
   end
@@ -171,8 +170,7 @@ describe Facet::IAM::Enroll do
         lockout_reached = false
         5.times do |_|
           result = Facet::IAM::Enroll.verify(db, enroll.enroll_token, "000000")
-          result.should be_a(Facet::ServiceError)
-          err = result.as(Facet::ServiceError)
+          err = expect_service_error(result)
           if err.status == 429
             lockout_reached = true
             err.message.should contain("Too many attempts")
@@ -205,9 +203,7 @@ describe Facet::IAM::Enroll do
       Facet::IAM::AuthState.try_advance_totp_step(db, doc_ref, step).should be_true
 
       result = Facet::IAM::Enroll.verify(db, token, code)
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(401)
+      err = expect_service_error(result, 401)
       err.message.should contain("Code already used")
 
       Facet::IAM::EnrollToken.load_enroll_token(token).should be_nil
@@ -237,17 +233,8 @@ end
 # The mfa_enroll_required payload comes back from `login_response` (which
 # logs in through the HTTP route under `always`).
 
-describe "POST /Api/iam/mfa/enroll/verify route" do
-  around_each do |example|
-    redis_cleanup
-    Facet::HTTP::AuthHandler.enabled = true
-    begin
-      example.run
-    ensure
-      Facet::HTTP::AuthHandler.enabled = false
-      redis_cleanup
-    end
-  end
+describe "POST /Api/iam/mfa/enroll/verify route", tags: ["db", "redis"] do
+  around_each { |example| with_http_auth_handler(example) }
 
   before_each do
     with_db { |db| seed_iam_doctypes(db) }

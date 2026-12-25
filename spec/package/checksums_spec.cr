@@ -26,7 +26,8 @@ end
 module Facet
   module Package
     describe Checksums do
-      it "lists every file, sorted, with two-space sha256sum format" do
+      it "computes, renders, writes, reads, parses and verifies checksum manifests" do
+        # lists every file, sorted, with two-space sha256sum format
         with_pkg_tempdir do |root|
           Dir.mkdir_p(File.join(root, "domains"))
           File.write(File.join(root, "package.yml"), "format: 1\n")
@@ -40,9 +41,8 @@ module Facet
           content = Checksums.render(lines)
           content.should match(/\A[0-9a-f]{64}  b\.txt\n[0-9a-f]{64}  domains\/a\.txt\n[0-9a-f]{64}  package\.yml\n\z/)
         end
-      end
 
-      it "lists dotfiles like any other file" do
+        # lists dotfiles like any other file
         with_pkg_tempdir do |root|
           Dir.mkdir_p(File.join(root, "dist", ".well-known"))
           File.write(File.join(root, "package.yml"), "format: 1\n")
@@ -54,9 +54,8 @@ module Facet
           Checksums.write(root)
           Checksums.verify(root) # must not raise
         end
-      end
 
-      it "round-trips: verify accepts the tree it was written for" do
+        # round-trips: verify accepts the tree it was written for
         with_pkg_tempdir do |root|
           File.write(File.join(root, "package.yml"), "format: 1\n")
           File.write(File.join(root, "README.md"), "hello\n")
@@ -64,17 +63,15 @@ module Facet
           Checksums.write(root)
           Checksums.verify(root) # must not raise
         end
-      end
 
-      it "verify does not list CHECKSUMS itself" do
+        # verify does not list CHECKSUMS itself
         with_pkg_tempdir do |root|
           File.write(File.join(root, "package.yml"), "format: 1\n")
           Checksums.write(root)
           Checksums.parse(File.read(File.join(root, Checksums::FILE_NAME))).map(&.path).should eq(["package.yml"])
         end
-      end
 
-      it "verify refuses a modified file" do
+        # verify refuses a modified file
         with_pkg_tempdir do |root|
           File.write(File.join(root, "package.yml"), "format: 1\n")
           Checksums.write(root)
@@ -85,9 +82,8 @@ module Facet
           end
           ex.message.to_s.should contain("verification failed")
         end
-      end
 
-      it "verify refuses an unlisted file and names it" do
+        # verify refuses an unlisted file and names it
         with_pkg_tempdir do |root|
           File.write(File.join(root, "package.yml"), "format: 1\n")
           Checksums.write(root)
@@ -97,9 +93,8 @@ module Facet
             Checksums.verify(root)
           end
         end
-      end
 
-      it "verify refuses when a listed file went missing" do
+        # verify refuses when a listed file went missing
         with_pkg_tempdir do |root|
           File.write(File.join(root, "package.yml"), "format: 1\n")
           File.write(File.join(root, "extra.yml"), "x\n")
@@ -110,9 +105,8 @@ module Facet
             Checksums.verify(root)
           end
         end
-      end
 
-      it "verify collects every problem, not just the first" do
+        # verify collects every problem, not just the first
         with_pkg_tempdir do |root|
           File.write(File.join(root, "a.yml"), "a\n")
           File.write(File.join(root, "b.yml"), "b\n")
@@ -127,9 +121,8 @@ module Facet
           message.should contain("checksum mismatch: a.yml")
           message.should contain("unlisted file present: c.yml")
         end
-      end
 
-      it "read refuses a missing CHECKSUMS file" do
+        # read refuses a missing CHECKSUMS file
         with_pkg_tempdir do |root|
           File.write(File.join(root, "package.yml"), "format: 1\n")
 
@@ -137,15 +130,13 @@ module Facet
             Checksums.read(root)
           end
         end
-      end
 
-      it "parse names a malformed line" do
+        # parse names a malformed line
         expect_raises(Package::Error, /line 2/) do
           Checksums.parse("#{"a" * 64}  a.txt\nnot-a-digest b.txt\n")
         end
-      end
 
-      it "parse accepts single-space separators only in strict two-space form" do
+        # parse accepts single-space separators only in strict two-space form
         # One space is the binary-mode `sha256sum` marker; this format is
         # text-mode and strict.
         expect_raises(Package::Error, /line 1/) do

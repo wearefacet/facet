@@ -18,7 +18,7 @@ require "../support/oauth_helper"
 #
 # Scope note: RFC 9207 defines `iss` on the authorization response only —
 # not on the token response. The token response is deliberately unchanged.
-describe "RFC 9207 issuer identification" do
+describe "RFC 9207 issuer identification", tags: ["db", "redis"] do
   before_each { redis_cleanup }
   after_each { redis_cleanup }
 
@@ -31,8 +31,7 @@ describe "RFC 9207 issuer identification" do
 
   it "carries iss on the authorization response (issue_code)" do
     with_db do |db|
-      seed_app_doctypes(db)
-      seed_iam_doctypes(db)
+      seed_app_iam_doctypes(db)
       _, client_id = create_test_app(db, "test-app",
         grants: [oauth_grant("crm.Contact", [oauth_action("read", required: true)])])
       create_test_role(db, "reader", [oauth_perm("read", "crm.Contact")])

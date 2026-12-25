@@ -64,17 +64,25 @@ def create_app_with_redirect_uris(db, uris_json : String)
   )
 end
 
-describe "facet-cli seed" do
+private def cli_app_reset_and_seed : Nil
+  reset_spec_state
+  with_db do |db|
+    seed_app_iam_doctypes(db)
+    seed_test_roles(db)
+  end
+end
+
+describe "facet-cli seed", tags: "db" do
   before_each do
     with_db do |db|
-      seed_app_doctypes(db)
-      seed_iam_doctypes(db)
+      seed_app_iam_doctypes(db)
       seed_test_roles(db)
     end
   end
 
   describe "seed round-trip" do
-    it "creates the app through the document pipeline" do
+    it "seeds the app, intersects role actions, rejects non-deploy roles and blocks API keys" do
+      # creates the app through the document pipeline
       app = with_db { |db| seed_facet_cli_app(db) }
 
       app.id.should eq("facet-cli")
@@ -110,9 +118,9 @@ describe "facet-cli seed" do
       grants[0]["actions"].as_a.all?(&.["required"].as_bool).should be_true
       grants[1]["target"].as_s.should eq("app.Deployment")
       grants[1]["actions"].as_a.map(&.["name"].as_s).should eq(%w[read])
-    end
 
-    it "intersects with a deploy-capable role to exactly the CLI actions" do
+      # intersects with a deploy-capable role to exactly the CLI actions
+      cli_app_reset_and_seed
       app = with_db { |db| seed_facet_cli_app(db) }
       with_db do
         active_role = cli_actions_role
@@ -129,9 +137,9 @@ describe "facet-cli seed" do
         deployment_entry.should_not be_nil
         deployment_entry.not_nil!.actions.should eq(%w[read].to_set)
       end
-    end
 
-    it "rejects a role without deploy (the required action floor)" do
+      # rejects a role without deploy (the required action floor)
+      cli_app_reset_and_seed
       app = with_db { |db| seed_facet_cli_app(db) }
       with_db do |db|
         role_content = Facet::Mutation::Client.fetch_content(db, "iam", "Roles", "iam.Roles.viewer")
@@ -140,18 +148,18 @@ describe "facet-cli seed" do
 
         Facet::RBAC::GrantResolver.role_usable?(app_scope, active_role).should be_false
       end
-    end
 
-    it "refuses API-key issuance: a public app is not a backend app" do
+      # refuses API-key issuance: a public app is not a backend app
+      cli_app_reset_and_seed
       app = with_db { |db| seed_facet_cli_app(db) }
       issued = with_db { |db| Facet::App::ApiKeys.issue(db, app.id) }
-      issued.should be_a(Facet::ServiceError)
-      issued.as(Facet::ServiceError).status.should eq(422)
+      expect_service_error(issued, 422)
     end
   end
 
   describe "app-scoped guard (update hook)" do
-    it "lets an operator patch grants" do
+    it "enforces the app-scoped update guard and operator patches" do
+      # lets an operator patch grants
       app = with_db { |db| seed_facet_cli_app(db) }
       operator = Facet::RBAC::AuthContext.authenticated(
         "operator-#{unique_suffix}",
@@ -171,9 +179,9 @@ describe "facet-cli seed" do
         content = Facet::Mutation::Client.fetch_content(db, "app", "App", app.id)
         content["grants"].as_a.size.should eq(1)
       end
-    end
 
-    it "rejects an app-scoped patch carrying grants" do
+      # rejects an app-scoped patch carrying grants
+      cli_app_reset_and_seed
       app = with_db { |db| seed_facet_cli_app(db) }
       app_scoped = cli_app_scoped_ctx("svc-#{unique_suffix}", app.id)
       with_db do |db|
@@ -182,14 +190,12 @@ describe "facet-cli seed" do
           %({"grants": [{"target": "app.App", "actions": [{"name": "read"}, {"name": "write"}]}]}),
           app_scoped,
         )
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(422)
+        err = expect_service_error(result, 422)
         err.details.not_nil!.any?(&.message.matches?(/app-scoped caller/)).should be_true
       end
-    end
 
-    it "rejects an app-scoped patch carrying service_role_id" do
+      # rejects an app-scoped patch carrying service_role_id
+      cli_app_reset_and_seed
       app = with_db { |db| seed_facet_cli_app(db) }
       app_scoped = cli_app_scoped_ctx("svc-#{unique_suffix}", app.id)
       with_db do |db|
@@ -198,12 +204,11 @@ describe "facet-cli seed" do
           %({"service_role_id": "iam.Roles.admin"}),
           app_scoped,
         )
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(422)
+        expect_service_error(result, 422)
       end
-    end
 
-    it "lets an app-scoped caller patch unguarded fields" do
+      # lets an app-scoped caller patch unguarded fields
+      cli_app_reset_and_seed
       app = with_db { |db| seed_facet_cli_app(db) }
       app_scoped = cli_app_scoped_ctx("svc-#{unique_suffix}", app.id)
       with_db do |db|
@@ -216,9 +221,9 @@ describe "facet-cli seed" do
         content = Facet::Mutation::Client.fetch_content(db, "app", "App", app.id)
         content["name"].as_s.should eq("Facet CLI (edited)")
       end
-    end
 
-    it "rejects an app-scoped patch carrying each operator-only field" do
+      # rejects an app-scoped patch carrying each operator-only field
+      cli_app_reset_and_seed
       app = with_db { |db| seed_facet_cli_app(db) }
       app_scoped = cli_app_scoped_ctx("svc-#{unique_suffix}", app.id)
       cases = {
@@ -241,17 +246,15 @@ describe "facet-cli seed" do
             %({"#{field}": #{raw}}),
             app_scoped,
           )
-          result.should be_a(Facet::ServiceError)
-          err = result.as(Facet::ServiceError)
-          err.status.should eq(422)
+          err = expect_service_error(result, 422)
           err.details.not_nil!.any? do |e|
             e.field == field && e.message.includes?("cannot be modified by an app-scoped caller")
           end.should be_true
         end
       end
-    end
 
-    it "rejects an app-scoped null patch for a protected field" do
+      # rejects an app-scoped null patch for a protected field
+      cli_app_reset_and_seed
       app = with_db { |db| seed_facet_cli_app(db) }
       app_scoped = cli_app_scoped_ctx("svc-#{unique_suffix}", app.id)
       with_db do |db|
@@ -263,15 +266,13 @@ describe "facet-cli seed" do
             %({"#{field}": null}),
             app_scoped,
           )
-          result.should be_a(Facet::ServiceError)
-          err = result.as(Facet::ServiceError)
-          err.status.should eq(422)
+          err = expect_service_error(result, 422)
           err.details.not_nil!.any?(&.message.includes?("cannot be modified by an app-scoped caller")).should be_true
         end
       end
-    end
 
-    it "rejects an app-scoped rollback that restores protected fields" do
+      # rejects an app-scoped rollback that restores protected fields
+      cli_app_reset_and_seed
       app = with_db { |db| seed_facet_cli_app(db) }
       operator = Facet::RBAC::AuthContext.authenticated(
         "operator-#{unique_suffix}",
@@ -295,17 +296,15 @@ describe "facet-cli seed" do
         update.should be_a(Facet::Document::Update::Result)
 
         result = Facet::Audit::Rollback.call(db, create_mut_id, app_scoped)
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(422)
+        err = expect_service_error(result, 422)
         err.details.not_nil!.any?(&.message.includes?("app-scoped caller")).should be_true
 
         content = Facet::Mutation::Client.fetch_content(db, "app", "App", app.id)
         content["grants"].as_a.size.should eq(1)
       end
-    end
 
-    it "still enforces field visibility on a plain-account rollback" do
+      # still enforces field visibility on a plain-account rollback
+      cli_app_reset_and_seed
       app = with_db { |db| seed_facet_cli_app(db) }
       operator = Facet::RBAC::AuthContext.authenticated(
         "operator-#{unique_suffix}",
@@ -336,15 +335,14 @@ describe "facet-cli seed" do
         update.should be_a(Facet::Document::Update::Result)
 
         result = Facet::Audit::Rollback.call(db, create_mut_id, blind)
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(403)
+        expect_service_error(result, 403)
 
         content = Facet::Mutation::Client.fetch_content(db, "app", "App", app.id)
         content["grants"].as_a.size.should eq(1)
       end
-    end
 
-    it "lets an operator update origins and host" do
+      # lets an operator update origins and host
+      cli_app_reset_and_seed
       app = with_db { |db| seed_facet_cli_app(db) }
       operator = Facet::RBAC::AuthContext.authenticated(
         "operator-#{unique_suffix}",
@@ -368,7 +366,8 @@ describe "facet-cli seed" do
   end
 
   describe "app-scoped guard (create hook and row binding)" do
-    it "rejects an app-scoped create carrying each protected field" do
+    it "enforces the app-scoped create guard and row binding" do
+      # rejects an app-scoped create carrying each protected field
       holder = with_db { |db| seed_facet_cli_app(db) }
       app_scoped = cli_app_scoped_ctx("svc-#{unique_suffix}", holder.id, "create")
       cases = {
@@ -391,17 +390,15 @@ describe "facet-cli seed" do
         cases.each do |field, raw|
           body = %({"slug": "scoped-create-#{unique_suffix}", "name": "Scoped Create", "#{field}": #{raw}})
           result = Facet::Document::Create.call(db, "app", "App", body, app_scoped)
-          result.should be_a(Facet::ServiceError)
-          err = result.as(Facet::ServiceError)
-          err.status.should eq(422)
+          err = expect_service_error(result, 422)
           err.details.not_nil!.any? do |e|
             e.field == field && e.message.includes?("cannot be modified by an app-scoped caller")
           end.should be_true
         end
       end
-    end
 
-    it "rejects an app-scoped create with an explicit null protected field" do
+      # rejects an app-scoped create with an explicit null protected field
+      cli_app_reset_and_seed
       holder = with_db { |db| seed_facet_cli_app(db) }
       app_scoped = cli_app_scoped_ctx("svc-#{unique_suffix}", holder.id, "create")
       with_db do |db|
@@ -410,15 +407,13 @@ describe "facet-cli seed" do
           assistant_prompt owner_id compatible_roles].each do |field|
           body = %({"slug": "scoped-null-#{unique_suffix}", "name": "Scoped Null", "#{field}": null})
           result = Facet::Document::Create.call(db, "app", "App", body, app_scoped)
-          result.should be_a(Facet::ServiceError)
-          err = result.as(Facet::ServiceError)
-          err.status.should eq(422)
+          err = expect_service_error(result, 422)
           err.details.not_nil!.any?(&.message.includes?("cannot be modified by an app-scoped caller")).should be_true
         end
       end
-    end
 
-    it "lets an app-scoped caller create an app with unguarded fields" do
+      # lets an app-scoped caller create an app with unguarded fields
+      cli_app_reset_and_seed
       holder = with_db { |db| seed_facet_cli_app(db) }
       app_scoped = cli_app_scoped_ctx("svc-#{unique_suffix}", holder.id, "create")
       with_db do |db|
@@ -429,9 +424,9 @@ describe "facet-cli seed" do
         content["status"].as_s.should eq("draft")
         content["client_type"].as_s.should eq("public")
       end
-    end
 
-    it "lets an operator create an app with protected fields" do
+      # lets an operator create an app with protected fields
+      cli_app_reset_and_seed
       operator = Facet::RBAC::AuthContext.authenticated(
         "operator-#{unique_suffix}",
         Facet::RBAC::ActiveRole.new(
@@ -458,9 +453,9 @@ describe "facet-cli seed" do
         content["assistant_prompt"].as_s.should eq("You are helpful.")
         content["compatible_roles"].as_a.map(&.as_s).should eq(["iam.Roles.admin"])
       end
-    end
 
-    it "lets the system principal create an app with protected fields" do
+      # lets the system principal create an app with protected fields
+      cli_app_reset_and_seed
       with_db do |db|
         body = %({
           "slug": "system-create-#{unique_suffix}",
@@ -477,9 +472,9 @@ describe "facet-cli seed" do
         content["assistant_enabled"].as_bool.should be_true
         content["assistant_prompt"].as_s.should eq("System prompt.")
       end
-    end
 
-    it "rejects an app-scoped update of another app row" do
+      # rejects an app-scoped update of another app row
+      cli_app_reset_and_seed
       holder = with_db { |db| seed_facet_cli_app(db) }
       target = with_db do |db|
         result = Facet::Document::Create.call(
@@ -496,14 +491,13 @@ describe "facet-cli seed" do
           %({"name": "Hijacked App"}),
           app_scoped,
         )
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(403)
+        expect_service_error(result, 403)
         content = Facet::Mutation::Client.fetch_content(db, "app", "App", target.id)
         content["name"].as_s.should eq("Other App")
       end
-    end
 
-    it "rejects an app-scoped rollback of another app row" do
+      # rejects an app-scoped rollback of another app row
+      cli_app_reset_and_seed
       holder = with_db { |db| seed_facet_cli_app(db) }
       target_create = with_db do |db|
         result = Facet::Document::Create.call(
@@ -516,14 +510,14 @@ describe "facet-cli seed" do
       app_scoped = cli_app_scoped_ctx("svc-#{unique_suffix}", holder.id)
       with_db do |db|
         result = Facet::Audit::Rollback.call(db, target_create.mutation_id, app_scoped)
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(403)
+        expect_service_error(result, 403)
       end
     end
   end
 
   describe "redirect-URI shape (create/update hook)" do
-    it "accepts the loopback port pattern and a pinned https URI" do
+    it "validates redirect URI shapes on create and update" do
+      # accepts the loopback port pattern and a pinned https URI
       with_db do |db|
         result = create_app_with_redirect_uris(
           db,
@@ -531,16 +525,16 @@ describe "facet-cli seed" do
         )
         result.should be_a(Facet::Document::Create::Result)
       end
-    end
 
-    it "accepts a wildcard entry with a pinned path" do
+      # accepts a wildcard entry with a pinned path
+      cli_app_reset_and_seed
       with_db do |db|
         result = create_app_with_redirect_uris(db, %(["http://localhost:*/auth/cb"]))
         result.should be_a(Facet::Document::Create::Result)
       end
-    end
 
-    it "accepts http on loopback hosts" do
+      # accepts http on loopback hosts
+      cli_app_reset_and_seed
       with_db do |db|
         result = create_app_with_redirect_uris(
           db,
@@ -548,49 +542,44 @@ describe "facet-cli seed" do
         )
         result.should be_a(Facet::Document::Create::Result)
       end
-    end
 
-    it "rejects http on a non-loopback host (B-154)" do
+      # rejects http on a non-loopback host (B-154)
+      cli_app_reset_and_seed
       with_db do |db|
         result = create_app_with_redirect_uris(db, %(["http://public.example.com/cb"]))
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(422)
+        expect_service_error(result, 422)
       end
-    end
 
-    it "rejects a wildcard on a non-loopback host" do
+      # rejects a wildcard on a non-loopback host
+      cli_app_reset_and_seed
       with_db do |db|
         result = create_app_with_redirect_uris(db, %(["https://app.example.com:*"]))
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(422)
+        expect_service_error(result, 422)
       end
-    end
 
-    it "rejects a wildcard outside the port position" do
+      # rejects a wildcard outside the port position
+      cli_app_reset_and_seed
       with_db do |db|
         result = create_app_with_redirect_uris(db, %(["https://*.example.com/cb"]))
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(422)
+        expect_service_error(result, 422)
       end
-    end
 
-    it "rejects a fragment and a query" do
+      # rejects a fragment and a query
+      cli_app_reset_and_seed
       with_db do |db|
         result = create_app_with_redirect_uris(db, %(["https://app.example.com/cb#x", "https://app.example.com/cb?a=1"]))
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(422)
+        expect_service_error(result, 422)
       end
-    end
 
-    it "rejects a non-string entry" do
+      # rejects a non-string entry
+      cli_app_reset_and_seed
       with_db do |db|
         result = create_app_with_redirect_uris(db, %([42]))
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(422)
+        expect_service_error(result, 422)
       end
-    end
 
-    it "re-validates on update" do
+      # re-validates on update
+      cli_app_reset_and_seed
       app = with_db { |db| seed_facet_cli_app(db) }
       with_db do |db|
         result = Facet::Document::Update.call(
@@ -598,26 +587,25 @@ describe "facet-cli seed" do
           %({"redirect_uris": ["https://app.example.com:*"]}),
           Facet::RBAC::AuthContext.system,
         )
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(422)
+        expect_service_error(result, 422)
       end
     end
   end
 
   describe "headless flags (no_asset / host coherence)" do
-    it "rejects a host on a no_asset app at create" do
+    it "rejects host and no_asset incoherences at create and update" do
+      # rejects a host on a no_asset app at create
       with_db do |db|
         result = Facet::Document::Create.call(
           db, "app", "App",
           %({"slug": "headless-#{unique_suffix}", "name": "Headless", "status": "active", "no_asset": true, "host": "tool.example.com"}),
           Facet::RBAC::AuthContext.system,
         )
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(422)
+        expect_service_error(result, 422)
       end
-    end
 
-    it "rejects a host PATCH onto a no_asset app" do
+      # rejects a host PATCH onto a no_asset app
+      cli_app_reset_and_seed
       app = with_db { |db| seed_facet_cli_app(db) }
       with_db do |db|
         result = Facet::Document::Update.call(
@@ -625,12 +613,11 @@ describe "facet-cli seed" do
           %({"host": "tool.example.com"}),
           Facet::RBAC::AuthContext.system,
         )
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(422)
+        expect_service_error(result, 422)
       end
-    end
 
-    it "rejects a no_asset PATCH onto an app with a host" do
+      # rejects a no_asset PATCH onto an app with a host
+      cli_app_reset_and_seed
       with_db do |db|
         created = Facet::Document::Create.call(
           db, "app", "App",
@@ -638,15 +625,14 @@ describe "facet-cli seed" do
           Facet::RBAC::AuthContext.system,
         )
         created.should be_a(Facet::Document::Create::Result)
-        app = created.as(Facet::Document::Create::Result).projection
+        hosted_app = created.as(Facet::Document::Create::Result).projection
 
         result = Facet::Document::Update.call(
-          db, "app", "App", app.id,
+          db, "app", "App", hosted_app.id,
           %({"no_asset": true}),
           Facet::RBAC::AuthContext.system,
         )
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(422)
+        expect_service_error(result, 422)
       end
     end
   end

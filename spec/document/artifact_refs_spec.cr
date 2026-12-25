@@ -57,8 +57,7 @@ end
 
 def create_artrefs_doc(db, doctype, content = "{}")
   result = Facet::Document::Create.call(db, DOMAIN_ARTREFS, doctype, content, Facet::RBAC::AuthContext.system)
-  result.should be_a(Facet::Document::Create::Result)
-  result.as(Facet::Document::Create::Result)
+  expect_create_success(result)
 end
 
 def refs_for(db, doc_id)
@@ -100,7 +99,7 @@ def seed_artifacts(db, *ids)
   ids.each { |id| seed_artifact(db, id) }
 end
 
-describe Facet::Document::ArtifactRefs do
+describe Facet::Document::ArtifactRefs, tags: "db" do
   before_each do
     truncate_artifact_refs
     with_db { |db| seed_artifacts(db, ART_1, ART_2, ART_3) }

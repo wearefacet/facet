@@ -5,6 +5,7 @@ require "../spec_helper"
 require "../../src/http/helpers"
 require "../../src/mcp"
 require "../../src/http/json_error_handler"
+require "../support/http_helper"
 
 # Raises the given exception from a terminal handler placed after the error
 # handler — the same shape a route failure takes in production.
@@ -64,41 +65,8 @@ private def idx_conflict_error : PQ::PQError
   raised.not_nil!
 end
 
-# A server-shaped connection-closure error (SQLSTATE 57P01,
-# `admin_shutdown`) with no constraint fields, built from the wire fields
-# the server sends. Terminating a live backend to produce the error is a
-# kernel race — the socket can close before the client reads the error
-# frame, and the pool then answers `DB::PoolRetryAttemptsExceeded` — so
-# the classification specs build the error directly.
-private def admin_shutdown_error : PQ::PQError
-  PQ::PQError.new([
-    PQ::Frame::ErrorResponse::Field.new(:severity, "FATAL", 'S'.ord.to_u8),
-    PQ::Frame::ErrorResponse::Field.new(:code, "57P01", 'C'.ord.to_u8),
-    PQ::Frame::ErrorResponse::Field.new(:message, "terminating connection due to administrator command", 'M'.ord.to_u8),
-  ])
-end
-
-# A real `DB::ConnectionLost` — the class the driver raises when a pooled
-# connection dies mid-statement (the server restarted under the request).
-# It wraps the socket `IO::Error` and carries no SQLSTATE. Built on a
-# throwaway standalone connection so the singleton spec pool is untouched:
-# the constructor closes the connection it wraps, and the pool discards a
-# closed resource on release.
-private def lost_connection_error : DB::ConnectionLost
-  raised = nil
-  db = db_open
-  begin
-    db.using_connection do |conn|
-      raised = DB::ConnectionLost.new(conn, cause: IO::EOFError.new("connection lost"))
-    end
-  ensure
-    db.close
-  end
-  raised.not_nil!
-end
-
 describe Facet::HTTP::JsonErrorHandler do
-  describe "mutation write conflict (23505 on idx_mutations_doc_id_idx)" do
+  describe "mutation write conflict (23505 on idx_mutations_doc_id_idx)", tags: "db" do
     it "renders a 409 with the retry hint" do
       response = render_through_error_handler(idx_conflict_error)
       response.status_code.should eq(409)
@@ -113,7 +81,7 @@ describe Facet::HTTP::JsonErrorHandler do
     end
   end
 
-  describe "unrelated database errors" do
+  describe "unrelated database errors", tags: "db" do
     it "keeps the generic JSON 500 without the SQL text" do
       ex = begin
         with_db do |db|
@@ -198,7 +166,7 @@ describe Facet::HTTP::JsonErrorHandler do
     # connection that died during the PostgreSQL restart, and the driver
     # raises `DB::ConnectionLost` with no SQLSTATE. Same dependency answer
     # as every other connection-level failure, never the opaque 500.
-    it "maps a lost pooled connection (DB::ConnectionLost) to 503 naming postgresql" do
+    it "maps a lost pooled connection (DB::ConnectionLost) to 503 naming postgresql", tags: "db" do
       response = render_through_error_handler(lost_connection_error)
       response.status_code.should eq(503)
       response.headers["Cache-Control"].should eq("no-store")

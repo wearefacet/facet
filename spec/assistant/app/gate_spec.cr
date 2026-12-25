@@ -5,13 +5,8 @@ require "../../spec_helper"
 require "../../support/app_assistant_helper"
 require "../../../src/assistant/app/gate"
 
-describe Facet::Assistant::App::Gate do
-  before_each do
-    with_db do |db|
-      seed_app_doctypes(db)
-      seed_iam_doctypes(db)
-    end
-  end
+describe Facet::Assistant::App::Gate, tags: "db" do
+  before_each_seed_app_iam
 
   it "allows an app-scoped caller whose app is enabled and whose role carries assistant_access" do
     with_db do |db|

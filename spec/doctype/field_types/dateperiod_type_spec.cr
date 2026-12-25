@@ -15,53 +15,42 @@ module Facet
       describe "#validate" do
         fd = FieldDefinition.new(type: DatePeriodType.new)
 
-        it "passes for a valid {start, end} interval of YYYY-MM-DD dates" do
+        it "checks date range input by case" do
+          # passes for a valid {start, end} interval of YYYY-MM-DD dates
           errors = [] of Facet::ValidationError
-          value = JSON.parse(%({"start":"2026-01-01","end":"2026-01-31"}))
-          subject.validate(value, fd, "calendar", errors)
+          subject.validate(JSON.parse(%({"start":"2026-01-01","end":"2026-01-31"})), fd, "calendar", errors)
           errors.should be_empty
-        end
 
-        it "allows start == end (inclusive both ends → single-day range)" do
+          # allows start == end (inclusive both ends → single-day range)
           errors = [] of Facet::ValidationError
-          value = JSON.parse(%({"start":"2026-01-15","end":"2026-01-15"}))
-          subject.validate(value, fd, "calendar", errors)
+          subject.validate(JSON.parse(%({"start":"2026-01-15","end":"2026-01-15"})), fd, "calendar", errors)
           errors.should be_empty
-        end
 
-        it "rejects non-object values" do
+          # rejects non-object values
           errors = [] of Facet::ValidationError
           subject.validate(JSON::Any.new("2026-01-01"), fd, "calendar", errors)
           errors.size.should eq(1)
           errors.first.message.should contain("must be an object")
-        end
 
-        it "rejects an object missing 'end'" do
+          # rejects an object missing 'end'
           errors = [] of Facet::ValidationError
-          value = JSON.parse(%({"start":"2026-01-01"}))
-          subject.validate(value, fd, "calendar", errors)
+          subject.validate(JSON.parse(%({"start":"2026-01-01"})), fd, "calendar", errors)
           errors.first.message.should contain("both 'start' and 'end'")
-        end
 
-        it "rejects start > end" do
+          # rejects start > end
           errors = [] of Facet::ValidationError
-          value = JSON.parse(%({"start":"2026-02-01","end":"2026-01-01"}))
-          subject.validate(value, fd, "calendar", errors)
+          subject.validate(JSON.parse(%({"start":"2026-02-01","end":"2026-01-01"})), fd, "calendar", errors)
           errors.any?(&.message.includes?("on or before")).should be_true
-        end
 
-        it "rejects datetime values for the bounds (dateperiod requires YYYY-MM-DD)" do
+          # rejects datetime values for the bounds (dateperiod requires YYYY-MM-DD)
           errors = [] of Facet::ValidationError
-          value = JSON.parse(%({"start":"2026-01-01T00:00:00Z","end":"2026-02-01T00:00:00Z"}))
-          subject.validate(value, fd, "calendar", errors)
+          subject.validate(JSON.parse(%({"start":"2026-01-01T00:00:00Z","end":"2026-02-01T00:00:00Z"})), fd, "calendar", errors)
           errors.size.should eq(2)
           errors.all?(&.message.includes?("expected YYYY-MM-DD")).should be_true
-        end
 
-        it "rejects an invalid calendar date" do
+          # rejects an invalid calendar date
           errors = [] of Facet::ValidationError
-          value = JSON.parse(%({"start":"2025-13-01","end":"2026-01-01"}))
-          subject.validate(value, fd, "calendar", errors)
+          subject.validate(JSON.parse(%({"start":"2025-13-01","end":"2026-01-01"})), fd, "calendar", errors)
           errors.any? { |e| e.message.includes?("not a valid calendar date") }.should be_true
         end
       end

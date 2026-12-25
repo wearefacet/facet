@@ -54,20 +54,14 @@ private def setup_webhook(db, webhook_id = "wh-test", extra = "", secret = TEST_
   {account_id, role_id}
 end
 
-private def tester_auth(db, account_id : String, role_id : String) : Facet::RBAC::AuthContext
-  role_content = Facet::IAM::Helpers.find_role_content(db, role_id).not_nil!
-  active_role = Facet::RBAC::ActiveRole.from_projection_content(role_content)
-  Facet::RBAC::AuthContext.authenticated(account_id, active_role)
-end
-
 # An auth context without `update core.Webhook` — the denial case.
 private def outsider_auth(db) : Facet::RBAC::AuthContext
   role_id = seed_role(db, "wh_outsider", [{"action" => "read", "on" => "sales.Invoice"}])
   account_id = create_test_account(db, email: "outsider@example.com", roles: [role_id], default_role: role_id)
-  tester_auth(db, account_id, role_id)
+  auth_context_for_role(db, account_id, role_id)
 end
 
-describe "Webhook test action" do
+describe "Webhook test action", tags: "db" do
   before_each do
     Facet::Webhook::Test.reset_transport
     with_db do |db|
@@ -87,7 +81,7 @@ describe "Webhook test action" do
 
       response = call_api_as(
         HTTP::Request.new("POST", "/Api/core/Webhook/wh-test/test"),
-        tester_auth(db, account_id, role_id),
+        auth_context_for_role(db, account_id, role_id),
       )
       assert_http_status(response, 200)
 
@@ -115,7 +109,7 @@ describe "Webhook test action" do
 
       response = call_api_as(
         HTTP::Request.new("POST", "/Api/core/Webhook/wh-test/test"),
-        tester_auth(db, account_id, role_id),
+        auth_context_for_role(db, account_id, role_id),
       )
       assert_http_status(response, 200)
 
@@ -197,7 +191,7 @@ describe "Webhook test action" do
 
       call_api_as(
         HTTP::Request.new("POST", "/Api/core/Webhook/wh-test/test"),
-        tester_auth(db, account_id, role_id),
+        auth_context_for_role(db, account_id, role_id),
       )
 
       sent = Facet::Webhook::Test.sent.first

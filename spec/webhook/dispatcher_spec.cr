@@ -76,28 +76,7 @@ end
 # Restores the original afterwards (mirrors spec/oauth/dpop_spec.cr).
 private def with_webhook_config(webhook : Facet::Config::WebhookConfig, &)
   original = Facet::Config.instance
-  temp = Facet::Config.new(
-    snapshot_every: original.snapshot_every,
-    iam: original.iam,
-    event: original.event,
-    host: original.host,
-    base_url: original.base_url,
-    artifact_base_url: original.artifact_base_url,
-    artifact_grant_secret: original.artifact_grant_secret,
-    artifact_grant_secret_previous: original.artifact_grant_secret_previous,
-    artifact: original.artifact,
-    domains: original.domains,
-    mail: original.mail,
-    assistant: original.assistant,
-    lua: original.lua,
-    hooks: original.hooks,
-    jobs: original.jobs,
-    webhook: webhook,
-    mcp: original.mcp,
-    sidecar: original.sidecar,
-    tombstone: original.tombstone,
-    cache: original.cache,
-  )
+  temp = original.with(webhook: webhook)
   Facet::Config.instance = temp
   result = yield
   result

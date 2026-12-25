@@ -69,13 +69,9 @@ private def seed_declared_at(path : Array(String)) : Set(String)
   props ? props.keys.map(&.as_s).to_set : Set(String).new
 end
 
-# The field names the seed schema declares — the keys the GET mask keeps.
-private def seed_declared_fields : Set(String)
-  seed_declared_at(["fields"])
-end
-
 describe "core.DocType seed declares every definition key (B-101ext)" do
-  it "declares or allowlists every KNOWN_KEYS member" do
+  it "declares or allowlists every KNOWN_KEYS member, keeps the allowlist honest, and parses the seed" do
+    # declares or allowlists every KNOWN_KEYS member
     declared = seed_declared_fields
 
     missing = Facet::Doctype::DoctypeDefinition::KNOWN_KEYS.reject do |key|
@@ -88,18 +84,16 @@ describe "core.DocType seed declares every definition key (B-101ext)" do
       "them from the stored definition (B-101ext). Declare each key in " \
       "data/seeds/core.DocType/definition.yml, or add it to ALLOWLISTED_KEYS in this spec with a reason."
     )
-  end
 
-  it "keeps the allowlist honest" do
+    # keeps the allowlist honest
     declared = seed_declared_fields
     ALLOWLISTED_KEYS.each do |key, reason|
       reason.strip.should_not be_empty, "Allowlisted key '#{key}' needs a reason string."
       declared.includes?(key).should be_false,
         "Key '#{key}' is both allowlisted and declared on the seed schema — remove it from ALLOWLISTED_KEYS."
     end
-  end
 
-  it "parses the seed so the declarations reach the runtime mask" do
+    # parses the seed so the declarations reach the runtime mask
     yaml = YAML.parse(File.read(core_doctype_seed_path))
     content = Facet::Doctype::YamlHelper.to_json_any(yaml)
     defn = Facet::Doctype::DoctypeDefinition.from_json(content)

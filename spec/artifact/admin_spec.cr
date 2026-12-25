@@ -28,10 +28,6 @@ HTTPTest.init
 # can sweep exactly those rows; the artifact child tables cascade.
 ART_DOMAIN = "artspecdom"
 
-private def adm_truncate
-  with_db &.exec("TRUNCATE mutations, projections, artifact_references, artifact_grants, artifact_owners, artifacts RESTART IDENTITY CASCADE")
-end
-
 # Inserts one `artifacts` row. Returns the id.
 private def adm_insert_artifact(db, filename : String, mime : String = "image/png", size : Int64 = 10) : String
   id = Facet::Util::ScriptHelpers.ulid
@@ -111,8 +107,8 @@ private def adm_auth(db, account_id : String, role_id : String, perms : Array(JS
   Facet::RBAC::AuthContext.authenticated(account_id, role)
 end
 
-describe Facet::Artifact::Admin do
-  before_each { adm_truncate }
+describe Facet::Artifact::Admin, tags: "db" do
+  before_each { truncate_artifact_and_document_tables }
 
   it "lists live artifacts with their child-table counts" do
     with_db do |db|
@@ -253,8 +249,7 @@ describe Facet::Artifact::Admin do
   it "denies a caller without wildcard read" do
     with_db do |db|
       result = Facet::Artifact::Admin.list(db, auth_context: Facet::RBAC::AuthContext.denied)
-      result.should be_a(Facet::ServiceError)
-      result.as(Facet::ServiceError).status.should eq(403)
+      expect_service_error(result, 403)
     end
   end
 
@@ -272,8 +267,7 @@ describe Facet::Artifact::Admin do
       adm_insert_artifact(db, "adminspec-scoped.png")
       auth = adm_auth(db, "adm_acc_scoped_named", "adm_role_scoped_named", [permission_json("read", "*.*", ["$mine"])])
       result = Facet::Artifact::Admin.list(db, auth_context: auth)
-      result.should be_a(Facet::ServiceError)
-      result.as(Facet::ServiceError).status.should eq(403)
+      expect_service_error(result, 403)
     end
   end
 
@@ -289,8 +283,7 @@ describe Facet::Artifact::Admin do
       auth = Facet::RBAC::AuthContext.app_scoped("adm_acc_app", role, grant, "app_adm")
 
       result = Facet::Artifact::Admin.list(db, auth_context: auth)
-      result.should be_a(Facet::ServiceError)
-      result.as(Facet::ServiceError).status.should eq(403)
+      expect_service_error(result, 403)
 
       art = db.query_one("SELECT id FROM artifacts WHERE filename = 'adminspec-app.png'", as: String)
       Facet::Artifact::Admin.grants(db, auth, art).as(Facet::ServiceError).status.should eq(403)
@@ -451,8 +444,8 @@ describe Facet::Artifact::Admin do
   end
 end
 
-describe "GET /Api/Artifacts" do
-  before_each { adm_truncate }
+describe "GET /Api/Artifacts", tags: "db" do
+  before_each { truncate_artifact_and_document_tables }
 
   it "returns the listing in the { data, meta } shape" do
     with_db do |db|
@@ -540,8 +533,8 @@ describe "GET /Api/Artifacts" do
   end
 end
 
-describe "GET /Api/Artifacts/:id/grants and /references" do
-  before_each { adm_truncate }
+describe "GET /Api/Artifacts/:id/grants and /references", tags: "db" do
+  before_each { truncate_artifact_and_document_tables }
 
   it "returns the grants and references of one artifact" do
     with_db do |db|
@@ -656,8 +649,8 @@ describe "GET /Api/Artifacts/:id/grants and /references" do
   end
 end
 
-describe "revoke *.* operator branch of Grants.revoke" do
-  before_each { adm_truncate }
+describe "revoke *.* operator branch of Grants.revoke", tags: "db" do
+  before_each { truncate_artifact_and_document_tables }
 
   it "lets a revoke-*.* holder delete a grant without publish_artifact" do
     with_db do |db|

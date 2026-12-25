@@ -46,24 +46,10 @@ end
 #   confirmation;
 # - the current enrollment and its backup codes stay active until the
 #   replacement secret verifies.
-describe "MFA management security" do
-  around_each do |example|
-    redis_cleanup
-    Facet::HTTP::AuthHandler.enabled = true
-    begin
-      example.run
-    ensure
-      Facet::HTTP::AuthHandler.enabled = false
-      redis_cleanup
-    end
-  end
+describe "MFA management security", tags: ["db", "redis"] do
+  around_each { |example| with_http_auth_handler(example) }
 
-  before_each do
-    with_db do |db|
-      seed_app_doctypes(db)
-      seed_iam_doctypes(db)
-    end
-  end
+  before_each_seed_app_iam
 
   it "refuses app tokens on MFA setup, verify, and disable without mutating state" do
     with_db do |db|
@@ -254,8 +240,7 @@ describe "MFA management security" do
       Facet::IAM::BackupCodes.remaining(db, account_id).should eq(Facet::IAM::BackupCodes::COUNT)
 
       replay = Facet::IAM::MFA.verify(db, account_id, new_code)
-      replay.should be_a(Facet::ServiceError)
-      replay.as(Facet::ServiceError).status.should eq(401)
+      expect_service_error(replay, 401)
     end
   end
 
@@ -272,9 +257,7 @@ describe "MFA management security" do
       Facet::IAM::MFA.confirm_recent(db, account_id, nil, code).should be_nil
 
       replay = Facet::IAM::MFA.confirm_recent(db, account_id, nil, code)
-      replay.should be_a(Facet::ServiceError)
-      err = replay.as(Facet::ServiceError)
-      err.status.should eq(403)
+      err = expect_service_error(replay, 403)
       err.message.should eq("Recent confirmation is invalid")
     end
   end

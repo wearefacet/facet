@@ -67,12 +67,8 @@ def upload_cap_auth(db, account_id = "cap_alice", role_name = "cap_role")
   Facet::RBAC::AuthContext.authenticated(account_id, role)
 end
 
-def upload_cap_png : Bytes
-  Base64.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAvCBxjw=")
-end
-
 def multipart_file_body : String
-  bytes = upload_cap_png
+  bytes = tiny_png_bytes
   String.build do |io|
     io << "--facet\r\n"
     io << "Content-Disposition: form-data; name=\"file\"; filename=\"cap.png\"\r\n"
@@ -90,7 +86,7 @@ def post_upload(url : String, content_type : String? = "multipart/form-data; bou
   call_api(request)
 end
 
-describe "Artifact::UploadGrants" do
+describe "Artifact::UploadGrants", tags: ["db", "redis"] do
   before_each { redis_cleanup }
   after_each { redis_cleanup }
 
@@ -239,7 +235,7 @@ describe "Artifact::UploadGrants" do
   end
 end
 
-describe "POST /A/upload/:uid (upload capability route)" do
+describe "POST /A/upload/:uid (upload capability route)", tags: ["db", "redis"] do
   before_each do
     redis_cleanup
     # The global per-example TRUNCATE covers mutations/projections; the

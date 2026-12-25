@@ -28,7 +28,7 @@ private def seed_lagging_group(redis, key, group, lag)
 end
 
 module Facet
-  describe Cron::EventLagCheck do
+  describe Cron::EventLagCheck, tags: "redis" do
     before_each do
       with_event_redis(TEST_LAG_REDIS_URL, &.flushdb)
       Cron::EventLagCheck.reset_gauge

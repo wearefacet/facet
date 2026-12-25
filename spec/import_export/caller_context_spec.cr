@@ -6,39 +6,6 @@ require "../../src/rbac"
 require "../../src/jobs/handler"
 require "../../src/import_export/caller_context"
 
-# `ImportExport::CallerContext` — the enqueue-time → execution-time
-# caller rebuild shared by the document and domain import/export jobs.
-#
-# Contract: a job payload's `role_id` must be the
-# QUALIFIED `iam.Roles` projection id — the exact form
-# `IAM::Helpers.find_role_content` resolves. The HTTP payload builders
-# stamp through `CallerContext.role_reference`, because
-# `ActiveRole#role_id` carries the role's own `name` field, not the
-# reference. A bare name in the payload fails the execution-time lookup
-# with "Import/export role X no longer exists".
-# Creates one active `app.App` projection with a single required `read`
-# grant on *target* — the minimal live app fixture execution-time
-# revalidation reads.
-private def impex_app(db : DB::Connection, app_id : String, target : String) : Nil
-  content = JSON::Any.new({
-    "slug"   => JSON::Any.new(app_id),
-    "name"   => JSON::Any.new("Caller Context App"),
-    "status" => JSON::Any.new("active"),
-    "grants" => JSON::Any.new([
-      JSON::Any.new({
-        "target"  => JSON::Any.new(target),
-        "actions" => JSON::Any.new([
-          JSON::Any.new({
-            "name"     => JSON::Any.new("read"),
-            "required" => JSON::Any.new(true),
-          }),
-        ]),
-      }),
-    ]),
-  })
-  Facet::Mutation::Client.create(db, "app", "App", doc_id: app_id, content: content.to_json, actioner_id: "system")
-end
-
 private def impex_caller(
   account_id : String,
   role_id : String,
@@ -60,7 +27,8 @@ describe Facet::ImportExport::CallerContext do
     register_seed_currencies
   end
 
-  it "role_reference builds the qualified form from an ActiveRole built the AuthHandler way" do
+  it "role_reference builds the qualified form and rebuild resolves the round trip", tags: "db" do
+    # role_reference builds the qualified form from an ActiveRole built the AuthHandler way
     with_db do |db|
       # Seed the role the production way: doc_id is the qualified
       # reference (`iam.Roles.<name>`), content.name the bare name.
@@ -84,9 +52,10 @@ describe Facet::ImportExport::CallerContext do
       Facet::ImportExport::CallerContext.role_reference(auth)
         .should eq("iam.Roles.impex_ref_role")
     end
-  end
 
-  it "rebuild resolves a context from the role_reference round trip" do
+    reset_spec_state
+
+    # rebuild resolves a context from the role_reference round trip
     with_db do |db|
       Facet::Mutation::Client.create(
         db, "iam", "Roles",
@@ -121,8 +90,9 @@ describe Facet::ImportExport::CallerContext do
       .should be_nil
   end
 
-  describe "role-less payload" do
-    it "rebuilds into the system context for the system account" do
+  describe "role-less payload", tags: "db" do
+    it "rebuilds the system account and fails closed for non-system callers" do
+      # rebuilds into the system context for the system account
       with_db do |db|
         caller = Facet::ImportExport::CallerContext::Caller.new(
           account_id: "system",
@@ -134,9 +104,10 @@ describe Facet::ImportExport::CallerContext do
         rebuilt.system?.should be_true
         rebuilt.account_id.should eq("system")
       end
-    end
 
-    it "fails closed for a real account with no role, app, or API key" do
+      reset_spec_state
+
+      # fails closed for a real account with no role, app, or API key
       with_db do |db|
         caller = Facet::ImportExport::CallerContext::Caller.new(
           account_id: "impex_non_system",
@@ -149,9 +120,10 @@ describe Facet::ImportExport::CallerContext do
         end
         Facet::ImportExport::CallerContext.rebuild_or_nil(db, caller).should be_nil
       end
-    end
 
-    it "fails closed for a system-prefixed account that is not the system principal" do
+      reset_spec_state
+
+      # fails closed for a system-prefixed account that is not the system principal
       with_db do |db|
         caller = Facet::ImportExport::CallerContext::Caller.new(
           account_id: "system:assistant",
@@ -166,8 +138,9 @@ describe Facet::ImportExport::CallerContext do
     end
   end
 
-  describe "live revalidation" do
-    it "rebuilds live role, API-key, and app-scoped contexts" do
+  describe "live revalidation", tags: "db" do
+    it "rebuilds live contexts and refuses stale account, role, key and app state" do
+      # rebuilds live role, API-key, and app-scoped contexts
       with_db do |db|
         role_id = create_test_role(db, "impex_live_role", [permission_json("read", "crm.Contact")], 20, ["api"])
         create_account_projection(db, "impex_live_owner", [role_id])
@@ -180,14 +153,15 @@ describe Facet::ImportExport::CallerContext do
         key_auth.api_key_id.should eq(key.id)
 
         app_id = "impex_live_app"
-        impex_app(db, app_id, "crm.Contact")
+        create_active_app_with_read_grant(db, app_id, "crm.Contact", "Caller Context App")
         app_auth = Facet::ImportExport::CallerContext.rebuild(db, impex_caller("impex_live_owner", role_id, app_id: app_id))
         app_auth.app_id.should eq(app_id)
         app_auth.app_scoped?.should be_true
       end
-    end
 
-    it "refuses an account that is no longer active" do
+      reset_spec_state
+
+      # refuses an account that is no longer active
       with_db do |db|
         role_id = create_test_role(db, "impex_inactive_role", [] of JSON::Any)
         create_account_projection(db, "impex_inactive_owner", [role_id])
@@ -198,9 +172,10 @@ describe Facet::ImportExport::CallerContext do
           Facet::ImportExport::CallerContext.rebuild(db, impex_caller("impex_inactive_owner", role_id))
         end
       end
-    end
 
-    it "refuses a role no longer assigned to the account" do
+      reset_spec_state
+
+      # refuses a role no longer assigned to the account
       with_db do |db|
         role_id = create_test_role(db, "impex_unassigned_role", [] of JSON::Any)
         create_account_projection(db, "impex_unassigned_owner", [role_id])
@@ -211,9 +186,10 @@ describe Facet::ImportExport::CallerContext do
           Facet::ImportExport::CallerContext.rebuild(db, impex_caller("impex_unassigned_owner", role_id))
         end
       end
-    end
 
-    it "refuses a role projection that no longer exists" do
+      reset_spec_state
+
+      # refuses a role projection that no longer exists
       with_db do |db|
         role_id = create_test_role(db, "impex_deleted_role", [] of JSON::Any)
         create_account_projection(db, "impex_deleted_owner", [role_id])
@@ -223,9 +199,10 @@ describe Facet::ImportExport::CallerContext do
           Facet::ImportExport::CallerContext.rebuild(db, impex_caller("impex_deleted_owner", role_id))
         end
       end
-    end
 
-    it "refuses a revoked API key" do
+      reset_spec_state
+
+      # refuses a revoked API key
       with_db do |db|
         role_id = create_test_role(db, "impex_key_role", [permission_json("read", "crm.Contact")], 20, ["api"])
         create_account_projection(db, "impex_key_owner", [role_id])
@@ -236,14 +213,15 @@ describe Facet::ImportExport::CallerContext do
           Facet::ImportExport::CallerContext.rebuild(db, impex_caller("impex_key_owner", role_id, api_key_id: key.id))
         end
       end
-    end
 
-    it "refuses a disabled app and a grant that no longer covers the role" do
+      reset_spec_state
+
+      # refuses a disabled app and a grant that no longer covers the role
       with_db do |db|
         role_id = create_test_role(db, "impex_app_role", [permission_json("read", "crm.Contact")], 20, ["api"])
         create_account_projection(db, "impex_app_owner", [role_id])
         app_id = "impex_disabled_app"
-        impex_app(db, app_id, "crm.Contact")
+        create_active_app_with_read_grant(db, app_id, "crm.Contact", "Caller Context App")
 
         Facet::ImportExport::CallerContext.rebuild(db, impex_caller("impex_app_owner", role_id, app_id: app_id))
           .app_id.should eq(app_id)
@@ -264,3 +242,6 @@ describe Facet::ImportExport::CallerContext do
     end
   end
 end
+
+# Re-establishes the per-example database and cache contract between
+# inlined scenarios.

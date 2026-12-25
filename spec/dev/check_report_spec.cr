@@ -33,56 +33,10 @@ HTTPTest.init
 # Prefixed `cr_`: `spec/dev/domain_watcher_spec.cr` defines the same harness
 # under the plain names, and both spec files run in one binary.
 
-def cr_watcher_reseed_core(db)
-  restore_seeded_baseline(db)
-  Facet::Doctype::DefinitionStore.cache.clear
-end
-
-def cr_watcher_seed_domain(db, domain, doctypes = ["Widget"])
-  Facet::Mutation::Client.create(
-    db, "core", "Domain",
-    doc_id: domain,
-    content: %({"description": "watch #{domain}", "color": "#123456"}),
-    actioner_id: "system:test",
-  )
-  doctypes.each do |doctype|
-    Facet::Mutation::Client.create(
-      db, "core", "DocType",
-      doc_id: "#{domain}.#{doctype}",
-      content: %({"doctype": "#{doctype}", "domain": "#{domain}", "schema_version": 1, "aggregate_root": true, "search": "{{ name }}", "fields": {"name": {"type": "string"}}}),
-      meta: %({"parent_id": "#{domain}"}),
-      actioner_id: "system:test",
-    )
-  end
-end
-
-def cr_watcher_write_bundle(db, domain, root) : String
-  result = Facet::Domain::Portable::Export.call(db, domain, with_documents: true)
-  result = result.as(Facet::Domain::Portable::Export::Result)
-  begin
-    path = File.join(root, domain)
-    Facet::Domain::Portable::Archive.write(result.bundle, path)
-    path
-  ensure
-    result.bundle.close
-  end
-end
-
 def cr_watcher_build(root) : Facet::Dev::DomainWatcher
   Facet::Dev::DomainWatcher.new(
     Facet::Config::DomainWatchConfig.new(path: root, poll_ms: 100, documents: Facet::Config::DocumentsMode::Preserve),
   )
-end
-
-# One poll tick. Two ticks are the minimum for a child to cycle (debounce).
-def cr_watcher_polls(watcher, times = 2) : Nil
-  times.times { watcher.sync_now }
-end
-
-# Rewrites a bundle file. The watcher's fingerprint is content-addressed,
-# so any content change is seen on the next poll — no mtime spacing needed.
-def cr_watcher_touch_file(path : String, content : String) : Nil
-  File.write(path, content)
 end
 
 def cr_watch_root(& : String ->) : Nil
@@ -261,7 +215,7 @@ end
 
 # ── Endpoint specs ──────────────────────────────────────────────────────────
 
-describe "GET /Api/dev/check-report" do
+describe "GET /Api/dev/check-report", tags: ["db", "redis"] do
   around_each do |example|
     redis_cleanup
     begin
@@ -378,7 +332,7 @@ end
 
 # ── Watcher integration ─────────────────────────────────────────────────────
 
-describe "DomainWatcher check-report integration" do
+describe "DomainWatcher check-report integration", tags: "db" do
   after_each do
     Facet::Dev::CheckReport.clear
   end
@@ -386,18 +340,18 @@ describe "DomainWatcher check-report integration" do
   it "stores the report after a sync cycle with issues" do
     cr_watch_root do |root|
       Facet::Database.with_db do |db|
-        cr_watcher_reseed_core(db)
-        cr_watcher_seed_domain(db, "achk")
-        a_path = cr_watcher_write_bundle(db, "achk", root)
+        restore_seeded_baseline(db)
+        seed_watcher_domain(db, "achk")
+        a_path = watcher_write_bundle(db, "achk", root)
         Facet::Domain::Scratch.dispose!(db, "achk")
 
         # A reference field whose target is not a registered doctype — the
         # import succeeds and the check reports the reference warning.
-        cr_watcher_touch_file(File.join(a_path, "doctypes", "achk.Widget.yml"),
+        watcher_touch_file(File.join(a_path, "doctypes", "achk.Widget.yml"),
           "content:\n  doctype: Widget\n  domain: achk\n  schema_version: 1\n  aggregate_root: true\n  search: \"{{ name }}\"\n  fields:\n    name:\n      type: string\n    owner:\n      doctype: achk.Missing\nmeta:\n  parent_id: achk\n")
 
         watcher = cr_watcher_build(root)
-        cr_watcher_polls(watcher)
+        watcher_polls(watcher)
 
         report = Facet::Dev::CheckReport.fetch("achk").as(Facet::Dev::CheckReport::Report)
         report.issue_count.should be > 0
@@ -409,26 +363,26 @@ describe "DomainWatcher check-report integration" do
   it "replaces a stale report with the latest completed check" do
     cr_watch_root do |root|
       Facet::Database.with_db do |db|
-        cr_watcher_reseed_core(db)
-        cr_watcher_seed_domain(db, "achk2")
-        a_path = cr_watcher_write_bundle(db, "achk2", root)
+        restore_seeded_baseline(db)
+        seed_watcher_domain(db, "achk2")
+        a_path = watcher_write_bundle(db, "achk2", root)
         Facet::Domain::Scratch.dispose!(db, "achk2")
 
         # A reference field whose target is not a registered doctype — the
         # import succeeds and the check reports the reference warning.
-        cr_watcher_touch_file(File.join(a_path, "doctypes", "achk2.Widget.yml"),
+        watcher_touch_file(File.join(a_path, "doctypes", "achk2.Widget.yml"),
           "content:\n  doctype: Widget\n  domain: achk2\n  schema_version: 1\n  aggregate_root: true\n  search: \"{{ name }}\"\n  fields:\n    name:\n      type: string\n    owner:\n      doctype: achk2.Missing\nmeta:\n  parent_id: achk2\n")
 
         watcher = cr_watcher_build(root)
-        cr_watcher_polls(watcher)
+        watcher_polls(watcher)
         first = Facet::Dev::CheckReport.fetch("achk2").as(Facet::Dev::CheckReport::Report)
         first.issue_count.should be > 0
 
         # Repair the bundle: drop the stale field, so the next cycle's
         # check is clean and the stored report replaces the stale one.
-        cr_watcher_touch_file(File.join(a_path, "doctypes", "achk2.Widget.yml"),
+        watcher_touch_file(File.join(a_path, "doctypes", "achk2.Widget.yml"),
           "content:\n  doctype: Widget\n  domain: achk2\n  schema_version: 1\n  aggregate_root: true\n  search: \"{{ name }}\"\n  fields:\n    name:\n      type: string\nmeta:\n  parent_id: achk2\n")
-        cr_watcher_polls(watcher)
+        watcher_polls(watcher)
 
         latest = Facet::Dev::CheckReport.fetch("achk2").as(Facet::Dev::CheckReport::Report)
         latest.captured_at.should be >= first.captured_at
@@ -441,7 +395,7 @@ describe "DomainWatcher check-report integration" do
   end
 end
 
-describe "DomainWatcher check-report removal" do
+describe "DomainWatcher check-report removal", tags: "db" do
   after_each do
     Facet::Dev::CheckReport.clear
   end
@@ -449,13 +403,13 @@ describe "DomainWatcher check-report removal" do
   it "drops the report when the final bundle is removed and keeps the domain" do
     cr_watch_root do |root|
       Facet::Database.with_db do |db|
-        cr_watcher_reseed_core(db)
+        restore_seeded_baseline(db)
         domain = "achkremove"
-        cr_watcher_seed_domain(db, domain)
-        bundle = cr_watcher_write_bundle(db, domain, root)
+        seed_watcher_domain(db, domain)
+        bundle = watcher_write_bundle(db, domain, root)
         Facet::Domain::Scratch.dispose!(db, domain)
         watcher = cr_watcher_build(root)
-        cr_watcher_polls(watcher)
+        watcher_polls(watcher)
         Facet::Dev::CheckReport.fetch(domain).should_not be_nil
 
         FileUtils.rm_r(bundle)
@@ -474,15 +428,15 @@ describe "DomainWatcher check-report removal" do
   it "keeps a shared-domain report until its last child is removed" do
     cr_watch_root do |root|
       Facet::Database.with_db do |db|
-        cr_watcher_reseed_core(db)
+        restore_seeded_baseline(db)
         domain = "achkshared"
-        cr_watcher_seed_domain(db, domain)
-        first = cr_watcher_write_bundle(db, domain, root)
+        seed_watcher_domain(db, domain)
+        first = watcher_write_bundle(db, domain, root)
         second = File.join(root, "zzz_shared")
         FileUtils.cp_r(first, second)
         Facet::Domain::Scratch.dispose!(db, domain)
         watcher = cr_watcher_build(root)
-        cr_watcher_polls(watcher)
+        watcher_polls(watcher)
         Facet::Dev::CheckReport.fetch(domain).should_not be_nil
 
         FileUtils.rm_r(first)

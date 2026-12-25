@@ -142,7 +142,7 @@ module Facet::RBAC
 
     # ── fetch_domain_content ───────────────────────────────────────────────
 
-    describe ".fetch_domain_content" do
+    describe ".fetch_domain_content", tags: "db" do
       it "returns nil for a non-existent domain" do
         with_db do |db|
           ContextResolver.fetch_domain_content(db, "nonexistent").should be_nil
@@ -160,7 +160,7 @@ module Facet::RBAC
 
     # ── resolve (integration) ──────────────────────────────────────────────
 
-    describe ".resolve" do
+    describe ".resolve", tags: "db" do
       it "resolves a $self-based context set" do
         with_db do |db|
           domain = create_domain_with_context_sets(db, %({
@@ -518,7 +518,7 @@ module Facet::RBAC
 
     # ── resolve_all ────────────────────────────────────────────────────────
 
-    describe ".resolve_all" do
+    describe ".resolve_all", tags: "db" do
       it "resolves all context sets in a domain" do
         with_db do |db|
           domain = create_domain_with_context_sets(db, %({
@@ -542,7 +542,7 @@ module Facet::RBAC
 
     # ── resolve_for_domain ─────────────────────────────────────────────────
 
-    describe ".resolve_for_domain" do
+    describe ".resolve_for_domain", tags: "db" do
       it "fetches, extracts, and resolves in one call" do
         with_db do |db|
           domain = create_domain_with_context_sets(db, %({
@@ -575,7 +575,7 @@ module Facet::RBAC
     # bounds the scope grammar normalizes, an empty dependency failing
     # closed down a chain, and a pattern over a multi-value set.
 
-    describe ".resolve — unified compiler behaviours" do
+    describe ".resolve — unified compiler behaviours", tags: "db" do
       it "keeps a selected value that contains a comma whole" do
         with_db do |db|
           domain = create_domain_with_context_sets(db, %({

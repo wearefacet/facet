@@ -3,6 +3,7 @@
 
 require "pg"
 require "../util/identifier"
+require "../util/qualified_ref"
 require "./scope_context"
 require "./scope_predicate"
 require "./metadata_preload"
@@ -542,9 +543,9 @@ module Facet
       ) : {String, String}?
         owner = row.domain
         return nil unless owner
-        parts = row.id.split('.', 2)
-        return nil unless parts.size == 2
-        doctype = parts[1]
+        split = Util::QualifiedRef.split_doctype?(row.id)
+        return nil unless split
+        doctype = split[1]
         return nil if preview_domain && owner != preview_domain
         return {owner, doctype} if auth_context.system? || auth_context.preview?
         return nil if EnforcerSupport.dispatch_action("read", owner, doctype, auth_context).denied?

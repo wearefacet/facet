@@ -4,49 +4,42 @@
 require "../spec_helper"
 require "../../src/util/past_tense_inflector"
 
-# Helper to define multiple (input → expected) examples for a given inflector.
-private def assert_past(inflector : Facet::Util::PastTenseInflector, cases : Hash(String, String))
-  cases.each do |input, expected|
-    it "inflects #{input.inspect} to #{expected.inspect}" do
-      inflector.inflect_past(input).should eq(expected)
-    end
-  end
-end
-
 describe Facet::Util::PastTenseInflector do
-  # ---------------------------------------------------------------------------
-  # #inflect_past
-  # ---------------------------------------------------------------------------
-
   describe "#inflect_past" do
-    context "with regular verbs" do
-      assert_past(Facet::Util::PastTenseInflector.new, {
+    it "inflects regular, irregular, compound and custom verbs" do
+      inflector = Facet::Util::PastTenseInflector.new
+
+      # with regular verbs
+      {
         "work"   => "worked",
         "create" => "created",
         "update" => "updated",
-      })
-    end
+      }.each do |input, expected|
+        inflector.inflect_past(input).should eq(expected)
+      end
 
-    context "with verbs ending in 'e'" do
-      assert_past(Facet::Util::PastTenseInflector.new, {
+      # with verbs ending in 'e'
+      {
         "free"  => "freed",
         "agree" => "agreed",
         "die"   => "died",
         "tie"   => "tied",
-      })
-    end
+      }.each do |input, expected|
+        inflector.inflect_past(input).should eq(expected)
+      end
 
-    context "with verbs ending in consonant + 'y'" do
-      assert_past(Facet::Util::PastTenseInflector.new, {
+      # with verbs ending in consonant + 'y'
+      {
         "try"   => "tried",
         "apply" => "applied",
         "copy"  => "copied",
         "deny"  => "denied",
-      })
-    end
+      }.each do |input, expected|
+        inflector.inflect_past(input).should eq(expected)
+      end
 
-    context "with verbs ending in vowel + 'y'" do
-      assert_past(Facet::Util::PastTenseInflector.new, {
+      # with verbs ending in vowel + 'y'
+      {
         "play"   => "played",
         "stay"   => "stayed",
         "obey"   => "obeyed",
@@ -54,19 +47,21 @@ describe Facet::Util::PastTenseInflector do
         "enjoy"  => "enjoyed",
         "survey" => "surveyed",
         "delay"  => "delayed",
-      })
-    end
+      }.each do |input, expected|
+        inflector.inflect_past(input).should eq(expected)
+      end
 
-    context "with verbs ending in 'c'" do
-      assert_past(Facet::Util::PastTenseInflector.new, {
+      # with verbs ending in 'c'
+      {
         "picnic" => "picnicked",
         "panic"  => "panicked",
         "mimic"  => "mimicked",
-      })
-    end
+      }.each do |input, expected|
+        inflector.inflect_past(input).should eq(expected)
+      end
 
-    context "with monosyllabic CVC verbs (final consonant doubling)" do
-      assert_past(Facet::Util::PastTenseInflector.new, {
+      # with monosyllabic CVC verbs (final consonant doubling)
+      {
         "stop" => "stopped",
         "plan" => "planned",
         "grab" => "grabbed",
@@ -79,20 +74,22 @@ describe Facet::Util::PastTenseInflector do
         "scan" => "scanned",
         "ship" => "shipped",
         "log"  => "logged",
-      })
-    end
+      }.each do |input, expected|
+        inflector.inflect_past(input).should eq(expected)
+      end
 
-    context "with verbs ending in 'w', 'x' or 'y' (never doubled)" do
-      assert_past(Facet::Util::PastTenseInflector.new, {
+      # with verbs ending in 'w', 'x' or 'y' (never doubled)
+      {
         "snow" => "snowed",
         "fix"  => "fixed",
         "flow" => "flowed",
         "tax"  => "taxed",
-      })
-    end
+      }.each do |input, expected|
+        inflector.inflect_past(input).should eq(expected)
+      end
 
-    context "with polysyllabic verbs, unstressed final syllable (no doubling)" do
-      assert_past(Facet::Util::PastTenseInflector.new, {
+      # with polysyllabic verbs, unstressed final syllable (no doubling)
+      {
         "visit"   => "visited",
         "open"    => "opened",
         "offer"   => "offered",
@@ -105,11 +102,12 @@ describe Facet::Util::PastTenseInflector do
         "limit"   => "limited",
         "audit"   => "audited",
         "exit"    => "exited",
-      })
-    end
+      }.each do |input, expected|
+        inflector.inflect_past(input).should eq(expected)
+      end
 
-    context "with polysyllabic verbs, stressed final syllable (doubling)" do
-      assert_past(Facet::Util::PastTenseInflector.new, {
+      # with polysyllabic verbs, stressed final syllable (doubling)
+      {
         "occur"    => "occurred",
         "prefer"   => "preferred",
         "admit"    => "admitted",
@@ -120,11 +118,12 @@ describe Facet::Util::PastTenseInflector do
         "permit"   => "permitted",
         "control"  => "controlled",
         "equip"    => "equipped",
-      })
-    end
+      }.each do |input, expected|
+        inflector.inflect_past(input).should eq(expected)
+      end
 
-    context "with irregular verbs" do
-      assert_past(Facet::Util::PastTenseInflector.new, {
+      # with irregular verbs
+      {
         "be"    => "been",
         "get"   => "gotten",
         "write" => "written",
@@ -135,11 +134,12 @@ describe Facet::Util::PastTenseInflector do
         "spit"  => "spat",
         "take"  => "taken",
         "go"    => "gone",
-      })
-    end
+      }.each do |input, expected|
+        inflector.inflect_past(input).should eq(expected)
+      end
 
-    context "with prefixed irregular verbs" do
-      assert_past(Facet::Util::PastTenseInflector.new, {
+      # with prefixed irregular verbs
+      {
         "rebuild"  => "rebuilt",
         "rewrite"  => "rewritten",
         "undergo"  => "undergone",
@@ -148,77 +148,59 @@ describe Facet::Util::PastTenseInflector do
         "foresee"  => "foreseen",
         "undo"     => "undone",
         "withhold" => "withheld",
-      })
-    end
+      }.each do |input, expected|
+        inflector.inflect_past(input).should eq(expected)
+      end
 
-    context "with compound verb_object inputs (event naming)" do
-      assert_past(Facet::Util::PastTenseInflector.new, {
+      # with compound verb_object inputs (event naming)
+      {
         "create_object" => "object_created",
         "delete_user"   => "user_deleted",
         "submit_form"   => "form_submitted",
-      })
-    end
-
-    context "with non-letter characters" do
-      it "normalizes separators to underscores" do
-        inflector = Facet::Util::PastTenseInflector.new
-        inflector.inflect_past("create-object").should eq("object_created")
-      end
-    end
-
-    context "with custom verb exceptions" do
-      it "uses the custom exception table" do
-        custom = Facet::Util::PastTenseInflector.new(
-          verb_exceptions: {"ping" => "pinged!"}
-        )
-        custom.inflect_past("ping").should eq("pinged!")
+      }.each do |input, expected|
+        inflector.inflect_past(input).should eq(expected)
       end
 
-      it "falls back to rules for verbs not in the custom table" do
-        custom = Facet::Util::PastTenseInflector.new(
-          verb_exceptions: {"ping" => "pinged!"}
-        )
-        custom.inflect_past("stop").should eq("stopped")
-      end
+      # with non-letter characters: normalizes separators to underscores
+      inflector.inflect_past("create-object").should eq("object_created")
+
+      # with custom verb exceptions: uses the custom exception table and falls
+      # back to rules for verbs not in the custom table
+      custom = Facet::Util::PastTenseInflector.new(
+        verb_exceptions: {"ping" => "pinged!"}
+      )
+      custom.inflect_past("ping").should eq("pinged!")
+      custom.inflect_past("stop").should eq("stopped")
     end
   end
 
-  # ---------------------------------------------------------------------------
-  # #pluralize
-  # ---------------------------------------------------------------------------
-
   describe "#pluralize" do
-    it "handles exceptions" do
+    it "handles exceptions and regular words and leaves count <= 1 unchanged" do
+      # handles exceptions
       inflector = Facet::Util::PastTenseInflector.new
       inflector.pluralize("child").should eq("children")
       inflector.pluralize("person").should eq("people")
-    end
 
-    it "handles regular words" do
+      # handles regular words
       inflector = Facet::Util::PastTenseInflector.new
       inflector.pluralize("user").should eq("users")
       inflector.pluralize("city").should eq("cities")
       inflector.pluralize("stay").should eq("stays")
-    end
 
-    it "returns the word unchanged when count <= 1" do
+      # returns the word unchanged when count <= 1
       inflector = Facet::Util::PastTenseInflector.new
       inflector.pluralize("user", 1).should eq("user")
     end
   end
 
-  # ---------------------------------------------------------------------------
-  # #singularize
-  # ---------------------------------------------------------------------------
-
   describe "#singularize" do
-    it "handles exceptions" do
+    it "handles exceptions and regular words" do
+      # handles exceptions
       inflector = Facet::Util::PastTenseInflector.new
       inflector.singularize("children").should eq("child")
       inflector.singularize("people").should eq("person")
-    end
 
-    it "handles regular words" do
+      # handles regular words
       inflector = Facet::Util::PastTenseInflector.new
       inflector.singularize("users").should eq("user")
       inflector.singularize("cities").should eq("city")

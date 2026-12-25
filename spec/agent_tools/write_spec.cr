@@ -21,15 +21,12 @@ require "../support/agent_tools_helper"
 # - `delete_document` soft-deletes; the tombstone is reflected on a
 #   subsequent `get_document`.
 # - Write tools are visible only to a role holding a write grant.
-describe "AgentTools::Write" do
-  before_each do
-    with_db do |db|
-      seed_iam_doctypes(db)
-    end
-  end
+describe "AgentTools::Write", tags: "db" do
+  before_each_seed_iam
 
-  it "creates a document and returns the projection" do
+  it "creates, validates, updates, deletes, attributes and stamps cause on writes, and hides write tools from readers" do
     with_db do |db|
+      # creates a document and returns the projection
       domain, doctype = build_simple_doctype(db, "mcpwrite")
       ctx = build_context(db, "iam.Roles.editor")
 
@@ -44,11 +41,8 @@ describe "AgentTools::Write" do
       meta["mid"].as_s.should_not be_empty # mutation id of the create mutation
       meta["domain"].as_s.should eq(domain)
       meta["doc_type"].as_s.should eq(doctype)
-    end
-  end
 
-  it "surfaces schema-validation failures as InvalidParams with diagnostics" do
-    with_db do |db|
+      # surfaces schema-validation failures as InvalidParams with diagnostics
       domain, doctype = build_simple_doctype(db, "mcpwrite")
       ctx = build_context(db, "iam.Roles.editor")
 
@@ -61,29 +55,23 @@ describe "AgentTools::Write" do
       details.any? { |d| d.as_h["field"].as_s == "name" }.should be_true
       # The message names the field, so message-only clients learn the cause.
       (ex.message || "").should contain("name")
-    end
-  end
 
-  it "names the unique-constraint violation in the InvalidParams message" do
-    with_db do |db|
+      # names the unique-constraint violation in the InvalidParams message
       ensure_domain(db, "mcpwrite")
-      doctype = "U#{unique_suffix}"
-      defn = %({"doctype": "#{doctype}", "domain": "mcpwrite", "aggregate_root": true, "search": "{{ display_name }}",
+      unique_doctype = "U#{unique_suffix}"
+      defn = %({"doctype": "#{unique_doctype}", "domain": "mcpwrite", "aggregate_root": true, "search": "{{ display_name }}",
                 "fields": {"name": {"type": "string", "required": true, "unique": true}}})
-      Facet::Doctype::DefinitionStore.invalidate("mcpwrite.#{doctype}")
-      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system))
+      Facet::Doctype::DefinitionStore.invalidate("mcpwrite.#{unique_doctype}")
+      create_doctype_service(db, defn)
       ctx = build_context(db, "iam.Roles.editor")
 
-      call_tool(ctx, "create_document", %({"domain": "mcpwrite", "doctype": "#{doctype}", "content": {"name": "Growth"}}))
-      ex = expect_raises(Facet::AgentTools::InvalidParams, /name.*(already|exists|unique)/i) do
-        call_tool(ctx, "create_document", %({"domain": "mcpwrite", "doctype": "#{doctype}", "content": {"name": "Growth"}}))
+      call_tool(ctx, "create_document", %({"domain": "mcpwrite", "doctype": "#{unique_doctype}", "content": {"name": "Growth"}}))
+      unique_ex = expect_raises(Facet::AgentTools::InvalidParams, /name.*(already|exists|unique)/i) do
+        call_tool(ctx, "create_document", %({"domain": "mcpwrite", "doctype": "#{unique_doctype}", "content": {"name": "Growth"}}))
       end
-      (ex.message || "").should contain("name")
-    end
-  end
+      (unique_ex.message || "").should contain("name")
 
-  it "updates a document with a partial patch" do
-    with_db do |db|
+      # updates a document with a partial patch
       domain, doctype = build_simple_doctype(db, "mcpwrite")
       ctx = build_context(db, "iam.Roles.editor")
 
@@ -97,11 +85,8 @@ describe "AgentTools::Write" do
       result.as_h["data"].as_h["name"].as_s.should eq("Globex")
       # `mid` carries the update mutation id.
       result.as_h["meta"].as_h["mid"].as_s.should_not be_empty
-    end
-  end
 
-  it "raises NotFound when updating a missing document" do
-    with_db do |db|
+      # raises NotFound when updating a missing document
       domain, doctype = build_simple_doctype(db, "mcpwrite")
       ctx = build_context(db, "iam.Roles.editor")
 
@@ -111,11 +96,8 @@ describe "AgentTools::Write" do
           "patch": {"name": "x"}
         }))
       end
-    end
-  end
 
-  it "soft-deletes a document (subsequent get_document is NotFound deleted)" do
-    with_db do |db|
+      # soft-deletes a document (subsequent get_document is NotFound deleted)
       domain, doctype = build_simple_doctype(db, "mcpwrite")
       ctx = build_context(db, "iam.Roles.editor")
 
@@ -127,15 +109,12 @@ describe "AgentTools::Write" do
       result.as_h["meta"].as_h["deleted"].as_bool.should be_true
       result.as_h["meta"].as_h["mid"].as_s.should_not be_empty
 
-      ex = expect_raises(Facet::AgentTools::NotFound, /deleted/) do
+      deleted_ex = expect_raises(Facet::AgentTools::NotFound, /deleted/) do
         call_tool(ctx, "get_document", %({"domain": "#{domain}", "doctype": "#{doctype}", "doc_id": "#{doc_id}"}))
       end
-      ex.data.not_nil!.as_h["deleted"].as_bool.should be_true
-    end
-  end
+      deleted_ex.data.not_nil!.as_h["deleted"].as_bool.should be_true
 
-  it "raises NotFound when deleting an already-deleted document" do
-    with_db do |db|
+      # raises NotFound when deleting an already-deleted document
       domain, doctype = build_simple_doctype(db, "mcpwrite")
       ctx = build_context(db, "iam.Roles.editor")
 
@@ -147,11 +126,8 @@ describe "AgentTools::Write" do
       expect_raises(Facet::AgentTools::NotFound, /deleted/) do
         call_tool(ctx, "delete_document", %({"domain": "#{domain}", "doctype": "#{doctype}", "doc_id": "#{doc_id}"}))
       end
-    end
-  end
 
-  it "attributes the mutation to the acting user" do
-    with_db do |db|
+      # attributes the mutation to the acting user
       domain, doctype = build_simple_doctype(db, "mcpwrite")
       ctx = build_context(db, "iam.Roles.editor")
       account_id = ctx.account_id
@@ -165,11 +141,54 @@ describe "AgentTools::Write" do
         as: String,
       )
       row.should eq(account_id)
+
+      # stamps the default request cause on a direct tool write
+      domain, doctype = build_simple_doctype(db, "mcpwrite")
+      ctx = build_context(db, "iam.Roles.editor")
+
+      created = call_tool(ctx, "create_document", %({"domain": "#{domain}", "doctype": "#{doctype}", "content": {"name": "Acme"}}))
+      doc_id = created.as_h["meta"].as_h["id"].as_s
+
+      kinds = db.query_all(
+        "SELECT cause_kind FROM mutations WHERE domain = $1 AND doc_type = $2 AND doc_id = $3",
+        domain, doctype, doc_id,
+        as: String,
+      )
+      # The MCP path passes no cause: every mutation of the call is a root
+      # `request` (the action tool keeps the action kind — not exercised here).
+      kinds.should eq(["request"])
+
+      # stamps the caller's cause on the write services
+      domain, doctype = build_simple_doctype(db, "mcpwrite")
+      ctx = build_context(db, "iam.Roles.editor")
+
+      cause = Facet::Mutation::Cause.root(Facet::Mutation::CauseKind::Assistant)
+      created = call_tool_with_cause(ctx, "create_document", %({"domain": "#{domain}", "doctype": "#{doctype}", "content": {"name": "Acme"}}), cause)
+      doc_id = created.as_h["meta"].as_h["id"].as_s
+
+      kind, cause_parent = db.query_one(
+        "SELECT cause_kind, cause_parent FROM mutations WHERE domain = $1 AND doc_type = $2 AND doc_id = $3 AND action = 'create'",
+        domain, doctype, doc_id,
+        as: {String, String?},
+      )
+      kind.should eq("assistant")
+      cause_parent.should be_nil # root cause: the tool write is its own parent
+
+      # hides write tools from a read-only role
+      ctx = build_context(db, "iam.Roles.viewer") # read-only on *.*
+      names = Facet::AgentTools.list_for(ctx).map(&.name)
+      names.should_not contain("create_document")
+      names.should_not contain("update_document")
+      names.should_not contain("delete_document")
+      names.should_not contain("call_action")
+      # Read tools remain visible.
+      names.should contain("list_documents")
     end
   end
 
-  it "creates a child document through parent_id and returns meta.parent_id" do
+  it "creates children through parent_id and rejects invalid parentage" do
     with_db do |db|
+      # creates a child document through parent_id and returns meta.parent_id
       domain, parent, child = build_parent_child_doctypes(db, "mcpwrite")
       ctx = build_context(db, "iam.Roles.editor")
 
@@ -180,11 +199,8 @@ describe "AgentTools::Write" do
         "content": {"role": "primary"}, "parent_id": "#{parent_id}"
       }))
       result.as_h["meta"].as_h["parent_id"].as_s.should eq(parent_id)
-    end
-  end
 
-  it "rejects parent_id on a doctype without member_of" do
-    with_db do |db|
+      # rejects parent_id on a doctype without member_of
       domain, doctype = build_simple_doctype(db, "mcpwrite")
       ctx = build_context(db, "iam.Roles.editor")
 
@@ -194,11 +210,8 @@ describe "AgentTools::Write" do
           "content": {"name": "Acme"}, "parent_id": "some-parent"
         }))
       end
-    end
-  end
 
-  it "refuses a child doctype created without parent_id (flat-create guard)" do
-    with_db do |db|
+      # refuses a child doctype created without parent_id (flat-create guard)
       domain, _parent, child = build_parent_child_doctypes(db, "mcpwrite")
       ctx = build_context(db, "iam.Roles.editor")
 
@@ -208,11 +221,8 @@ describe "AgentTools::Write" do
           "content": {"role": "primary"}
         }))
       end
-    end
-  end
 
-  it "raises NotFound for an unknown parent" do
-    with_db do |db|
+      # raises NotFound for an unknown parent
       domain, _parent, child = build_parent_child_doctypes(db, "mcpwrite")
       ctx = build_context(db, "iam.Roles.editor")
 
@@ -222,11 +232,8 @@ describe "AgentTools::Write" do
           "content": {"role": "primary"}, "parent_id": "absent-parent"
         }))
       end
-    end
-  end
 
-  it "raises NotFound when parent_id names a live row of another doctype (B-276)" do
-    with_db do |db|
+      # raises NotFound when parent_id names a live row of another doctype (B-276)
       domain, _parent, child = build_parent_child_doctypes(db, "mcpwrite")
       _d2, other_doctype = build_simple_doctype(db, domain)
       ctx = build_context(db, "iam.Roles.editor")
@@ -242,71 +249,18 @@ describe "AgentTools::Write" do
     end
   end
 
-  it "stamps the default request cause on a direct tool write" do
-    with_db do |db|
-      domain, doctype = build_simple_doctype(db, "mcpwrite")
-      ctx = build_context(db, "iam.Roles.editor")
-
-      created = call_tool(ctx, "create_document", %({"domain": "#{domain}", "doctype": "#{doctype}", "content": {"name": "Acme"}}))
-      doc_id = created.as_h["meta"].as_h["id"].as_s
-
-      kinds = db.query_all(
-        "SELECT cause_kind FROM mutations WHERE domain = $1 AND doc_type = $2 AND doc_id = $3",
-        domain, doctype, doc_id,
-        as: String,
-      )
-      # The MCP path passes no cause: every mutation of the call is a root
-      # `request` (the action tool keeps the action kind — not exercised here).
-      kinds.should eq(["request"])
-    end
-  end
-
-  it "stamps the caller's cause on the write services" do
-    with_db do |db|
-      domain, doctype = build_simple_doctype(db, "mcpwrite")
-      ctx = build_context(db, "iam.Roles.editor")
-
-      cause = Facet::Mutation::Cause.root(Facet::Mutation::CauseKind::Assistant)
-      created = call_tool_with_cause(ctx, "create_document", %({"domain": "#{domain}", "doctype": "#{doctype}", "content": {"name": "Acme"}}), cause)
-      doc_id = created.as_h["meta"].as_h["id"].as_s
-
-      kind, parent = db.query_one(
-        "SELECT cause_kind, cause_parent FROM mutations WHERE domain = $1 AND doc_type = $2 AND doc_id = $3 AND action = 'create'",
-        domain, doctype, doc_id,
-        as: {String, String?},
-      )
-      kind.should eq("assistant")
-      parent.should be_nil # root cause: the tool write is its own parent
-    end
-  end
-
-  it "hides write tools from a read-only role" do
-    with_db do |db|
-      ctx = build_context(db, "iam.Roles.viewer") # read-only on *.*
-      names = Facet::AgentTools.list_for(ctx).map(&.name)
-      names.should_not contain("create_document")
-      names.should_not contain("update_document")
-      names.should_not contain("delete_document")
-      names.should_not contain("call_action")
-      # Read tools remain visible.
-      names.should contain("list_documents")
-    end
-  end
-
   describe "child chains" do
-    it "creates a grandchild when every ancestor is readable and allowed" do
+    it "enforces ancestor read, scope, grant and app-ceiling rules on grandchild creation" do
       with_db do |db|
+        # creates a grandchild when every ancestor is readable and allowed
         domain = "mcpwrite"
         root, child, grand, _root_id, child_id = write_child_chain_fixture(db, domain)
         ctx = write_child_context(write_child_chain_perms(domain, root, child, grand))
 
         result = call_tool(ctx, "create_document", write_grandchild_args(domain, grand, child_id))
         result.as_h["meta"].as_h["parent_id"].as_s.should eq(child_id)
-      end
-    end
 
-    it "rejects a grandchild when an ancestor has no read grant" do
-      with_db do |db|
+        # rejects a grandchild when an ancestor has no read grant
         domain = "mcpwrite"
         root, child, grand, _root_id, child_id = write_child_chain_fixture(db, domain)
         perms = write_child_chain_perms(domain, root, child, grand).reject do |perm|
@@ -316,12 +270,9 @@ describe "AgentTools::Write" do
         expect_raises(Facet::AgentTools::RbacDenied) do
           call_tool(write_child_context(perms), "create_document", write_grandchild_args(domain, grand, child_id))
         end
-        write_child_count(db, domain, grand).should eq(0)
-      end
-    end
+        child_doctype_count(db, domain, grand).should eq(0)
 
-    it "rejects a grandchild when an ancestor row is out of scope" do
-      with_db do |db|
+        # rejects a grandchild when an ancestor row is out of scope
         domain = "mcpwrite"
         root, child, grand, _root_id, child_id = write_child_chain_fixture(db, domain, owner: "bob")
         perms = write_child_chain_perms(domain, root, child, grand, root_scope: ["$mine"])
@@ -329,12 +280,9 @@ describe "AgentTools::Write" do
         expect_raises(Facet::AgentTools::NotFound) do
           call_tool(write_child_context(perms), "create_document", write_grandchild_args(domain, grand, child_id))
         end
-        write_child_count(db, domain, grand).should eq(0)
-      end
-    end
+        child_doctype_count(db, domain, grand).should eq(0)
 
-    it "rejects a grandchild when the stored parent link breaks the chain" do
-      with_db do |db|
+        # rejects a grandchild when the stored parent link breaks the chain
         domain = "mcpwrite"
         root, child, grand, _root_id, child_id = write_child_chain_fixture(db, domain)
         ctx = write_child_context(write_child_chain_perms(domain, root, child, grand))
@@ -346,12 +294,9 @@ describe "AgentTools::Write" do
         expect_raises(Facet::AgentTools::NotFound) do
           call_tool(ctx, "create_document", write_grandchild_args(domain, grand, child_id))
         end
-        write_child_count(db, domain, grand).should eq(0)
-      end
-    end
+        child_doctype_count(db, domain, grand).should eq(0)
 
-    it "requires the create grant at every level" do
-      with_db do |db|
+        # requires the create grant at every level
         domain = "mcpwrite"
         root, child, grand, _root_id, child_id = write_child_chain_fixture(db, domain)
         perms = write_child_chain_perms(domain, root, child, grand)
@@ -364,12 +309,9 @@ describe "AgentTools::Write" do
         expect_raises(Facet::AgentTools::RbacDenied) do
           call_tool(write_child_context(no_leaf_create), "create_document", write_grandchild_args(domain, grand, child_id))
         end
-        write_child_count(db, domain, grand).should eq(0)
-      end
-    end
+        child_doctype_count(db, domain, grand).should eq(0)
 
-    it "applies the app-grant ceiling to every required leg" do
-      with_db do |db|
+        # applies the app-grant ceiling to every required leg
         domain = "mcpwrite"
         root, child, grand, _root_id, child_id = write_child_chain_fixture(db, domain)
         role = rbac_role(write_child_chain_perms(domain, root, child, grand), "write_child_app_role")
@@ -390,7 +332,7 @@ describe "AgentTools::Write" do
         expect_raises(Facet::AgentTools::RbacDenied) do
           call_tool(no_child_read, "create_document", write_grandchild_args(domain, grand, child_id))
         end
-        write_child_count(db, domain, grand).should eq(0)
+        child_doctype_count(db, domain, grand).should eq(0)
       end
     end
   end
@@ -407,7 +349,7 @@ private def write_child_chain_fixture(db, domain : String, owner : String = "ali
   grand_def = %({"doctype": "#{grand}", "domain": "#{domain}", "aggregate_root": false, "member_of": "#{child}", "fields": {"body": {"type": "string"}}})
   {root => root_def, child => child_def, grand => grand_def}.each do |doctype, defn|
     Facet::Doctype::DefinitionStore.invalidate("#{domain}.#{doctype}")
-    expect_create_success(Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system))
+    create_doctype_service(db, defn)
   end
   root_id = create_doc_via_service(db, domain, root, %({"name": "Root", "owner_id": "#{owner}"}))
   child_id = create_child_doc_via_service(db, domain, child, root_id, %({"label": "Child", "owner_id": "#{owner}"}))
@@ -436,10 +378,4 @@ end
 
 private def write_grandchild_args(domain : String, doctype : String, parent_id : String) : String
   %({"domain": "#{domain}", "doctype": "#{doctype}", "content": {"body": "N"}, "parent_id": "#{parent_id}"})
-end
-
-private def write_child_count(db, domain : String, doctype : String) : Int64
-  db.query_one(
-    "SELECT count(*) FROM projections WHERE domain = $1 AND doc_type = $2 AND deleted_at IS NULL",
-    domain, doctype, as: Int64)
 end

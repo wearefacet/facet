@@ -14,6 +14,7 @@ module Facet
     # (CSS hex, defaults to a deterministic hash of the key).
     struct EnumValue
       include JSON::Serializable
+      extend StrictJson
 
       # The stored string value. Required, max 64 characters.
       getter key : String
@@ -43,13 +44,7 @@ module Facet
       # humanized label / hash color, a wrong type answers 422.
       def self.from_json(raw : JSON::Any, path : String? = nil) : self
         label = path || "enum value entry"
-        h = raw.as_h?
-        unless h
-          raise DefinitionError.new(
-            "#{label} must be a JSON object (got #{StrictKeys.json_kind(raw)})"
-          )
-        end
-        StrictKeys.reject_unknown!(h, KNOWN_KEYS, label)
+        h = require_object(raw, label, KNOWN_KEYS)
 
         key_raw = h["key"]?
         if key_raw.nil?
@@ -67,17 +62,6 @@ module Facet
           label: optional_string(h, "label", label),
           color: optional_string(h, "color", label)
         )
-      end
-
-      # Same optional-text doctrine as the field parser: absent or empty →
-      # nil (the derived fallback applies), wrong type → 422.
-      private def self.optional_string(h : Hash(String, JSON::Any), key : String, label : String) : String?
-        value = h[key]?
-        return nil if value.nil?
-        unless text = value.as_s?
-          raise DefinitionError.new("#{label}: '#{key}' must be a string (got #{StrictKeys.json_kind(value)})")
-        end
-        text.empty? ? nil : text
       end
 
       # Parse from a raw JSON string.

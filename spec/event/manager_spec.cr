@@ -12,7 +12,7 @@ TEST_EVENT_REDIS_URL = ENV.fetch("EVENT_REDIS_URL", "redis://localhost:6379/9")
 class RedisSubStop < Exception
 end
 
-describe Facet::Event::Manager do
+describe Facet::Event::Manager, tags: "redis" do
   redis_url = TEST_EVENT_REDIS_URL
   service_id = "manager-test-svc"
 

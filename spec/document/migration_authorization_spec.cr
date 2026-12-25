@@ -162,8 +162,9 @@ private def migration_auth_during_row_lock(id : String, lock_sql : String, &bloc
   end
 end
 
-describe "Migration authorization after row locking" do
-  it "returns 404 for a read when the row leaves scope while waiting for the migration lock" do
+describe "Migration authorization after row locking", tags: "db" do
+  it "returns 404 for reads when the row or child parent leaves scope during the lock wait" do
+    # returns 404 for a read when the row leaves scope while waiting for the migration lock
     doctype, id = migration_auth_stale_doc
     ctx = migration_auth_alice_ctx(doctype)
 
@@ -174,15 +175,13 @@ describe "Migration authorization after row locking" do
       with_db { |db| Facet::Document::Read.call(db, MIGRATION_AUTH_DOMAIN, doctype, id, ctx) }
     end
 
-    result.should be_a(Facet::ServiceError)
-    result.as(Facet::ServiceError).status.should eq(404)
+    expect_service_error(result, 404)
 
     stored = migration_auth_stored(doctype, id)
     stored.content["owner_id"].as_s.should eq("bob")
     stored.content["migrated"]?.should be_nil
-  end
 
-  it "returns 404 when a live child gains a deleted parent while waiting for the migration lock" do
+    # returns 404 when a live child gains a deleted parent while waiting for the migration lock
     domain = MIGRATION_AUTH_DOMAIN
     root = "P#{unique_suffix}"
     child = "#{root}Item"
@@ -207,8 +206,7 @@ describe "Migration authorization after row locking" do
       with_db { |db| Facet::Document::Read.call(db, domain, child, child_id, ctx) }
     end
 
-    result.should be_a(Facet::ServiceError)
-    result.as(Facet::ServiceError).status.should eq(404)
+    expect_service_error(result, 404)
     stored = migration_auth_stored(child, child_id)
     stored.deleted_at.should be_nil
     stored.content["migrated"]?.should be_nil
@@ -217,7 +215,8 @@ describe "Migration authorization after row locking" do
     end
   end
 
-  it "omits a list row that leaves scope while waiting for the migration lock" do
+  it "omits stale list rows and keeps metadata aligned during the lock wait" do
+    # omits a list row that leaves scope while waiting for the migration lock
     doctype, id = migration_auth_stale_doc
     ctx = migration_auth_alice_ctx(doctype)
 
@@ -247,9 +246,8 @@ describe "Migration authorization after row locking" do
     stored = migration_auth_stored(doctype, id)
     stored.content["owner_id"].as_s.should eq("bob")
     stored.content["migrated"]?.should be_nil
-  end
 
-  it "keeps list metadata aligned when a stale row leaves scope while waiting for the migration lock" do
+    # keeps list metadata aligned when a stale row leaves scope while waiting for the migration lock
     doctype, first_id, second_id = migration_auth_stale_pair
     ctx = migration_auth_alice_ctx(doctype)
 
@@ -281,7 +279,8 @@ describe "Migration authorization after row locking" do
     migration_auth_stored(doctype, first_id).content["migrated"].as_bool.should be_true
   end
 
-  it "returns 410 for a read deleted while waiting for the migration lock" do
+  it "returns 410 for reads deleted during the lock wait or migration recheck" do
+    # returns 410 for a read deleted while waiting for the migration lock
     doctype, id = migration_auth_stale_doc
     ctx = migration_auth_alice_ctx(doctype)
 
@@ -292,12 +291,10 @@ describe "Migration authorization after row locking" do
       with_db { |db| Facet::Document::Read.call(db, MIGRATION_AUTH_DOMAIN, doctype, id, ctx) }
     end
 
-    result.should be_a(Facet::ServiceError)
-    result.as(Facet::ServiceError).status.should eq(410)
+    expect_service_error(result, 410)
     migration_auth_stored(doctype, id).deleted_at.should_not be_nil
-  end
 
-  it "omits a hidden label when a tombstone appears during the migration recheck" do
+    # omits a hidden label when a tombstone appears during the migration recheck
     doctype, id = migration_auth_stale_doc
     qualified = "#{MIGRATION_AUTH_DOMAIN}.#{doctype}"
     with_db do |db|
@@ -328,9 +325,7 @@ describe "Migration authorization after row locking" do
       with_db { |db| Facet::Document::Read.call(db, MIGRATION_AUTH_DOMAIN, doctype, id, ctx) }
     end
 
-    result.should be_a(Facet::ServiceError)
-    error = result.as(Facet::ServiceError)
-    error.status.should eq(410)
+    error = expect_service_error(result, 410)
     error.meta.not_nil!.has_key?("display_name").should be_false
     error.meta.not_nil!["deleted_at"].should_not be_empty
     migration_auth_stored(doctype, id).content["migrated"]?.should be_nil
@@ -347,8 +342,7 @@ describe "Migration authorization after row locking" do
       with_db { |db| Facet::Document::Read.call(db, MIGRATION_AUTH_DOMAIN, doctype, id, ctx) }
     end
 
-    result.should be_a(Facet::ServiceError)
-    result.as(Facet::ServiceError).status.should eq(404)
+    expect_service_error(result, 404)
     stored = migration_auth_stored(doctype, id)
     stored.deleted_at.should_not be_nil
     stored.content["owner_id"].as_s.should eq("bob")
@@ -395,8 +389,7 @@ describe "Migration authorization after row locking" do
       Facet::Document::Read.call(db, MIGRATION_AUTH_DOMAIN, doctype, id, ctx)
     end
 
-    result.should be_a(Facet::ServiceError)
-    result.as(Facet::ServiceError).status.should eq(404)
+    expect_service_error(result, 404)
 
     stored = migration_auth_stored(doctype, id)
     stored.content["migrated"].as_bool.should be_true
@@ -445,7 +438,8 @@ describe "Migration authorization after row locking" do
     result.as(Facet::Document::Read::Result).projection.content["migrated"].as_bool.should be_true
   end
 
-  it "keeps skip_authorization semantics for list" do
+  it "keeps skip_authorization list semantics and omits stale filter rows during the lock wait" do
+    # keeps skip_authorization semantics for list
     doctype, id = migration_auth_stale_doc
     with_db do |db|
       db.exec(%(UPDATE projections SET content = jsonb_set(content, '{owner_id}', '"bob"'::jsonb) WHERE id = $1), id)
@@ -468,9 +462,8 @@ describe "Migration authorization after row locking" do
     items = result.as(Facet::Document::List::Result).items
     items.size.should eq(1)
     items.first.content["migrated"].as_bool.should be_true
-  end
 
-  it "omits a stale list row that leaves the filter while waiting for the migration lock when authorization is skipped" do
+    # omits a stale list row that leaves the filter while waiting for the migration lock when authorization is skipped
     doctype, id = migration_auth_stale_doc
     ctx = migration_auth_alice_ctx(doctype)
 

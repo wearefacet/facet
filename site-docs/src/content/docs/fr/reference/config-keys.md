@@ -53,9 +53,12 @@ Les chargeurs lisent les clés ci-dessous :
 | assistant | `cancel_ttl_seconds` | integer | 15 | TTL de la clé Redis d’annulation d’un tour en streaming. |
 | assistant | `include_usage` | boolean | true | Demande au fournisseur le nombre de tokens pour les tours en streaming ; à désactiver pour un fournisseur qui refuse ce champ. |
 | assistant | `max_history` | integer | — | Tours de conversation conservés dans l’historique ; une valeur vide signifie un historique illimité. |
+| assistant | `max_retries` | integer | 2 | Tentatives du fournisseur réessayées après une erreur transitoire ; `0` désactive les nouvelles tentatives. |
 | assistant | `max_tokens` | integer | — | Limite de tokens de complétion ; une valeur vide signifie l’absence de limite. |
 | assistant | `model` | string | "gpt-4o" | Identifiant du modèle. |
 | assistant | `name` | string | "Assistant" | Nom affiché dans chaque interface de l’assistant. |
+| assistant | `retry_base_delay_ms` | integer | 1000 | Délai initial de l’attente exponentielle entre deux tentatives, en millisecondes. |
+| assistant | `retry_max_delay_ms` | integer | 30000 | Délai maximal de l’attente exponentielle entre deux tentatives, en millisecondes. |
 | assistant | `system_prompt` | string | — | Prompt définissant la personnalité par défaut. |
 | assistant | `temperature` | number | — | Température d’échantillonnage, de 0.0 à 2.0. |
 | assistant | `turn_sweep_cron` | string | "*/5 * * * *" | Planification du balayage des tours obsolètes. |

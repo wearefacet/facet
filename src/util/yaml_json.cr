@@ -15,21 +15,34 @@ module Facet::Util::YamlJson
   # rebuilt recursively. Used so the rest of the portable-domain code
   # can work uniformly in `JSON::Any` regardless of the bundle's
   # on-disk format.
-  def self.to_json_any(value : YAML::Any) : JSON::Any
+  #
+  # `strict_keys` controls how a mapping with a non-string key is handled.
+  # YAML 1.1 parses bare words such as `on`, `off`, `yes`, and `no` as
+  # booleans, so a mapping key can be a Bool instead of a String. When
+  # `strict_keys` is `false` (portable bundles) the entry is skipped; when
+  # `true` (doctype definitions) the caller gets an `ArgumentError` naming
+  # the YAML 1.1 trap.
+  def self.to_json_any(value : YAML::Any, *, strict_keys : Bool = false) : JSON::Any
     case raw = value.raw
     when Hash(YAML::Any, YAML::Any)
       h = {} of String => JSON::Any
       raw.each do |k, v|
-        # YAML hash keys may be non-string; .to_s gives the scalar
-        # string representation. The portable-domain bundle is
-        # author-controlled YAML so keys are always strings in
-        # practice.
-        h[k.to_s] = to_json_any(v) if k.raw.is_a?(String)
+        key_raw = k.raw
+        unless key_raw.is_a?(String)
+          next unless strict_keys
+          raise ArgumentError.new(
+            "YAML hash key must be a String, got #{key_raw.class} (#{key_raw.inspect}). " \
+            "Bare words like 'on', 'off', 'yes', 'no' are parsed as booleans " \
+            "by YAML 1.1 — quote the key to force string interpretation, e.g. " \
+            "'\"on\": value' instead of 'on: value'."
+          )
+        end
+        h[key_raw] = to_json_any(v, strict_keys: strict_keys)
       end
       JSON::Any.new(h)
     when Array(YAML::Any)
       a = [] of JSON::Any
-      raw.each { |v| a << to_json_any(v) }
+      raw.each { |v| a << to_json_any(v, strict_keys: strict_keys) }
       JSON::Any.new(a)
     when Set(YAML::Any)
       # A YAML !!set is emitted as a hash with null values; Crystal
@@ -37,7 +50,7 @@ module Facet::Util::YamlJson
       # (the order is not preserved, which matches the
       # non-deterministic JSON::Any set semantics).
       a = [] of JSON::Any
-      raw.each { |v| a << to_json_any(v) }
+      raw.each { |v| a << to_json_any(v, strict_keys: strict_keys) }
       JSON::Any.new(a)
     else
       scalar_to_json_any(raw)

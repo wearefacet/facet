@@ -81,6 +81,13 @@ module Facet
       # Schedule for the usage-ledger prune task (`Cron::AssistantUsagePrune`).
       getter usage_prune_cron : String
 
+      # Provider retry policy: `max_retries` transient failures are retried
+      # with exponential backoff starting at `retry_base_delay_ms` and capped
+      # at `retry_max_delay_ms`.
+      getter max_retries : Int32
+      getter retry_base_delay_ms : Int32
+      getter retry_max_delay_ms : Int32
+
       def initialize(
         @name : String = "Assistant",
         @api_endpoint : String = "https://api.openai.com/v1",
@@ -97,7 +104,53 @@ module Facet
         @turn_sweep_cron : String = "*/5 * * * *",
         @usage_retention_days : Int32 = 0,
         @usage_prune_cron : String = "30 4 * * *",
+        @max_retries : Int32 = 2,
+        @retry_base_delay_ms : Int32 = 1000,
+        @retry_max_delay_ms : Int32 = 30_000,
       )
+      end
+
+      # Returns a copy with the named fields replaced. Every other field keeps
+      # its value from this instance. Keep in sync with `initialize`.
+      def with(*,
+               name = @name,
+               api_endpoint = @api_endpoint,
+               api_key = @api_key,
+               model = @model,
+               system_prompt = @system_prompt,
+               max_history = @max_history,
+               max_tokens = @max_tokens,
+               temperature = @temperature,
+               auto_execute_tools = @auto_execute_tools,
+               include_usage = @include_usage,
+               cancel_ttl_seconds = @cancel_ttl_seconds,
+               turn_timeout_seconds = @turn_timeout_seconds,
+               turn_sweep_cron = @turn_sweep_cron,
+               usage_retention_days = @usage_retention_days,
+               usage_prune_cron = @usage_prune_cron,
+               max_retries = @max_retries,
+               retry_base_delay_ms = @retry_base_delay_ms,
+               retry_max_delay_ms = @retry_max_delay_ms) : Config
+        Config.new(
+          name: name,
+          api_endpoint: api_endpoint,
+          api_key: api_key,
+          model: model,
+          system_prompt: system_prompt,
+          max_history: max_history,
+          max_tokens: max_tokens,
+          temperature: temperature,
+          auto_execute_tools: auto_execute_tools,
+          include_usage: include_usage,
+          cancel_ttl_seconds: cancel_ttl_seconds,
+          turn_timeout_seconds: turn_timeout_seconds,
+          turn_sweep_cron: turn_sweep_cron,
+          usage_retention_days: usage_retention_days,
+          usage_prune_cron: usage_prune_cron,
+          max_retries: max_retries,
+          retry_base_delay_ms: retry_base_delay_ms,
+          retry_max_delay_ms: retry_max_delay_ms,
+        )
       end
 
       # Build an `Agent::Config` from this assistant's settings.
@@ -111,7 +164,10 @@ module Facet
           max_tokens: @max_tokens,
           temperature: @temperature,
           auto_execute_tools: @auto_execute_tools,
-          include_usage: @include_usage
+          include_usage: @include_usage,
+          max_retries: @max_retries,
+          retry_base_delay: @retry_base_delay_ms.milliseconds,
+          retry_max_delay: @retry_max_delay_ms.milliseconds,
         )
       end
 
@@ -136,9 +192,9 @@ module Facet
           # The `!env?` collapse renders an unset variable as an explicit
           # YAML null (the key is present, the value nil) — read with the
           # nil-safe casts or a disabled assistant fails the boot.
-          api_endpoint: raw["api_endpoint"]?.try(&.as_s?) || "https://api.openai.com/v1",
+          api_endpoint: yaml_str(raw["api_endpoint"]?, "https://api.openai.com/v1"),
           api_key: raw["api_key"]?.try(&.as_s?),
-          model: raw["model"]?.try(&.as_s?) || "gpt-4o",
+          model: yaml_str(raw["model"]?, "gpt-4o"),
           system_prompt: raw["system_prompt"]?.try(&.as_s?),
           max_history: raw["max_history"]?.try(&.as_i?),
           max_tokens: raw["max_tokens"]?.try(&.as_i?),
@@ -147,12 +203,23 @@ module Facet
           # `!= false` keeps an explicit `false` settable — a plain `|| true`
           # collapse would read it back as `true`.
           include_usage: raw["include_usage"]?.try(&.as_bool?) != false,
-          cancel_ttl_seconds: raw["cancel_ttl_seconds"]?.try(&.as_i) || 15,
-          turn_timeout_seconds: raw["turn_timeout_seconds"]?.try(&.as_i) || 900,
-          turn_sweep_cron: raw["turn_sweep_cron"]?.try(&.as_s?) || "*/5 * * * *",
-          usage_retention_days: raw["usage_retention_days"]?.try(&.as_i) || 0,
-          usage_prune_cron: raw["usage_prune_cron"]?.try(&.as_s?) || "30 4 * * *",
+          cancel_ttl_seconds: yaml_int(raw["cancel_ttl_seconds"]?, 15),
+          turn_timeout_seconds: yaml_int(raw["turn_timeout_seconds"]?, 900),
+          turn_sweep_cron: yaml_str(raw["turn_sweep_cron"]?, "*/5 * * * *"),
+          usage_retention_days: yaml_int(raw["usage_retention_days"]?, 0),
+          usage_prune_cron: yaml_str(raw["usage_prune_cron"]?, "30 4 * * *"),
+          max_retries: yaml_int(raw["max_retries"]?, 2),
+          retry_base_delay_ms: yaml_int(raw["retry_base_delay_ms"]?, 1000),
+          retry_max_delay_ms: yaml_int(raw["retry_max_delay_ms"]?, 30_000),
         )
+      end
+
+      private def self.yaml_int(value : YAML::Any?, default : Int32) : Int32
+        value.try(&.as_i) || default
+      end
+
+      private def self.yaml_str(value : YAML::Any?, default : String) : String
+        value.try(&.as_s?) || default
       end
     end
   end

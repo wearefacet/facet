@@ -11,6 +11,7 @@
 # `event.url` from `config.{env}.yml` (per the AGENTS.md config golden rule —
 # never read `ENV["REDIS_URL"]` directly for config values).
 def with_redis(& : ::Redis::Client -> Nil)
+  SpecResourceContext.guard_redis!
   url = Facet::Config.instance.event.url
   client = ::Redis::Client.new(URI.parse(url))
   begin
@@ -24,6 +25,7 @@ end
 # and manager specs use a dedicated database 9 imported through their own
 # `EVENT_REDIS_URL` env default). Yields the client and closes it after.
 def with_event_redis(url : String, & : ::Redis::Client ->)
+  SpecResourceContext.guard_redis!
   client = ::Redis::Client.new(URI.parse(url))
   begin
     yield client
@@ -86,4 +88,30 @@ def cleanup_device_redis : Nil
       r.scan_each(match: "#{prefix}*") { |key| r.del(key) }
     end
   end
+end
+
+# Returns the TTL of a Redis key (or -2 when the key does not exist).
+def mb_redis_ttl(key : String) : Int64
+  ttl = -2_i64
+  with_redis do |redis|
+    result = redis.ttl(key)
+    ttl = result if result.is_a?(Int64)
+  end
+  ttl
+end
+
+# Returns true when the Redis key exists.
+def mb_redis_exists?(key : String) : Bool
+  exists = false
+  with_redis do |redis|
+    result = redis.exists(key)
+    exists = result.is_a?(Int64) && result > 0
+  end
+  exists
+end
+
+# Removes the TTL from a Redis key.
+def mb_persist(redis : ::Redis::Client, key : String) : Nil
+  redis.eval("return redis.call('PERSIST', KEYS[1])", keys: [key], args: [] of String)
+  nil
 end

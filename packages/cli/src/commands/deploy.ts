@@ -5,6 +5,8 @@ import path from 'node:path';
 import { loadContext } from './context.js';
 import { requireDeployConfig } from '../config.js';
 import { loadBuildFiles, buildDeployBody } from '../deploy.js';
+import { ApiError, type DeployResult } from '../api.js';
+import { currentToken } from '../auth.js';
 
 export interface DeployFlags {
 	target?: string;
@@ -45,7 +47,9 @@ export async function runDeploy(root: string, flags: DeployFlags = {}): Promise<
 		activate,
 		files
 	});
-	const result = await api.deploy(appId, body.body, body.contentType);
+	const result = await deployWithSessionHint(instanceUrl, root, () =>
+		api.deploy(appId, body.body, body.contentType)
+	);
 
 	const revision = result.revision ?? '?';
 	console.log(
@@ -57,5 +61,31 @@ export async function runDeploy(root: string, flags: DeployFlags = {}): Promise<
 		console.log(`Activated. The app has no host yet — set one on the app record.`);
 	} else {
 		console.log(`Left inactive. Activate it later with "facet-cli rollback ${revision}".`);
+	}
+}
+
+/**
+ * Runs the deploy upload. When the upload answers `403` and the effective token
+ * is the app-scoped CLI login session, prints a hint on stderr: the deploy
+ * needs a user-owned API key.
+ */
+async function deployWithSessionHint(
+	instanceUrl: string,
+	root: string,
+	upload: () => Promise<DeployResult>
+): Promise<DeployResult> {
+	try {
+		return await upload();
+	} catch (error) {
+		if (error instanceof ApiError && error.status === 403) {
+			const resolved = await currentToken(instanceUrl, fetch, root).catch(() => undefined);
+			if (resolved?.source === 'session') {
+				console.error(
+					'The CLI login session is app-scoped and cannot deploy. ' +
+						'Store a user-owned API key with "facet-cli apikey --set -" and run deploy again.'
+				);
+			}
+		}
+		throw error;
 	}
 }

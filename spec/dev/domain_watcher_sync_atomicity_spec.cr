@@ -50,11 +50,6 @@ end
 
 # ── Helpers ────────────────────────────────────────────────────────────────
 
-private def sync_reseed_core(db) : Nil
-  restore_seeded_baseline(db)
-  Facet::Doctype::DefinitionStore.cache.clear
-end
-
 # Seeds a live domain `domain` with one doctype (one `name` string field)
 # and one document, through direct mutation writes.
 private def sync_seed_domain(db, domain : String) : Nil
@@ -154,7 +149,7 @@ end
 # ── Specs ──────────────────────────────────────────────────────────────────
 
 module Facet
-  describe "Dev::DomainWatcher sync atomicity (B-207)" do
+  describe "Dev::DomainWatcher sync atomicity (B-207)", tags: "db" do
     before_each do
       SYNC_LOGS.clear
     end
@@ -162,7 +157,7 @@ module Facet
     it "keeps the previous domain state live when the import fails" do
       sync_with_watch_root do |root|
         Facet::Database.with_db do |db|
-          sync_reseed_core(db)
+          restore_seeded_baseline(db)
           sync_seed_domain(db, "b207w")
           sync_write_broken_bundle(root, "b207w")
 
@@ -186,7 +181,7 @@ module Facet
     it "re-imports normally on a good cycle" do
       sync_with_watch_root do |root|
         Facet::Database.with_db do |db|
-          sync_reseed_core(db)
+          restore_seeded_baseline(db)
           sync_seed_domain(db, "b207g")
           sync_write_valid_bundle(root, "b207g")
 

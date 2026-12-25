@@ -11,7 +11,7 @@ require "json"
 # Initialize HTTP handler chain once (idempotent across spec files)
 HTTPTest.init
 
-describe "IAM HTTP Integration" do
+describe "IAM HTTP Integration", tags: ["db", "redis"] do
   before_each do
     redis_cleanup
   end
@@ -20,7 +20,8 @@ describe "IAM HTTP Integration" do
     redis_cleanup
   end
 
-  it "POST /Api/iam/login succeeds for valid credentials" do
+  it "logs in, challenges MFA and rejects invalid credentials" do
+    # POST /Api/iam/login succeeds for valid credentials
     with_db do |db|
       create_test_account(db)
     end
@@ -44,9 +45,10 @@ describe "IAM HTTP Integration" do
     account["id"].to_s.should_not be_empty
     account["email"]?.should_not be_nil
     account["mfa_enabled"].as_bool.should be_false
-  end
 
-  it "POST /Api/iam/login rejects invalid credentials" do
+    reset_iam_integration_scenario!
+
+    # POST /Api/iam/login rejects invalid credentials
     with_db do |db|
       create_test_account(db)
     end
@@ -59,9 +61,10 @@ describe "IAM HTTP Integration" do
     assert_http_status(response, 401)
     json = JSON.parse(response.body).as_h
     json["error"]?.should_not be_nil
-  end
 
-  it "POST /Api/iam/login requires X-Requested-With header" do
+    reset_iam_integration_scenario!
+
+    # POST /Api/iam/login requires X-Requested-With header
     body = %({"email": "test@example.com", "password": "test-password", "cookie": false})
     request = HTTP::Request.new("POST", "/Api/iam/login", body: body)
     response = call_api_raw(request)
@@ -70,14 +73,15 @@ describe "IAM HTTP Integration" do
     json = JSON.parse(response.body).as_h
     json["error"]?.should_not be_nil
     json["error"].to_s.should contain("CSRF")
-  end
 
-  it "POST /Api/iam/login returns mfa challenge when the account has MFA enabled" do
+    reset_iam_integration_scenario!
+
+    # POST /Api/iam/login returns mfa challenge when the account has MFA enabled
     with_db do |db|
-      account_id = create_test_account(db, mfa_enabled: true)
-      secret = Facet::IAM::TOTP.generate_secret
-      doc_ref = "iam.Account.#{account_id}"
-      Facet::Secrets.set(db, doc_ref, "mfa", secret,
+      mfa_challenge_account_id = create_test_account(db, mfa_enabled: true)
+      mfa_secret = Facet::IAM::TOTP.generate_secret
+      doc_ref = "iam.Account.#{mfa_challenge_account_id}"
+      Facet::Secrets.set(db, doc_ref, "mfa", mfa_secret,
         mode: "sealed", set_by: "system", meta: {"mfa_type" => "totp"})
       Facet::IAM::AuthState.try_advance_totp_step(db, doc_ref, 0_i64)
     end
@@ -93,24 +97,25 @@ describe "IAM HTTP Integration" do
     json["challenge_id"]?.should_not be_nil
     json["challenge_id"].to_s.should_not be_empty
     json["type"].to_s.should eq("totp")
-  end
 
-  it "POST /Api/iam/challenge completes the MFA flow" do
-    secret = Facet::IAM::TOTP.generate_secret
-    account_id = nil
+    reset_iam_integration_scenario!
+
+    # POST /Api/iam/challenge completes the MFA flow
+    challenges_secret = Facet::IAM::TOTP.generate_secret
+    challenge_account_id = nil
     password_version = nil
     with_db do |db|
       uid = create_test_account(db, mfa_enabled: true)
-      account_id = uid
-      doc_ref = "iam.Account.#{account_id}"
-      Facet::Secrets.set(db, doc_ref, "mfa", secret,
+      challenge_account_id = uid
+      doc_ref = "iam.Account.#{challenge_account_id}"
+      Facet::Secrets.set(db, doc_ref, "mfa", challenges_secret,
         mode: "sealed", set_by: "system", meta: {"mfa_type" => "totp"})
       Facet::IAM::AuthState.try_advance_totp_step(db, doc_ref, 0_i64)
       password_version = Facet::IAM::CredentialRevocation.password_version(db, uid)
     end
 
     challenge_id = Facet::Util::ScriptHelpers.ulid
-    uid_val = account_id.as(String)
+    uid_val = challenge_account_id.as(String)
     with_redis do |r|
       r.hset("challenge:#{challenge_id}",
         "account_id", uid_val,
@@ -122,7 +127,7 @@ describe "IAM HTTP Integration" do
       r.expire("challenge:#{challenge_id}", 300)
     end
 
-    code = Facet::IAM::TOTP.generate(secret)
+    code = Facet::IAM::TOTP.generate(challenges_secret)
     body = %({"challenge_id": "#{challenge_id}", "result": "#{code}"})
     headers = HTTP::Headers{"X-Requested-With" => "XMLHttpRequest"}
     request = HTTP::Request.new("POST", "/Api/iam/challenge", headers: headers, body: body)
@@ -134,9 +139,29 @@ describe "IAM HTTP Integration" do
     json["token"].to_s.should_not be_empty
     json["refresh_token"]?.should_not be_nil
     json["refresh_token"].to_s.should_not be_empty
+
+    reset_iam_integration_scenario!
+
+    # POST /Api/iam/login ignores a wrong-typed role hint and cookie flag
+    with_db do |db|
+      create_test_account(db)
+    end
+
+    body = %({"email": "test@example.com", "password": "test-password", "role": 42, "cookie": "yes"})
+    headers = HTTP::Headers{"X-Requested-With" => "XMLHttpRequest"}
+    request = HTTP::Request.new("POST", "/Api/iam/login", headers: headers, body: body)
+    response = call_api(request)
+
+    # `cookie: "yes"` is treated as absent — the default cookie mode
+    # engages, so the tokens ride the Set-Cookie headers, not the body.
+    assert_http_status(response, 200)
+    json = JSON.parse(response.body).as_h
+    json["account"]?.should_not be_nil
+    response.headers["Set-Cookie"]?.should_not be_nil
   end
 
-  it "POST /Api/iam/refresh rotates tokens" do
+  it "rotates and refreshes tokens with session metadata" do
+    # POST /Api/iam/refresh rotates tokens
     refresh_token = nil
     with_db do |db|
       result = create_session_and_refresh_token(db)
@@ -157,9 +182,10 @@ describe "IAM HTTP Integration" do
     json["expires_at"]?.should_not be_nil
     json["expires_at"].as_i.should be > Time.utc.to_unix
     response.headers["Set-Cookie"]?.should_not be_nil
-  end
 
-  it "POST /Api/iam/refresh records the request's user_agent and ip on the session" do
+    reset_iam_integration_scenario!
+
+    # POST /Api/iam/refresh records the request's user_agent and ip on the session
     refresh_token = ""
     session_id = ""
     with_db do |db|
@@ -188,9 +214,10 @@ describe "IAM HTTP Integration" do
     session.should_not be_nil
     session.try(&.user_agent).should eq("Mozilla/5.0 (X11; Linux x86_64) Firefox/128.0")
     session.try(&.ip).should eq("203.0.113.60")
-  end
 
-  it "POST /Api/iam/refresh preserves stored metadata for a server-side refresh" do
+    reset_iam_integration_scenario!
+
+    # POST /Api/iam/refresh preserves stored metadata for a server-side refresh
     refresh_token = ""
     session_id = ""
     with_db do |db|
@@ -220,9 +247,10 @@ describe "IAM HTTP Integration" do
     session.should_not be_nil
     session.try(&.user_agent).should eq("Mozilla/5.0 (X11; Linux x86_64) Firefox/128.0")
     session.try(&.ip).should eq("203.0.113.60")
-  end
 
-  it "POST /Api/iam/refresh keeps a body-mode login refreshable with cookie: false (B-278)" do
+    reset_iam_integration_scenario!
+
+    # POST /Api/iam/refresh keeps a body-mode login refreshable with cookie: false (B-278)
     with_db do |db|
       create_test_account(db)
     end
@@ -248,9 +276,41 @@ describe "IAM HTTP Integration" do
     refresh_json["token"]?.should_not be_nil
     refresh_json["refresh_token"]?.should_not be_nil
     refresh_json["refresh_token"].to_s.should_not eq(refresh_token)
+
+    reset_iam_integration_scenario!
+
+    # POST /Api/iam/refresh treats a wrong-typed body token as absent (401, not 500)
+    body = %({"refresh_token": 42, "role": 42, "cookie": "yes"})
+    headers = HTTP::Headers{"X-Requested-With" => "XMLHttpRequest"}
+    request = HTTP::Request.new("POST", "/Api/iam/refresh", headers: headers, body: body)
+    response = call_api(request)
+
+    # No cookie fallback either — the normal missing-token answer.
+    assert_http_status(response, 401)
+    response.body.should contain("Missing refresh token")
+
+    reset_iam_integration_scenario!
+
+    # POST /Api/iam/refresh ignores wrong-typed role and cookie fields
+    refresh_token = nil
+    with_db do |db|
+      result = create_session_and_refresh_token(db)
+      refresh_token = result[:refresh_token]
+    end
+
+    body = %({"refresh_token": "#{refresh_token}", "role": 42, "cookie": "yes"})
+    headers = HTTP::Headers{"X-Requested-With" => "XMLHttpRequest"}
+    request = HTTP::Request.new("POST", "/Api/iam/refresh", headers: headers, body: body)
+    response = call_api(request)
+
+    # `cookie: "yes"` is treated as absent — the default cookie mode
+    # engages, so the rotated tokens ride the Set-Cookie headers.
+    assert_http_status(response, 200)
+    response.headers["Set-Cookie"]?.should_not be_nil
   end
 
-  it "POST /Api/iam/logout destroys the session" do
+  it "destroys sessions on logout and manages MFA enrolment" do
+    # POST /Api/iam/logout destroys the session
     session_id = nil
     account_id = nil
     with_db do |db|
@@ -278,9 +338,10 @@ describe "IAM HTTP Integration" do
     json["ok"].as_bool.should be_true
 
     Facet::IAM::RedisSession.load(sid_val).should be_nil
-  end
 
-  it "POST /Api/iam/mfa/disable rejects non-admin users" do
+    reset_iam_integration_scenario!
+
+    # POST /Api/iam/mfa/disable rejects non-admin users
     account_id = nil
     with_db do |db|
       account_id = create_test_account(db)
@@ -300,9 +361,10 @@ describe "IAM HTTP Integration" do
 
     assert_http_status(response, 403)
     response.body.should contain("Forbidden")
-  end
 
-  it "POST /Api/iam/mfa/totp/setup returns secret and URI" do
+    reset_iam_integration_scenario!
+
+    # POST /Api/iam/mfa/totp/setup returns secret and URI
     account_id = nil
     with_db do |db|
       account_id = create_test_account(db)
@@ -326,21 +388,22 @@ describe "IAM HTTP Integration" do
     json["secret"].to_s.should_not be_empty
     json["otpauth_uri"]?.should_not be_nil
     json["otpauth_uri"].to_s.should start_with("otpauth://totp/")
-  end
 
-  it "POST /Api/iam/mfa/totp/verify enables MFA" do
+    reset_iam_integration_scenario!
+
+    # POST /Api/iam/mfa/totp/verify enables MFA
     account_id = nil
     secret = nil
     with_db do |db|
-      uid = create_test_account(db)
-      result = Facet::IAM::MFA.setup(db, uid, "test@example.com")
+      verify_uid = create_test_account(db)
+      result = Facet::IAM::MFA.setup(db, verify_uid, "test@example.com")
       case result
       in Facet::IAM::MFA::SetupResult
         secret = result.secret
       in Facet::ServiceError
         raise "MFA setup failed: #{result.message}"
       end
-      account_id = uid
+      account_id = verify_uid
     end
 
     code = Facet::IAM::TOTP.generate(secret.not_nil!)
@@ -362,11 +425,34 @@ describe "IAM HTTP Integration" do
     json["mfa_enabled"].as_bool.should be_true
     # The enrollment response carries the raw backup codes shown once.
     json["backup_codes"].as_a.size.should eq(Facet::IAM::BackupCodes::COUNT)
+
+    reset_iam_integration_scenario!
+
+    # POST /Api/iam/mfa/totp/setup falls back to the account id on a wrong-typed account field
+    account_id = nil
+    with_db do |db|
+      account_id = create_test_account(db)
+    end
+
+    token = me_token(account_id.as(String), "iam.Roles.admin")
+    headers = HTTP::Headers{
+      "X-Requested-With" => "XMLHttpRequest",
+      "Cookie"           => "auth_token=#{token}",
+    }
+    body = %({"account": 42, "password": "test-password"})
+    request = HTTP::Request.new("POST", "/Api/iam/mfa/totp/setup", headers: headers, body: body)
+    response = call_api(request)
+
+    assert_http_status(response, 200)
+    json = JSON.parse(response.body).as_h
+    json["secret"]?.should_not be_nil
+    json["otpauth_uri"]?.should_not be_nil
   end
 
   # ── GET /Api/iam/me ───────────────────────────────────────────────────
 
-  it "GET /Api/iam/me returns account profile, permissions, and expires_at" do
+  it "GET /Api/iam/me returns the profile, 401, and assistant access per role" do
+    # GET /Api/iam/me returns account profile, permissions, and expires_at
     account_id = nil
     with_db do |db|
       account_id = create_test_account(db)
@@ -408,18 +494,20 @@ describe "IAM HTTP Integration" do
     # configured `app_hosting.domains` list so the frontend derives the same
     # default addresses without reading the config file.
     json["app_hosting"].as_a.size.should eq(Facet::Config.instance.app_hosting.domains.size)
-  end
 
-  it "GET /Api/iam/me returns 401 when not authenticated" do
+    reset_iam_integration_scenario!
+
+    # GET /Api/iam/me returns 401 when not authenticated
     request = HTTP::Request.new("GET", "/Api/iam/me")
     response = call_api(request)
 
     # AuthHandler is disabled in test mode, so the route itself checks for
     # the token and returns 401 when extract_account_id returns nil.
     assert_http_status(response, 401)
-  end
 
-  it "GET /Api/iam/me reports assistant access off for a role whose connectivity excludes it" do
+    reset_iam_integration_scenario!
+
+    # GET /Api/iam/me reports assistant access off for a role whose connectivity excludes it
     account_id = nil
     with_db do |db|
       # A role with an explicit empty connectivity list — the browser-only
@@ -456,9 +544,10 @@ describe "IAM HTTP Integration" do
     # resolves in the suite's file tier (config.test.yml) and nothing is
     # pinned — the unconfigured posture the frontend disables on.
     assistant["configured"].as_bool.should be_false
-  end
 
-  it "GET /Api/iam/me reports assistant access on and mirrors the role budget" do
+    reset_iam_integration_scenario!
+
+    # GET /Api/iam/me reports assistant access on and mirrors the role budget
     account_id = nil
     with_db do |db|
       # A custom role carrying the flag and a budget. Created through the
@@ -505,75 +594,8 @@ describe "IAM HTTP Integration" do
   # the JSON cast and answering 500. One example per endpoint pins the
   # normal status for the malformed-input shape.
 
-  it "POST /Api/iam/login ignores a wrong-typed role hint and cookie flag" do
-    with_db do |db|
-      create_test_account(db)
-    end
-
-    body = %({"email": "test@example.com", "password": "test-password", "role": 42, "cookie": "yes"})
-    headers = HTTP::Headers{"X-Requested-With" => "XMLHttpRequest"}
-    request = HTTP::Request.new("POST", "/Api/iam/login", headers: headers, body: body)
-    response = call_api(request)
-
-    # `cookie: "yes"` is treated as absent — the default cookie mode
-    # engages, so the tokens ride the Set-Cookie headers, not the body.
-    assert_http_status(response, 200)
-    json = JSON.parse(response.body).as_h
-    json["account"]?.should_not be_nil
-    response.headers["Set-Cookie"]?.should_not be_nil
-  end
-
-  it "POST /Api/iam/refresh treats a wrong-typed body token as absent (401, not 500)" do
-    body = %({"refresh_token": 42, "role": 42, "cookie": "yes"})
-    headers = HTTP::Headers{"X-Requested-With" => "XMLHttpRequest"}
-    request = HTTP::Request.new("POST", "/Api/iam/refresh", headers: headers, body: body)
-    response = call_api(request)
-
-    # No cookie fallback either — the normal missing-token answer.
-    assert_http_status(response, 401)
-    response.body.should contain("Missing refresh token")
-  end
-
-  it "POST /Api/iam/refresh ignores wrong-typed role and cookie fields" do
-    refresh_token = nil
-    with_db do |db|
-      result = create_session_and_refresh_token(db)
-      refresh_token = result[:refresh_token]
-    end
-
-    body = %({"refresh_token": "#{refresh_token}", "role": 42, "cookie": "yes"})
-    headers = HTTP::Headers{"X-Requested-With" => "XMLHttpRequest"}
-    request = HTTP::Request.new("POST", "/Api/iam/refresh", headers: headers, body: body)
-    response = call_api(request)
-
-    # `cookie: "yes"` is treated as absent — the default cookie mode
-    # engages, so the rotated tokens ride the Set-Cookie headers.
-    assert_http_status(response, 200)
-    response.headers["Set-Cookie"]?.should_not be_nil
-  end
-
-  it "POST /Api/iam/mfa/totp/setup falls back to the account id on a wrong-typed account field" do
-    account_id = nil
-    with_db do |db|
-      account_id = create_test_account(db)
-    end
-
-    token = me_token(account_id.as(String), "iam.Roles.admin")
-    headers = HTTP::Headers{
-      "X-Requested-With" => "XMLHttpRequest",
-      "Cookie"           => "auth_token=#{token}",
-    }
-    body = %({"account": 42, "password": "test-password"})
-    request = HTTP::Request.new("POST", "/Api/iam/mfa/totp/setup", headers: headers, body: body)
-    response = call_api(request)
-
-    assert_http_status(response, 200)
-    json = JSON.parse(response.body).as_h
-    json["secret"]?.should_not be_nil
-    json["otpauth_uri"]?.should_not be_nil
-  end
-
-  it "POST /Api/iam/change-password treats a wrong-typed change_token as absent (401, not 500)" do
+  it "handles password change and reset flows" do
+    # POST /Api/iam/change-password treats a wrong-typed change_token as absent (401, not 500)
     body = %({"change_token": 42, "old_password": "test-password", "new_password": "new-password-123"})
     headers = HTTP::Headers{"X-Requested-With" => "XMLHttpRequest"}
     request = HTTP::Request.new("POST", "/Api/iam/change-password", headers: headers, body: body)
@@ -581,9 +603,10 @@ describe "IAM HTTP Integration" do
 
     # No session either — the normal unauthenticated answer.
     assert_http_status(response, 401)
-  end
 
-  it "POST /Api/iam/change-password tells a retry that the change succeeded when the token was already used" do
+    reset_iam_integration_scenario!
+
+    # POST /Api/iam/change-password tells a retry that the change succeeded when the token was already used
     account_id = with_db do |db|
       create_test_account(db)
     end
@@ -601,9 +624,10 @@ describe "IAM HTTP Integration" do
     assert_http_status(retry_response, 401)
     retry_response.body.should contain("already used")
     retry_response.body.should_not contain("invalid or expired")
-  end
 
-  it "POST /Api/iam/password-reset/confirm ignores a wrong-typed cookie flag (422, not 500)" do
+    reset_iam_integration_scenario!
+
+    # POST /Api/iam/password-reset/confirm ignores a wrong-typed cookie flag (422, not 500)
     # The missing required token answers 422 before anything else — the
     # point is that the wrong-typed `cookie` field does not raise first.
     body = %({"token": 42, "new_password": "new-password-123", "cookie": "yes"})
@@ -613,18 +637,19 @@ describe "IAM HTTP Integration" do
 
     assert_http_status(response, 422)
     response.body.should contain("token")
-  end
 
-  it "POST /Api/iam/password-reset/confirm accepts a roleless invite under the anonymous role (B-120)" do
+    reset_iam_integration_scenario!
+
+    # POST /Api/iam/password-reset/confirm accepts a roleless invite under the anonymous role (B-120)
     token = with_db do |db|
       # The anonymous role is a production seed; the lighter `seed_test_roles`
       # does not create it, so seed the full role set first.
       ensure_seed_roles_with_dependencies(db)
-      account_id = create_test_account(db, email: "invitee@example.com", status: "pending",
+      invite_account_id = create_test_account(db, email: "invitee@example.com", status: "pending",
         roles: [] of String, default_role: nil)
       # A first-invite account holds no `password` slot yet.
-      Facet::Secrets.clear(db, "iam.Account.#{account_id}", "password")
-      mint_reset_token(db, account_id)
+      Facet::Secrets.clear(db, "iam.Account.#{invite_account_id}", "password")
+      mint_reset_token(db, invite_account_id)
     end
 
     body = %({"token": #{token.to_json}, "new_password": "new-password-123", "cookie": false})
@@ -637,13 +662,14 @@ describe "IAM HTTP Integration" do
     json["active_role"].to_s.should eq(Facet::IAM::ANONYMOUS_ROLE_ID)
     json["available_roles"].as_a.should be_empty
     json["token"].to_s.should_not be_empty
-  end
 
-  it "POST /Api/iam/password-reset/confirm records user_agent and ip on the first-credential session" do
+    reset_iam_integration_scenario!
+
+    # POST /Api/iam/password-reset/confirm records user_agent and ip on the first-credential session
     token = with_db do |db|
-      account_id = create_test_account(db, email: "invite-meta-route@example.com", status: "pending")
-      Facet::Secrets.clear(db, "iam.Account.#{account_id}", "password")
-      mint_reset_token(db, account_id)
+      invite_account_id = create_test_account(db, email: "invite-meta-route@example.com", status: "pending")
+      Facet::Secrets.clear(db, "iam.Account.#{invite_account_id}", "password")
+      mint_reset_token(db, invite_account_id)
     end
 
     body = %({"token": #{token.to_json}, "new_password": "new-password-123", "cookie": false})
@@ -676,11 +702,7 @@ describe "IAM HTTP Integration" do
     original_config = Facet::Config.instance
     proxy = RedisProxy.new(original_config.event.url)
     proxied_url = proxy.start
-    Facet::Config.instance = Facet::Config.new(
-      host: original_config.host,
-      base_url: original_config.base_url,
-      artifact_base_url: original_config.artifact_base_url,
-      artifact_grant_secret: original_config.artifact_grant_secret,
+    Facet::Config.instance = original_config.with(
       event: Facet::Event::Config.new(
         url: proxied_url,
         partitions: original_config.event.partitions,
@@ -707,11 +729,9 @@ describe "IAM HTTP Integration" do
   end
 end
 
-# Signs a test access token for the `/Api/iam/me` cookie flow — same
-# construction the happy-path `me` example uses, parameterized on the
-# role claim.
-private def me_token(account_id : String, role : String) : String
-  pem_key = Facet::IAM::TokenEmitter.signing_key
-  payload, _exp = Facet::IAM::JWT.build_access_payload(account_id, "fake-sid", role)
-  Facet::IAM::JWT.sign(payload, pem_key, "facet-1")
+# Re-establishes the per-example contract (empty DB, caches cleared, auth
+# context reset, Redis cleaned) between inlined scenarios.
+private def reset_iam_integration_scenario! : Nil
+  reset_spec_state
+  redis_cleanup
 end

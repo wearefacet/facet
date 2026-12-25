@@ -96,6 +96,7 @@ def with_replication_manager(& : Facet::Replication::Manager ->)
     config: Facet::Config.instance,
     service_id: "repl-refresh-test-#{Facet::Util::ScriptHelpers.ulid.tr("-", "")[0..6]}",
     domain_enabled: ->(_d : String) { true },
+    subscriber_sync_interval: 50.milliseconds,
   )
 
   Facet::Database.with_db do |db|
@@ -174,29 +175,6 @@ def register_replicate_pair_via_api(db, *, on_source_delete : String = "keep")
   res2.should be_a(Facet::Doctype::Create::Result)
 end
 
-# Removes the hr.Employee doctype's `person_full_name` replicate field by
-# updating the definition. Used to test that *removal* of an edge is picked
-# up by the registry refresh.
-#
-# Passes `$force: true` because removing a field on a same-version update
-# is a destructive edit that the same-version guard rejects without it —
-# the test is exercising registry refresh, not the guard.
-def remove_replicate_field_via_api(db)
-  employee_no_replica = %({
-    "$force": true,
-    "doctype": "Employee",
-    "domain": "hr",
-    "schema_version": 1,
-    "aggregate_root": true, "search": "{{ display_name }}",
-    "fields": {
-      "job_title": {"type": "string", "required": true},
-      "person":    {"type": "reference", "doctype": "identity.Person", "required": true}
-    }
-  })
-  res = Facet::Doctype::Update.call(db, "hr.Employee", employee_no_replica, Facet::RBAC::AuthContext.system)
-  res.should be_a(Facet::Doctype::Update::Result)
-end
-
 # ── Specs ───────────────────────────────────────────────────────────────────
 
 describe "Replication registry auto-refresh on doctype mutations" do
@@ -204,12 +182,11 @@ describe "Replication registry auto-refresh on doctype mutations" do
   # early-returns unless `@started` is true, and `Event::Manager.start`
   # needs Redis. When Redis is unreachable, mark the whole block pending
   # rather than failing.
-  redis_available = replication_test_redis_available?
   skip_msg = "requires Redis at #{TEST_REPL_REDIS_URL} (set EVENT_REDIS_URL)"
 
-  describe "create path", tags: %(redis) do
+  describe "create path", tags: ["db", "redis"] do
     it "picks up a new replication edge after Doctype::Create.call" do
-      pending skip_msg unless redis_available
+      pending skip_msg unless replication_test_redis_available?
 
       with_replication_manager do |manager|
         # Before: registry is empty.
@@ -240,9 +217,9 @@ describe "Replication registry auto-refresh on doctype mutations" do
     end
   end
 
-  describe "update path", tags: %(redis) do
+  describe "update path", tags: ["db", "redis"] do
     it "drops a removed replication edge after Doctype::Update.call removes the replicate field" do
-      pending skip_msg unless redis_available
+      pending skip_msg unless replication_test_redis_available?
 
       with_replication_manager do |manager|
         Facet::Database.with_transaction do |db|
@@ -258,7 +235,7 @@ describe "Replication registry auto-refresh on doctype mutations" do
 
         # Update the consumer doctype to drop its replicate field.
         Facet::Database.with_transaction do |db|
-          remove_replicate_field_via_api(db)
+          remove_replicate_field(db)
         end
         Facet::Event::Publisher.flush
 
@@ -278,9 +255,9 @@ describe "Replication registry auto-refresh on doctype mutations" do
     end
   end
 
-  describe "grant path", tags: %(redis) do
+  describe "grant path", tags: ["db", "redis"] do
     it "picks up an edge when the producer domain's grants are patched (no doctype mutation)" do
-      pending skip_msg unless redis_available
+      pending skip_msg unless replication_test_redis_available?
 
       with_replication_manager do |manager|
         # The consumer doctype already carries the replicate field; the
@@ -344,9 +321,9 @@ describe "Replication registry auto-refresh on doctype mutations" do
     end
   end
 
-  describe "publish path", tags: %(redis) do
+  describe "publish path", tags: ["db", "redis"] do
     it "picks up edges from a published draft's target domain" do
-      pending skip_msg unless redis_available
+      pending skip_msg unless replication_test_redis_available?
 
       with_replication_manager do |manager|
         # Build a draft domain whose Employee doctype references

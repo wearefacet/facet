@@ -75,14 +75,19 @@ private def refs_auth(db, perms : Array(JSON::Any)) : Facet::RBAC::AuthContext
   Facet::RBAC::AuthContext.authenticated(account_id, role)
 end
 
-describe Facet::Artifact::Refs do
+private def refs_spec_reset : Nil
+  with_db &.exec(
+    "TRUNCATE mutations, projections, artifact_references, artifact_grants, artifact_owners, artifacts RESTART IDENTITY CASCADE",
+  )
+end
+
+describe Facet::Artifact::Refs, tags: "db" do
   before_each do
-    with_db &.exec(
-      "TRUNCATE mutations, projections, artifact_references, artifact_grants, artifact_owners, artifacts RESTART IDENTITY CASCADE",
-    )
+    refs_spec_reset
   end
 
-  it "lists references with placement, doc_type, and display_name" do
+  it "lists, caps, orders and pages artifact references" do
+    # lists references with placement, doc_type, and display_name
     with_db do |db|
       art = refs_insert_artifact(db)
       owner_doc = Facet::Util::ScriptHelpers.ulid
@@ -103,9 +108,9 @@ describe Facet::Artifact::Refs do
       item.display_name.should eq("The Compactor")
       result.as(Facet::Artifact::Refs::Result).capped.should be_false
     end
-  end
 
-  it "lists every placement of one document as its own row" do
+    # lists every placement of one document as its own row
+    refs_spec_reset
     with_db do |db|
       art = refs_insert_artifact(db)
       owner_doc = Facet::Util::ScriptHelpers.ulid
@@ -122,9 +127,9 @@ describe Facet::Artifact::Refs do
       items.map(&.field).should contain("file")
       items.map(&.field).should contain("body")
     end
-  end
 
-  it "caps at limit and reports capped" do
+    # caps at limit and reports capped
+    refs_spec_reset
     with_db do |db|
       art = refs_insert_artifact(db)
       owner_doc = Facet::Util::ScriptHelpers.ulid
@@ -141,9 +146,9 @@ describe Facet::Artifact::Refs do
       res.items.size.should eq(1)
       res.capped.should be_true
     end
-  end
 
-  it "orders newest reference first within a pair" do
+    # orders newest reference first within a pair
+    refs_spec_reset
     with_db do |db|
       art = refs_insert_artifact(db)
       owner_doc = Facet::Util::ScriptHelpers.ulid
@@ -161,9 +166,9 @@ describe Facet::Artifact::Refs do
       items.first.id.should eq(new_doc)
       items.last.id.should eq(old_doc)
     end
-  end
 
-  it "pages reference pairs and stops at the item limit" do
+    # pages reference pairs and stops at the item limit
+    refs_spec_reset
     with_db do |db|
       art = refs_insert_artifact(db)
       owner_doc = Facet::Util::ScriptHelpers.ulid
@@ -192,9 +197,9 @@ describe Facet::Artifact::Refs do
       second.items.map(&.id).should eq(expected.last(1).map { |pair| pair[1] })
       second.next_cursor.should be_nil
     end
-  end
 
-  it "walks row and pair cursors with stable placement ties and no exact-cap cursor" do
+    # walks row and pair cursors with stable placement ties and no exact-cap cursor
+    refs_spec_reset
     with_db do |db|
       art = refs_insert_artifact(db)
       owner_doc = Facet::Util::ScriptHelpers.ulid
@@ -244,14 +249,15 @@ describe Facet::Artifact::Refs do
     end
   end
 
-  it "answers 404 for an unknown artifact" do
+  it "collapses unknown, tombstoned, ownerless, denied and dead-owner artifacts to 404" do
+    # answers 404 for an unknown artifact
     with_db do |db|
       result = Facet::Artifact::Refs.call(db, Facet::RBAC::AuthContext.system, Facet::Util::ScriptHelpers.ulid)
       result.as(Facet::ServiceError).status.should eq(404)
     end
-  end
 
-  it "answers 404 for a tombstoned artifact" do
+    # answers 404 for a tombstoned artifact
+    refs_spec_reset
     with_db do |db|
       art = refs_insert_artifact(db)
       owner_doc = Facet::Util::ScriptHelpers.ulid
@@ -264,18 +270,18 @@ describe Facet::Artifact::Refs do
       err.status.should eq(404)
       err.message.should contain("(deleted)")
     end
-  end
 
-  it "answers 404 for an ownerless artifact, even for system" do
+    # answers 404 for an ownerless artifact, even for system
+    refs_spec_reset
     with_db do |db|
       art = refs_insert_artifact(db)
 
       result = Facet::Artifact::Refs.call(db, Facet::RBAC::AuthContext.system, art)
       result.as(Facet::ServiceError).status.should eq(404)
     end
-  end
 
-  it "answers 404 for a denied artifact (non-disclosing)" do
+    # answers 404 for a denied artifact (non-disclosing)
+    refs_spec_reset
     with_db do |db|
       art = refs_insert_artifact(db)
       owner_doc = Facet::Util::ScriptHelpers.ulid
@@ -286,9 +292,9 @@ describe Facet::Artifact::Refs do
       result = Facet::Artifact::Refs.call(db, ctx, art)
       result.as(Facet::ServiceError).status.should eq(404)
     end
-  end
 
-  it "answers 404 when every owner document is tombstoned" do
+    # answers 404 when every owner document is tombstoned
+    refs_spec_reset
     with_db do |db|
       art = refs_insert_artifact(db)
       owner_doc = Facet::Util::ScriptHelpers.ulid
@@ -299,9 +305,9 @@ describe Facet::Artifact::Refs do
       result = Facet::Artifact::Refs.call(db, Facet::RBAC::AuthContext.system, art)
       result.as(Facet::ServiceError).status.should eq(404)
     end
-  end
 
-  it "excludes a tombstoned referrer projection" do
+    # excludes a tombstoned referrer projection
+    refs_spec_reset
     with_db do |db|
       art = refs_insert_artifact(db)
       owner_doc = Facet::Util::ScriptHelpers.ulid

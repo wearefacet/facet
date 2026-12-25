@@ -19,11 +19,6 @@ require "../../support/http_helper"
 # Tests run with `AuthHandler` disabled: `call_api` answers as system, and
 # `call_api_as` pins a specific `AuthContext` for the RBAC paths.
 
-private def portable_http_reseed_core(db) : Nil
-  restore_seeded_baseline(db)
-  Facet::Doctype::DefinitionStore.cache.clear
-end
-
 # A small live domain with one doctype — enough for a real export bundle.
 private def portable_http_seed_domain(db, name : String) : Nil
   Facet::Mutation::Client.create(
@@ -147,10 +142,6 @@ private def get_domain_download(job_id : String) : HTTP::Client::Response
   call_api(HTTP::Request.new("GET", "/Api/core/Domain/import_export/#{job_id}/download"))
 end
 
-private def body_json(response : HTTP::Client::Response) : JSON::Any
-  JSON.parse(response.body)
-end
-
 # One `domain_export` job in pending state, exactly as the enqueue route
 # stages it.
 private def seed_pending_domain_export(
@@ -172,28 +163,6 @@ private def seed_pending_domain_export(
   Facet::Jobs::Queries.insert(db, id, Facet::Domain::Portable::ExportJob::KIND, JSON.parse(payload.to_json),
     max_attempts: 1, backoff: [] of Int32, lease_ttl_s: 600)
   id
-end
-
-# Creates one active app.App projection with a required read grant on
-# *target* — the minimal live app fixture the download recheck reads.
-private def create_portable_route_app(db, app_id : String, target : String) : Nil
-  content = JSON::Any.new({
-    "slug"   => JSON::Any.new(app_id),
-    "name"   => JSON::Any.new("Portable Route App"),
-    "status" => JSON::Any.new("active"),
-    "grants" => JSON::Any.new([
-      JSON::Any.new({
-        "target"  => JSON::Any.new(target),
-        "actions" => JSON::Any.new([
-          JSON::Any.new({
-            "name"     => JSON::Any.new("read"),
-            "required" => JSON::Any.new(true),
-          }),
-        ]),
-      }),
-    ]),
-  })
-  Facet::Mutation::Client.create(db, "app", "App", doc_id: app_id, content: content.to_json, actioner_id: "system")
 end
 
 private def portable_caller_auth(
@@ -342,7 +311,7 @@ private def viewer_auth(account_id : String = "iam.Account.viewer") : Facet::RBA
   Facet::RBAC::AuthContext.authenticated(account_id, rbac_role([] of Facet::RBAC::Permission, "domain_nobody"))
 end
 
-describe Facet::Domain::Portable::Routes do
+describe Facet::Domain::Portable::Routes, tags: "db" do
   before_each do
     Facet::Config.reset!
     Facet::Config.instance
@@ -357,7 +326,7 @@ describe Facet::Domain::Portable::Routes do
     it "answers 202 with job_id and status_url and stages a pending job" do
       install_portable_enqueue_only_manager
       with_db do |db|
-        portable_http_reseed_core(db)
+        restore_seeded_baseline(db)
         portable_http_seed_domain(db, "zipexp")
 
         response = post_domain_export("zipexp")
@@ -383,7 +352,7 @@ describe Facet::Domain::Portable::Routes do
     it "answers 404 for an unknown domain" do
       install_portable_enqueue_only_manager
       with_db do |db|
-        portable_http_reseed_core(db)
+        restore_seeded_baseline(db)
 
         request = HTTP::Request.new("POST", "/Api/core/Domain/zipmissing/export",
           headers: HTTP::Headers{"X-Requested-With" => "XMLHttpRequest"})
@@ -396,7 +365,7 @@ describe Facet::Domain::Portable::Routes do
     it "answers 404 (non-disclosing) when the caller lacks read on core.Domain" do
       install_portable_enqueue_only_manager
       with_db do |db|
-        portable_http_reseed_core(db)
+        restore_seeded_baseline(db)
         portable_http_seed_domain(db, "zipden")
 
         request = HTTP::Request.new("POST", "/Api/core/Domain/zipden/export",
@@ -409,7 +378,7 @@ describe Facet::Domain::Portable::Routes do
     it "answers 422 for a draft domain" do
       install_portable_enqueue_only_manager
       with_db do |db|
-        portable_http_reseed_core(db)
+        restore_seeded_baseline(db)
         portable_http_draft_domain(db, "zipdraft")
 
         response = post_domain_export("zipdraft")
@@ -421,7 +390,7 @@ describe Facet::Domain::Portable::Routes do
     it "answers 403 without the CSRF header" do
       install_portable_enqueue_only_manager
       with_db do |db|
-        portable_http_reseed_core(db)
+        restore_seeded_baseline(db)
         portable_http_seed_domain(db, "zipcsrf")
 
         response = post_domain_export("zipcsrf", csrf: false)
@@ -434,7 +403,7 @@ describe Facet::Domain::Portable::Routes do
     it "answers 202, stages an ownerless artifact, and carries the payload" do
       install_portable_enqueue_only_manager
       with_db do |db|
-        portable_http_reseed_core(db)
+        restore_seeded_baseline(db)
         portable_http_seed_domain(db, "zipsrc")
         bytes = portable_http_bundle_zip(db, "zipsrc")
 
@@ -497,7 +466,7 @@ describe Facet::Domain::Portable::Routes do
     it "answers 422 for a bundle carrying document data" do
       install_portable_enqueue_only_manager
       with_db do |db|
-        portable_http_reseed_core(db)
+        restore_seeded_baseline(db)
         portable_http_seed_domain(db, "zipdocs")
         Facet::Mutation::Client.create(
           db, "zipdocs", "Widget",
@@ -516,7 +485,7 @@ describe Facet::Domain::Portable::Routes do
     it "closes tar scratch after a document-data refusal" do
       install_portable_enqueue_only_manager
       with_db do |db|
-        portable_http_reseed_core(db)
+        restore_seeded_baseline(db)
         portable_http_seed_domain(db, "zipdocsclose")
         Facet::Mutation::Client.create(
           db, "zipdocsclose", "Widget",
@@ -537,7 +506,7 @@ describe Facet::Domain::Portable::Routes do
     it "closes tar scratch after a successful import stage" do
       install_portable_enqueue_only_manager
       with_db do |db|
-        portable_http_reseed_core(db)
+        restore_seeded_baseline(db)
         portable_http_seed_domain(db, "ziptarstage")
         bytes = portable_http_bundle_tar_gz(db, "ziptarstage")
         pattern = File.join(Dir.tempdir, "*facet-domain-bundle-extract*")
@@ -552,7 +521,7 @@ describe Facet::Domain::Portable::Routes do
     it "answers 409 when the target exists and merge is off" do
       install_portable_enqueue_only_manager
       with_db do |db|
-        portable_http_reseed_core(db)
+        restore_seeded_baseline(db)
         portable_http_seed_domain(db, "zipconflict")
         portable_http_seed_domain(db, "zipothersrc")
         bytes = portable_http_bundle_zip(db, "zipothersrc")
@@ -566,7 +535,7 @@ describe Facet::Domain::Portable::Routes do
     it "answers 422 for an invalid into name" do
       install_portable_enqueue_only_manager
       with_db do |db|
-        portable_http_reseed_core(db)
+        restore_seeded_baseline(db)
         portable_http_seed_domain(db, "zipnamesrc")
         bytes = portable_http_bundle_zip(db, "zipnamesrc")
 
@@ -579,7 +548,7 @@ describe Facet::Domain::Portable::Routes do
     it "answers 403 when the caller lacks write access and never leaks existence" do
       install_portable_enqueue_only_manager
       with_db do |db|
-        portable_http_reseed_core(db)
+        restore_seeded_baseline(db)
         portable_http_seed_domain(db, "zipwriteden")
         portable_http_seed_domain(db, "zipwriteden2")
         bytes = portable_http_bundle_zip(db, "zipwriteden")
@@ -604,7 +573,7 @@ describe Facet::Domain::Portable::Routes do
     it "answers 403 when the caller lacks create on core.DocType for a fresh import" do
       install_portable_enqueue_only_manager
       with_db do |db|
-        portable_http_reseed_core(db)
+        restore_seeded_baseline(db)
         portable_http_seed_domain(db, "zipauthsrc")
         bytes = portable_http_bundle_zip(db, "zipauthsrc")
 
@@ -626,7 +595,7 @@ describe Facet::Domain::Portable::Routes do
     it "answers 403 when the caller lacks update on core.DocType for a merge import" do
       install_portable_enqueue_only_manager
       with_db do |db|
-        portable_http_reseed_core(db)
+        restore_seeded_baseline(db)
         portable_http_seed_domain(db, "zipauthmsrc")
         portable_http_seed_domain(db, "zipauthmtgt")
         bytes = portable_http_bundle_zip(db, "zipauthmsrc")
@@ -647,7 +616,7 @@ describe Facet::Domain::Portable::Routes do
     it "answers 403 when the caller lacks create on core.DocumentView for a bundled view" do
       install_portable_enqueue_only_manager
       with_db do |db|
-        portable_http_reseed_core(db)
+        restore_seeded_baseline(db)
         portable_http_seed_domain(db, "zipviewsrc")
         Facet::Mutation::Client.create(
           db, "core", "DocumentView",
@@ -669,7 +638,7 @@ describe Facet::Domain::Portable::Routes do
     it "answers 403 when the caller lacks create on core.CollectionView for a bundled view" do
       install_portable_enqueue_only_manager
       with_db do |db|
-        portable_http_reseed_core(db)
+        restore_seeded_baseline(db)
         portable_http_seed_domain(db, "zipcvs")
         Facet::Mutation::Client.create(
           db, "core", "CollectionView",
@@ -695,7 +664,7 @@ describe Facet::Domain::Portable::Routes do
     it "answers 403 when the caller lacks create on iam.RoleTemplate for a bundled template" do
       install_portable_enqueue_only_manager
       with_db do |db|
-        portable_http_reseed_core(db)
+        restore_seeded_baseline(db)
         portable_http_seed_domain(db, "ziptplsrc")
         template_id = "iam.RoleTemplate.zipauthtpl"
         Facet::Mutation::Client.create(
@@ -721,7 +690,7 @@ describe Facet::Domain::Portable::Routes do
     it "answers 403 when the caller lacks update on iam.RoleTemplate for a bundled template" do
       install_portable_enqueue_only_manager
       with_db do |db|
-        portable_http_reseed_core(db)
+        restore_seeded_baseline(db)
         portable_http_seed_domain(db, "ziptplupdsrc")
         template_id = "iam.RoleTemplate.zipupdate_tpl"
         Facet::Mutation::Client.create(
@@ -748,7 +717,7 @@ describe Facet::Domain::Portable::Routes do
     it "answers 403 when the caller is below the role-authority ceiling of a bundled template" do
       install_portable_enqueue_only_manager
       with_db do |db|
-        portable_http_reseed_core(db)
+        restore_seeded_baseline(db)
         portable_http_seed_domain(db, "zipceilsrc")
         template_id = "iam.RoleTemplate.zipceil_tpl"
         Facet::Mutation::Client.create(
@@ -787,7 +756,7 @@ describe Facet::Domain::Portable::Routes do
     it "answers 403 without the CSRF header" do
       install_portable_enqueue_only_manager
       with_db do |db|
-        portable_http_reseed_core(db)
+        restore_seeded_baseline(db)
         portable_http_seed_domain(db, "zipicsrf")
         bytes = portable_http_bundle_zip(db, "zipicsrf")
 
@@ -800,7 +769,7 @@ describe Facet::Domain::Portable::Routes do
   describe "status route" do
     it "reports pending with a null result" do
       with_db do |db|
-        portable_http_reseed_core(db)
+        restore_seeded_baseline(db)
         portable_http_seed_domain(db, "zipst")
         job_id = seed_pending_domain_export(db, "zipst", "system")
 
@@ -815,7 +784,7 @@ describe Facet::Domain::Portable::Routes do
 
     it "answers 404 for an unknown job and for another account's job" do
       with_db do |db|
-        portable_http_reseed_core(db)
+        restore_seeded_baseline(db)
         portable_http_seed_domain(db, "zipst404")
         job_id = seed_pending_domain_export(db, "zipst404", "iam.Account.somebody")
 
@@ -846,7 +815,7 @@ describe Facet::Domain::Portable::Routes do
 
     it "surfaces a failed import's structured details and drops the expected marker" do
       with_db do |db|
-        portable_http_reseed_core(db)
+        restore_seeded_baseline(db)
         portable_http_seed_domain(db, "zipstfail")
 
         payload = {
@@ -887,7 +856,7 @@ describe Facet::Domain::Portable::Routes do
     it "streams the zip for a succeeded export" do
       install_portable_enqueue_only_manager
       with_db do |db|
-        portable_http_reseed_core(db)
+        restore_seeded_baseline(db)
         portable_http_seed_domain(db, "zipdl")
         job_id = seed_pending_domain_export(db, "zipdl", "system")
         run_claimed_domain_job(db, job_id)
@@ -903,7 +872,7 @@ describe Facet::Domain::Portable::Routes do
     it "answers 404 for a pending job, a failed job, and an import job" do
       install_portable_enqueue_only_manager
       with_db do |db|
-        portable_http_reseed_core(db)
+        restore_seeded_baseline(db)
         portable_http_seed_domain(db, "zipdl404")
 
         pending_id = seed_pending_domain_export(db, "zipdl404", "system")
@@ -931,7 +900,7 @@ describe Facet::Domain::Portable::Routes do
     it "binds the download to the job's full caller provenance" do
       install_portable_enqueue_only_manager
       with_db do |db|
-        portable_http_reseed_core(db)
+        restore_seeded_baseline(db)
         portable_http_seed_domain(db, "zipprov")
 
         perms = [permission_json("read", "core.Domain"), permission_json("read", "zipprov.Widget")]
@@ -973,8 +942,8 @@ describe Facet::Domain::Portable::Routes do
         # Same app: allowed. Another app for the same account and role: 404.
         app_id = "zipprov_app"
         other_app_id = "zipprov_other_app"
-        create_portable_route_app(db, app_id, "zipprov.Widget")
-        create_portable_route_app(db, other_app_id, "zipprov.Widget")
+        create_active_app_with_read_grant(db, app_id, "zipprov.Widget", "Portable Route App")
+        create_active_app_with_read_grant(db, other_app_id, "zipprov.Widget", "Portable Route App")
         app_job = seed_pending_domain_export(db, "zipprov", account_id, role_id: role_id, app_id: app_id)
         run_claimed_domain_job(db, app_job)
         app_artifact_id = Facet::Jobs::Queries.find_outcome(db, app_job).not_nil!.result.not_nil!["artifact_id"].as_s
@@ -990,7 +959,7 @@ describe Facet::Domain::Portable::Routes do
     it "rechecks the current read permission at download time" do
       install_portable_enqueue_only_manager
       with_db do |db|
-        portable_http_reseed_core(db)
+        restore_seeded_baseline(db)
         portable_http_seed_domain(db, "zipperm")
 
         role_id = create_test_role(db, "zipperm_role", [permission_json("read", "core.Domain")])
@@ -1013,7 +982,7 @@ describe Facet::Domain::Portable::Routes do
     it "stores the authorization fingerprint and rejects the download when the policy changes" do
       install_portable_enqueue_only_manager
       with_db do |db|
-        portable_http_reseed_core(db)
+        restore_seeded_baseline(db)
         portable_http_seed_domain(db, "zipfp")
 
         role_id = create_test_role(db, "zipfp_role", [
@@ -1046,7 +1015,7 @@ describe Facet::Domain::Portable::Routes do
     it "rejects a succeeded export job result with no authorization fingerprint" do
       install_portable_enqueue_only_manager
       with_db do |db|
-        portable_http_reseed_core(db)
+        restore_seeded_baseline(db)
         portable_http_seed_domain(db, "ziplegacy")
         job_id = seed_pending_domain_export(db, "ziplegacy", "system")
 
@@ -1064,7 +1033,7 @@ describe Facet::Domain::Portable::Routes do
     it "rejects a wait-mode export result with no authorization fingerprint" do
       with_fingerprintless_domain_worker do
         with_db do |db|
-          portable_http_reseed_core(db)
+          restore_seeded_baseline(db)
           portable_http_seed_domain(db, "zipwaitnofp")
 
           response = post_domain_export("zipwaitnofp", "wait=true")
@@ -1085,7 +1054,7 @@ describe Facet::Domain::Portable::Routes do
         nil
       }) do
         with_db do |db|
-          portable_http_reseed_core(db)
+          restore_seeded_baseline(db)
           portable_http_seed_domain(db, "zipwaitfp")
 
           create_test_role(db, "zipwait_fp_role", [
@@ -1105,7 +1074,7 @@ describe Facet::Domain::Portable::Routes do
     it "resolves to the zip bytes when a real worker finishes the export" do
       with_domain_worker do
         with_db do |db|
-          portable_http_reseed_core(db)
+          restore_seeded_baseline(db)
           portable_http_seed_domain(db, "zipwait")
 
           response = post_domain_export("zipwait", "wait=true")
@@ -1124,7 +1093,7 @@ describe Facet::Domain::Portable::Routes do
       # a Real principal over a seeded role exercises the stamp → rebuild seam.
       with_domain_worker do
         with_db do |db|
-          portable_http_reseed_core(db)
+          restore_seeded_baseline(db)
           portable_http_seed_domain(db, "zipreal")
 
           Facet::Mutation::Client.create(
@@ -1156,7 +1125,7 @@ describe Facet::Domain::Portable::Routes do
       account_id = "iam.Account.zipwaitok"
       with_hooked_domain_worker(->(_job : Facet::Jobs::Job) { nil }) do
         with_db do |db|
-          portable_http_reseed_core(db)
+          restore_seeded_baseline(db)
           portable_http_seed_domain(db, "zipwaitok")
 
           role_id = create_test_role(db, "zipwait_ok_role", [permission_json("read", "core.Domain")])
@@ -1181,7 +1150,7 @@ describe Facet::Domain::Portable::Routes do
         nil
       }) do
         with_db do |db|
-          portable_http_reseed_core(db)
+          restore_seeded_baseline(db)
           portable_http_seed_domain(db, "zipwaitacct")
 
           role_id = create_test_role(db, "zipwait_acct_role", [permission_json("read", "core.Domain")])
@@ -1204,7 +1173,7 @@ describe Facet::Domain::Portable::Routes do
         nil
       }) do
         with_db do |db|
-          portable_http_reseed_core(db)
+          restore_seeded_baseline(db)
           portable_http_seed_domain(db, "zipwaitkey")
 
           role_id = create_test_role(db, "zipwait_key_role", [permission_json("read", "core.Domain")])
@@ -1229,7 +1198,7 @@ describe Facet::Domain::Portable::Routes do
         nil
       }) do
         with_db do |db|
-          portable_http_reseed_core(db)
+          restore_seeded_baseline(db)
           portable_http_seed_domain(db, "zipwaitperm")
 
           create_test_role(db, "zipwait_perm_role", [permission_json("read", "core.Domain")])

@@ -49,15 +49,15 @@ describe Facet::HTTP::ListRequest do
   # ── JSON parsing ──────────────────────────────────────────────────
 
   describe ".from_json" do
-    it "uses defaults when body is empty" do
+    it "parses valid requests and pagination errors" do
+      # uses defaults when body is empty
       req = json_request("{}")
       req.page.should eq(1)
       req.items.should eq(100)
       req.filters.should be_empty
       req.sort.should eq(["id"])
-    end
 
-    it "parses a full JSON object" do
+      # parses a full JSON object
       json = %({
         "page": 2,
         "items": 50,
@@ -69,42 +69,39 @@ describe Facet::HTTP::ListRequest do
       req.items.should eq(50)
       req.filters.should eq({"status__eq" => "active", "age__gt" => 18})
       req.sort.should eq(["-created_at", "id"])
-    end
 
-    # Below-range `page` / `items` is the B-169 residual: a present,
-    # well-shaped value below 1 answers 422 — the parser never clamps a
-    # caller error into the first page.
-    it "answers 422 for a body page below 1" do
-      ["0", "-5"].each do |raw|
-        err = LR.from_json(%({"page": #{raw}})).as(Facet::ServiceError)
-        err.status.should eq(422)
-        err.message.should contain("Parameter 'page'")
-      end
-    end
+      # accepts string numbers in JSON
+      req = json_request(%({"page": "2", "items": "50"}))
+      req.page.should eq(2)
+      req.items.should eq(50)
 
-    it "clamps items above 1000 and answers 422 below 1" do
+      # defaults sort to ["id"] when missing
+      req = json_request(%({"page": 1}))
+      req.sort.should eq(["id"])
+
+      # handles empty filters
+      req = json_request(%({"filters": {}}))
+      req.filters.should be_empty
+
+      # Below-range `page` / `items` is the B-169 residual: a present,
+      # well-shaped value below 1 answers 422 — the parser never clamps a
+      # caller error into the first page.
+      # answers 422 for a body page below 1
+      err = LR.from_json(%({"page": 0})).as(Facet::ServiceError)
+      err.status.should eq(422)
+      err.message.should contain("Parameter 'page'")
+
+      err = LR.from_json(%({"page": -5})).as(Facet::ServiceError)
+      err.status.should eq(422)
+      err.message.should contain("Parameter 'page'")
+
+      # clamps items above 1000 and answers 422 below 1
       req = json_request(%({"items": 9999}))
       req.items.should eq(1000)
 
       err = LR.from_json(%({"items": 0})).as(Facet::ServiceError)
       err.status.should eq(422)
       err.message.should contain("Parameter 'items'")
-    end
-
-    it "accepts string numbers in JSON" do
-      req = json_request(%({"page": "2", "items": "50"}))
-      req.page.should eq(2)
-      req.items.should eq(50)
-    end
-
-    it "defaults sort to [\"id\"] when missing" do
-      req = json_request(%({"page": 1}))
-      req.sort.should eq(["id"])
-    end
-
-    it "handles empty filters" do
-      req = json_request(%({"filters": {}}))
-      req.filters.should be_empty
     end
   end
 
@@ -115,141 +112,115 @@ describe Facet::HTTP::ListRequest do
   # ServiceError channel the B-59 body-shape gate uses — never a 500 from
   # `JSON::Any#as_a`.
   describe ".from_json sort/select shape gate" do
-    it "answers 422 when sort is a string" do
-      result = LR.from_json(%({"sort": "name"}))
-      err = result.as(Facet::ServiceError)
+    it "answers 422 for invalid sort/select shapes" do
+      # answers 422 when sort is a string
+      err = LR.from_json(%({"sort": "name"})).as(Facet::ServiceError)
       err.status.should eq(422)
       err.message.should eq("sort must be an array of strings")
-    end
 
-    it "answers 422 when sort holds a non-string element" do
-      result = LR.from_json(%({"sort": ["name", 5]}))
-      result.as(Facet::ServiceError).status.should eq(422)
-    end
+      # answers 422 when sort holds a non-string element
+      LR.from_json(%({"sort": ["name", 5]})).as(Facet::ServiceError).status.should eq(422)
 
-    it "answers 422 when select is a string" do
-      result = LR.from_json(%({"select": "name"}))
-      err = result.as(Facet::ServiceError)
+      # answers 422 when select is a string
+      err = LR.from_json(%({"select": "name"})).as(Facet::ServiceError)
       err.status.should eq(422)
       err.message.should eq("select must be an array of strings")
-    end
 
-    it "answers 422 when select holds a non-string element" do
-      result = LR.from_json(%({"select": ["name", true]}))
-      result.as(Facet::ServiceError).status.should eq(422)
-    end
+      # answers 422 when select holds a non-string element
+      LR.from_json(%({"select": ["name", true]})).as(Facet::ServiceError).status.should eq(422)
 
-    it "surfaces the 422 through .from_request" do
-      result = LR.from_request(ListEnvStub.new(%({"sort": "name"}), ""))
-      result.as(Facet::ServiceError).status.should eq(422)
+      # surfaces the 422 through .from_request
+      LR.from_request(ListEnvStub.new(%({"sort": "name"}), "")).as(Facet::ServiceError).status.should eq(422)
     end
   end
 
   # ── Query-string parsing ──────────────────────────────────────────
 
   describe ".from_query" do
-    it "uses defaults when no params are given" do
-      params = URI::Params.parse("")
-      req = query_request(params)
+    it "parses pagination, sort and filter cases" do
+      # uses defaults when no params are given
+      req = query_request(URI::Params.parse(""))
       req.page.should eq(1)
       req.items.should eq(100)
       req.filters.should be_empty
       req.sort.should eq(["id"])
-    end
 
-    it "parses page, items, and sort" do
-      params = URI::Params.parse("page=3&items=25&sort=-name,id")
-      req = query_request(params)
+      # parses page, items, and sort
+      req = query_request(URI::Params.parse("page=3&items=25&sort=-name,id"))
       req.page.should eq(3)
       req.items.should eq(25)
       req.sort.should eq(["-name", "id"])
-    end
 
-    it "parses repeated sort params" do
-      params = URI::Params.parse("sort=-created_at&sort=id")
-      req = query_request(params)
+      # parses repeated sort params
+      req = query_request(URI::Params.parse("sort=-created_at&sort=id"))
       req.sort.should eq(["-created_at", "id"])
-    end
 
-    it "parses filters with bracket notation" do
-      params = URI::Params.parse("filters[status__eq]=active&filters[age__gt]=18")
-      req = query_request(params)
-      req.filters.should eq({"status__eq" => "active", "age__gt" => "18"})
-    end
-
-    it "decodes a JSON-array filter value into an array" do
-      payload = ["USD 25000", "USD 100000"].to_json
-      params = URI::Params.parse("filters[value__between]=#{payload}")
-      req = query_request(params)
-      req.filters["value__between"].as_a.map(&.as_s).should eq(["USD 25000", "USD 100000"])
-    end
-
-    it "keeps a raw string for a [ value that is not valid JSON" do
-      params = URI::Params.parse("filters[title__eq]=[untitled]")
-      req = query_request(params)
-      req.filters["title__eq"].as_s.should eq("[untitled]")
-    end
-
-    it "keeps scalar filter values as strings (no JSON number decode)" do
-      params = URI::Params.parse("filters[age__gt]=18")
-      req = query_request(params)
-      req.filters["age__gt"].as_s.should eq("18")
-    end
-
-    it "answers 422 for a query page below 1 and clamps items above 1000" do
+      # answers 422 for a query page below 1 and clamps items above 1000
       err = LR.from_query(URI::Params.parse("page=-1&items=2000")).as(Facet::ServiceError)
       err.status.should eq(422)
       err.message.should contain("Parameter 'page'")
 
       req = query_request(URI::Params.parse("items=2000"))
       req.items.should eq(1000)
-    end
 
-    it "defaults sort to [\"id\"] when sort is empty" do
-      params = URI::Params.parse("sort=")
-      req = query_request(params)
+      # defaults sort to ["id"] when sort is empty
+      req = query_request(URI::Params.parse("sort="))
       req.sort.should eq(["id"])
+
+      payload = ["USD 25000", "USD 100000"].to_json
+
+      # parses filters with bracket notation
+      req = query_request(URI::Params.parse("filters[status__eq]=active&filters[age__gt]=18"))
+      req.filters.should eq({"status__eq" => "active", "age__gt" => "18"})
+
+      # decodes a JSON-array filter value into an array
+      req = query_request(URI::Params.parse("filters[value__between]=#{payload}"))
+      req.filters["value__between"].as_a.map(&.as_s).should eq(["USD 25000", "USD 100000"])
+
+      # keeps a raw string for a [ value that is not valid JSON
+      req = query_request(URI::Params.parse("filters[title__eq]=[untitled]"))
+      req.filters["title__eq"].as_s.should eq("[untitled]")
+
+      # keeps scalar filter values as strings (no JSON number decode)
+      req = query_request(URI::Params.parse("filters[age__gt]=18"))
+      req.filters["age__gt"].as_s.should eq("18")
     end
   end
 
   # ── `aggregate` parameter ────────────────────────────────────────
 
   describe "aggregate" do
-    it "is nil by default on .from_json" do
+    it "parses aggregate from JSON and query and affects the ETag" do
+      # is nil by default on .from_json
       req = json_request("{}")
       req.aggregate.should be_nil
-    end
 
-    it "parses aggregate from JSON body" do
+      # parses aggregate from JSON body
       req = json_request(%({"aggregate": "count"}))
       req.aggregate.should eq("count")
-    end
 
-    it "parses aggregate from query string" do
+      # parses aggregate from query string
       params = URI::Params.parse("aggregate=count")
       req = query_request(params)
       req.aggregate.should eq("count")
-    end
 
-    it "treats empty aggregate query value as nil" do
+      # treats empty aggregate query value as nil
       params = URI::Params.parse("aggregate=")
       req = query_request(params)
       req.aggregate.should be_nil
-    end
 
-    # The aggregate value is NOT validated at the ListRequest layer — it is
-    # surfaced verbatim so `Document::List` can reject unknown values with
-    # 422. This keeps the validation single-sourced in the service layer.
-    it "does not reject unknown aggregate values at parse time" do
+      # The aggregate value is NOT validated at the ListRequest layer — it is
+      # surfaced verbatim so `Document::List` can reject unknown values with
+      # 422. This keeps the validation single-sourced in the service layer.
+      # does not reject unknown aggregate values at parse time
       params = URI::Params.parse("aggregate=sum")
       req = query_request(params)
       req.aggregate.should eq("sum")
-    end
 
-    # Critical: a count request and a normal list request with the same
-    # filters must NOT share an ETag. Otherwise a client fetching the data
-    # after a count would get a 304 with no body.
-    it "includes aggregate in to_json so it affects the ETag fingerprint" do
+      # Critical: a count request and a normal list request with the same
+      # filters must NOT share an ETag. Otherwise a client fetching the data
+      # after a count would get a 304 with no body.
+      # includes aggregate in to_json so it affects the ETag fingerprint
       base = query_request(URI::Params.parse("filters[status__eq]=active"))
       count = query_request(URI::Params.parse("filters[status__eq]=active&aggregate=count"))
       base.to_json.should_not eq(count.to_json)
@@ -261,38 +232,36 @@ describe Facet::HTTP::ListRequest do
   # ── `field` parameter ────────────────────────────────────────
 
   describe "field" do
-    it "is nil by default on .from_json" do
+    it "parses field from JSON body and query string" do
+      # is nil by default on .from_json
       req = json_request("{}")
       req.field.should be_nil
-    end
 
-    it "parses field from JSON body" do
+      # parses field from JSON body
       req = json_request(%({"aggregate": "sum", "field": "duration"}))
       req.field.should eq("duration")
-    end
 
-    it "parses field from query string" do
+      # parses field from query string
       params = URI::Params.parse("aggregate=sum&field=duration")
       req = query_request(params)
       req.field.should eq("duration")
-    end
 
-    it "treats empty field query value as nil" do
+      # treats empty field query value as nil
       params = URI::Params.parse("field=")
       req = query_request(params)
       req.field.should be_nil
-    end
 
-    # Mirrors `aggregate`: the parse layer surfaces the value verbatim.
-    # Field existence and numeric type are validated by the service layer.
-    it "does not validate the field name at parse time" do
+      # Mirrors `aggregate`: the parse layer surfaces the value verbatim.
+      # Field existence and numeric type are validated by the service layer.
+      # does not validate the field name at parse time
       params = URI::Params.parse("field=parent.child")
       req = query_request(params)
       req.field.should eq("parent.child")
     end
 
     describe ".from_request merge precedence" do
-      it "prefers the query string over the body" do
+      it "merges query and body field values" do
+        # prefers the query string over the body
         env = ListEnvStub.new(
           body: "{\"aggregate\": \"sum\", \"field\": \"amount\"}",
           query: "aggregate=sum&field=duration",
@@ -300,43 +269,40 @@ describe Facet::HTTP::ListRequest do
         req = LR.from_request(env).as(LR)
         req.aggregate.should eq("sum")
         req.field.should eq("duration")
-      end
 
-      it "falls back to the body when the query omits field" do
+        # falls back to the body when the query omits field
         env = ListEnvStub.new(
           body: "{\"aggregate\": \"sum\", \"field\": \"duration\"}",
           query: "",
         )
         req = LR.from_request(env).as(LR)
         req.field.should eq("duration")
-      end
 
-      it "uses query-only requests when no body is present" do
+        # uses query-only requests when no body is present
         env = ListEnvStub.new(nil, "aggregate=sum&field=duration")
         req = LR.from_request(env).as(LR)
         req.field.should eq("duration")
       end
     end
 
-    # Critical, same as `aggregate`: two sums over different fields must not
-    # share an ETag, so the canonical form (which feeds
-    # `Helpers.list_request_fingerprint`) carries `field` when set.
-    it "includes field in to_json so it affects the ETag fingerprint" do
+    it "includes field in to_json and produces different fingerprints" do
+      # Critical, same as `aggregate`: two sums over different fields must not
+      # share an ETag, so the canonical form (which feeds
+      # `Helpers.list_request_fingerprint`) carries `field` when set.
+      # includes field in to_json so it affects the ETag fingerprint
       sum_a = query_request(URI::Params.parse("filters[status__eq]=active&aggregate=sum&field=duration"))
       sum_b = query_request(URI::Params.parse("filters[status__eq]=active&aggregate=sum&field=amount"))
       sum_a.to_json.should_not eq(sum_b.to_json)
       sum_a.to_json.should contain("\"field\":\"duration\"")
-    end
 
-    it "produces different fingerprints for different field values" do
+      # produces different fingerprints for different field values
       a = query_request(URI::Params.parse("aggregate=sum&field=duration"))
       b = query_request(URI::Params.parse("aggregate=sum&field=amount"))
       Digest::SHA256.hexdigest(a.to_json).should_not eq(Digest::SHA256.hexdigest(b.to_json))
-    end
 
-    # No digest churn for existing clients: a request without `field`
-    # serializes exactly as before.
-    it "omits field from to_json when absent" do
+      # No digest churn for existing clients: a request without `field`
+      # serializes exactly as before.
+      # omits field from to_json when absent
       req = query_request(URI::Params.parse("filters[status__eq]=active"))
       req.to_json.should_not contain("field")
     end
@@ -345,49 +311,44 @@ describe Facet::HTTP::ListRequest do
   # ── `deleted` flag ────────────────────────────────────────────
 
   describe "deleted flag" do
-    it "is false by default on .from_json" do
+    it "parses deleted flags and includes them in the ETag fingerprint" do
+      # is false by default on .from_json
       req = json_request("{}")
       req.include_deleted?.should be_false
-    end
 
-    it "parses deleted=true from JSON body" do
+      # parses deleted=true from JSON body
       req = json_request(%({"deleted": true}))
       req.include_deleted?.should be_true
-    end
 
-    it "parses deleted=true from query string" do
+      # parses deleted=true from query string
       params = URI::Params.parse("deleted=true")
       req = query_request(params)
       req.include_deleted?.should be_true
-    end
 
-    it "stays off for any non-true query value" do
+      # stays off for any non-true query value
       {"", "false", "1", "TRUE"}.each do |value|
         params = URI::Params.parse("deleted=#{value}")
         query_request(params).include_deleted?.should be_false
       end
-    end
 
-    it "prefers the query string over the body" do
+      # prefers the query string over the body
       env = ListEnvStub.new(
         body: "{}",
         query: "deleted=true",
       )
       LR.from_request(env).as(LR).include_deleted?.should be_true
-    end
 
-    it "falls back to the body when the query omits deleted" do
+      # falls back to the body when the query omits deleted
       env = ListEnvStub.new(
         body: "{\"deleted\": true}",
         query: "",
       )
       LR.from_request(env).as(LR).include_deleted?.should be_true
-    end
 
-    # Critical, same as `aggregate` / `field`: the trash listing and the live
-    # listing must never share an ETag. Without the flag the canonical form
-    # serializes exactly as before (no digest churn for existing clients).
-    it "includes deleted in to_json so it affects the ETag fingerprint" do
+      # Critical, same as `aggregate` / `field`: the trash listing and the live
+      # listing must never share an ETag. Without the flag the canonical form
+      # serializes exactly as before (no digest churn for existing clients).
+      # includes deleted in to_json so it affects the ETag fingerprint
       live = query_request(URI::Params.parse("filters[status__eq]=active"))
       trash = query_request(URI::Params.parse("filters[status__eq]=active&deleted=true"))
       live.to_json.should_not eq(trash.to_json)
@@ -399,57 +360,51 @@ describe Facet::HTTP::ListRequest do
   # ── `scope` parameter ─────────────────────────────────────────
 
   describe "scope" do
-    it "is nil by default on .from_json" do
+    it "parses scope and includes it in the ETag fingerprint" do
+      # is nil by default on .from_json
       req = json_request("{}")
       req.scope.should be_nil
-    end
 
-    it "parses scope from JSON body" do
+      # parses scope from JSON body
       req = json_request(%({"scope": "mine"}))
       req.scope.should eq("mine")
-    end
 
-    it "parses scope from query string" do
+      # parses scope from query string
       params = URI::Params.parse("scope=mine")
       req = query_request(params)
       req.scope.should eq("mine")
-    end
 
-    it "treats empty scope query value as nil" do
+      # treats empty scope query value as nil
       params = URI::Params.parse("scope=")
       req = query_request(params)
       req.scope.should be_nil
-    end
 
-    # Same contract as `aggregate` / `field`: the parse layer surfaces the
-    # value verbatim; `Document::List` validates the name against the
-    # doctype's declared scopes (422 on an unknown name).
-    it "does not validate the scope name at parse time" do
+      # Same contract as `aggregate` / `field`: the parse layer surfaces the
+      # value verbatim; `Document::List` validates the name against the
+      # doctype's declared scopes (422 on an unknown name).
+      # does not validate the scope name at parse time
       params = URI::Params.parse("scope=nope")
       req = query_request(params)
       req.scope.should eq("nope")
-    end
 
-    it "prefers the query string over the body" do
+      # prefers the query string over the body
       env = ListEnvStub.new(
         body: "{\"scope\": \"mine\"}",
         query: "scope=team",
       )
       LR.from_request(env).as(LR).scope.should eq("team")
-    end
 
-    it "falls back to the body when the query omits scope" do
+      # falls back to the body when the query omits scope
       env = ListEnvStub.new(
         body: "{\"scope\": \"mine\"}",
         query: "",
       )
       LR.from_request(env).as(LR).scope.should eq("mine")
-    end
 
-    # Critical, same as `aggregate` / `field` / `deleted`: a scoped request
-    # narrows the result set, so a scoped request and its unscoped form
-    # must never share an ETag.
-    it "includes scope in to_json so it affects the ETag fingerprint" do
+      # Critical, same as `aggregate` / `field` / `deleted`: a scoped request
+      # narrows the result set, so a scoped request and its unscoped form
+      # must never share an ETag.
+      # includes scope in to_json so it affects the ETag fingerprint
       unscoped = query_request(URI::Params.parse("filters[status__eq]=active"))
       scoped = query_request(URI::Params.parse("filters[status__eq]=active&scope=mine"))
       unscoped.to_json.should_not eq(scoped.to_json)
@@ -464,28 +419,23 @@ describe Facet::HTTP::ListRequest do
   # gate, any other shape escaped the parser as a 500 (a `JSON::Any` hash
   # access on an array / scalar, or an unrescued `JSON::ParseException`).
   describe ".from_request body-shape gate" do
-    it "answers 422 for a JSON-array body" do
-      result = LR.from_request(ListEnvStub.new("[1]", ""))
-      err = result.as(Facet::ServiceError)
+    it "enforces the request body shape" do
+      # answers 422 for a JSON-array body
+      err = LR.from_request(ListEnvStub.new("[1]", "")).as(Facet::ServiceError)
       err.status.should eq(422)
       err.message.should eq("Body must be a JSON object (got array)")
-    end
 
-    it "answers 422 for a JSON-string body" do
-      result = LR.from_request(ListEnvStub.new(%("x"), ""))
-      err = result.as(Facet::ServiceError)
+      # answers 422 for a JSON-string body
+      err = LR.from_request(ListEnvStub.new(%("x"), "")).as(Facet::ServiceError)
       err.status.should eq(422)
       err.message.should eq("Body must be a JSON object (got string)")
-    end
 
-    it "answers 422 for a body that is not valid JSON" do
-      result = LR.from_request(ListEnvStub.new("=", ""))
-      err = result.as(Facet::ServiceError)
+      # answers 422 for a body that is not valid JSON
+      err = LR.from_request(ListEnvStub.new("=", "")).as(Facet::ServiceError)
       err.status.should eq(422)
       err.message.should contain("Invalid JSON body")
-    end
 
-    it "still parses a valid object body" do
+      # still parses a valid object body
       req = LR.from_request(ListEnvStub.new(%({"page": 2}), "")).as(LR)
       req.page.should eq(2)
     end
@@ -498,68 +448,60 @@ describe Facet::HTTP::ListRequest do
   # shape gate now answers 422 through the same ServiceError channel the
   # B-100 array-shape gate uses; nothing drops.
   describe "sort shape gate" do
-    it "answers 422 naming the entry when a sort entry holds specials" do
-      result = LR.from_json(%({"sort": ["id; DROP", "created_at", "../etc"]}))
-      err = result.as(Facet::ServiceError)
+    it "validates sort entries and surfaces errors through each transport" do
+      # answers 422 naming the entry when a sort entry holds specials
+      err = LR.from_json(%({"sort": ["id; DROP", "created_at", "../etc"]})).as(Facet::ServiceError)
       err.status.should eq(422)
       err.message.should contain("'id; DROP'")
-    end
 
-    it "answers 422 for a bare `-`" do
+      # answers 422 for a bare `-`
       err = LR.from_json(%({"sort": ["-"]})).as(Facet::ServiceError)
       err.status.should eq(422)
       err.message.should contain("'-'")
-    end
 
-    it "answers 422 for an empty string entry" do
+      # answers 422 for an empty string entry
       LR.from_json(%({"sort": [""]})).as(Facet::ServiceError).status.should eq(422)
-    end
 
-    it "answers 422 for uppercase letters, spaces, and specials" do
-      {"CreatedAt", "sort field", "foo@bar"}.each do |entry|
-        err = LR.from_json(%({"sort": ["#{entry}"]})).as(Facet::ServiceError)
-        err.status.should eq(422)
-        err.message.should contain("'#{entry}'")
-      end
-    end
+      # answers 422 for uppercase letters, spaces, and specials
+      err = LR.from_json(%({"sort": ["CreatedAt"]})).as(Facet::ServiceError)
+      err.status.should eq(422)
+      err.message.should contain("'CreatedAt'")
 
-    it "keeps entries inside the shape" do
+      err = LR.from_json(%({"sort": ["sort field"]})).as(Facet::ServiceError)
+      err.status.should eq(422)
+      err.message.should contain("'sort field'")
+
+      err = LR.from_json(%({"sort": ["foo@bar"]})).as(Facet::ServiceError)
+      err.status.should eq(422)
+      err.message.should contain("'foo@bar'")
+
+      # keeps entries inside the shape
       req = json_request(%({"sort": ["my_field", "nested.field"]}))
       req.sort.should eq(["my_field", "nested.field"])
-    end
 
-    it "keeps a leading `-` for descending" do
+      # keeps a leading `-` for descending
       req = json_request(%({"sort": ["-score", "id"]}))
       req.sort.should eq(["-score", "id"])
-    end
 
-    it "defaults an empty sort array to [\"id\"]" do
+      # defaults an empty sort array to ["id"]
       req = json_request(%({"sort": []}))
       req.sort.should eq(["id"])
-    end
 
-    it "surfaces the 422 through .from_request (body)" do
-      result = LR.from_request(ListEnvStub.new(%({"sort": ["Foo!"]}), ""))
-      result.as(Facet::ServiceError).status.should eq(422)
-    end
-
-    it "answers 422 for query-string junk the same way" do
-      # A raw `;` is a query-pair separator (not part of the sort value), so
-      # the junk entry must ride the value URL-encoded.
-      result = LR.from_query(URI::Params.parse("sort=-name,id%3B%20DROP,../etc"))
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(422)
-      err.message.should contain("'id; DROP'")
-    end
-
-    it "surfaces the 422 through .from_request (query)" do
-      result = LR.from_request(ListEnvStub.new(nil, "sort=Foo!"))
-      result.as(Facet::ServiceError).status.should eq(422)
-    end
-
-    it "keeps the [\"id\"] default when sort is absent" do
+      # keeps the ["id"] default when sort is absent
       req = query_request(URI::Params.parse(""))
       req.sort.should eq(["id"])
+
+      # surfaces the 422 through .from_request (body)
+      LR.from_request(ListEnvStub.new(%({"sort": ["Foo!"]}), "")).as(Facet::ServiceError).status.should eq(422)
+
+      # answers 422 for query-string junk the same way
+      # A raw `;` is a query-pair separator, so the junk entry must be URL-encoded.
+      err = LR.from_query(URI::Params.parse("sort=-name,id%3B%20DROP,../etc")).as(Facet::ServiceError)
+      err.status.should eq(422)
+      err.message.should contain("'id; DROP'")
+
+      # surfaces the 422 through .from_request (query)
+      LR.from_request(ListEnvStub.new(nil, "sort=Foo!")).as(Facet::ServiceError).status.should eq(422)
     end
   end
 
@@ -572,149 +514,136 @@ describe Facet::HTTP::ListRequest do
   # fails: the above-MAX_ITEMS clamp stays, an empty query value keeps the
   # default, and JSON `null` keeps the default.
   describe "page/items integer gate" do
-    it "answers 422 naming 'items' when body items is a non-numeric string" do
+    it "validates JSON and query integers and keeps valid values working" do
+      # answers 422 naming 'items' when body items is a non-numeric string
       err = LR.from_json(%({"items": "abc"})).as(Facet::ServiceError)
       err.status.should eq(422)
       err.message.should contain("Parameter 'items'")
-    end
 
-    it "answers 422 naming 'page' when body page is a non-numeric string" do
+      # answers 422 naming 'page' when body page is a non-numeric string
       err = LR.from_json(%({"page": "abc"})).as(Facet::ServiceError)
       err.status.should eq(422)
       err.message.should contain("Parameter 'page'")
-    end
 
-    it "answers 422 for a wrong-typed body page (bool, array, object)" do
-      bodies = [%({"page": true}), %({"page": [1]}), %({"page": {"n": 1}})]
-      bodies.each do |body|
-        err = LR.from_json(body).as(Facet::ServiceError)
-        err.status.should eq(422)
-        err.message.should contain("Parameter 'page'")
-      end
-    end
+      # answers 422 for a wrong-typed body page (bool, array, object)
+      err = LR.from_json(%({"page": true})).as(Facet::ServiceError)
+      err.status.should eq(422)
+      err.message.should contain("Parameter 'page'")
 
-    it "answers 422 for a wrong-typed body items (bool, array, object)" do
-      bodies = [%({"items": false}), %({"items": ["5"]}), %({"items": []})]
-      bodies.each do |body|
-        err = LR.from_json(body).as(Facet::ServiceError)
-        err.status.should eq(422)
-        err.message.should contain("Parameter 'items'")
-      end
-    end
+      err = LR.from_json(%({"page": [1]})).as(Facet::ServiceError)
+      err.status.should eq(422)
+      err.message.should contain("Parameter 'page'")
 
-    # Pinned: JSON `null` meant "use the default" before the gate, and it
-    # still does — only a wrong-typed non-null value is an error.
-    it "keeps the default for JSON null page and items" do
-      req = json_request(%({"page": null, "items": null}))
-      req.page.should eq(1)
-      req.items.should eq(100)
-    end
+      err = LR.from_json(%({"page": {"n": 1}})).as(Facet::ServiceError)
+      err.status.should eq(422)
+      err.message.should contain("Parameter 'page'")
 
-    # Pinned: numeric strings parsed before the gate and still parse.
-    it "keeps numeric strings in the body accepted" do
-      req = json_request(%({"page": "3", "items": "25"}))
-      req.page.should eq(3)
-      req.items.should eq(25)
-    end
+      # answers 422 for a wrong-typed body items (bool, array, object)
+      err = LR.from_json(%({"items": false})).as(Facet::ServiceError)
+      err.status.should eq(422)
+      err.message.should contain("Parameter 'items'")
 
-    # Pinned: extract_int truncates a JSON number with a fraction.
-    it "keeps a JSON number with a fraction accepted (truncated)" do
-      req = json_request(%({"items": 25.9}))
-      req.items.should eq(25)
-    end
+      err = LR.from_json(%({"items": ["5"]})).as(Facet::ServiceError)
+      err.status.should eq(422)
+      err.message.should contain("Parameter 'items'")
 
-    # A JSON number outside the Int32 range used to raise OverflowError
-    # past the parser — a 500. It now joins the same 422 channel as every
-    # other unconvertible shape, matching the query path (a huge numeric
-    # string fails String#to_i? there the same way).
-    it "answers 422 for a body page outside the Int32 range" do
+      err = LR.from_json(%({"items": []})).as(Facet::ServiceError)
+      err.status.should eq(422)
+      err.message.should contain("Parameter 'items'")
+
+      # A JSON number outside the Int32 range used to raise OverflowError
+      # past the parser — a 500. It now joins the same 422 channel as every
+      # other unconvertible shape, matching the query path (a huge numeric
+      # string fails String#to_i? there the same way).
+      # answers 422 for a body page outside the Int32 range
       err = LR.from_json(%({"page": 1099511627776})).as(Facet::ServiceError)
       err.status.should eq(422)
       err.message.should contain("Parameter 'page'")
-    end
 
-    it "answers 422 for a body items outside the Int32 range" do
+      # answers 422 for a body items outside the Int32 range
       err = LR.from_json(%({"items": 1099511627776})).as(Facet::ServiceError)
       err.status.should eq(422)
       err.message.should contain("Parameter 'items'")
-    end
 
-    it "answers 422 for a body float outside the Int32 range" do
+      # answers 422 for a body float outside the Int32 range
       err = LR.from_json(%({"items": 1e40})).as(Facet::ServiceError)
       err.status.should eq(422)
       err.message.should contain("Parameter 'items'")
-    end
 
-    it "answers 422 for a huge numeric string in the body (query-path parity)" do
+      # answers 422 for a huge numeric string in the body (query-path parity)
       err = LR.from_json(%({"items": "1099511627776"})).as(Facet::ServiceError)
       err.status.should eq(422)
       err.message.should contain("Parameter 'items'")
-    end
 
-    it "answers 422 for a huge query value" do
-      err = LR.from_query(URI::Params.parse("items=1099511627776")).as(Facet::ServiceError)
-      err.status.should eq(422)
-      err.message.should contain("Parameter 'items'")
-    end
+      # Pinned: JSON `null` meant "use the default" before the gate, and it
+      # still does — only a wrong-typed non-null value is an error.
+      # keeps the default for JSON null page and items
+      req = json_request(%({"page": null, "items": null}))
+      req.page.should eq(1)
+      req.items.should eq(100)
 
-    # Boundary: Int32::MAX itself fits — items clamps, page keeps the value.
-    it "keeps the Int32 boundary accepted (clamped, not errored)" do
+      # Pinned: numeric strings parsed before the gate and still parse.
+      # keeps numeric strings in the body accepted
+      req = json_request(%({"page": "3", "items": "25"}))
+      req.page.should eq(3)
+      req.items.should eq(25)
+
+      # Pinned: extract_int truncates a JSON number with a fraction.
+      # keeps a JSON number with a fraction accepted (truncated)
+      req = json_request(%({"items": 25.9}))
+      req.items.should eq(25)
+
+      # Boundary: Int32::MAX itself fits — items clamps, page keeps the value.
+      # keeps the Int32 boundary accepted (clamped, not errored)
       req = json_request(%({"items": 2147483647}))
       req.items.should eq(1000)
 
       req = json_request(%({"page": 2147483647}))
       req.page.should eq(2147483647)
-    end
 
-    it "answers 422 naming 'items' when query items is not an integer" do
+      # answers 422 for a huge query value
+      err = LR.from_query(URI::Params.parse("items=1099511627776")).as(Facet::ServiceError)
+      err.status.should eq(422)
+      err.message.should contain("Parameter 'items'")
+
+      # answers 422 naming 'items' when query items is not an integer
       err = LR.from_query(URI::Params.parse("items=abc")).as(Facet::ServiceError)
       err.status.should eq(422)
       err.message.should contain("Parameter 'items'")
-    end
 
-    it "answers 422 naming 'page' when query page is not an integer" do
+      # answers 422 naming 'page' when query page is not an integer
       err = LR.from_query(URI::Params.parse("page=abc")).as(Facet::ServiceError)
       err.status.should eq(422)
       err.message.should contain("Parameter 'page'")
-    end
 
-    it "answers 422 for query values that are not integer text" do
-      ["page=3.5", "items=1_0", "items=12ab"].each do |qs|
-        err = LR.from_query(URI::Params.parse(qs)).as(Facet::ServiceError)
-        err.status.should eq(422)
-      end
-    end
+      # answers 422 for query values that are not integer text
+      LR.from_query(URI::Params.parse("page=3.5")).as(Facet::ServiceError).status.should eq(422)
+      LR.from_query(URI::Params.parse("items=1_0")).as(Facet::ServiceError).status.should eq(422)
+      LR.from_query(URI::Params.parse("items=12ab")).as(Facet::ServiceError).status.should eq(422)
 
-    # Pinned: String#to_i? skips surrounding whitespace, so an encoded
-    # " 2 " parsed before the gate and still parses.
-    it "keeps a query value with surrounding whitespace accepted" do
+      # Pinned: String#to_i? skips surrounding whitespace, so an encoded
+      # " 2 " parsed before the gate and still parses.
+      # keeps a query value with surrounding whitespace accepted
       req = query_request(URI::Params.parse("page=%202%20"))
       req.page.should eq(2)
-    end
 
-    # Empty query values are the "not given" form — they keep the default.
-    it "keeps the default for an empty query page and items" do
+      # Empty query values are the "not given" form — they keep the default.
+      # keeps the default for an empty query page and items
       req = query_request(URI::Params.parse("page=&items="))
       req.page.should eq(1)
       req.items.should eq(100)
-    end
 
-    it "surfaces the query 422 through .from_request" do
-      result = LR.from_request(ListEnvStub.new(nil, "items=abc"))
-      err = result.as(Facet::ServiceError)
+      # surfaces the query 422 through .from_request
+      err = LR.from_request(ListEnvStub.new(nil, "items=abc")).as(Facet::ServiceError)
       err.status.should eq(422)
       err.message.should contain("Parameter 'items'")
-    end
 
-    it "surfaces the body 422 through .from_request" do
-      result = LR.from_request(ListEnvStub.new(%({"items": "abc"}), ""))
-      err = result.as(Facet::ServiceError)
+      # surfaces the body 422 through .from_request
+      err = LR.from_request(ListEnvStub.new(%({"items": "abc"}), "")).as(Facet::ServiceError)
       err.status.should eq(422)
       err.message.should contain("Parameter 'items'")
-    end
 
-    # Regression: valid page, items, and sort still parse on both transports.
-    it "keeps valid page, items, and sort working" do
+      # Regression: valid page, items, and sort still parse on both transports.
       req = query_request(URI::Params.parse("page=2&items=50&sort=-updated_at"))
       req.page.should eq(2)
       req.items.should eq(50)
@@ -724,11 +653,9 @@ describe Facet::HTTP::ListRequest do
       req.page.should eq(2)
       req.items.should eq(50)
       req.sort.should eq(["-updated_at"])
-    end
 
-    # Regression: the above-MAX_ITEMS clamp is not an error; a below-1
-    # value now is (the B-169 residual).
-    it "keeps the above-MAX_ITEMS clamp and errors below 1" do
+      # Regression: the above-MAX_ITEMS clamp is not an error; a below-1
+      # value now is (the B-169 residual).
       req = query_request(URI::Params.parse("items=2000"))
       req.items.should eq(1000)
 

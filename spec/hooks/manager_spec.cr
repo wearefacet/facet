@@ -10,7 +10,7 @@ require "../../src/mutation/client"
 require "../../src/rbac"
 
 module Facet::Hooks
-  describe Manager do
+  describe Manager, tags: ["db", "redis"] do
     # ── Singleton accessor ────────────────────────────────────────────
 
     it ".instance / .instance= installs a process-wide singleton" do
@@ -89,30 +89,32 @@ module Facet::Hooks
     it "registry read rebuilds when the staleness bound expires (fanout lost)" do
       with_db do |db|
         restore_seeded_baseline(db)
-        mgr = Manager.new(
-          config: Facet::Config.instance,
-          service_id: "test-ttl",
-          event_manager: StubEventManager.new,
-        )
-        # Build the registry fresh (no hooks yet — the snapshot stamp
-        # starts here).
-        mgr.build(db)
-        mgr.registry.stale?.should be_false
-
-        # A hook lands in the DB while Redis is down: no fanout fires,
-        # so `mark_registry_stale` never runs.
-        upsert_domain_with_hooks(db, "sales", [
-          {"id": "h-ttl", "kind": "event", "script": "local e={} function e.on_event(ctx) end return e", "source": {"domain": "accountancy", "doc_type": "Contract"}},
-        ])
-
         with_cache_ttl(1) do
-          # Inside the bound the stale snapshot still serves.
-          mgr.registry.hooks_for("accountancy.Contract").should be_empty
+          clock = SpecCacheClock.new
+          with_cache_clock(clock) do
+            mgr = Manager.new(
+              config: Facet::Config.instance,
+              service_id: "test-ttl",
+              event_manager: StubEventManager.new,
+            )
+            # Build the registry fresh (no hooks yet — the snapshot stamp
+            # starts here).
+            mgr.build(db)
+            mgr.registry.stale?.should be_false
 
-          # Past the bound the next read rebuilds from the DB and the
-          # hook resolves without any invalidation.
-          assert_eventually(timeout: 4.0, interval: 0.05) do
-            !mgr.registry.hooks_for("accountancy.Contract").empty?
+            # A hook lands in the DB while Redis is down: no fanout fires,
+            # so `mark_registry_stale` never runs.
+            upsert_domain_with_hooks(db, "sales", [
+              {"id": "h-ttl", "kind": "event", "script": "local e={} function e.on_event(ctx) end return e", "source": {"domain": "accountancy", "doc_type": "Contract"}},
+            ])
+
+            # Inside the bound the stale snapshot still serves.
+            mgr.registry.hooks_for("accountancy.Contract").should be_empty
+
+            # Past the bound the next read rebuilds from the DB and the
+            # hook resolves without any invalidation.
+            clock.advance(2.seconds)
+            mgr.registry.hooks_for("accountancy.Contract").should_not be_empty
           end
         end
       end
@@ -350,24 +352,3 @@ end
 # Helper: writes a hooks array onto a `core.Domain` document, bypassing
 # the authoring gate (the focus here is lifecycle, not authoring — which
 # `authoring_gate_spec.cr` exercises).
-private def upsert_domain_with_hooks(db, owning_domain, hooks_array : Array)
-  exists = db.query_one?(
-    "SELECT 1 FROM projections WHERE domain='core' AND doc_type='Domain' AND id=$1 AND deleted_at IS NULL",
-    owning_domain,
-    as: Int32,
-  )
-  body = {"hooks" => hooks_array}.to_json
-  if exists.nil?
-    Facet::Mutation::Client.create(
-      db, "core", "Domain",
-      doc_id: owning_domain,
-      content: body,
-      actioner_id: "system:test",
-    )
-  else
-    Facet::Mutation::Client.update(
-      db, "core", "Domain", owning_domain,
-      diff_json: %({"set": [{"path": ["hooks"], "value": #{hooks_array.to_json}}]}),
-    )
-  end
-end

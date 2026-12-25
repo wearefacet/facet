@@ -15,11 +15,11 @@ private def cluster_lock_define_branch(db, domain, root, children) : Nil
     %("child#{index}": {"doctype": "#{child}", "collection": true})
   end.join(",")
   root_body = %({"doctype": "#{root}", "domain": "#{domain}", "aggregate_root": true, "search": "{{ name }}", "fields": {"name": {"type": "string"}}, "children": {#{child_definitions}}})
-  expect_create_success(Facet::Document::Create.call(db, "core", "DocType", root_body, Facet::RBAC::AuthContext.system))
+  create_doctype_service(db, root_body)
 
   children.each do |child|
     child_body = %({"doctype": "#{child}", "domain": "#{domain}", "member_of": "#{root}", "fields": {"label": {"type": "string"}}})
-    expect_create_success(Facet::Document::Create.call(db, "core", "DocType", child_body, Facet::RBAC::AuthContext.system))
+    create_doctype_service(db, child_body)
   end
 end
 
@@ -132,10 +132,9 @@ private def cluster_lock_expect_locked(db : DB::Connection, domain : String, row
   end
 end
 
-describe "Audit::Rollback cluster locking" do
+describe "Audit::Rollback cluster locking", tags: "db" do
   it "uses one root-first order for concurrent clusters with shared ancestors" do
-    with_temp_doctype("clusterlock") do |db, domain, _root|
-      ensure_domain(db, domain)
+    with_temp_domain_doctype("clusterlock") do |db, domain, _root|
       fixture = cluster_lock_fixture(db, domain)
       locker_pool = db_open
       locker = locker_pool.checkout

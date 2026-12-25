@@ -83,17 +83,16 @@ module Facet::Doctype
   describe "core.Comment seed" do
     dir = File.join(SEEDS_DIR, "core.Comment")
 
-    it "parses as a DoctypeDefinition" do
+    it "declares the sidecar fields, mine scope, search template and script" do
+      # parses as a DoctypeDefinition
       defn = try_parse_seed(dir)
       defn.should_not be_nil
-    end
 
-    it "is flagged sidecar: true" do
+      # is flagged sidecar: true
       defn = try_parse_seed(dir).not_nil!
       defn.sidecar.should be_true
-    end
 
-    it "has a target field of type reference, required, read_only, no default" do
+      # has a target field of type reference, required, read_only, no default
       defn = try_parse_seed(dir).not_nil!
       target = defn.fields["target"]?
       target.should_not be_nil
@@ -101,17 +100,15 @@ module Facet::Doctype
       target.not_nil!.required.should be_true
       target.not_nil!.read_only?.should be_true
       target.not_nil!.default.should be_nil
-    end
 
-    it "has a body field of type longtext, required" do
+      # has a body field of type longtext, required
       defn = try_parse_seed(dir).not_nil!
       body = defn.fields["body"]?
       body.should_not be_nil
       body.not_nil!.type.not_nil!.type_name.should eq("longtext")
       body.not_nil!.required.should be_true
-    end
 
-    it "has an author field of type reference to iam.Account, read_only, not required" do
+      # has an author field of type reference to iam.Account, read_only, not required
       defn = try_parse_seed(dir).not_nil!
       author = defn.fields["author"]?
       author.should_not be_nil
@@ -119,21 +116,18 @@ module Facet::Doctype
       author.not_nil!.qualified_doctype.should eq("iam.Account")
       author.not_nil!.read_only?.should be_true
       author.not_nil!.required.should be_false
-    end
 
-    it "declares a mine named scope resolving to author: $self" do
+      # declares a mine named scope resolving to author: $self
       defn = try_parse_seed(dir).not_nil!
       scope = defn.scopes["mine"]?
       scope.should_not be_nil
       scope.not_nil!.where.should eq({"author" => "$self"})
-    end
 
-    it "declares a search template on the body" do
+      # declares a search template on the body
       defn = try_parse_seed(dir).not_nil!
       defn.search.should eq("{{ body }}")
-    end
 
-    it "ships a script.lua with a create hook" do
+      # ships a script.lua with a create hook
       File.exists?(File.join(dir, "script.lua")).should be_true
       script = File.read(File.join(dir, "script.lua"))
       script.should contain("export.create")
@@ -144,23 +138,23 @@ module Facet::Doctype
   describe "core.DocType seed" do
     dir = File.join(SEEDS_DIR, "core.DocType")
 
-    it "parses as a DoctypeDefinition" do
+    it "parses and declares its search corpus template" do
+      # parses as a DoctypeDefinition
       defn = try_parse_seed(dir)
       defn.should_not be_nil
-    end
 
-    # The reference picker's search rides the generic `search` filter. A
-    # missing template yields an empty corpus, so every term matches
-    # nothing (run-24 finding B-78). The template reads the `content`
-    # namespace: `domain` / `doctype` are identity keys, not declared
-    # fields, so a bare `{{ domain }}` renders empty over the row's
-    # content (`Templating::Context` binds declared fields only). The
-    # corpus carries the display label first (so the human name finds the
-    # doctype) and the qualified id after (so the identity form still
-    # matches). The fallback rides a `{% if %}` block: Crinja's `or`
-    # operator yields a Bool, and the blank node is truthy to filters —
-    # only the `{% if %}` branch takes the absent-label path.
-    it "declares a search corpus over label, domain, and doctype" do
+      # The reference picker's search rides the generic `search` filter. A
+      # missing template yields an empty corpus, so every term matches
+      # nothing (run-24 finding B-78). The template reads the `content`
+      # namespace: `domain` / `doctype` are identity keys, not declared
+      # fields, so a bare `{{ domain }}` renders empty over the row's
+      # content (`Templating::Context` binds declared fields only). The
+      # corpus carries the display label first (so the human name finds the
+      # doctype) and the qualified id after (so the identity form still
+      # matches). The fallback rides a `{% if %}` block: Crinja's `or`
+      # operator yields a Bool, and the blank node is truthy to filters —
+      # only the `{% if %}` branch takes the absent-label path.
+      # declares a search corpus over label, domain, and doctype
       defn = try_parse_seed(dir).not_nil!
       defn.search.should eq(
         "{% if content.label %}{{ content.label }} {% endif %}{{ content.domain }}.{{ content.doctype }}"
@@ -169,7 +163,8 @@ module Facet::Doctype
   end
 
   describe "Seed data validity" do
-    it "all seed directories have parseable JSON definition files" do
+    it "validates seed definition and documents files, schemas and scripts" do
+      # all seed directories have parseable JSON definition files
       seed_dirs.each do |dir|
         dir_name = File.basename(dir)
         defn_path = definition_file(dir)
@@ -184,9 +179,8 @@ module Facet::Doctype
           parsed.as_h?.should_not be_nil, "#{dir_name}: definition file must be a JSON object"
         end
       end
-    end
 
-    it "parses as DoctypeDefinition where supported (skips known unregistered types)" do
+      # parses as DoctypeDefinition where supported (skips known unregistered types)
       seed_dirs.each do |dir|
         dir_name = File.basename(dir)
         defn = try_parse_seed(dir)
@@ -197,9 +191,8 @@ module Facet::Doctype
         defn.schema_version.should be >= 1, "#{dir_name}: schema_version (#{defn.schema_version}) < 1"
         defn.schema_version.should be <= 9999, "#{dir_name}: schema_version (#{defn.schema_version}) > 9999"
       end
-    end
 
-    it "passes schema-level validation for all parseable seed definitions" do
+      # passes schema-level validation for all parseable seed definitions
       seed_dirs.each do |dir|
         dir_name = File.basename(dir)
         defn = try_parse_seed(dir)
@@ -223,9 +216,8 @@ module Facet::Doctype
         errors = Validation.validate(defn)
         errors.should be_empty, "#{dir_name} validation errors: #{errors.join("; ")}"
       end
-    end
 
-    it "has no migration entries on schema_version 1 seeds" do
+      # has no migration entries on schema_version 1 seeds
       seed_dirs.each do |dir|
         dir_name = File.basename(dir)
         defn = try_parse_seed(dir)
@@ -235,9 +227,8 @@ module Facet::Doctype
           defn.migrations.should be_empty, "#{dir_name}: schema_version is 1 but migrations are present"
         end
       end
-    end
 
-    it "has no YAML 1.1 boolean-coerced keys (e.g. 'on' → true)" do
+      # has no YAML 1.1 boolean-coerced keys (e.g. 'on' → true)
       seed_dirs.each do |dir|
         dir_name = File.basename(dir)
 
@@ -252,9 +243,8 @@ module Facet::Doctype
           end
         end
       end
-    end
 
-    it "has valid documents file (array of objects with id)" do
+      # has valid documents file (array of objects with id)
       seed_dirs.each do |dir|
         docs_path = documents_file(dir)
         dir_name = File.basename(dir)
@@ -279,9 +269,8 @@ module Facet::Doctype
           doc["id"].as_s?.should_not be_nil, "#{dir_name}: document at index #{i} 'id' must be a string"
         end
       end
-    end
 
-    it "passes ScriptValidator when a .lua script is present" do
+      # passes ScriptValidator when a .lua script is present
       seed_dirs.each do |dir|
         script_path = File.join(dir, "script.lua")
         dir_name = File.basename(dir)

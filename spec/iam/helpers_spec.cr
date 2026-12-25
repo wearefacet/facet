@@ -214,7 +214,7 @@ describe "Facet::IAM::Helpers.link_validity_text" do
   end
 end
 
-describe "Facet::IAM::Helpers account finders" do
+describe "Facet::IAM::Helpers account finders", tags: "db" do
   it "reads a missing account status as empty, not active" do
     with_db do |db|
       account_id = "iam_account_no_status"
@@ -241,7 +241,7 @@ describe "Facet::IAM::Helpers account finders" do
   end
 end
 
-describe "Facet::IAM::Helpers.find_role_content" do
+describe "Facet::IAM::Helpers.find_role_content", tags: "db" do
   it "refuses a bare role name — only the qualified projection id resolves" do
     with_db do |db|
       ex = expect_raises(ArgumentError, /iam\.Roles\./) do
@@ -276,7 +276,7 @@ describe "Facet::IAM::Helpers.find_role_content" do
   end
 end
 
-describe "Facet::IAM::Helpers pool-safe denial audit" do
+describe "Facet::IAM::Helpers pool-safe denial audit", tags: "db" do
   after_each do
     init_suite_database_pool
   end

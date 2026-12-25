@@ -15,7 +15,8 @@ private def receive_mcp_session_signal(channel : Channel(Nil), label : String) :
 end
 
 describe "MCP::Dispatch session semaphore eviction" do
-  it "removes idle entries after many sequential session ids" do
+  it "evicts idle sessions, tracks active users and waiters, and recovers after exceptions" do
+    # removes idle entries after many sequential session ids
     50.times do |i|
       sid = "sequential-#{i}"
       Facet::MCP::Dispatch.with_session_slot(sid) { }
@@ -23,9 +24,7 @@ describe "MCP::Dispatch session semaphore eviction" do
     end
 
     Facet::MCP::Dispatch.semaphore_count.should eq(0)
-  end
-
-  it "keeps an entry while users and waiters are active" do
+    # keeps an entry while users and waiters are active
     cap = Facet::Config.instance.mcp.max_concurrency_per_sid
     sid = "active-waiters-#{Random::Secure.hex(8)}"
     entered = Channel(Nil).new(cap)
@@ -70,9 +69,7 @@ describe "MCP::Dispatch session semaphore eviction" do
     waiter_release.send(nil)
     (cap + 1).times { receive_mcp_session_signal(done, "session users") }
     Facet::MCP::Dispatch.semaphore_counts(sid).should be_nil
-  end
-
-  it "releases every slot after an exception" do
+    # releases every slot after an exception
     cap = Facet::Config.instance.mcp.max_concurrency_per_sid
     sid = "exception-#{Random::Secure.hex(8)}"
 
@@ -98,9 +95,7 @@ describe "MCP::Dispatch session semaphore eviction" do
     cap.times { release.send(nil) }
     cap.times { receive_mcp_session_signal(done, "users after an exception") }
     Facet::MCP::Dispatch.semaphore_counts(sid).should be_nil
-  end
-
-  it "creates a fresh usable semaphore after eviction" do
+    # creates a fresh usable semaphore after eviction
     cap = Facet::Config.instance.mcp.max_concurrency_per_sid
     sid = "reuse-#{Random::Secure.hex(8)}"
     Facet::MCP::Dispatch.with_session_slot(sid) { }
@@ -124,9 +119,7 @@ describe "MCP::Dispatch session semaphore eviction" do
     cap.times { release.send(nil) }
     cap.times { receive_mcp_session_signal(done, "reused session users") }
     Facet::MCP::Dispatch.semaphore_counts(sid).should be_nil
-  end
-
-  it "keeps counts and slots correct during concurrent cycles" do
+    # keeps counts and slots correct during concurrent cycles
     cap = Facet::Config.instance.mcp.max_concurrency_per_sid
     sid = "cycles-#{Random::Secure.hex(8)}"
     workers = 8

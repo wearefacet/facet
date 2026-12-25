@@ -6,6 +6,7 @@ require "pg"
 require "../database"
 require "../doctype/doctype_definition"
 require "../doctype/definition_store"
+require "../doctype/collection_view_title_template"
 require "../util/filter_set"
 require "./filter_compiler"
 require "../validation_error"
@@ -153,6 +154,29 @@ module Facet
         when Doctype::DoctypeDefinition
           errors = validate(config, surface, defn)
           errors + unknown_key_errors(config, surface, defn)
+        else
+          [] of ValidationError
+        end
+      end
+
+      # Extracts the calendar title template from a `core.CollectionView`
+      # `config` value and validates it against the parent doctype's
+      # definition. Returns an empty array when there is nothing to check (no
+      # calendar config or no template) or when the parent definition cannot
+      # be resolved.
+      def self.title_template_errors(
+        db : DB::Connection,
+        parent_id : String?,
+        config : JSON::Any?,
+      ) : Array(ValidationError)
+        return [] of ValidationError unless parent_id
+
+        template = config.try(&.dig?("calendar", "title_template")).try(&.as_s?)
+        return [] of ValidationError unless template
+
+        case defn = Doctype::DefinitionStore.fetch!(db, parent_id)
+        when Doctype::DoctypeDefinition
+          Doctype::CollectionView::TitleTemplate.validate(template, defn)
         else
           [] of ValidationError
         end

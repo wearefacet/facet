@@ -103,7 +103,7 @@ def stored_mime(db, app_id, path) : String
   db.query_one("SELECT mime_type FROM artifacts WHERE id = $1", artifact_id, as: String)
 end
 
-describe "app hosting dispatch" do
+describe "app hosting dispatch", tags: "db" do
   before_each do
     with_db { |db| seed_app_doctypes(db) }
     Facet::App::Hosting::HostCache.reset
@@ -260,12 +260,10 @@ describe "app hosting dispatch" do
     # touch the database, and the swapped config carries no database section.
     Facet::App::Hosting::HostCache.app_for_host("warm-#{unique_suffix}.example.com")
     original = Facet::Config.instance
-    Facet::Config.instance = Facet::Config.new(
+    Facet::Config.instance = original.with(
       host: "facet.localhost:3443",
       base_url: "facet.localhost:3443",
       artifact_base_url: "artifacts.localhost:3444",
-      artifact_grant_secret: "test-secret",
-      cache: Facet::Config::CacheConfig.new(staleness_ttl_s: 0),
     )
     begin
       resp = get_with_host("/Healthcheck", "localhost:3000")
@@ -305,14 +303,7 @@ describe "app hosting dispatch" do
     original = Facet::Config.instance
     yaml = YAML.parse(%({"app_hosting": {"domains": ["https://*.apps.example.test"]}}))
     app_hosting = Facet::App::Address.parse_config(yaml["app_hosting"]?)
-    Facet::Config.instance = Facet::Config.new(
-      host: original.host,
-      base_url: original.base_url,
-      artifact_base_url: original.artifact_base_url,
-      artifact_grant_secret: original.artifact_grant_secret,
-      cache: Facet::Config::CacheConfig.new(staleness_ttl_s: 0),
-      app_hosting: app_hosting,
-    )
+    Facet::Config.instance = original.with(app_hosting: app_hosting)
     begin
       host = "nope-#{unique_suffix}.apps.example.test"
 
@@ -404,32 +395,34 @@ describe "app hosting dispatch" do
     # bound so the currency hydration they trigger cannot fire a rebuild
     # (with_cache_ttl re-stamps the registry at entry).
     with_cache_ttl(3) do
-      with_db do |db|
-        # Warm the cache under the one-second bound: `create_hosted_app`
-        # ends with a `HostCache.reset`, so the read below rebuilds and
-        # stamps the snapshot here.
-        create_hosted_app(db, warm_host, {"index.html" => INDEX_HTML.to_slice})
-        Facet::App::Hosting::HostCache.app_for_host(warm_host).should_not be_nil
+      clock = SpecCacheClock.new
+      with_cache_clock(clock) do
+        with_db do |db|
+          # Warm the cache under the bound: `create_hosted_app`
+          # ends with a `HostCache.reset`, so the read below rebuilds and
+          # stamps the snapshot here.
+          create_hosted_app(db, warm_host, {"index.html" => INDEX_HTML.to_slice})
+          Facet::App::Hosting::HostCache.app_for_host(warm_host).should_not be_nil
 
-        # A second app claims its host while Redis is down: no fanout
-        # fires, so `mark_stale` never runs. Raw document create — the
-        # helper's trailing cache reset would stand in for the lost
-        # fanout and defeat the test.
-        app_result = Facet::Document::Create.call(
-          db, "app", "App",
-          %({"slug": "lost-#{suffix}", "name": "Lost App", "status": "active", "host": "#{late_host}"}),
-          Facet::RBAC::AuthContext.system,
-        )
-        expect_create_success(app_result)
-      end
+          # A second app claims its host while Redis is down: no fanout
+          # fires, so `mark_stale` never runs. Raw document create — the
+          # helper's trailing cache reset would stand in for the lost
+          # fanout and defeat the test.
+          app_result = Facet::Document::Create.call(
+            db, "app", "App",
+            %({"slug": "lost-#{suffix}", "name": "Lost App", "status": "active", "host": "#{late_host}"}),
+            Facet::RBAC::AuthContext.system,
+          )
+          expect_create_success(app_result)
+        end
 
-      # Inside the bound the warm snapshot still serves.
-      Facet::App::Hosting::HostCache.app_for_host(late_host).should be_nil
+        # Inside the bound the warm snapshot still serves.
+        Facet::App::Hosting::HostCache.app_for_host(late_host).should be_nil
 
-      # Past the bound the next read rebuilds from the DB and the host
-      # resolves without any invalidation.
-      assert_eventually(timeout: 8.0, interval: 0.05) do
-        !Facet::App::Hosting::HostCache.app_for_host(late_host).nil?
+        # Past the bound the next read rebuilds from the DB and the host
+        # resolves without any invalidation.
+        clock.advance(4.seconds)
+        Facet::App::Hosting::HostCache.app_for_host(late_host).should_not be_nil
       end
     end
   end
@@ -451,7 +444,7 @@ describe "app hosting dispatch" do
   end
 end
 
-describe "HostAsk endpoint (Caddy on-demand TLS)" do
+describe "HostAsk endpoint (Caddy on-demand TLS)", tags: "db" do
   before_each do
     with_db { |db| seed_app_doctypes(db) }
     Facet::App::Hosting::HostCache.reset

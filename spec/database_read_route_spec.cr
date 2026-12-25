@@ -23,7 +23,7 @@ describe "Facet::Database read routing" do
     Facet::Database.route_read(Fiber.current, nil).should eq({:rw, :no_replica})
   end
 
-  it "routes to rw with in_tx when the fiber holds a read-write connection" do
+  it "routes to rw with in_tx when the fiber holds a read-write connection", tags: "db" do
     wm = healthy_watermark
     Facet::Database.with_db(:read_write) do |_db|
       Facet::Database.route_read(Fiber.current, wm).should eq({:rw, :in_tx})

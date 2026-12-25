@@ -11,6 +11,7 @@ require "../http/body_limit"
 require "../rbac"
 require "../rbac/write_enforcer"
 require "../jobs/queries"
+require "../jobs/route_support"
 require "../artifact/store"
 require "../artifact/uploader"
 require "../util/projections"
@@ -78,6 +79,7 @@ module Facet
     # sha256 and the archive's own signature. `--allow-unsigned` exists
     # on the CLI only.
     module Routes
+      extend Jobs::RouteSupport
       Log = ::Log.for("facet.package.routes")
 
       # The job kinds whose status the concern's route serves — one
@@ -145,7 +147,7 @@ module Facet
         auth = HTTP::Helpers.auth_context(env)
 
         if gate_error = static_pre_gate_denied?(env, auth, templates: false)
-          return error(env, gate_error.status, gate_error.message)
+          return error(env, gate_error)
         end
 
         begin
@@ -211,7 +213,7 @@ module Facet
         auth = HTTP::Helpers.auth_context(env)
 
         if gate_error = static_pre_gate_denied?(env, auth, templates: false)
-          return error(env, gate_error.status, gate_error.message)
+          return error(env, gate_error)
         end
 
         name = env.params.url["name"]
@@ -244,24 +246,24 @@ module Facet
         return error(env, 422, "Package install is not available in preview mode") if auth.preview?
 
         if gate_error = static_pre_gate_denied?(env, auth)
-          return error(env, gate_error.status, gate_error.message)
+          return error(env, gate_error)
         end
 
         prepared = prepare_archive(env)
-        return error(env, prepared.status, prepared.message) if prepared.is_a?(ServiceError)
+        return error(env, prepared) if prepared.is_a?(ServiceError)
 
         begin
           if gate_error = roles_gate(env, auth, prepared.params.roles)
-            return error(env, gate_error.status, gate_error.message)
+            return error(env, gate_error)
           end
 
           if gate_error = app_gate(env, auth, prepared.envelope)
-            return error(env, gate_error.status, gate_error.message)
+            return error(env, gate_error)
           end
 
           plan = Database.with_db { |db| Install.plan(db, prepared.envelope, into: prepared.params.into, roles: prepared.params.roles, caller: auth) }
           if plan.is_a?(ServiceError)
-            return error(env, plan.status, plan.message)
+            return error(env, plan)
           end
 
           Facet::HTTP::Helpers.write_json(env, 200, plan_body(prepared.envelope, plan))
@@ -287,24 +289,24 @@ module Facet
         return error(env, 422, "Package install is not available in preview mode") if auth.preview?
 
         if gate_error = static_pre_gate_denied?(env, auth)
-          return error(env, gate_error.status, gate_error.message)
+          return error(env, gate_error)
         end
 
         prepared = prepare_archive(env)
-        return error(env, prepared.status, prepared.message) if prepared.is_a?(ServiceError)
+        return error(env, prepared) if prepared.is_a?(ServiceError)
 
         begin
           if gate_error = roles_gate(env, auth, prepared.params.roles)
-            return error(env, gate_error.status, gate_error.message)
+            return error(env, gate_error)
           end
 
           if gate_error = app_gate(env, auth, prepared.envelope)
-            return error(env, gate_error.status, gate_error.message)
+            return error(env, gate_error)
           end
 
           plan = Database.with_db { |db| Install.plan(db, prepared.envelope, into: prepared.params.into, roles: prepared.params.roles, caller: auth) }
           if plan.is_a?(ServiceError)
-            return error(env, plan.status, plan.message)
+            return error(env, plan)
           end
 
           manifest = prepared.envelope.manifest
@@ -348,11 +350,11 @@ module Facet
         return error(env, 422, "Package upgrade is not available in preview mode") if auth.preview?
 
         if gate_error = upgrade_pre_gate_denied?(auth)
-          return error(env, gate_error.status, gate_error.message)
+          return error(env, gate_error)
         end
 
         prepared = prepare_upgrade_archive(env, env.params.url["name"])
-        return error(env, prepared.status, prepared.message) if prepared.is_a?(ServiceError)
+        return error(env, prepared) if prepared.is_a?(ServiceError)
 
         begin
           envelope = prepared.envelope
@@ -361,14 +363,14 @@ module Facet
                installed = Records.find(db, envelope.manifest.name)
                installed ? Upgrade.authorization_error(db, envelope, installed, auth) : nil
              end
-            return error(env, gate_error.status, gate_error.message)
+            return error(env, gate_error)
           end
 
           allow_partial = env.params.query["allow_partial"]? == "true"
 
           plan = Database.with_db { |db| Upgrade.plan(db, envelope) }
           if plan.is_a?(ServiceError)
-            return error(env, plan.status, plan.message)
+            return error(env, plan)
           end
 
           if env.params.query["dry_run"]? == "true"
@@ -426,7 +428,7 @@ module Facet
         name = env.params.url["name"]
 
         if gate_error = Database.with_db(:read_only) { |db| uninstall_pre_gate_denied?(db, auth) }
-          return error(env, gate_error.status, gate_error.message)
+          return error(env, gate_error)
         end
 
         installed = Database.with_db(:read_only) { |db| Records.find(db, name) }
@@ -434,15 +436,15 @@ module Facet
         return error(env, 409, "Package '#{name}' is already uninstalled") if installed.status == "uninstalled"
 
         if gate_error = Database.with_db(:read_only) { |db| uninstall_app_gate_denied?(db, auth, installed) }
-          return error(env, gate_error.status, gate_error.message)
+          return error(env, gate_error)
         end
 
         if gate_error = Database.with_db(:read_only) { |db| Uninstall.open_draft_refusal(db, installed) }
-          return error(env, gate_error.status, gate_error.message)
+          return error(env, gate_error)
         end
 
         if gate_error = Database.with_db(:read_only) { |db| Uninstall.dependents_refusal(db, installed) }
-          return error(env, gate_error.status, gate_error.message)
+          return error(env, gate_error)
         end
 
         job_id = enqueue_job(UninstallJob::KIND, uninstall_payload(auth, name))
@@ -481,24 +483,6 @@ module Facet
           result:  result,
           details: details,
         })
-      end
-
-      # Splits the stored job result into the caller-facing `result` and
-      # the `details` list. The `expected` marker and the embedded
-      # `details` array are internal — a client that saw the marker could
-      # forge a `422` mapping, and the array already answers under its
-      # own key.
-      private def self.split_result(result : JSON::Any?) : {JSON::Any?, JSON::Any?}
-        hash = result.try(&.as_h?)
-        return {result, nil} unless hash && hash.has_key?("expected")
-
-        hash.delete("expected")
-        details = hash.delete("details")
-        # Nothing but the marker and the details were stored — no
-        # caller-facing result remains.
-        return {nil, details} if hash.empty?
-
-        {JSON.parse(hash.to_json), details}
       end
 
       # ── Gates and parsing ───────────────────────────────────────────
@@ -794,7 +778,10 @@ module Facet
       # the spooled path and the request params, or a `ServiceError` (the
       # temp file is deleted on every refusal).
       private def self.spool_upload_archive(env) : Tuple(String, RequestParams) | ServiceError
-        spooled = spool_upload(env)
+        spooled = spool_upload(
+          env, max_bytes: Config.instance.packages.max_bytes,
+          prefix: "facet-package-upload", operation: "Package install",
+        )
         return spooled if spooled.is_a?(ServiceError)
         path = spooled.path
 
@@ -849,7 +836,10 @@ module Facet
           return fetched if fetched.is_a?(ServiceError)
           path = fetched
         else
-          spooled = spool_upload(env)
+          spooled = spool_upload(
+            env, max_bytes: Config.instance.packages.max_bytes,
+            prefix: "facet-package-upload", operation: "Package install",
+          )
           return spooled if spooled.is_a?(ServiceError)
           path = spooled.path
 
@@ -904,72 +894,6 @@ module Facet
         end
       end
 
-      # Spools the request body to a temp file. `413` when the upload
-      # exceeds `packages.max_bytes` — the package concern's own cap, so
-      # a registry of large packages never lifts the artifact cap.
-      # The cap is checked per chunk, before the whole body ever sits in
-      # memory.
-      #
-      # Once the cap is crossed the body is drained and discarded up to a
-      # hard ceiling before the 413 is written. Answering while the
-      # client is still writing makes the edge (Caddy) see a half-read
-      # upstream exchange and report 502 instead of relaying the 413 —
-      # the drain keeps the status reliable. A body past the hard ceiling
-      # is not drained: the connection closes and the caller reads a
-      # transport error, which is the correct signal for an upload far
-      # past the cap.
-      private def self.spool_upload(env) : Spooled | ServiceError
-        max_bytes = Config.instance.packages.max_bytes
-        hard_ceiling = max_bytes * 2
-
-        io = env.request.body
-        return ServiceError.new(422, "Package install requires a request body") if io.nil?
-        body = io
-
-        path = File.tempname("facet-package-upload")
-        begin
-          spooled = spool_body(body, path, max_bytes, hard_ceiling)
-          # The spooled bytes die with the request unless the caller took
-          # ownership (the Spooled result): both cap refusals and any
-          # mid-spool failure delete the temp file.
-          File.delete?(path) unless spooled.is_a?(Spooled)
-          spooled
-        rescue ex
-          File.delete?(path)
-          raise ex
-        end
-      end
-
-      # The per-chunk spool loop behind `spool_upload`. `413` once the
-      # body passes `max_bytes` — past the hard ceiling without draining,
-      # otherwise after the drain (the caller deletes the spooled file on
-      # both refusals, and on any exception the spool raises).
-      private def self.spool_body(body : IO, path : String, max_bytes : Int64, hard_ceiling : Int64) : Spooled | ServiceError
-        total = 0_i64
-        over_cap = false
-        File.open(path, "wb") do |f|
-          buf = Bytes.new(65_536)
-          loop do
-            read = body.read(buf)
-            break if read == 0
-            total += read
-            if total > max_bytes
-              over_cap = true
-              return ServiceError.new(413, "Upload exceeds the maximum allowed size (#{max_bytes} bytes)") if total > hard_ceiling
-              next
-            end
-            f.write(buf[0, read])
-          end
-        end
-
-        if over_cap
-          return ServiceError.new(413, "Upload exceeds the maximum allowed size (#{max_bytes} bytes)")
-        end
-
-        Spooled.new(path: path, size: total)
-      end
-
-      private record Spooled, path : String, size : Int64
       private record RequestParams, into : Hash(String, String), roles : Array(String), registry_source : {name: String, version: String}? = nil do
         def with_source(name : String, version : String) : RequestParams
           RequestParams.new(into, roles, {name: name, version: version})
@@ -1110,39 +1034,6 @@ module Facet
         return nil unless job.payload.as_h?.try(&.["account_id"]?.try(&.as_s?)) == HTTP::Helpers.auth_context(env).account_id
 
         job
-      end
-
-      # Enqueues through the jobs manager when the subsystem is up (the
-      # manager inserts the row and wakes the running worker when one
-      # exists) and falls back to a direct row insert in enqueue-only
-      # mode — in test contexts without a manager the job row must still
-      # exist, because the status route reads it. `max_attempts: 1`: a
-      # job runs once, the caller fixes the input and submits again.
-      private def self.enqueue_job(kind : String, payload : JSON::Any) : String
-        lease_ttl_s = Config.instance.jobs.long_lease_ttl_s
-
-        if mgr = Jobs::Manager.instance
-          mgr.enqueue(kind, payload,
-            max_attempts: 1,
-            backoff: [] of Int32,
-            lease_ttl_s: lease_ttl_s,
-          )
-        else
-          Database.with_db do |db|
-            id = Util::ScriptHelpers.ulid
-            Jobs::Queries.insert(
-              db, id, kind, payload,
-              max_attempts: 1,
-              backoff: [] of Int32,
-              lease_ttl_s: lease_ttl_s,
-            )
-            id
-          end
-        end
-      end
-
-      private def self.error(env, status : Int32, message : String) : String
-        Facet::HTTP::Helpers.error_response(env, status, message)
       end
     end
   end

@@ -11,12 +11,6 @@ HTTPTest.init
 
 # Performs a GET with arbitrary request headers — mirrors the helper in
 # `etag_spec.cr` for `If-None-Match` revalidation.
-private def get_with_headers(path : String, headers : Hash(String, String) = {} of String => String) : HTTP::Client::Response
-  h = HTTP::Headers.new
-  headers.each { |k, v| h[k] = v }
-  request = HTTP::Request.new("GET", path, headers: h)
-  call_api(request)
-end
 
 # Seeds a doctype whose definition declares one named scope (`emea`) over a
 # scalar field, plus an integer field for the aggregate case.
@@ -44,10 +38,16 @@ private def create_region_doc(region : String, amount : Int32) : String
   create_doc_id_http("scopetest", "Region", %({"region": "#{region}", "amount": #{amount}}))
 end
 
-describe "HTTP scope parameter" do
+private def scope_reset_for_scenario : Nil
+  reset_spec_state
+  seed_scope_doctype
+end
+
+describe "HTTP scope parameter", tags: "db" do
   before_each { seed_scope_doctype }
 
-  it "narrows the list to the scope's rows" do
+  it "narrows and aggregates scoped rows" do
+    # narrows the list to the scope's rows
     create_region_doc("emea", 10)
     create_region_doc("emea", 20)
     create_region_doc("apac", 40)
@@ -58,9 +58,9 @@ describe "HTTP scope parameter" do
     rows = body["data"].as_a
     rows.size.should eq(2)
     rows.all? { |r| r["data"]["region"].as_s == "emea" }.should be_true
-  end
 
-  it "composes scope with a field aggregate" do
+    # composes scope with a field aggregate
+    scope_reset_for_scenario
     create_region_doc("emea", 10)
     create_region_doc("emea", 20)
     create_region_doc("apac", 40)
@@ -72,16 +72,17 @@ describe "HTTP scope parameter" do
     body["meta"]["count"].as_i.should eq(2)
   end
 
-  it "answers 422 for an unknown scope name" do
+  it "rejects unknown scopes and keeps unscoped lists intact" do
+    # answers 422 for an unknown scope name
     create_region_doc("emea", 10)
 
     resp = list_documents_http("scopetest", "Region", "scope=nope")
     assert_http_status(resp, 422)
     body = parse_body(resp)
     body["error"].as_s.should contain("Unknown scope")
-  end
 
-  it "keeps the unscoped list intact when scope is absent" do
+    # keeps the unscoped list intact when scope is absent
+    scope_reset_for_scenario
     create_region_doc("emea", 10)
     create_region_doc("apac", 40)
 
@@ -90,7 +91,8 @@ describe "HTTP scope parameter" do
     parse_body(resp)["data"].as_a.size.should eq(2)
   end
 
-  it "uses a distinct ETag for a scoped request" do
+  it "uses a distinct ETag and accepts scope through the QUERY body" do
+    # uses a distinct ETag for a scoped request
     create_region_doc("emea", 10)
     create_region_doc("apac", 40)
 
@@ -109,9 +111,9 @@ describe "HTTP scope parameter" do
     miss = get_with_headers("/Api/scopetest/Region?scope=emea", {"If-None-Match" => unscoped.headers["ETag"]})
     assert_http_status(miss, 200)
     miss.body.size.should be > 0
-  end
 
-  it "accepts scope through the QUERY body" do
+    # accepts scope through the QUERY body
+    scope_reset_for_scenario
     create_region_doc("emea", 10)
     create_region_doc("apac", 40)
 

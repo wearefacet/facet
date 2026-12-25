@@ -54,7 +54,7 @@ private def post_webhook(auth_context : Facet::RBAC::AuthContext) : HTTP::Client
 end
 
 module Facet
-  describe "POST /Api/core/Webhook — authoring connectivity gate (B-188)" do
+  describe "POST /Api/core/Webhook — authoring connectivity gate (B-188)", tags: "db" do
     around_each do |example|
       with_fake_resolver({"receiver.test" => ["93.184.216.34"]}) do
         example.run
@@ -76,7 +76,8 @@ module Facet
       end
     end
 
-    it "refuses a role without the webhook channel, naming the channel (422)" do
+    it "refuses a role without the webhook channel and creates one when the role carries it" do
+      # refuses a role without the webhook channel, naming the channel (422)
       with_db do |db|
         ctx = channel_gate_actor(db, "wh-gate-off@example.com", "wh_gate_off", ["api"])
 
@@ -90,9 +91,15 @@ module Facet
         full.should contain("webhook")
         full.should contain("connectivity")
       end
-    end
 
-    it "creates the webhook when the role carries the channel (201)" do
+      # creates the webhook when the role carries the channel (201)
+      reset_spec_state
+      with_db do |db|
+        ensure_seed_roles_with_dependencies(db)
+        Facet::Doctype::Seed.ensure_doctype(db, "iam", "LoginEvent")
+        Facet::Doctype::DefinitionStore.cache.clear
+        seed_webhook_source(db)
+      end
       with_db do |db|
         ctx = channel_gate_actor(db, "wh-gate-on@example.com", "wh_gate_on", ["mcp", "webhook", "api", "assistant"])
 

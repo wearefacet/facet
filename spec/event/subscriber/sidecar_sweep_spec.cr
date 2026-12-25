@@ -37,57 +37,14 @@ end
 # Registers an aggregate-root host doctype in `host_domain` that declares a
 # single `sidecars` entry named `comments`, pointing at `core.Comment` via
 # the `target` reference column. Returns nothing.
-def register_sweep_host_doctype(host_domain : String, host_doctype : String) : Nil
-  with_db do |db|
-    ensure_domain(db, host_domain)
-    body = %({
-      "doctype": "#{host_doctype}",
-      "domain": "#{host_domain}",
-      "aggregate_root": true, "search": "{{ display_name }}",
-      "fields": {
-        "name": { "type": "string" }
-      },
-      "sidecars": {
-        "comments": { "doctype": "core.Comment", "column": "target" }
-      }
-    })
-    Facet::Doctype::DefinitionStore.cache.clear
-    result = Facet::Document::Create.call(db, "core", "DocType", body, Facet::RBAC::AuthContext.system)
-    raise "host doctype create failed: #{result}" unless result.is_a?(Facet::Document::Create::Result)
-  end
-end
 
 # Creates a host document and returns its id.
-def create_sweep_host(host_domain : String, host_doctype : String, name : String) : String
-  with_db do |db|
-    doc_id = Facet::Util::ScriptHelpers.ulid
-    Facet::Mutation::Client.create(
-      db, host_domain, host_doctype,
-      doc_id: doc_id,
-      content: %({"name": #{name.to_json}}),
-      actioner_id: "system",
-    )
-    doc_id
-  end
-end
 
 # Creates a sidecar `core.Comment` record pointing at the given host id
 # through the `target` reference. Uses `Mutation::Client.create` with a
 # pre-qualified `target` (set directly — the route-owned `target` path is
 # exercised by the HTTP integration specs; here we just need a sidecar row
 # attached to a host).
-def create_sweep_comment(host_qualified : String, body : String) : String
-  with_db do |db|
-    comment_id = Facet::Util::ScriptHelpers.ulid
-    Facet::Mutation::Client.create(
-      db, "core", "Comment",
-      doc_id: comment_id,
-      content: %({"target": #{host_qualified.to_json}, "body": #{body.to_json}}),
-      actioner_id: "system",
-    )
-    comment_id
-  end
-end
 
 # Builds a synthetic `deleted` `Event::Message` for a host document.
 def host_deleted_message(host_domain : String, host_doctype : String, host_id : String) : Facet::Event::Message
@@ -102,35 +59,23 @@ def host_deleted_message(host_domain : String, host_doctype : String, host_id : 
   )
 end
 
-# Returns true when the sidecar record is soft-deleted (tombstoned).
-def comment_tombstoned?(comment_id : String) : Bool
-  with_db do |db|
-    deleted_at = db.query_one?(
-      "SELECT deleted_at FROM projections WHERE domain = 'core' AND doc_type = 'Comment' AND id = $1",
-      comment_id,
-      as: Time?,
-    )
-    !deleted_at.nil?
-  end
-end
-
 # ── Tests ────────────────────────────────────────────────────────────────
 
 module Facet
   module Event
     module Subscriber
-      describe SidecarSweep::Handler do
+      describe SidecarSweep::Handler, tags: "db" do
         before_each do
           seed_sidecar_comment_for_sweep
-          register_sweep_host_doctype("hr", "Employee")
+          register_host_doctype_with_comments("hr", "Employee")
         end
 
         it "tombstones sidecar records whose target points at the deleted host" do
-          host_a = create_sweep_host("hr", "Employee", "Alice")
-          host_b = create_sweep_host("hr", "Employee", "Bob")
+          host_a = create_sidecar_test_host("hr", "Employee", "Alice")
+          host_b = create_sidecar_test_host("hr", "Employee", "Bob")
 
-          comment_on_a = create_sweep_comment("hr.Employee.#{host_a}", "on A")
-          comment_on_b = create_sweep_comment("hr.Employee.#{host_b}", "on B")
+          comment_on_a = create_sidecar_test_comment("hr.Employee.#{host_a}", "on A")
+          comment_on_b = create_sidecar_test_comment("hr.Employee.#{host_b}", "on B")
 
           # Soft-delete host A through the service layer so the projection
           # trigger fires and the event is enqueued (the sweep handler is
@@ -151,8 +96,8 @@ module Facet
         end
 
         it "is idempotent on a redelivered deleted event" do
-          host = create_sweep_host("hr", "Employee", "Alice")
-          comment_id = create_sweep_comment("hr.Employee.#{host}", "first")
+          host = create_sidecar_test_host("hr", "Employee", "Alice")
+          comment_id = create_sidecar_test_comment("hr.Employee.#{host}", "first")
 
           with_db do |db|
             Facet::Document::Delete.call(db, "hr", "Employee", host, auth_context: Facet::RBAC::AuthContext.system)
@@ -171,8 +116,8 @@ module Facet
         end
 
         it "does not tombstone sidecar records of a host that is still live" do
-          host = create_sweep_host("hr", "Employee", "Alice")
-          comment_id = create_sweep_comment("hr.Employee.#{host}", "on live host")
+          host = create_sidecar_test_host("hr", "Employee", "Alice")
+          comment_id = create_sidecar_test_comment("hr.Employee.#{host}", "on live host")
 
           # Deliver a spurious deleted event for a host that was NOT
           # actually deleted. The sweep still tombstones the sidecar
@@ -202,8 +147,8 @@ module Facet
             raise "company doctype create failed: #{res}" unless res.is_a?(Facet::Document::Create::Result)
           end
 
-          host = create_sweep_host("crm", "Company", "Acme")
-          comment = create_sweep_comment("hr.Employee.#{create_sweep_host("hr", "Employee", "Alice")}", "unrelated")
+          host = create_sidecar_test_host("crm", "Company", "Acme")
+          comment = create_sidecar_test_comment("hr.Employee.#{create_sidecar_test_host("hr", "Employee", "Alice")}", "unrelated")
 
           handler = SidecarSweep::Handler.new
           handler.call(host_deleted_message("crm", "Company", host))

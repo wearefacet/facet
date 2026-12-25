@@ -29,32 +29,26 @@ private def appas_call_tool(agent : Agent, name : String, args : Hash(String, JS
   JSON.parse(cb.call(args))
 end
 
-describe Facet::Assistant::App::Registrar do
-  before_each do
-    with_db do |db|
-      seed_app_doctypes(db)
-      seed_iam_doctypes(db)
-    end
-  end
+describe Facet::Assistant::App::Registrar, tags: "db" do
+  before_each_seed_app_iam
 
-  it "mounts exactly the registry entries minus ping" do
+  it "mounts the registry entries on agents without skill loaders, ping, or UI tools" do
+    # mounts exactly the registry entries minus ping
     expected = Facet::AgentTools::Registry.entries
       .reject { |e| e.name == "ping" }
       .map(&.name)
       .sort!
     Facet::Assistant::App::Registrar.tool_names.sort!.should eq(expected)
-  end
 
-  it "registers no skill loader and no UI tools" do
+    # registers no skill loader and no UI tools
     names = Facet::Assistant::App::Registrar.tool_names
     names.should_not contain("read_skill")
     names.should_not contain("navigate")
     names.should_not contain("show_documents")
     names.should_not contain("preview_view")
     names.should_not contain("go_to_page")
-  end
 
-  it "registers the tools on an agent under the caller's auth context" do
+    # registers the tools on an agent under the caller's auth context
     with_db do |db|
       role_id = "appas_reg_#{unique_suffix}"
       account_id = appas_create_role_and_account(db, role_id, true)
@@ -77,7 +71,8 @@ describe Facet::Assistant::App::Registrar do
   # ── Repeat-refusal guard ──────────────────────────────────────────────
 
   describe "repeat-refusal guard" do
-    it "returns a terminal result after three identical refusals" do
+    it "refuses terminal results after three identical refusals and does not dedupe successful calls" do
+      # returns a terminal result after three identical refusals
       with_db do |db|
         domain, doctype = build_agg_doctype(db, "appasdom", %({"name": {"type": "string", "required": true}}))
 
@@ -116,10 +111,11 @@ describe Facet::Assistant::App::Registrar do
         fourth = appas_call_tool(agent, "create_document", args)
         fourth["terminal"].as_bool.should be_true
       end
-    end
 
-    it "does not dedupe successful calls" do
+      # does not dedupe successful calls
+      reset_spec_state
       with_db do |db|
+        seed_app_iam_doctypes(db)
         domain, doctype = build_agg_doctype(db, "appasdom", %({"name": {"type": "string", "required": true}}))
         created = Facet::Document::Create.call(db, domain, doctype, %({"name": "Acme"}), Facet::RBAC::AuthContext.system)
         created.should be_a(Facet::Document::Create::Result)

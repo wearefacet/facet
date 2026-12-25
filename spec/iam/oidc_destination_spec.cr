@@ -5,14 +5,14 @@ require "../spec_helper"
 require "../support/oidc_helper"
 require "../support/webhook_helper"
 
-# Installs a DNS mapping for the destination gate. Unlisted hosts fall back
-# to the real resolver so IP literals still resolve without DNS.
+# Installs a DNS mapping for the destination gate. Unlisted hosts stay
+# unresolved (IP literals are still answered from their text, with no DNS).
 def install_oidc_destination_resolver(entries : Hash(String, Array(String))) : Nil
   Facet::Webhook::TargetCheck.resolver = ->(host : String) do
     if ips = entries[host]?
       ips.map { |ip| Socket::IPAddress.new(ip, 0) }
     else
-      Facet::Webhook::TargetCheck.resolve_real(host)
+      SpecDnsFreeResolver::RESOLVER.call(host)
     end
   end
 end

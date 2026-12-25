@@ -6,55 +6,11 @@ ENV["DATABASE_URL"] ||= "postgres://postgres:postgres@localhost:5433/facet_test?
 
 require "spec"
 require "../../src/cron/process_cache_expiry_sweep"
-
-private def install_oidc_cache_spec_fetcher(calls : Hash(String, Int32)) : Nil
-  Facet::Webhook::TargetCheck.resolver = ->(_host : String) do
-    [Socket::IPAddress.new("93.184.216.34", 0)]
-  end
-
-  Facet::IAM::OIDC::Fetcher.impl = ->(_method : String, url : String?, _headers : ::HTTP::Headers, _body : String?) do
-    address = url.as(String)
-    calls[address] = calls.fetch(address, 0) + 1
-    if address.ends_with?("/.well-known/openid-configuration")
-      suffix = "/.well-known/openid-configuration"
-      issuer = address[0, address.size - suffix.size]
-      body = {
-        "issuer"                 => issuer,
-        "authorization_endpoint" => "#{issuer}/authorize",
-        "token_endpoint"         => "#{issuer}/token",
-        "jwks_uri"               => "#{issuer}/jwks",
-      }.to_json
-      {status: 200, body: body}
-    elsif address.ends_with?("/jwks")
-      body = {
-        "keys" => [
-          {"kty" => "RSA", "kid" => "k1", "n" => "AQAB", "e" => "AQAB"},
-        ],
-      }.to_json
-      {status: 200, body: body}
-    else
-      {status: 404, body: ""}
-    end
-  end
-end
-
-private def reset_oidc_cache_spec : Nil
-  Facet::IAM::OIDC::Fetcher.reset!
-  Facet::IAM::OIDC::Discovery.configure
-  Facet::Webhook::TargetCheck.resolver = ->(host : String) do
-    Facet::Webhook::TargetCheck.resolve_real(host)
-  end
-  nil
-end
+require "../support/oidc_cache_helper"
 
 private def with_process_cache_spec_ttl(seconds : Int32, &) : Nil
   original = Facet::Config.instance
-  Facet::Config.instance = Facet::Config.new(
-    artifact_grant_secret: original.artifact_grant_secret,
-    event: original.event,
-    domains: original.domains,
-    secrets: original.secrets,
-    database: original.database,
+  Facet::Config.instance = original.with(
     cache: Facet::Config::CacheConfig.new(staleness_ttl_s: seconds),
   )
   yield
@@ -76,13 +32,13 @@ describe Facet::Cron::ProcessCacheExpirySweep do
     Facet::IAM::RoleStore.cache = Facet::IAM::RoleStore::PassThrough.new
   end
 
-  it "names the parent registration id, schedule key, and default" do
+  it "names the registration metadata and sweeps every process-cache family" do
+    # names the parent registration id, schedule key, and default
     Facet::Cron::ProcessCacheExpirySweep::TASK_ID.should eq("cache.expiry_sweep")
     Facet::Cron::ProcessCacheExpirySweep::SCHEDULE_KEY.should eq("cache.expiry_sweep_cron")
     Facet::Cron::ProcessCacheExpirySweep::DEFAULT_CRON.should eq("* * * * *")
-  end
 
-  it "sweeps every process-cache family and runs the task entry point" do
+    # sweeps every process-cache family and runs the task entry point
     with_process_cache_spec_ttl(60) do
       now = Time.instant
       definitions = Facet::Doctype::ProcessDefinitionCache.new(clock: -> { now })

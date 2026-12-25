@@ -6,6 +6,7 @@ require "../event/message"
 require "../config"
 require "../database"
 require "../rbac/read_enforcer"
+require "../util/qualified_ref"
 
 module Facet
   module Websocket
@@ -332,13 +333,12 @@ module Facet
         conns : Set(Connectable),
       ) : Nil
         name = channel["fanout:".size..]
-        dot = name.index('.')
-        unless dot && dot > 0
+        split = Util::QualifiedRef.split_doctype?(name)
+        unless split
           Log.warn { "Collection channel without a doctype segment: #{channel} — dropped" }
           return
         end
-        domain = name[0...dot]
-        doc_type = name[(dot + 1)..]
+        domain, doc_type = split
 
         doc_id = message.content.as_h?.try(&.["id"]?).try(&.as_s?)
         unless doc_id

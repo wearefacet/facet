@@ -53,30 +53,9 @@ end
 # ── Helpers ─────────────────────────────────────────────────────────────────
 
 # Re-registers the core doctypes the global truncation wiped.
-def watcher_reseed_core(db)
-  restore_seeded_baseline(db)
-  Facet::Doctype::DefinitionStore.cache.clear
-end
 
 # Seeds a small live domain `name` with the given doctypes (one `name`
 # string field each).
-def watcher_seed_domain(db, domain, doctypes = ["Widget"])
-  Facet::Mutation::Client.create(
-    db, "core", "Domain",
-    doc_id: domain,
-    content: %({"description": "watch #{domain}", "color": "#123456"}),
-    actioner_id: "system:test",
-  )
-  doctypes.each do |doctype|
-    Facet::Mutation::Client.create(
-      db, "core", "DocType",
-      doc_id: "#{domain}.#{doctype}",
-      content: %({"doctype": "#{doctype}", "domain": "#{domain}", "schema_version": 1, "aggregate_root": true, "search": "{{ name }}", "fields": {"name": {"type": "string"}}}),
-      meta: %({"parent_id": "#{domain}"}),
-      actioner_id: "system:test",
-    )
-  end
-end
 
 # Seeds a live domain whose doctype carries the given fields JSON — the
 # same raw-mutation shape `watcher_seed_domain` uses, with a caller-chosen
@@ -119,50 +98,10 @@ def watcher_create_doc(db, domain, doctype, doc_id, content)
   )
 end
 
-# Counts granted advisory locks that make up the DDL gate's single-bigint
-# key, database-wide. `pg_locks` stores the key split into `classid` (high
-# 32 bits) and `objid` (low 32 bits, `objsubid` 1) — the full key does not
-# fit `objid`'s oid type.
-def ddl_gate_lock_count(db, session : Bool = true)
-  key = Facet::Index::Manager::DDL_LOCK_KEY
-  db.query_one(
-    "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted " \
-    "AND classid = $1::oid AND objid = $2::oid AND objsubid = 1 " \
-    "AND (NOT $3 OR pid = pg_backend_pid())",
-    (key >> 32) & 0xFFFFFFFF, key & 0xFFFFFFFF, session,
-    as: Int64,
-  )
-end
-
-# Exports the live domain `domain` as a bundle directory under `root` and
-# returns the bundle path.
-def watcher_write_bundle(db, domain, root) : String
-  result = Facet::Domain::Portable::Export.call(db, domain, with_documents: true)
-  result = result.as(Facet::Domain::Portable::Export::Result)
-  begin
-    path = File.join(root, domain)
-    Facet::Domain::Portable::Archive.write(result.bundle, path)
-    path
-  ensure
-    result.bundle.close
-  end
-end
-
 def watcher_build(root, documents : Facet::Config::DocumentsMode = Facet::Config::DocumentsMode::Preserve) : Facet::Dev::DomainWatcher
   Facet::Dev::DomainWatcher.new(
     Facet::Config::DomainWatchConfig.new(path: root, poll_ms: 100, documents: documents),
   )
-end
-
-# One poll tick. Two ticks are the minimum for a child to cycle (debounce).
-def watcher_polls(watcher, times = 2) : Nil
-  times.times { watcher.sync_now }
-end
-
-# Rewrites a bundle file. The watcher's fingerprint is content-addressed,
-# so any content change is seen on the next poll — no mtime spacing needed.
-def watcher_touch_file(path : String, content : String) : Nil
-  File.write(path, content)
 end
 
 def watcher_mutations(db, domain, doc_type, doc_id) : Int64
@@ -186,11 +125,6 @@ def watcher_write_template(bundle_path : String, name : String, on_path : String
     },
     "meta": {}
   }))
-end
-
-# The live stored content of `iam.RoleTemplate.<name>`, or `nil`.
-def watcher_template_row(db, name : String) : JSON::Any?
-  db.query_one?("SELECT content FROM projections WHERE domain = 'iam' AND doc_type = 'RoleTemplate' AND id = $1 AND deleted_at IS NULL", "iam.RoleTemplate.#{name}", as: JSON::Any)
 end
 
 def watcher_reproject_touches(db, qualified_doctype) : Int64
@@ -242,7 +176,7 @@ end
 # ── Specs ───────────────────────────────────────────────────────────────────
 
 module Facet
-  describe Dev::DomainWatcher do
+  describe Dev::DomainWatcher, tags: "db" do
     before_each do
       WATCHER_LOGS.clear
     end
@@ -261,9 +195,9 @@ module Facet
       it "discovers bundle children, applies them fresh on the second poll, and ignores children without a bundle.yml" do
         with_watch_root do |root|
           Facet::Database.with_db do |db|
-            watcher_reseed_core(db)
-            watcher_seed_domain(db, "aorders")
-            watcher_seed_domain(db, "bcrm")
+            restore_seeded_baseline(db)
+            seed_watcher_domain(db, "aorders")
+            seed_watcher_domain(db, "bcrm")
             watcher_write_bundle(db, "aorders", root)
             watcher_write_bundle(db, "bcrm", root)
             Dir.mkdir_p(File.join(root, "notes"))
@@ -293,8 +227,8 @@ module Facet
       it "warns and skips polling when the watch root is gone" do
         with_watch_root do |root|
           Facet::Database.with_db do |db|
-            watcher_reseed_core(db)
-            watcher_seed_domain(db, "aorders")
+            restore_seeded_baseline(db)
+            seed_watcher_domain(db, "aorders")
             watcher_write_bundle(db, "aorders", root)
             Facet::Domain::Scratch.dispose!(db, "aorders")
             FileUtils.rm_r(root)
@@ -321,8 +255,8 @@ module Facet
       it "holds the DDL gate while a cycle runs and releases it after" do
         with_watch_root do |root|
           Facet::Database.with_db do |db|
-            watcher_reseed_core(db)
-            watcher_seed_domain(db, "aorders")
+            restore_seeded_baseline(db)
+            seed_watcher_domain(db, "aorders")
             watcher_write_bundle(db, "aorders", root)
             Facet::Domain::Scratch.dispose!(db, "aorders")
 
@@ -374,8 +308,8 @@ module Facet
       it "does not re-cycle an unchanged child" do
         with_watch_root do |root|
           Facet::Database.with_db do |db|
-            watcher_reseed_core(db)
-            watcher_seed_domain(db, "aorders")
+            restore_seeded_baseline(db)
+            seed_watcher_domain(db, "aorders")
             watcher_write_bundle(db, "aorders", root)
             Facet::Domain::Scratch.dispose!(db, "aorders")
 
@@ -392,8 +326,8 @@ module Facet
       it "debounces a change until the fingerprint is stable on two consecutive polls" do
         with_watch_root do |root|
           Facet::Database.with_db do |db|
-            watcher_reseed_core(db)
-            watcher_seed_domain(db, "aorders")
+            restore_seeded_baseline(db)
+            seed_watcher_domain(db, "aorders")
             a_path = watcher_write_bundle(db, "aorders", root)
             Facet::Domain::Scratch.dispose!(db, "aorders")
 
@@ -416,8 +350,8 @@ module Facet
       it "detects same-mtime content changes in a file larger than the hash buffer" do
         with_watch_root do |root|
           Facet::Database.with_db do |db|
-            watcher_reseed_core(db)
-            watcher_seed_domain(db, "aorders")
+            restore_seeded_baseline(db)
+            seed_watcher_domain(db, "aorders")
             a_path = watcher_write_bundle(db, "aorders", root)
             Facet::Domain::Scratch.dispose!(db, "aorders")
             domain_file = File.join(a_path, "domain.yml")
@@ -442,9 +376,9 @@ module Facet
       it "syncs only the changed child; sibling domains do not cycle" do
         with_watch_root do |root|
           Facet::Database.with_db do |db|
-            watcher_reseed_core(db)
-            watcher_seed_domain(db, "aorders")
-            watcher_seed_domain(db, "bcrm")
+            restore_seeded_baseline(db)
+            seed_watcher_domain(db, "aorders")
+            seed_watcher_domain(db, "bcrm")
             a_path = watcher_write_bundle(db, "aorders", root)
             watcher_write_bundle(db, "bcrm", root)
             Facet::Domain::Scratch.dispose!(db, "aorders")
@@ -469,9 +403,9 @@ module Facet
       it "keeps a failing child's previous state and does not block its sibling's cycle" do
         with_watch_root do |root|
           Facet::Database.with_db do |db|
-            watcher_reseed_core(db)
-            watcher_seed_domain(db, "aorders")
-            watcher_seed_domain(db, "bcrm")
+            restore_seeded_baseline(db)
+            seed_watcher_domain(db, "aorders")
+            seed_watcher_domain(db, "bcrm")
             a_path = watcher_write_bundle(db, "aorders", root)
             b_path = watcher_write_bundle(db, "bcrm", root)
             Facet::Domain::Scratch.dispose!(db, "aorders")
@@ -504,8 +438,8 @@ module Facet
       it "syncs only the alphabetically first child and warns every cycle" do
         with_watch_root do |root|
           Facet::Database.with_db do |db|
-            watcher_reseed_core(db)
-            watcher_seed_domain(db, "dupe")
+            restore_seeded_baseline(db)
+            seed_watcher_domain(db, "dupe")
             first_path = watcher_write_bundle(db, "dupe", root)
             second_path = File.join(root, "zzz_late")
             FileUtils.cp_r(first_path, second_path)
@@ -536,9 +470,9 @@ module Facet
       it "keeps documents created through the app across a definition rebuild" do
         with_watch_root do |root|
           Facet::Database.with_db do |db|
-            watcher_reseed_core(db)
-            watcher_reseed_core(db)
-            watcher_seed_domain(db, "aorders")
+            restore_seeded_baseline(db)
+            restore_seeded_baseline(db)
+            seed_watcher_domain(db, "aorders")
             watcher_create_doc(db, "aorders", "Widget", "seed1", %({"name": "seeded"}))
             a_path = watcher_write_bundle(db, "aorders", root)
             Facet::Domain::Scratch.dispose!(db, "aorders")
@@ -560,8 +494,8 @@ module Facet
       it "replays bundle documents into gaps only (idempotent skip of existing rows)" do
         with_watch_root do |root|
           Facet::Database.with_db do |db|
-            watcher_reseed_core(db)
-            watcher_seed_domain(db, "aorders")
+            restore_seeded_baseline(db)
+            seed_watcher_domain(db, "aorders")
             a_path = watcher_write_bundle(db, "aorders", root)
             Facet::Domain::Scratch.dispose!(db, "aorders")
 
@@ -589,8 +523,8 @@ module Facet
       it "discards the documents of a doctype that leaves the bundle and warns for structurally changed survivors" do
         with_watch_root do |root|
           Facet::Database.with_db do |db|
-            watcher_reseed_core(db)
-            watcher_seed_domain(db, "aorders", doctypes: ["Widget", "Extra"])
+            restore_seeded_baseline(db)
+            seed_watcher_domain(db, "aorders", doctypes: ["Widget", "Extra"])
             watcher_create_doc(db, "aorders", "Widget", "seed1", %({"name": "seeded"}))
             watcher_create_doc(db, "aorders", "Extra", "extra1", %({"name": "seeded"}))
             a_path = watcher_write_bundle(db, "aorders", root)
@@ -630,8 +564,8 @@ module Facet
       it "discards app-created documents and reseeds the bundle every cycle" do
         with_watch_root do |root|
           Facet::Database.with_db do |db|
-            watcher_reseed_core(db)
-            watcher_seed_domain(db, "aorders")
+            restore_seeded_baseline(db)
+            seed_watcher_domain(db, "aorders")
             watcher_create_doc(db, "aorders", "Widget", "seed1", %({"name": "seeded"}))
             a_path = watcher_write_bundle(db, "aorders", root)
             Facet::Domain::Scratch.dispose!(db, "aorders")
@@ -659,9 +593,9 @@ module Facet
       it "warns once when replacing a domain this process did not create" do
         with_watch_root do |root|
           Facet::Database.with_db do |db|
-            watcher_reseed_core(db)
+            restore_seeded_baseline(db)
             # The domain exists before the watcher ever saw it.
-            watcher_seed_domain(db, "aorders")
+            seed_watcher_domain(db, "aorders")
             watcher_write_bundle(db, "aorders", root)
 
             watcher = watcher_build(root)
@@ -678,8 +612,8 @@ module Facet
       it "keeps a removed bundle's domain and warns once per removal" do
         with_watch_root do |root|
           Facet::Database.with_db do |db|
-            watcher_reseed_core(db)
-            watcher_seed_domain(db, "bcrm")
+            restore_seeded_baseline(db)
+            seed_watcher_domain(db, "bcrm")
             b_path = watcher_write_bundle(db, "bcrm", root)
             Facet::Domain::Scratch.dispose!(db, "bcrm")
 
@@ -706,8 +640,8 @@ module Facet
       it "flushes the pending event queue after a successful cycle" do
         with_watch_root do |root|
           Facet::Database.with_db do |db|
-            watcher_reseed_core(db)
-            watcher_seed_domain(db, "aorders")
+            restore_seeded_baseline(db)
+            seed_watcher_domain(db, "aorders")
             watcher_write_bundle(db, "aorders", root)
             Facet::Domain::Scratch.dispose!(db, "aorders")
 
@@ -726,7 +660,7 @@ module Facet
       it "activates the ticket the synced domain's replicate edge files" do
         with_watch_root do |root|
           Facet::Database.with_db do |db|
-            watcher_reseed_core(db)
+            restore_seeded_baseline(db)
             producer = "gprod-#{unique_suffix}"
             consumer = "guse-#{unique_suffix}"
 
@@ -788,8 +722,8 @@ module Facet
       it "logs a check summary after a cycle with a known reference issue" do
         with_watch_root do |root|
           Facet::Database.with_db do |db|
-            watcher_reseed_core(db)
-            watcher_seed_domain(db, "aorders")
+            restore_seeded_baseline(db)
+            seed_watcher_domain(db, "aorders")
             a_path = watcher_write_bundle(db, "aorders", root)
             Facet::Domain::Scratch.dispose!(db, "aorders")
 
@@ -822,8 +756,8 @@ module Facet
       it "reprojects a structurally changed doctype with preserved documents and skips unchanged ones" do
         with_watch_root do |root|
           Facet::Database.with_db do |db|
-            watcher_reseed_core(db)
-            watcher_seed_domain(db, "aorders", doctypes: ["Widget", "Extra"])
+            restore_seeded_baseline(db)
+            seed_watcher_domain(db, "aorders", doctypes: ["Widget", "Extra"])
             watcher_create_doc(db, "aorders", "Widget", "seed1", %({"name": "seeded"}))
             watcher_create_doc(db, "aorders", "Extra", "extra1", %({"name": "seeded"}))
             a_path = watcher_write_bundle(db, "aorders", root)
@@ -861,8 +795,8 @@ module Facet
       it "reprojects a search-template edit with preserved documents (the pre-sync gap)" do
         with_watch_root do |root|
           Facet::Database.with_db do |db|
-            watcher_reseed_core(db)
-            watcher_seed_domain(db, "aorders")
+            restore_seeded_baseline(db)
+            seed_watcher_domain(db, "aorders")
             watcher_create_doc(db, "aorders", "Widget", "seed1", %({"name": "seeded"}))
             a_path = watcher_write_bundle(db, "aorders", root)
             Facet::Domain::Scratch.dispose!(db, "aorders")
@@ -892,8 +826,8 @@ module Facet
       it "stays silent on an actions-only edit" do
         with_watch_root do |root|
           Facet::Database.with_db do |db|
-            watcher_reseed_core(db)
-            watcher_seed_domain(db, "aorders")
+            restore_seeded_baseline(db)
+            seed_watcher_domain(db, "aorders")
             watcher_create_doc(db, "aorders", "Widget", "seed1", %({"name": "seeded"}))
             a_path = watcher_write_bundle(db, "aorders", root)
             Facet::Domain::Scratch.dispose!(db, "aorders")
@@ -917,8 +851,8 @@ module Facet
       it "stays silent on a member_of-only edit" do
         with_watch_root do |root|
           Facet::Database.with_db do |db|
-            watcher_reseed_core(db)
-            watcher_seed_domain(db, "aorders")
+            restore_seeded_baseline(db)
+            seed_watcher_domain(db, "aorders")
             watcher_create_doc(db, "aorders", "Widget", "seed1", %({"name": "seeded"}))
             a_path = watcher_write_bundle(db, "aorders", root)
             Facet::Domain::Scratch.dispose!(db, "aorders")
@@ -947,8 +881,8 @@ module Facet
       it "records an import-failure marker and logs the formatted details when the import fails" do
         with_watch_root do |root|
           Facet::Database.with_db do |db|
-            watcher_reseed_core(db)
-            watcher_seed_domain(db, "afail")
+            restore_seeded_baseline(db)
+            seed_watcher_domain(db, "afail")
             a_path = watcher_write_bundle(db, "afail", root)
             Facet::Domain::Scratch.dispose!(db, "afail")
 
@@ -988,8 +922,8 @@ module Facet
       it "overwrites the import-failure marker with the check report when a later cycle imports the bundle" do
         with_watch_root do |root|
           Facet::Database.with_db do |db|
-            watcher_reseed_core(db)
-            watcher_seed_domain(db, "afail")
+            restore_seeded_baseline(db)
+            seed_watcher_domain(db, "afail")
             a_path = watcher_write_bundle(db, "afail", root)
             Facet::Domain::Scratch.dispose!(db, "afail")
 
@@ -1030,12 +964,12 @@ module Facet
     end
   end
 
-  describe "role templates in the sync cycle" do
+  describe "role templates in the sync cycle", tags: "db" do
     it "creates the bundled template in iam, stamped with the folder bundle's source_domain" do
       with_watch_root do |root|
         Facet::Database.with_db do |db|
-          watcher_reseed_core(db)
-          watcher_seed_domain(db, "wrt")
+          restore_seeded_baseline(db)
+          seed_watcher_domain(db, "wrt")
           a_path = watcher_write_bundle(db, "wrt", root)
           watcher_write_template(a_path, "sales_rep", "wrt.Widget")
           Facet::Domain::Scratch.dispose!(db, "wrt")
@@ -1044,7 +978,7 @@ module Facet
           watcher_polls(watcher)
 
           watcher_live?(db, "iam", "RoleTemplate", "iam.RoleTemplate.sales_rep").should be_true
-          row = watcher_template_row(db, "sales_rep").not_nil!
+          row = role_template_row(db, "sales_rep").not_nil!
           row["source"]["package"].as_s.should eq("wrt")
           row["source"]["version"].as_s.should match(/\A[0-9a-f]{12}\z/)
           row["permissions"][0]["on"].as_s.should eq("wrt.Widget")
@@ -1055,8 +989,8 @@ module Facet
     it "re-syncs an unchanged template as a no-op — no mutation spam on every poll" do
       with_watch_root do |root|
         Facet::Database.with_db do |db|
-          watcher_reseed_core(db)
-          watcher_seed_domain(db, "wrt")
+          restore_seeded_baseline(db)
+          seed_watcher_domain(db, "wrt")
           a_path = watcher_write_bundle(db, "wrt", root)
           watcher_write_template(a_path, "sales_rep", "wrt.Widget")
           Facet::Domain::Scratch.dispose!(db, "wrt")
@@ -1074,8 +1008,8 @@ module Facet
     it "merges a template file edit and re-merges the composed roles in the same cycle" do
       with_watch_root do |root|
         Facet::Database.with_db do |db|
-          watcher_reseed_core(db)
-          watcher_seed_domain(db, "wrt")
+          restore_seeded_baseline(db)
+          seed_watcher_domain(db, "wrt")
 
           # The composed role follows the template before it lands; the
           # propagation on the merge cycle re-derives its rights.
@@ -1098,7 +1032,7 @@ module Facet
           watcher_write_template(a_path, "sales_rep", "wrt.Widget", action: "update")
           watcher_polls(watcher)
 
-          row = watcher_template_row(db, "sales_rep").not_nil!
+          row = role_template_row(db, "sales_rep").not_nil!
           row["permissions"][0]["action"].as_s.should eq("update")
 
           role = Facet::Mutation::Client.fetch_content(db, "iam", "Roles", "iam.Roles.closer")
@@ -1113,8 +1047,8 @@ module Facet
     it "overrides a template hand-edited in the app — the folder is the authority" do
       with_watch_root do |root|
         Facet::Database.with_db do |db|
-          watcher_reseed_core(db)
-          watcher_seed_domain(db, "wrt")
+          restore_seeded_baseline(db)
+          seed_watcher_domain(db, "wrt")
           a_path = watcher_write_bundle(db, "wrt", root)
           watcher_write_template(a_path, "sales_rep", "wrt.Widget")
           Facet::Domain::Scratch.dispose!(db, "wrt")
@@ -1124,7 +1058,7 @@ module Facet
 
           # Hand-edit in the app: the stored content drifts from the
           # last import's version hash.
-          stored = watcher_template_row(db, "sales_rep").not_nil!
+          stored = role_template_row(db, "sales_rep").not_nil!
           edited = stored.as_h.dup
           edited["description"] = JSON::Any.new("hand edit")
           diff = Facet::Mutation::JsonDiff.diff(stored, JSON::Any.new(edited))
@@ -1137,7 +1071,7 @@ module Facet
             "content:\n  description: \"edited\"\n  color: \"#654321\"\n")
           watcher_polls(watcher)
 
-          row = watcher_template_row(db, "sales_rep").not_nil!
+          row = role_template_row(db, "sales_rep").not_nil!
           row["description"].as_s.should eq("template sales_rep")
         end
       end
@@ -1146,8 +1080,8 @@ module Facet
     it "keeps a template removed from the bundle (never delete)" do
       with_watch_root do |root|
         Facet::Database.with_db do |db|
-          watcher_reseed_core(db)
-          watcher_seed_domain(db, "wrt")
+          restore_seeded_baseline(db)
+          seed_watcher_domain(db, "wrt")
           a_path = watcher_write_bundle(db, "wrt", root)
           watcher_write_template(a_path, "sales_rep", "wrt.Widget")
           Facet::Domain::Scratch.dispose!(db, "wrt")

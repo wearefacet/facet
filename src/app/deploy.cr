@@ -72,7 +72,7 @@ module Facet
 
           parsed = Facet::Artifact::Multipart.parse(env)
           if parsed.is_a?(Facet::ServiceError)
-            next HTTP::Helpers.error_response(env, parsed.status, parsed.message)
+            next HTTP::Helpers.write_service_error(env, parsed)
           end
 
           begin
@@ -84,7 +84,7 @@ module Facet
             # sanitized JSON so `upload_files` substitutes into clean content.
             parsed_content = parse_content(parsed.content, env.request.query_params["activate"]? == "true")
             if parsed_content.is_a?(Facet::ServiceError)
-              next HTTP::Helpers.error_response(env, parsed_content.status, parsed_content.message)
+              next HTTP::Helpers.write_service_error(env, parsed_content)
             end
             sanitized, activate = parsed_content
             parsed = Facet::Artifact::Multipart::ParsedMultipart.new(sanitized, parsed.files)
@@ -94,7 +94,7 @@ module Facet
                 run_deploy(db, app_id, caller, parsed, activate)
               end
             rescue ex : Facet::Artifact::Multipart::UploadFailed
-              next HTTP::Helpers.error_response(env, ex.error.status, ex.error.message)
+              next HTTP::Helpers.write_service_error(env, ex.error)
             end
 
             Event::Publisher.flush
@@ -103,7 +103,7 @@ module Facet
             # or a lookup failed before any write happened — nothing to roll
             # back, surface it directly.
             if result.is_a?(Facet::ServiceError)
-              next HTTP::Helpers.error_response(env, result.status, result.message)
+              next HTTP::Helpers.write_service_error(env, result)
             end
 
             env.response.status_code = 201
@@ -221,12 +221,32 @@ module Facet
           end
         end
 
-        {
+        deploy_response(doc_id, content, activate, app)
+      end
+
+      # Builds the `201` deploy body. `served` is true when this deploy
+      # activates or the app already has an active deployment; otherwise the
+      # body carries a `hint` that names the activation remedy.
+      private def self.deploy_response(
+        doc_id : String,
+        content : Hash(String, JSON::Any),
+        activate : Bool,
+        app : JSON::Any,
+      )
+        active_ref = app.as_h["active_deployment"]?.try(&.as_s?)
+        served = activate || (!active_ref.nil? && !active_ref.empty?)
+        result = {
           id:        doc_id,
           revision:  content["revision"].as_i64?,
           activated: activate,
+          served:    served,
           files:     content["files"].as_a.size,
         }
+        return result if served
+
+        result.merge({
+          hint: "The app is not served until a deployment is activated. Deploy with activate=true or PATCH app.App to set active_deployment.",
+        })
       end
 
       # True when the request carries a bearer credential in the

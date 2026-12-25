@@ -62,7 +62,7 @@ module Facet
       # seed grant rows and rebuild explicitly.
       def self.mark_fresh : Nil
         @@stale = false
-        @@refreshed_at = Time.instant
+        @@refreshed_at = Util::CacheFreshness.now
       end
 
       # True when an active grant from `producer` to `consumer` names
@@ -218,7 +218,7 @@ module Facet
 
         @@entries = rebuilt
         @@stale = false
-        @@refreshed_at = Time.instant
+        @@refreshed_at = Util::CacheFreshness.now
         count = rebuilt.values.sum(&.size)
         Log.debug { "Grants registry rebuilt: #{count} active grant(s)" }
       end

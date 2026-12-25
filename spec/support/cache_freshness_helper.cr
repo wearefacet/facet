@@ -23,12 +23,7 @@
 # (`staleness_ttl_s: 0`) would never rebuild it back.
 def with_cache_ttl(seconds : Int32, &) : Nil
   original = Facet::Config.instance
-  Facet::Config.instance = Facet::Config.new(
-    artifact_grant_secret: original.artifact_grant_secret,
-    event: original.event,
-    domains: original.domains,
-    secrets: original.secrets,
-    database: original.database,
+  Facet::Config.instance = original.with(
     cache: Facet::Config::CacheConfig.new(staleness_ttl_s: seconds),
   )
   Facet::Currency::Registry.mark_fresh
@@ -36,4 +31,25 @@ def with_cache_ttl(seconds : Int32, &) : Nil
 ensure
   Facet::Config.instance = original if original
   register_seed_currencies
+end
+
+# Mutable monotonic clock for `Util::CacheFreshness` consumers. Specs that
+# exercise a TTL bound advance it instead of sleeping the bound out.
+class SpecCacheClock
+  property now : Time::Instant
+
+  def initialize(@now : Time::Instant = Time.instant)
+  end
+
+  def advance(span : Time::Span) : Nil
+    @now += span
+  end
+end
+
+# Runs the block with `Util::CacheFreshness` reading *clock*. Restores the
+# real clock afterwards.
+def with_cache_clock(clock : SpecCacheClock, &) : Nil
+  Facet::Util::CacheFreshness.with_clock(-> { clock.now }) do
+    yield
+  end
 end

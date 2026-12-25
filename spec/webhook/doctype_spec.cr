@@ -36,11 +36,6 @@ WEBHOOK_BASE_BODY = {
   "source_doctype" => "core.DocType.iam.LoginEvent",
 }
 
-def stored_webhook_content(db, doc_id : String) : Hash(String, JSON::Any)
-  content = Facet::Mutation::Client.fetch_content(db, "core", "Webhook", doc_id)
-  content.as_h.not_nil!
-end
-
 # Creates a webhook as the system bypass and fails the example on error.
 def create_system_webhook(db, doc_id : String, body : String = WEBHOOK_BASE_BODY.to_json, allow_system_writes : Bool = false) : Nil
   result = Facet::Document::Create.call(
@@ -58,8 +53,18 @@ def create_system_webhook(db, doc_id : String, body : String = WEBHOOK_BASE_BODY
   end
 end
 
+# Re-establishes the group `before_each` contract between inlined scenarios.
+private def reset_webhook_doctype_scenario! : Nil
+  reset_spec_state
+  with_db do |db|
+    ensure_seed_roles_with_dependencies(db)
+    Facet::Doctype::Seed.ensure_doctype(db, "iam", "LoginEvent")
+    Facet::Doctype::DefinitionStore.cache.clear
+  end
+end
+
 module Facet
-  describe "core.Webhook doctype (seed)" do
+  describe "core.Webhook doctype (seed)", tags: "db" do
     # The global per-example truncation wipes `projections`, removing the
     # template database's seeded doctypes. Re-ensure (idempotent) the
     # doctypes this file touches — the service layer (`Document::Create`)
@@ -75,13 +80,15 @@ module Facet
       end
     end
 
-    it "is registered by Doctype::Seed" do
+    it "is registered by seed and stamps secret and actioner identity on create" do
+      # is registered by Doctype::Seed
       with_db do |db|
         Doctype::DefinitionStore.fetch(db, "core.Webhook").should_not be_nil
       end
-    end
 
-    it "create stamps the secret and binds the actioner identity" do
+      reset_webhook_doctype_scenario!
+
+      # create stamps the secret and binds the actioner identity
       with_db do |db|
         ctx = webhook_actor("wh_actor_1", "wh_role_1")
         result = Document::Create.call(
@@ -90,7 +97,7 @@ module Facet
         )
         case result
         in Document::Create::Result
-          content = stored_webhook_content(db, "wh_doc_1")
+          content = webhook_content(db, "wh_doc_1")
           secret = content["secret"]?.try(&.as_s)
           secret.should_not be_nil
           # A ULID is 26 characters — well past the schema's min: 16.
@@ -110,8 +117,8 @@ module Facet
     # The read_only gate is the first line of defence: a real principal can
     # never place a value the hook would have to overwrite. The fields are
     # known (not unknown), so the rejection comes from check_readonly_fields.
-    ["secret", "account_id", "role_id"].each do |field|
-      it "create rejects caller-supplied #{field} for a real principal" do
+    it "create rejects caller-supplied read_only fields for a real principal" do
+      ["secret", "account_id", "role_id"].each do |field|
         with_db do |db|
           ctx = webhook_actor("wh_actor_2", "wh_role_2")
           body = WEBHOOK_BASE_BODY.merge({field => "attacker"}).to_json
@@ -119,32 +126,31 @@ module Facet
             db, "core", "Webhook", body, ctx,
             doc_id: "wh_reject_#{field}",
           )
-          result.should be_a(Facet::ServiceError)
-          err = result.as(Facet::ServiceError)
-          err.status.should eq(422)
+          err = expect_service_error(result, 422)
           codes = err.details.try(&.map(&.code)) || [] of String?
           codes.should contain("read_only")
         end
       end
     end
 
-    it "create overwrites a caller-supplied secret when the system write gate is open (the hook always wins)" do
+    it "overwrites a system-supplied secret and rejects read_only updates" do
+      # create overwrites a caller-supplied secret when the system write gate is open (the hook always wins)
       with_db do |db|
         body = WEBHOOK_BASE_BODY.merge({"secret" => "attacker-secret-value"}).to_json
         create_system_webhook(db, "wh_doc_3", body, allow_system_writes: true)
-        content = stored_webhook_content(db, "wh_doc_3")
+        content = webhook_content(db, "wh_doc_3")
         secret = content["secret"]?.try(&.as_s)
         secret.should_not be_nil
         secret.not_nil!.should_not eq("attacker-secret-value")
         secret.not_nil!.size.should be >= 26
       end
-    end
+      # The standard (non-reentrant) update path rejects read_only fields at
+      # validation, before the hook runs. The hook's own immutability checks
+      # are defence in depth for paths that allow system writes (reentrant
+      # mutations) — those must still fail with the hook's message.
+      reset_webhook_doctype_scenario!
 
-    # The standard (non-reentrant) update path rejects read_only fields at
-    # validation, before the hook runs. The hook's own immutability checks
-    # are defence in depth for paths that allow system writes (reentrant
-    # mutations) — those must still fail with the hook's message.
-    it "update rejects PATCH to secret through the read_only gate (422)" do
+      # update rejects PATCH to secret through the read_only gate (422)
       with_db do |db|
         create_system_webhook(db, "wh_upd_gate")
         result = Document::Update.call(
@@ -152,16 +158,14 @@ module Facet
           %({"secret": "new-secret"}),
           RBAC::AuthContext.system,
         )
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(422)
+        err = expect_service_error(result, 422)
         codes = err.details.try(&.map(&.code)) || [] of String?
         codes.should contain("read_only")
       end
     end
 
-    ["account_id", "role_id", "secret"].each do |field|
-      it "update rejects PATCH to #{field} with the hook's message" do
+    it "update rejects PATCH to read_only fields with the hook's message" do
+      ["account_id", "role_id", "secret"].each do |field|
         with_db do |db|
           create_system_webhook(db, "wh_upd_#{field}")
           # The patch must pass the reference existence check before the
@@ -180,16 +184,15 @@ module Facet
             RBAC::AuthContext.system,
             reentrant: true,
           )
-          result.should be_a(Facet::ServiceError)
-          err = result.as(Facet::ServiceError)
-          err.status.should eq(422)
+          err = expect_service_error(result, 422)
           messages = err.details.try(&.map(&.message).join("; ")) || ""
           messages.should contain("immutable after creation")
         end
       end
     end
 
-    it "create rejects a source_doctype pointing at a non-existent doctype" do
+    it "validates source_doctype, headers, target URLs and event names on create and update" do
+      # create rejects a source_doctype pointing at a non-existent doctype
       with_db do |db|
         ctx = webhook_actor("wh_actor_3", "wh_role_3")
         body = WEBHOOK_BASE_BODY.merge({"source_doctype" => "core.DocType.nope"}).to_json
@@ -197,19 +200,17 @@ module Facet
           db, "core", "Webhook", body, ctx,
           doc_id: "wh_dangling",
         )
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(422)
+        err = expect_service_error(result, 422)
         codes = err.details.try(&.map(&.code)) || [] of String?
         codes.should contain("reference_filter_mismatch")
       end
-    end
+      # The `headers` authoring rules: reserved `X-Facet-*` keys (any case),
+      # non-token key names, and non-string values are rejected with 422 so
+      # the dispatcher's runtime header merge never has to defend against
+      # malformed or spoofing entries.
+      reset_webhook_doctype_scenario!
 
-    # The `headers` authoring rules: reserved `X-Facet-*` keys (any case),
-    # non-token key names, and non-string values are rejected with 422 so
-    # the dispatcher's runtime header merge never has to defend against
-    # malformed or spoofing entries.
-    it "create rejects an X-Facet-* headers key (422)" do
+      # create rejects an X-Facet-* headers key (422)
       with_db do |db|
         ctx = webhook_actor("wh_actor_4", "wh_role_4")
         body = WEBHOOK_BASE_BODY.merge({"headers" => {"X-Facet-Signature" => "attacker"}}).to_json
@@ -217,15 +218,14 @@ module Facet
           db, "core", "Webhook", body, ctx,
           doc_id: "wh_headers_reserved",
         )
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(422)
+        err = expect_service_error(result, 422)
         messages = err.details.try(&.map(&.message).join("; ")) || ""
         messages.should contain("X-Facet-")
       end
-    end
 
-    it "create rejects an X-Facet-* headers key regardless of case (422)" do
+      reset_webhook_doctype_scenario!
+
+      # create rejects an X-Facet-* headers key regardless of case (422)
       with_db do |db|
         ctx = webhook_actor("wh_actor_5", "wh_role_5")
         body = WEBHOOK_BASE_BODY.merge({"headers" => {"x-facet-signature" => "attacker"}}).to_json
@@ -233,15 +233,14 @@ module Facet
           db, "core", "Webhook", body, ctx,
           doc_id: "wh_headers_reserved_lower",
         )
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(422)
+        err = expect_service_error(result, 422)
         messages = err.details.try(&.map(&.message).join("; ")) || ""
         messages.should contain("X-Facet-")
       end
-    end
 
-    it "create rejects a headers key outside the field-name grammar (422)" do
+      reset_webhook_doctype_scenario!
+
+      # create rejects a headers key outside the field-name grammar (422)
       with_db do |db|
         ctx = webhook_actor("wh_actor_6", "wh_role_6")
         body = WEBHOOK_BASE_BODY.merge({"headers" => {"bad key" => "tier-1"}}).to_json
@@ -249,15 +248,14 @@ module Facet
           db, "core", "Webhook", body, ctx,
           doc_id: "wh_headers_token",
         )
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(422)
+        err = expect_service_error(result, 422)
         messages = err.details.try(&.map(&.message).join("; ")) || ""
         messages.should contain("RFC 7230")
       end
-    end
 
-    it "create rejects a non-string headers value (422)" do
+      reset_webhook_doctype_scenario!
+
+      # create rejects a non-string headers value (422)
       with_db do |db|
         ctx = webhook_actor("wh_actor_7", "wh_role_7")
         body = WEBHOOK_BASE_BODY.merge({"headers" => {"X-Trace" => 42}}).to_json
@@ -265,15 +263,14 @@ module Facet
           db, "core", "Webhook", body, ctx,
           doc_id: "wh_headers_nonstring",
         )
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(422)
+        err = expect_service_error(result, 422)
         messages = err.details.try(&.map(&.message).join("; ")) || ""
         messages.should contain("must be strings")
       end
-    end
 
-    it "create accepts well-formed custom headers" do
+      reset_webhook_doctype_scenario!
+
+      # create accepts well-formed custom headers
       with_db do |db|
         ctx = webhook_actor("wh_actor_8", "wh_role_8")
         body = WEBHOOK_BASE_BODY.merge({"headers" => {"X-Trace" => "tier-1", "Authorization" => "Bearer tok"}}).to_json
@@ -283,16 +280,17 @@ module Facet
         )
         case result
         in Document::Create::Result
-          content = stored_webhook_content(db, "wh_headers_ok")
+          content = webhook_content(db, "wh_headers_ok")
           content["headers"]?.try(&.as_h["X-Trace"]?.try(&.as_s)).should eq("tier-1")
         in Facet::ServiceError
           details = result.details.try(&.map(&.message).join("; ")) || ""
           fail "create failed: #{result.message} #{details}"
         end
       end
-    end
 
-    it "update rejects a PATCH that adds an X-Facet-* headers key (422)" do
+      reset_webhook_doctype_scenario!
+
+      # update rejects a PATCH that adds an X-Facet-* headers key (422)
       with_db do |db|
         create_system_webhook(db, "wh_upd_headers")
         patch = %({"headers": {"X-Trace": "ok", "X-Facet-Event": "spoofed"}})
@@ -302,20 +300,18 @@ module Facet
           RBAC::AuthContext.system,
           reentrant: true,
         )
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(422)
+        err = expect_service_error(result, 422)
         messages = err.details.try(&.map(&.message).join("; ")) || ""
         messages.should contain("X-Facet-")
       end
-    end
+      # The target-URL scheme rule: with `webhook.allow_insecure_urls` false
+      # (the default), an `http://` target is rejected at authoring time with
+      # the dispatcher's message — a webhook the server would never deliver
+      # to must not be creatable (run-24 finding B-77). With the flag on,
+      # plain http is accepted (dev/test).
+      reset_webhook_doctype_scenario!
 
-    # The target-URL scheme rule: with `webhook.allow_insecure_urls` false
-    # (the default), an `http://` target is rejected at authoring time with
-    # the dispatcher's message — a webhook the server would never deliver
-    # to must not be creatable (run-24 finding B-77). With the flag on,
-    # plain http is accepted (dev/test).
-    it "create rejects an http target URL when insecure URLs are not allowed (422)" do
+      # create rejects an http target URL when insecure URLs are not allowed (422)
       with_db do |db|
         with_webhook_config(Facet::Config::WebhookConfig.new) do
           ctx = webhook_actor("wh_actor_9", "wh_role_9")
@@ -324,16 +320,15 @@ module Facet
             db, "core", "Webhook", body, ctx,
             doc_id: "wh_url_insecure",
           )
-          result.should be_a(Facet::ServiceError)
-          err = result.as(Facet::ServiceError)
-          err.status.should eq(422)
+          err = expect_service_error(result, 422)
           messages = err.details.try(&.map(&.message).join("; ")) || ""
           messages.should contain("insecure webhook target URL rejected")
         end
       end
-    end
 
-    it "create accepts an http target URL when allow_insecure_urls is true" do
+      reset_webhook_doctype_scenario!
+
+      # create accepts an http target URL when allow_insecure_urls is true
       with_db do |db|
         with_webhook_config(Facet::Config::WebhookConfig.new(allow_insecure_urls: true, allowed_hosts: ["receiver.example.com"])) do
           ctx = webhook_actor("wh_actor_10", "wh_role_10")
@@ -344,7 +339,7 @@ module Facet
           )
           case result
           in Document::Create::Result
-            content = stored_webhook_content(db, "wh_url_insecure_ok")
+            content = webhook_content(db, "wh_url_insecure_ok")
             content["url"]?.try(&.as_s).should eq("http://receiver.example.com/hook")
           in Facet::ServiceError
             details = result.details.try(&.map(&.message).join("; ")) || ""
@@ -352,15 +347,15 @@ module Facet
           end
         end
       end
-    end
+      # The target-host rule (B-76): the host must resolve public. These
+      # drive the gate through IP literals (no DNS) plus one RFC 2606 name
+      # that can never resolve, in any environment. The Lua hook words the
+      # rejection generically (it cannot know which check failed — scheme
+      # and host are separate bindings); the specific texts live on
+      # `TargetCheck` and surface at delivery/test time.
+      reset_webhook_doctype_scenario!
 
-    # The target-host rule (B-76): the host must resolve public. These
-    # drive the gate through IP literals (no DNS) plus one RFC 2606 name
-    # that can never resolve, in any environment. The Lua hook words the
-    # rejection generically (it cannot know which check failed — scheme
-    # and host are separate bindings); the specific texts live on
-    # `TargetCheck` and surface at delivery/test time.
-    it "create rejects a loopback IP-literal target (422)" do
+      # create rejects a loopback IP-literal target (422)
       with_db do |db|
         with_webhook_config(Facet::Config::WebhookConfig.new(allow_insecure_urls: true)) do
           ctx = webhook_actor("wh_actor_11", "wh_role_11")
@@ -372,9 +367,10 @@ module Facet
           messages.should contain("host must resolve to a public")
         end
       end
-    end
 
-    it "create rejects an IPv4-mapped loopback target (422)" do
+      reset_webhook_doctype_scenario!
+
+      # create rejects an IPv4-mapped loopback target (422)
       with_db do |db|
         with_webhook_config(Facet::Config::WebhookConfig.new(allow_insecure_urls: true)) do
           ctx = webhook_actor("wh_actor_12", "wh_role_12")
@@ -386,9 +382,10 @@ module Facet
           messages.should contain("host must resolve to a public")
         end
       end
-    end
 
-    it "create rejects a metadata-range IP-literal target (422)" do
+      reset_webhook_doctype_scenario!
+
+      # create rejects a metadata-range IP-literal target (422)
       with_db do |db|
         with_webhook_config(Facet::Config::WebhookConfig.new) do
           ctx = webhook_actor("wh_actor_13", "wh_role_13")
@@ -400,9 +397,10 @@ module Facet
           messages.should contain("host must resolve to a public")
         end
       end
-    end
 
-    it "create rejects a host that does not resolve (422)" do
+      reset_webhook_doctype_scenario!
+
+      # create rejects a host that does not resolve (422)
       with_fake_resolver do
         with_db do |db|
           with_webhook_config(Facet::Config::WebhookConfig.new) do
@@ -416,9 +414,10 @@ module Facet
           end
         end
       end
-    end
 
-    it "create accepts a public IP-literal target" do
+      reset_webhook_doctype_scenario!
+
+      # create accepts a public IP-literal target
       with_db do |db|
         with_webhook_config(Facet::Config::WebhookConfig.new) do
           ctx = webhook_actor("wh_actor_15", "wh_role_15")
@@ -426,7 +425,7 @@ module Facet
           result = Document::Create.call(db, "core", "Webhook", body, ctx, doc_id: "wh_public_literal")
           case result
           in Document::Create::Result
-            content = stored_webhook_content(db, "wh_public_literal")
+            content = webhook_content(db, "wh_public_literal")
             content["url"]?.try(&.as_s).should eq("https://1.1.1.1/hook")
           in Facet::ServiceError
             details = result.details.try(&.map(&.message).join("; ")) || ""
@@ -434,9 +433,10 @@ module Facet
           end
         end
       end
-    end
 
-    it "create accepts an internal target named on webhook.allowed_hosts" do
+      reset_webhook_doctype_scenario!
+
+      # create accepts an internal target named on webhook.allowed_hosts
       with_db do |db|
         with_webhook_config(Facet::Config::WebhookConfig.new(allow_insecure_urls: true, allowed_hosts: ["10.0.0.0/8"])) do
           ctx = webhook_actor("wh_actor_16", "wh_role_16")
@@ -444,16 +444,17 @@ module Facet
           result = Document::Create.call(db, "core", "Webhook", body, ctx, doc_id: "wh_allowed")
           case result
           in Document::Create::Result
-            stored_webhook_content(db, "wh_allowed")["url"]?.try(&.as_s).should eq("http://10.1.2.3:8080/hook")
+            webhook_content(db, "wh_allowed")["url"]?.try(&.as_s).should eq("http://10.1.2.3:8080/hook")
           in Facet::ServiceError
             details = result.details.try(&.map(&.message).join("; ")) || ""
             fail "create failed: #{result.message} #{details}"
           end
         end
       end
-    end
 
-    it "update rejects a PATCH that sets an http target URL (422)" do
+      reset_webhook_doctype_scenario!
+
+      # update rejects a PATCH that sets an http target URL (422)
       with_db do |db|
         with_webhook_config(Facet::Config::WebhookConfig.new(allowed_hosts: ["receiver.example.com"])) do
           create_system_webhook(db, "wh_upd_url")
@@ -463,31 +464,29 @@ module Facet
             RBAC::AuthContext.system,
             reentrant: true,
           )
-          result.should be_a(Facet::ServiceError)
-          err = result.as(Facet::ServiceError)
-          err.status.should eq(422)
+          err = expect_service_error(result, 422)
           messages = err.details.try(&.map(&.message).join("; ")) || ""
           messages.should contain("insecure webhook target URL rejected")
         end
       end
-    end
+      # ── The `events` authoring gate (B-152) ──────────────────────────
+      #
+      # The event vocabulary is closed. The hook validates every entry
+      # against `util.webhook_event_names` on both authoring paths, so a
+      # typo'd name ("document.created") cannot create a webhook that
+      # silently never fires. An empty list stays valid — it means "fire on
+      # nothing" (the dispatch filter treats it as opt-out); a field absent
+      # from the body arrives as nil and skips the gate.
+      reset_webhook_doctype_scenario!
 
-    # ── The `events` authoring gate (B-152) ──────────────────────────
-    #
-    # The event vocabulary is closed. The hook validates every entry
-    # against `util.webhook_event_names` on both authoring paths, so a
-    # typo'd name ("document.created") cannot create a webhook that
-    # silently never fires. An empty list stays valid — it means "fire on
-    # nothing" (the dispatch filter treats it as opt-out); a field absent
-    # from the body arrives as nil and skips the gate.
-    it "create accepts events naming a mutation verb" do
+      # create accepts events naming a mutation verb
       with_db do |db|
         ctx = webhook_actor("wh_ev_verb", "wh_ev_role_verb")
         body = WEBHOOK_BASE_BODY.merge({"events" => ["created"]}).to_json
         result = Document::Create.call(db, "core", "Webhook", body, ctx, doc_id: "wh_ev_verb")
         case result
         in Document::Create::Result
-          events = stored_webhook_content(db, "wh_ev_verb")["events"]?.try(&.as_a.map(&.as_s))
+          events = webhook_content(db, "wh_ev_verb")["events"]?.try(&.as_a.map(&.as_s))
           events.should eq(["created"])
         in Facet::ServiceError
           details = result.details.try(&.map(&.message).join("; ")) || ""
@@ -498,8 +497,8 @@ module Facet
 
     # One success case per opt-in event class: the private notification
     # event, the aggregate child-change event, and one job-lifecycle name.
-    ["notified", "child_changed", "import_completed"].each do |event_name|
-      it "create accepts the opt-in event '#{event_name}'" do
+    it "create accepts the opt-in events" do
+      ["notified", "child_changed", "import_completed"].each do |event_name|
         with_db do |db|
           ctx = webhook_actor("wh_ev_opt", "wh_ev_role_opt")
           body = WEBHOOK_BASE_BODY.merge({"events" => [event_name]}).to_json
@@ -507,7 +506,7 @@ module Facet
           result = Document::Create.call(db, "core", "Webhook", body, ctx, doc_id: doc_id)
           case result
           in Document::Create::Result
-            events = stored_webhook_content(db, doc_id)["events"]?.try(&.as_a.map(&.as_s))
+            events = webhook_content(db, doc_id)["events"]?.try(&.as_a.map(&.as_s))
             events.should eq([event_name])
           in Facet::ServiceError
             details = result.details.try(&.map(&.message).join("; ")) || ""
@@ -520,8 +519,8 @@ module Facet
     # The reconciler's snapshot arm also derives these two event names
     # (`Document::Migrate`, `Audit::Rollback`), so they are real
     # webhook-visible events and sit in the vocabulary with the verbs.
-    ["migrated", "rolled_back"].each do |event_name|
-      it "create accepts the repair event '#{event_name}'" do
+    it "create accepts the repair events" do
+      ["migrated", "rolled_back"].each do |event_name|
         with_db do |db|
           ctx = webhook_actor("wh_ev_repair", "wh_ev_role_repair")
           body = WEBHOOK_BASE_BODY.merge({"events" => [event_name]}).to_json
@@ -529,7 +528,7 @@ module Facet
           result = Document::Create.call(db, "core", "Webhook", body, ctx, doc_id: doc_id)
           case result
           in Document::Create::Result
-            events = stored_webhook_content(db, doc_id)["events"]?.try(&.as_a.map(&.as_s))
+            events = webhook_content(db, doc_id)["events"]?.try(&.as_a.map(&.as_s))
             events.should eq([event_name])
           in Facet::ServiceError
             details = result.details.try(&.map(&.message).join("; ")) || ""
@@ -539,22 +538,22 @@ module Facet
       end
     end
 
-    it "create rejects an unknown event name with the vocabulary in the message (422)" do
+    it "enforces event vocabulary, system-bypass and role-connectivity authoring rules" do
+      # create rejects an unknown event name with the vocabulary in the message (422)
       with_db do |db|
         ctx = webhook_actor("wh_ev_bad", "wh_ev_role_bad")
         body = WEBHOOK_BASE_BODY.merge({"events" => ["document.created"]}).to_json
         result = Document::Create.call(db, "core", "Webhook", body, ctx, doc_id: "wh_ev_bad")
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(422)
+        err = expect_service_error(result, 422)
         messages = err.details.try(&.map(&.message).join("; ")) || ""
         messages.should contain("unknown event name 'document.created'")
         # The message lists the allowed names, so the author can self-correct.
         messages.should contain("created, updated, deleted")
       end
-    end
 
-    it "update rejects a PATCH that sets an unknown event name (422)" do
+      reset_webhook_doctype_scenario!
+
+      # update rejects a PATCH that sets an unknown event name (422)
       with_db do |db|
         create_system_webhook(db, "wh_upd_events")
         result = Document::Update.call(
@@ -563,66 +562,64 @@ module Facet
           RBAC::AuthContext.system,
           reentrant: true,
         )
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(422)
+        err = expect_service_error(result, 422)
         messages = err.details.try(&.map(&.message).join("; ")) || ""
         messages.should contain("unknown event name 'document.created'")
       end
-    end
 
-    it "create accepts an empty events list (fire on nothing)" do
+      reset_webhook_doctype_scenario!
+
+      # create accepts an empty events list (fire on nothing)
       with_db do |db|
         ctx = webhook_actor("wh_ev_empty", "wh_ev_role_empty")
         body = WEBHOOK_BASE_BODY.merge({"events" => [] of String}).to_json
         result = Document::Create.call(db, "core", "Webhook", body, ctx, doc_id: "wh_ev_empty")
         case result
         in Document::Create::Result
-          events = stored_webhook_content(db, "wh_ev_empty")["events"]?.try(&.as_a)
+          events = webhook_content(db, "wh_ev_empty")["events"]?.try(&.as_a)
           events.should eq([] of JSON::Any)
         in Facet::ServiceError
           details = result.details.try(&.map(&.message).join("; ")) || ""
           fail "create failed: #{result.message} #{details}"
         end
       end
-    end
+      # The array field type rejects a non-string entry at validation, before
+      # the hook runs — the 422 contract is what matters, whichever gate
+      # answers first.
+      reset_webhook_doctype_scenario!
 
-    # The array field type rejects a non-string entry at validation, before
-    # the hook runs — the 422 contract is what matters, whichever gate
-    # answers first.
-    it "create rejects a non-string events entry (422)" do
+      # create rejects a non-string events entry (422)
       with_db do |db|
         ctx = webhook_actor("wh_ev_nonstr", "wh_ev_role_nonstr")
         body = WEBHOOK_BASE_BODY.merge({"events" => ["created", 42]}).to_json
         result = Document::Create.call(db, "core", "Webhook", body, ctx, doc_id: "wh_ev_nonstr")
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(422)
+        expect_service_error(result, 422)
       end
-    end
 
-    it "system-bypass create stamps only the secret; the binding stays unset" do
+      reset_webhook_doctype_scenario!
+
+      # system-bypass create stamps only the secret; the binding stays unset
       with_db do |db|
         create_system_webhook(db, "wh_sys_1")
-        content = stored_webhook_content(db, "wh_sys_1")
+        content = webhook_content(db, "wh_sys_1")
         secret = content["secret"]?.try(&.as_s)
         secret.should_not be_nil
         secret.not_nil!.size.should be >= 26
         content["account_id"]?.should be_nil
         content["role_id"]?.should be_nil
       end
-    end
+      # ── The connectivity authoring gate (role channels) ──────────────
+      #
+      # Webhook authoring is open by permission shape (B-76 ownership
+      # arbitration), but the actioner's active role must carry the
+      # `webhook` connectivity channel. A role whose list excludes it gets
+      # a clear 422; a role without the channel can never deliver (the
+      # enqueue gate skips with `ChannelClosed`), so the refusal lands at
+      # authoring time. System bypass callers are exempt (seeding stamps
+      # bindings later).
+      reset_webhook_doctype_scenario!
 
-    # ── The connectivity authoring gate (role channels) ──────────────
-    #
-    # Webhook authoring is open by permission shape (B-76 ownership
-    # arbitration), but the actioner's active role must carry the
-    # `webhook` connectivity channel. A role whose list excludes it gets
-    # a clear 422; a role without the channel can never deliver (the
-    # enqueue gate skips with `ChannelClosed`), so the refusal lands at
-    # authoring time. System bypass callers are exempt (seeding stamps
-    # bindings later).
-    it "create refuses a real actor whose role's connectivity excludes the webhook channel (422)" do
+      # create refuses a real actor whose role's connectivity excludes the webhook channel (422)
       with_db do |db|
         # A real role projection with an explicitly empty list — the
         # browser-only shape.
@@ -649,15 +646,14 @@ module Facet
 
         result = Document::Create.call(db, "core", "Webhook", WEBHOOK_BASE_BODY.to_json, ctx,
           doc_id: "wh_channelless")
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(422)
+        err = expect_service_error(result, 422)
         messages = err.details.try(&.map(&.message).join("; ")) || ""
         messages.should contain("connectivity excludes")
       end
-    end
 
-    it "create accepts a real actor whose role carries the webhook channel" do
+      reset_webhook_doctype_scenario!
+
+      # create accepts a real actor whose role carries the webhook channel
       with_db do |db|
         # The full-list role: create through the pipeline so the row exists
         # (the in-memory actor role would pass the gate's missing-projection
@@ -685,20 +681,20 @@ module Facet
           doc_id: "wh_channeled")
         case result
         in Document::Create::Result
-          stored_webhook_content(db, "wh_channeled")["role_id"]?.try(&.as_s)
+          webhook_content(db, "wh_channeled")["role_id"]?.try(&.as_s)
             .should eq("iam.Roles.wh_channeled")
         in Facet::ServiceError
           details = result.details.try(&.map(&.message).join("; ")) || ""
           fail "create failed: #{result.message} #{details}"
         end
       end
-    end
+      # F07-01: the seeded `editor` role must not be able to open an outbound
+      # webhook. Its connectivity list excludes the `webhook` channel, so the
+      # create hook refuses with 422 even though its blanket `create *.*` line
+      # covers `core.Webhook` by permission shape.
+      reset_webhook_doctype_scenario!
 
-    # F07-01: the seeded `editor` role must not be able to open an outbound
-    # webhook. Its connectivity list excludes the `webhook` channel, so the
-    # create hook refuses with 422 even though its blanket `create *.*` line
-    # covers `core.Webhook` by permission shape.
-    it "create refuses the seeded editor role (connectivity excludes the webhook channel, 422)" do
+      # create refuses the seeded editor role (connectivity excludes the webhook channel, 422)
       with_db do |db|
         restore_seeded_baseline(db)
         ensure_iam_account(db, "wh_editor_actor")
@@ -709,9 +705,7 @@ module Facet
 
         result = Document::Create.call(db, "core", "Webhook", WEBHOOK_BASE_BODY.to_json, ctx,
           doc_id: "wh_seeded_editor")
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(422)
+        err = expect_service_error(result, 422)
         messages = err.details.try(&.map(&.message).join("; ")) || ""
         messages.should contain("connectivity excludes")
       end

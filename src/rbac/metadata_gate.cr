@@ -2,6 +2,7 @@
 # Copyright (c) 2026 Amplitude Solutions Ltd
 
 require "pg"
+require "../util/qualified_ref"
 
 module Facet
   module RBAC
@@ -281,9 +282,9 @@ module Facet
       end
 
       private def self.definition_readable?(auth_context : AuthContext, doc_id : String) : Bool
-        parts = doc_id.split('.', 2)
-        return false unless parts.size == 2
-        target_domain, target_doctype = parts[0], parts[1]
+        split = Util::QualifiedRef.split_doctype?(doc_id)
+        return false unless split
+        target_domain, target_doctype = split
         reserved_lines(auth_context).any? do |perm|
           perm.matches_path?(target_domain, [target_doctype])
         end

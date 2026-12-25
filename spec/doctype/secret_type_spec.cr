@@ -35,112 +35,94 @@ module Facet::Doctype
     # ── Definition-time rules ────────────────────────────────────────
 
     describe "validate_definition" do
-      it "accepts a hash-mode secret" do
+      it "accepts valid secret definitions and rejects every disallowed option" do
+        # accepts a hash-mode secret
         errors = definition_with_secret(%({ "type": "secret", "mode": "hash" }))
         errors.should be_empty
-      end
 
-      it "accepts a sealed-mode secret" do
+        # accepts a sealed-mode secret
         errors = definition_with_secret(%({ "type": "secret", "mode": "sealed" }))
         errors.should be_empty
-      end
 
-      it "accepts a token-mode secret with ttl_seconds" do
+        # accepts a token-mode secret with ttl_seconds
         errors = definition_with_secret(%({ "type": "secret", "mode": "token", "ttl_seconds": 86400 }))
         errors.should be_empty
-      end
 
-      it "accepts min/max/pattern — they constrain the plaintext, not the handle" do
+        # accepts min/max/pattern — they constrain the plaintext, not the handle
         errors = definition_with_secret(
           %({ "type": "secret", "mode": "hash", "min": 8, "max": 64, "pattern": "^[a-z]+$" })
         )
         errors.should be_empty
-      end
 
-      it "rejects a missing mode" do
+        # rejects a missing mode
         errors = definition_with_secret(%({ "type": "secret" }))
         errors.any? { |e| e.field == "cred" && e.message.includes?("mode") }.should be_true
-      end
 
-      it "rejects a bogus mode" do
+        # rejects a bogus mode
         errors = definition_with_secret(%({ "type": "secret", "mode": "bcrypt" }))
         errors.any? { |e| e.field == "cred" && e.message.includes?("unknown secret mode") }.should be_true
-      end
 
-      it "rejects unique" do
+        # rejects unique
         errors = definition_with_secret(%({ "type": "secret", "mode": "hash", "unique": true }))
         errors.any? { |e| e.field == "cred" && e.message.includes?("unique") }.should be_true
-      end
 
-      it "rejects filters" do
+        # rejects filters
         errors = definition_with_secret(%({ "type": "secret", "mode": "hash", "filters": ["equality"] }))
         errors.any? { |e| e.field == "cred" && e.message.includes?("filters") }.should be_true
-      end
 
-      it "rejects compute" do
+        # rejects compute
         errors = definition_with_secret(%({ "type": "secret", "mode": "hash", "compute": "return 1" }))
         errors.any? { |e| e.field == "cred" && e.message.includes?("compute") }.should be_true
-      end
 
-      it "rejects compute_when" do
+        # rejects compute_when
         errors = definition_with_secret(
           %({ "type": "secret", "mode": "hash", "compute_when": ["name"] })
         )
         errors.any? { |e| e.field == "cred" && e.message.includes?("compute") }.should be_true
-      end
 
-      it "rejects replicate" do
+        # rejects replicate
         errors = definition_with_secret(
           %({ "type": "secret", "mode": "hash", "replicate": { "via": "name", "field": "name" } })
         )
         errors.any? { |e| e.field == "cred" && e.message.includes?("replicate") }.should be_true
-      end
 
-      it "rejects read_only" do
+        # rejects read_only
         errors = definition_with_secret(%({ "type": "secret", "mode": "hash", "read_only": true }))
         errors.any? { |e| e.field == "cred" && e.message.includes?("read_only") }.should be_true
-      end
 
-      it "rejects write_only" do
+        # rejects write_only
         errors = definition_with_secret(%({ "type": "secret", "mode": "hash", "write_only": true }))
         errors.any? { |e| e.field == "cred" && e.message.includes?("write_only") }.should be_true
-      end
 
-      it "rejects default" do
+        # rejects default
         errors = definition_with_secret(%({ "type": "secret", "mode": "hash", "default": "hunter2" }))
         errors.any? { |e| e.field == "cred" && e.message.includes?("default") }.should be_true
-      end
 
-      it "rejects collection" do
+        # rejects collection
         errors = definition_with_secret(%({ "type": "secret", "mode": "hash", "collection": true }))
         errors.any? { |e| e.field == "cred" && e.message.includes?("collection") }.should be_true
-      end
 
-      it "rejects items on the secret leaf itself" do
+        # rejects items on the secret leaf itself
         errors = definition_with_secret(
           %({ "type": "secret", "mode": "hash", "items": { "type": "string" } })
         )
         errors.any? { |e| e.field == "cred" && e.message.includes?("items") }.should be_true
-      end
 
-      it "rejects properties on the secret leaf itself" do
+        # rejects properties on the secret leaf itself
         errors = definition_with_secret(
           %({ "type": "secret", "mode": "hash", "properties": { "a": { "type": "string" } } })
         )
         errors.any? { |e| e.field == "cred" && e.message.includes?("properties") }.should be_true
-      end
 
-      it "rejects a token secret without ttl_seconds" do
+        # rejects a token secret without ttl_seconds
         errors = definition_with_secret(%({ "type": "secret", "mode": "token" }))
         errors.any? { |e| e.field == "cred" && e.message.includes?("ttl_seconds") }.should be_true
-      end
 
-      it "rejects a token secret with a non-positive ttl_seconds" do
+        # rejects a token secret with a non-positive ttl_seconds
         errors = definition_with_secret(%({ "type": "secret", "mode": "token", "ttl_seconds": 0 }))
         errors.any? { |e| e.field == "cred" && e.message.includes?("ttl_seconds") }.should be_true
-      end
 
-      it "rejects ttl_seconds on a hash secret" do
+        # rejects ttl_seconds on a hash secret
         errors = definition_with_secret(%({ "type": "secret", "mode": "hash", "ttl_seconds": 60 }))
         errors.any? { |e| e.field == "cred" && e.message.includes?("ttl_seconds") }.should be_true
       end
@@ -149,7 +131,8 @@ module Facet::Doctype
     # ── Whole-definition placement rules ──────────────────────────────
 
     describe "placement (Doctype::Validation)" do
-      it "accepts a secret inside an object property" do
+      it "allows secrets in objects and rejects arrays, dictionaries, templates, and action args" do
+        # accepts a secret inside an object property
         errors = validate_fields(%({
           "name": { "type": "string" },
           "credentials": {
@@ -160,9 +143,8 @@ module Facet::Doctype
           }
         }))
         errors.should be_empty
-      end
 
-      it "rejects a secret inside an array" do
+        # rejects a secret inside an array
         errors = validate_fields(%({
           "name": { "type": "string" },
           "creds": {
@@ -171,9 +153,8 @@ module Facet::Doctype
           }
         }))
         errors.any? { |e| e.message.includes?("not allowed inside arrays") }.should be_true
-      end
 
-      it "rejects a secret inside a dictionary" do
+        # rejects a secret inside a dictionary
         errors = validate_fields(%({
           "name": { "type": "string" },
           "creds": {
@@ -182,9 +163,8 @@ module Facet::Doctype
           }
         }))
         errors.any? { |e| e.message.includes?("not allowed inside dictionaries") }.should be_true
-      end
 
-      it "rejects a secret field used in a search template" do
+        # rejects a secret field used in a search template
         json = %({
           "doctype": "Vault",
           "domain": "secretpage",
@@ -196,9 +176,8 @@ module Facet::Doctype
         })
         errors = Validation.validate(DoctypeDefinition.from_json(json))
         errors.any?(&.message.includes?("search template must not reference the secret field 'cred'")).should be_true
-      end
 
-      it "rejects a secret object property referenced by a search template root" do
+        # rejects a secret object property referenced by a search template root
         json = %({
           "doctype": "Vault",
           "domain": "secretpage",
@@ -214,9 +193,8 @@ module Facet::Doctype
         })
         errors = Validation.validate(DoctypeDefinition.from_json(json))
         errors.any? { |e| e.message.includes?("search template must not reference the secret field 'credentials'") }.should be_true
-      end
 
-      it "rejects a secret field referenced by display_name" do
+        # rejects a secret field referenced by display_name
         json = %({
           "doctype": "Vault",
           "domain": "secretpage",
@@ -228,9 +206,8 @@ module Facet::Doctype
         })
         errors = Validation.validate(DoctypeDefinition.from_json(json))
         errors.any? { |e| e.message.includes?("display_name template must not reference the secret field 'cred'") }.should be_true
-      end
 
-      it "rejects a secret-typed action argument" do
+        # rejects a secret-typed action argument
         json = %({
           "doctype": "Vault",
           "domain": "secretpage",
@@ -254,47 +231,42 @@ module Facet::Doctype
       defn = FieldDefinition.new(type: type, mode: "sealed")
       errors = [] of ValidationError
 
-      it "accepts a stage handle" do
+      it "accepts stage handles and markers and rejects malformed values" do
+        # accepts a stage handle
         handle = "sh_" + Util::ScriptHelpers.ulid
         errors.clear
         type.validate(JSON.parse(handle.to_json), defn, "cred", errors)
         errors.should be_empty
-      end
 
-      it "accepts a marker object" do
+        # accepts a marker object
         marker = %({"mode": "sealed", "version": 2, "set_at": "2026-09-06T10:00:00Z"})
         errors.clear
         type.validate(JSON.parse(marker), defn, "cred", errors)
         errors.should be_empty
-      end
 
-      it "rejects a marker with extra keys" do
+        # rejects a marker with extra keys
         marker = %({"mode": "sealed", "version": 2, "set_at": "2026-09-06T10:00:00Z", "value": "x"})
         errors.clear
         type.validate(JSON.parse(marker), defn, "cred", errors)
         errors.any? { |e| e.message.includes?("exactly {mode, version, set_at}") }.should be_true
-      end
 
-      it "rejects a marker with a non-integer version" do
+        # rejects a marker with a non-integer version
         marker = %({"mode": "sealed", "version": "two", "set_at": "2026-09-06T10:00:00Z"})
         errors.clear
         type.validate(JSON.parse(marker), defn, "cred", errors)
         errors.any? { |e| e.field == "cred.version" }.should be_true
-      end
 
-      it "rejects a plaintext string" do
+        # rejects a plaintext string
         errors.clear
         type.validate(JSON.parse(%("hunter2")), defn, "cred", errors)
         errors.any? { |e| e.code == "invalid_format" }.should be_true
-      end
 
-      it "rejects an integer" do
+        # rejects an integer
         errors.clear
         type.validate(JSON.parse(%(42)), defn, "cred", errors)
         errors.any? { |e| e.code == "invalid_format" }.should be_true
-      end
 
-      it "rejects a malformed handle" do
+        # rejects a malformed handle
         errors.clear
         type.validate(JSON.parse(%("sh_notaulid")), defn, "cred", errors)
         errors.any?(&.message.includes?("stage handle")).should be_true
@@ -310,25 +282,23 @@ module Facet::Doctype
       )
       errors = [] of ValidationError
 
-      it "accepts plaintext within min/max and pattern" do
+      it "accepts valid plaintext and rejects min, max, and pattern violations" do
+        # accepts plaintext within min/max and pattern
         errors.clear
         type.validate_plaintext("abcdefghi", constrained, "cred", errors)
         errors.should be_empty
-      end
 
-      it "rejects plaintext below min" do
+        # rejects plaintext below min
         errors.clear
         type.validate_plaintext("abc", constrained, "cred", errors)
         errors.any?(&.message.includes?("minimum length")).should be_true
-      end
 
-      it "rejects plaintext above max" do
+        # rejects plaintext above max
         errors.clear
         type.validate_plaintext("abcdefghijklm", constrained, "cred", errors)
         errors.any?(&.message.includes?("maximum length")).should be_true
-      end
 
-      it "rejects plaintext failing the pattern" do
+        # rejects plaintext failing the pattern
         errors.clear
         type.validate_plaintext("ABCdefgh", constrained, "cred", errors)
         errors.any?(&.message.includes?("pattern")).should be_true

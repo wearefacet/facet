@@ -30,6 +30,7 @@ require "../../src/secrets/codec"
 require "./oauth_helper"
 require "./iam_helper"
 require "./redis_helper"
+require "./dns_free_resolver_helper"
 
 alias OIDC = Facet::IAM::OIDC
 
@@ -52,14 +53,14 @@ OIDC_TEST_PUBLIC_IP = "93.184.216.34"
 OIDC_DEFAULT_RESOLVER = Facet::Webhook::TargetCheck.resolver
 
 # Installs a deterministic resolver for the destination gate: the canonical
-# test issuer resolves to a public address; every other host falls back to
-# the real resolver so IP literals still resolve without DNS.
+# test issuer resolves to a public address; every other host stays unresolved
+# (IP literals are still answered from their text, with no DNS).
 def install_oidc_resolver : Nil
   Facet::Webhook::TargetCheck.resolver = ->(host : String) do
     if host == "idp.example.test"
       [Socket::IPAddress.new(OIDC_TEST_PUBLIC_IP, 0)]
     else
-      Facet::Webhook::TargetCheck.resolve_real(host)
+      SpecDnsFreeResolver::RESOLVER.call(host)
     end
   end
 end

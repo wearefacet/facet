@@ -13,60 +13,74 @@ module Facet
       end
 
       describe "#validate" do
-        it "passes for a fully qualified reference matching the declared doctype" do
-          errors = [] of Facet::ValidationError
+        # `#normalize` converts a facet URN to its dotted form before
+        # validation; these cases pin the behavior when validate sees
+        # the value directly (a write path that has not normalized yet) —
+        # the URN is checked as its dotted equivalent (B-104).
+        it "checks declared-target scalar references by case" do
           fd = FieldDefinition.new(type: ReferenceType.new, doctype: "hr.Employee")
+
+          # passes for a fully qualified reference matching the declared doctype
+          errors = [] of Facet::ValidationError
           subject.validate(JSON::Any.new("hr.Employee.abc123"), fd, "manager", errors)
           errors.should be_empty
-        end
 
-        it "passes for null values" do
+          # passes for null values
           errors = [] of Facet::ValidationError
-          fd = FieldDefinition.new(type: ReferenceType.new, doctype: "hr.Employee")
           subject.validate(JSON::Any.new(nil), fd, "manager", errors)
           errors.should be_empty
-        end
 
-        it "rejects integer values" do
+          # rejects integer values
           errors = [] of Facet::ValidationError
-          fd = FieldDefinition.new(type: ReferenceType.new, doctype: "hr.Employee")
           subject.validate(JSON::Any.new(42), fd, "manager", errors)
           errors.map(&.message).should eq(["must be a string (qualified reference id) or null"])
-        end
 
-        it "rejects boolean values" do
+          # rejects boolean values
           errors = [] of Facet::ValidationError
-          fd = FieldDefinition.new(type: ReferenceType.new, doctype: "hr.Employee")
           subject.validate(JSON::Any.new(true), fd, "manager", errors)
           errors.map(&.message).should eq(["must be a string (qualified reference id) or null"])
-        end
 
-        it "rejects object values" do
+          # rejects object values
           errors = [] of Facet::ValidationError
-          fd = FieldDefinition.new(type: ReferenceType.new, doctype: "hr.Employee")
           subject.validate(JSON.parse(%({"id": "abc"})), fd, "manager", errors)
           errors.map(&.message).should eq(["must be a string (qualified reference id) or null"])
-        end
 
-        it "rejects a bare id with no domain/doctype prefix" do
+          # rejects a bare id with no domain/doctype prefix
           errors = [] of Facet::ValidationError
-          fd = FieldDefinition.new(type: ReferenceType.new, doctype: "hr.Employee")
           subject.validate(JSON::Any.new("abc123"), fd, "manager", errors)
           errors.any? { |e| e.code == "invalid_reference_format" }.should be_true
-        end
 
-        it "rejects a two-segment value (domain.Doctype with no id)" do
+          # rejects a two-segment value (domain.Doctype with no id)
           errors = [] of Facet::ValidationError
-          fd = FieldDefinition.new(type: ReferenceType.new, doctype: "hr.Employee")
           subject.validate(JSON::Any.new("hr.Employee"), fd, "manager", errors)
           errors.any? { |e| e.code == "invalid_reference_format" }.should be_true
-        end
 
-        it "rejects a qualified value whose prefix does not match the declared doctype" do
+          # rejects a qualified value whose prefix does not match the declared doctype
           errors = [] of Facet::ValidationError
-          fd = FieldDefinition.new(type: ReferenceType.new, doctype: "hr.Employee")
           subject.validate(JSON::Any.new("catalog.Product.abc123"), fd, "manager", errors)
           errors.any? { |e| e.code == "reference_doctype_mismatch" }.should be_true
+
+          # accepts a facet URN matching the declared doctype
+          errors = [] of Facet::ValidationError
+          subject.validate(JSON::Any.new("urn:facet:hr.Employee.01ABC"), fd, "manager", errors)
+          errors.should be_empty
+
+          # rejects a facet URN whose prefix does not match the declared doctype
+          errors = [] of Facet::ValidationError
+          subject.validate(JSON::Any.new("urn:facet:catalog.Product.1"), fd, "manager", errors)
+          errors.any? { |e| e.code == "reference_doctype_mismatch" }.should be_true
+
+          # rejects a malformed facet URN with a clear message
+          errors = [] of Facet::ValidationError
+          subject.validate(JSON::Any.new("urn:facet:hr:Employee"), fd, "manager", errors)
+          errors.map(&.code).should eq(["invalid_reference_format"])
+          errors.first.message.should contain("well-formed facet document URN")
+
+          # rejects a state-pinned facet URN
+          errors = [] of Facet::ValidationError
+          subject.validate(JSON::Any.new("urn:facet:hr.Employee.01ABC?state=01XYZ"), fd, "manager", errors)
+          errors.map(&.code).should eq(["invalid_reference_format"])
+          errors.first.message.should contain("state-pinned")
         end
 
         it "accepts an id segment that itself contains a dot" do
@@ -80,131 +94,77 @@ module Facet
         # `target` field of a sidecar doctype). The value is accepted as long
         # as it is a well-formed qualified id; whether the prefix resolves to a
         # registered doctype is a separate concern.
-        it "accepts a well-formed qualified value on a polymorphic reference" do
-          errors = [] of Facet::ValidationError
+        it "checks polymorphic scalar references by case" do
           fd = FieldDefinition.new(type: ReferenceType.new)
+
+          # accepts a well-formed qualified value on a polymorphic reference
+          errors = [] of Facet::ValidationError
           subject.validate(JSON::Any.new("hr.Employee.01ABCDEFG"), fd, "target", errors)
           errors.should be_empty
-        end
 
-        it "rejects a malformed value on a polymorphic reference" do
+          # rejects a malformed value on a polymorphic reference
           errors = [] of Facet::ValidationError
-          fd = FieldDefinition.new(type: ReferenceType.new)
           subject.validate(JSON::Any.new("hr.Employee"), fd, "target", errors)
           errors.any? { |e| e.code == "invalid_reference_format" }.should be_true
-        end
 
-        # ── URN form (B-104) ───────────────────────────────────────
-
-        # `#normalize` converts a facet URN to its dotted form before
-        # validation; these examples pin the behavior when validate sees
-        # the value directly (a write path that has not normalized yet) —
-        # the URN is checked as its dotted equivalent.
-        it "accepts a facet URN matching the declared doctype" do
+          # accepts a well-formed facet URN on a polymorphic reference
           errors = [] of Facet::ValidationError
-          fd = FieldDefinition.new(type: ReferenceType.new, doctype: "hr.Employee")
-          subject.validate(JSON::Any.new("urn:facet:hr.Employee.01ABC"), fd, "manager", errors)
-          errors.should be_empty
-        end
-
-        it "rejects a facet URN whose prefix does not match the declared doctype" do
-          errors = [] of Facet::ValidationError
-          fd = FieldDefinition.new(type: ReferenceType.new, doctype: "hr.Employee")
-          subject.validate(JSON::Any.new("urn:facet:catalog.Product.1"), fd, "manager", errors)
-          errors.any? { |e| e.code == "reference_doctype_mismatch" }.should be_true
-        end
-
-        it "rejects a malformed facet URN with a clear message" do
-          errors = [] of Facet::ValidationError
-          fd = FieldDefinition.new(type: ReferenceType.new, doctype: "hr.Employee")
-          subject.validate(JSON::Any.new("urn:facet:hr:Employee"), fd, "manager", errors)
-          errors.map(&.code).should eq(["invalid_reference_format"])
-          errors.first.message.should contain("well-formed facet document URN")
-        end
-
-        it "rejects a state-pinned facet URN" do
-          errors = [] of Facet::ValidationError
-          fd = FieldDefinition.new(type: ReferenceType.new, doctype: "hr.Employee")
-          subject.validate(JSON::Any.new("urn:facet:hr.Employee.01ABC?state=01XYZ"), fd, "manager", errors)
-          errors.map(&.code).should eq(["invalid_reference_format"])
-          errors.first.message.should contain("state-pinned")
-        end
-
-        it "accepts a well-formed facet URN on a polymorphic reference" do
-          errors = [] of Facet::ValidationError
-          fd = FieldDefinition.new(type: ReferenceType.new)
           subject.validate(JSON::Any.new("urn:facet:hr.Employee.01ABC"), fd, "target", errors)
-          errors.should be_empty
-        end
-
-        # ── collection: true ───────────────────────────────────────────
-
-        it "passes for an array of qualified references matching the declared doctype" do
-          errors = [] of Facet::ValidationError
-          fd = FieldDefinition.new(type: ReferenceType.new, doctype: "hr.Employee", collection: true)
-          subject.validate(JSON.parse(%(["hr.Employee.abc123", "hr.Employee.def456"])), fd, "assignees", errors)
-          errors.should be_empty
-        end
-
-        it "passes for an empty array" do
-          errors = [] of Facet::ValidationError
-          fd = FieldDefinition.new(type: ReferenceType.new, doctype: "hr.Employee", collection: true)
-          subject.validate(JSON.parse(%([])), fd, "assignees", errors)
-          errors.should be_empty
-        end
-
-        it "skips null elements" do
-          errors = [] of Facet::ValidationError
-          fd = FieldDefinition.new(type: ReferenceType.new, doctype: "hr.Employee", collection: true)
-          subject.validate(JSON.parse(%([null, "hr.Employee.abc123"])), fd, "assignees", errors)
-          errors.should be_empty
-        end
-
-        it "rejects a scalar value" do
-          errors = [] of Facet::ValidationError
-          fd = FieldDefinition.new(type: ReferenceType.new, doctype: "hr.Employee", collection: true)
-          subject.validate(JSON::Any.new("hr.Employee.abc123"), fd, "assignees", errors)
-          errors.map(&.message).should eq(["must be an array"])
-        end
-
-        it "validates each element and reports errors at the indexed path" do
-          errors = [] of Facet::ValidationError
-          fd = FieldDefinition.new(type: ReferenceType.new, doctype: "hr.Employee", collection: true)
-          subject.validate(JSON.parse(%(["hr.Employee.abc123", "catalog.Product.xyz"])), fd, "assignees", errors)
-          errors.map(&.field).should eq(["assignees.1"])
-          errors.map(&.code).should eq(["reference_doctype_mismatch"])
-        end
-
-        it "passes for a single-element array" do
-          errors = [] of Facet::ValidationError
-          fd = FieldDefinition.new(type: ReferenceType.new, doctype: "hr.Employee", collection: true)
-          subject.validate(JSON.parse(%(["hr.Employee.abc123"])), fd, "assignees", errors)
-          errors.should be_empty
-        end
-
-        it "passes for distinct targets in one array" do
-          errors = [] of Facet::ValidationError
-          fd = FieldDefinition.new(type: ReferenceType.new, doctype: "hr.Employee", collection: true)
-          subject.validate(JSON.parse(%(["hr.Employee.abc123", "hr.Employee.def456", "hr.Employee.ghi789"])), fd, "assignees", errors)
           errors.should be_empty
         end
 
         # A repeated target renders one capsule per token against a keyed
         # each-block whose key is the token, so the render throws. The write
         # path rejects the value instead of normalizing it away (F10-A).
-        it "rejects an array that repeats the same target (F10-A)" do
-          errors = [] of Facet::ValidationError
+        it "checks reference collections by case" do
           fd = FieldDefinition.new(type: ReferenceType.new, doctype: "hr.Employee", collection: true)
+
+          # passes for an array of qualified references matching the declared doctype
+          errors = [] of Facet::ValidationError
+          subject.validate(JSON.parse(%(["hr.Employee.abc123", "hr.Employee.def456"])), fd, "assignees", errors)
+          errors.should be_empty
+
+          # passes for an empty array
+          errors = [] of Facet::ValidationError
+          subject.validate(JSON.parse(%([])), fd, "assignees", errors)
+          errors.should be_empty
+
+          # skips null elements
+          errors = [] of Facet::ValidationError
+          subject.validate(JSON.parse(%([null, "hr.Employee.abc123"])), fd, "assignees", errors)
+          errors.should be_empty
+
+          # rejects a scalar value
+          errors = [] of Facet::ValidationError
+          subject.validate(JSON::Any.new("hr.Employee.abc123"), fd, "assignees", errors)
+          errors.map(&.message).should eq(["must be an array"])
+
+          # validates each element and reports errors at the indexed path
+          errors = [] of Facet::ValidationError
+          subject.validate(JSON.parse(%(["hr.Employee.abc123", "catalog.Product.xyz"])), fd, "assignees", errors)
+          errors.map(&.field).should eq(["assignees.1"])
+          errors.map(&.code).should eq(["reference_doctype_mismatch"])
+
+          # passes for a single-element array
+          errors = [] of Facet::ValidationError
+          subject.validate(JSON.parse(%(["hr.Employee.abc123"])), fd, "assignees", errors)
+          errors.should be_empty
+
+          # passes for distinct targets in one array
+          errors = [] of Facet::ValidationError
+          subject.validate(JSON.parse(%(["hr.Employee.abc123", "hr.Employee.def456", "hr.Employee.ghi789"])), fd, "assignees", errors)
+          errors.should be_empty
+
+          # rejects an array that repeats the same target (F10-A)
+          errors = [] of Facet::ValidationError
           subject.validate(JSON.parse(%(["hr.Employee.abc123", "hr.Employee.def456", "hr.Employee.abc123"])), fd, "assignees", errors)
           errors.size.should eq(1)
           errors.first.field.should eq("assignees")
           errors.first.code.should eq("duplicate_reference_target")
           errors.first.message.should contain("repeats the reference target 'hr.Employee.abc123'")
-        end
 
-        it "reports each duplicated target once" do
+          # reports each duplicated target once
           errors = [] of Facet::ValidationError
-          fd = FieldDefinition.new(type: ReferenceType.new, doctype: "hr.Employee", collection: true)
           subject.validate(JSON.parse(%(["hr.Employee.abc123", "hr.Employee.abc123", "hr.Employee.abc123"])), fd, "assignees", errors)
           errors.map(&.code).should eq(["duplicate_reference_target"])
         end

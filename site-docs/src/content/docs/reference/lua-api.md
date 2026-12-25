@@ -55,7 +55,7 @@ Every `document.*` function raises a catchable Lua error on failure. Handle it w
 | `util.ulid` | `()` | Generates a ULID (26-char, Crockford Base32, time-sortable). |
 | `util.valid_hostname` | `s` | True for a bare lowercase hostname — no scheme, port, path, or wildcard — at most 253 characters; the `app.App` `host` shape rule. |
 | `util.valid_https_url` | `s` | Shape rule for the `iam.OIDCProvider` `issuer` field: an absolute https URL with a host. |
-| `util.valid_issuer_url` | `s` | Shape rule for the `iam.OIDCProvider` `issuer` field (B-329): an absolute https URL, or plain `http` on a loopback host — the same scheme-follows-host carve-out as the redirect-URI rule (B-154). |
+| `util.valid_issuer_url` | `s` | Shape rule for the `iam.OIDCProvider` `issuer` field: an absolute https URL with a host and no query or fragment. |
 | `util.valid_origin` | `s` | Shape rule for one entry of the `app.App` `allowed_origins` field: a bare origin — `scheme://host[:port]` — with no path, userinfo, query, fragment, or wildcard. |
 | `util.valid_redirect_uri` | `s` | Shape rule for one entry of the `app.App` `redirect_uris` field — the shared `Util::RedirectUri` rule (the single source of truth; `OAuth::RedirectUri` and the register endpoint use it too): absolute `https` on any host, or absolute `http` on a loopback host (`localhost`, any `*.localhost` subdomain, `127.0.0.1`, `::1`); no fragment, no userinfo, no query, host required. |
 | `util.webhook_event_names` | `()` | The closed event-name vocabulary for the `core.Webhook` `events` field. |

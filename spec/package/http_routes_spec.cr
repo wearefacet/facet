@@ -35,12 +35,6 @@ require "../support/http_helper"
 require "../../src/doctype/seed"
 require "../../src/domain/draft"
 
-private def pkg_http_reseed(db) : Nil
-  restore_seeded_baseline(db)
-  Facet::Doctype::Seed.ensure_doctype_definition(db, "core", "InstalledPackage")
-  Facet::Doctype::DefinitionStore.cache.clear
-end
-
 # ── Package fixtures ──────────────────────────────────────────────────────
 
 # Writes a minimal but complete package source tree for `pkgname 1.0.0`:
@@ -350,8 +344,7 @@ end
 # the spec keypair trusted, and restores the original after.
 private def with_pkg_http_registry(registry_url : String, &)
   original = Facet::Config.instance
-  Facet::Config.instance = Facet::Config.new(
-    artifact_grant_secret: "test-secret",
+  Facet::Config.instance = original.with(
     packages: Facet::Config::PackagesConfig.new(
       registry_url: registry_url,
       trusted_keys: [PKG_HTTP_PUBLIC_KEY],
@@ -367,8 +360,7 @@ end
 # concern route answers `404` — and restores the original after.
 private def without_pkg_registry(&)
   original = Facet::Config.instance
-  Facet::Config.instance = Facet::Config.new(
-    artifact_grant_secret: "test-secret",
+  Facet::Config.instance = original.with(
     packages: Facet::Config::PackagesConfig.new(
       trusted_keys: [PKG_HTTP_PUBLIC_KEY],
     ),
@@ -380,10 +372,6 @@ end
 
 private def get_package_status(job_id : String) : HTTP::Client::Response
   call_api(HTTP::Request.new("GET", "/Api/core/Package/install/#{job_id}"))
-end
-
-private def body_json(response : HTTP::Client::Response) : JSON::Any
-  JSON.parse(response.body)
 end
 
 # ── Auth contexts ─────────────────────────────────────────────────────────
@@ -468,7 +456,7 @@ end
 
 module Facet
   module Package
-    describe Routes do
+    describe Routes, tags: "db" do
       before_each do
         Facet::Config.reset!
         Facet::Config.instance
@@ -482,7 +470,7 @@ module Facet
       describe "plan route" do
         it "answers 200 with the plan JSON" do
           with_db do |db|
-            pkg_http_reseed(db)
+            reseed_installed_package(db)
 
             response = post_package_plan(pkg_http_body(with_app: true))
             response.status_code.should eq(200)
@@ -506,7 +494,7 @@ module Facet
 
         it "answers 200 with the rename applied" do
           with_db do |db|
-            pkg_http_reseed(db)
+            reseed_installed_package(db)
 
             response = post_package_plan(pkg_http_body, "into=pkgspec=pkgspec2")
             response.status_code.should eq(200)
@@ -517,7 +505,7 @@ module Facet
 
         it "answers 403 without the CSRF header" do
           with_db do |db|
-            pkg_http_reseed(db)
+            reseed_installed_package(db)
 
             response = post_package_plan(pkg_http_body, csrf: false)
             response.status_code.should eq(403)
@@ -526,7 +514,7 @@ module Facet
 
         it "answers 403 for a caller without the create keys, before reading the body" do
           with_db do |db|
-            pkg_http_reseed(db)
+            reseed_installed_package(db)
 
             response = call_api_as(
               pkg_signed_request("POST", "/Api/core/Package/plan", pkg_http_body),
@@ -538,7 +526,7 @@ module Facet
 
         it "answers 403 when the caller holds only one of the two unconditional keys" do
           with_db do |db|
-            pkg_http_reseed(db)
+            reseed_installed_package(db)
 
             response = call_api_as(
               pkg_signed_request("POST", "/Api/core/Package/plan", pkg_http_body),
@@ -550,7 +538,7 @@ module Facet
 
         it "answers 422 for an upload without a verifiable signature" do
           with_db do |db|
-            pkg_http_reseed(db)
+            reseed_installed_package(db)
 
             headers = ::HTTP::Headers{"Content-Type" => "application/octet-stream", "X-Requested-With" => "XMLHttpRequest"}
             response = call_api_raw(::HTTP::Request.new("POST", "/Api/core/Package/plan", headers, body: pkg_http_body))
@@ -561,7 +549,7 @@ module Facet
 
         it "answers 422 for a signature that does not verify" do
           with_db do |db|
-            pkg_http_reseed(db)
+            reseed_installed_package(db)
 
             bytes = pkg_http_body
             headers = ::HTTP::Headers{"Content-Type" => "application/octet-stream", "X-Requested-With" => "XMLHttpRequest"}
@@ -574,7 +562,7 @@ module Facet
 
         it "answers 422 for an unreadable archive" do
           with_db do |db|
-            pkg_http_reseed(db)
+            reseed_installed_package(db)
 
             # zip magic, garbage content: the spool, the signature, and the
             # sniff pass; the read fails.
@@ -587,7 +575,7 @@ module Facet
 
         it "answers 413 once the body passes the package upload cap" do
           with_db do |db|
-            pkg_http_reseed(db)
+            reseed_installed_package(db)
 
             cap = Facet::Config.instance.packages.max_bytes
             # One byte past the cap: the spool drains the remainder and answers 413.
@@ -600,7 +588,7 @@ module Facet
 
         it "deletes the spooled upload on the 413 answer" do
           with_db do |db|
-            pkg_http_reseed(db)
+            reseed_installed_package(db)
 
             before = Dir.glob(File.join(Dir.tempdir, "facet-package-upload*")).size
             cap = Facet::Config.instance.packages.max_bytes
@@ -612,7 +600,7 @@ module Facet
 
         it "deletes the spooled upload when the body is not a zip" do
           with_db do |db|
-            pkg_http_reseed(db)
+            reseed_installed_package(db)
 
             # The signature of the exact bytes verifies; the zip sniff
             # refuses — the spooled temp file must not outlive the answer.
@@ -626,7 +614,7 @@ module Facet
 
         it "answers 422 for a target name outside the live-domain grammar" do
           with_db do |db|
-            pkg_http_reseed(db)
+            reseed_installed_package(db)
 
             response = post_package_plan(pkg_http_body, "into=pkgspec=Bad_Name")
             response.status_code.should eq(422)
@@ -636,7 +624,7 @@ module Facet
 
         it "answers 409 when a target name a live domain already holds" do
           with_db do |db|
-            pkg_http_reseed(db)
+            reseed_installed_package(db)
             Facet::Mutation::Client.create(db, "core", "Domain",
               doc_id: "pkgspec2", content: %({"description": "already here"}), actioner_id: "system:test")
 
@@ -648,7 +636,7 @@ module Facet
 
         it "answers 422 for a role tick the package does not offer" do
           with_db do |db|
-            pkg_http_reseed(db)
+            reseed_installed_package(db)
 
             response = post_package_plan(pkg_http_body, "roles=nosuch")
             response.status_code.should eq(422)
@@ -658,7 +646,7 @@ module Facet
 
         it "answers 422 for a registry roles field that is not an array" do
           with_db do |db|
-            pkg_http_reseed(db)
+            reseed_installed_package(db)
 
             response = post_json_package_install(%({"name": "spec-pkg", "version": "1.0.0", "roles": "ghost"}))
             response.status_code.should eq(422)
@@ -668,7 +656,7 @@ module Facet
 
         it "answers 422 for a registry roles array with non-string entries" do
           with_db do |db|
-            pkg_http_reseed(db)
+            reseed_installed_package(db)
 
             response = post_json_package_install(%({"name": "spec-pkg", "version": "1.0.0", "roles": ["sales", 7]}))
             response.status_code.should eq(422)
@@ -678,7 +666,7 @@ module Facet
 
         it "answers 422 for a registry into field that is not an object" do
           with_db do |db|
-            pkg_http_reseed(db)
+            reseed_installed_package(db)
 
             response = post_json_package_install(%({"name": "spec-pkg", "version": "1.0.0", "into": "pkgspec=pkgspec2"}))
             response.status_code.should eq(422)
@@ -688,7 +676,7 @@ module Facet
 
         it "answers 422 for an into query parameter on the JSON install path" do
           with_db do |db|
-            pkg_http_reseed(db)
+            reseed_installed_package(db)
 
             # The JSON body carries the options. A query form is refused,
             # never discarded — the rename must not vanish silently.
@@ -701,7 +689,7 @@ module Facet
 
         it "answers 422 for a roles query parameter on the JSON install path" do
           with_db do |db|
-            pkg_http_reseed(db)
+            reseed_installed_package(db)
 
             response = post_json_package_install(
               %({"name": "spec-pkg", "version": "1.0.0"}), "roles=sales")
@@ -713,7 +701,7 @@ module Facet
         it "answers 403 naming the app grant when the package ships apps and the caller cannot create them" do
           install_package_enqueue_only_manager
           with_db do |db|
-            pkg_http_reseed(db)
+            reseed_installed_package(db)
 
             response = call_api_as(
               pkg_signed_request("POST", "/Api/core/Package/install", pkg_http_body(with_app: true)),
@@ -725,7 +713,7 @@ module Facet
 
         it "answers 403 naming the level gap when the caller ticks a role above their level" do
           with_db do |db|
-            pkg_http_reseed(db)
+            reseed_installed_package(db)
 
             # The fixture's suggested role `sales` sits at level 20; a
             # level-10 caller with the gate pair — and the create on
@@ -753,7 +741,7 @@ module Facet
 
         it "answers 403 when the caller ticks roles without create on iam.Roles" do
           with_db do |db|
-            pkg_http_reseed(db)
+            reseed_installed_package(db)
 
             # The gate pair, but not the create on `iam.Roles` the ticked
             # suggested roles demand: the tick is the trigger, so the
@@ -773,7 +761,7 @@ module Facet
 
         it "answers 422 for an inconsistent package (seed of an undeclared doctype)" do
           with_db do |db|
-            pkg_http_reseed(db)
+            reseed_installed_package(db)
 
             bytes = begin
               root = File.join(Dir.tempdir, "facet-pkg-spec-#{Random::Secure.hex(8)}")
@@ -799,7 +787,7 @@ module Facet
         it "answers 202, stages the artifact, and stages a pending job" do
           install_package_enqueue_only_manager
           with_db do |db|
-            pkg_http_reseed(db)
+            reseed_installed_package(db)
 
             response = post_package_install(pkg_http_body, "roles=sales")
             response.status_code.should eq(202)
@@ -833,7 +821,7 @@ module Facet
         it "answers 403 without the CSRF header and stages nothing" do
           install_package_enqueue_only_manager
           with_db do |db|
-            pkg_http_reseed(db)
+            reseed_installed_package(db)
 
             response = post_package_install(pkg_http_body, csrf: false)
             response.status_code.should eq(403)
@@ -844,7 +832,7 @@ module Facet
         it "answers 409 on a target collision and never enqueues" do
           install_package_enqueue_only_manager
           with_db do |db|
-            pkg_http_reseed(db)
+            reseed_installed_package(db)
             Facet::Mutation::Client.create(db, "core", "Domain",
               doc_id: "pkgspec2", content: %({"description": "already here"}), actioner_id: "system:test")
 
@@ -857,7 +845,7 @@ module Facet
         it "answers 422 on a hand-authored template collision and never enqueues" do
           install_package_enqueue_only_manager
           with_db do |db|
-            pkg_http_reseed(db)
+            reseed_installed_package(db)
             Facet::Document::Create.call(db, "iam", "RoleTemplate", %({
               "name": "spec_t",
               "label": "hand made",
@@ -875,7 +863,7 @@ module Facet
         it "answers 403 when the package ships apps and the caller cannot create them" do
           install_package_enqueue_only_manager
           with_db do |db|
-            pkg_http_reseed(db)
+            reseed_installed_package(db)
 
             response = call_api_as(
               pkg_signed_request("POST", "/Api/core/Package/install", pkg_http_body(with_app: true)),
@@ -887,7 +875,7 @@ module Facet
         it "answers 202 when the package ships apps and the caller holds all three keys" do
           install_package_enqueue_only_manager
           with_db do |db|
-            pkg_http_reseed(db)
+            reseed_installed_package(db)
 
             response = call_api_as(
               pkg_signed_request("POST", "/Api/core/Package/install", pkg_http_body(with_app: true)),
@@ -899,7 +887,7 @@ module Facet
         it "answers 403 when the caller ticks roles without create on iam.Roles, and stages no job" do
           install_package_enqueue_only_manager
           with_db do |db|
-            pkg_http_reseed(db)
+            reseed_installed_package(db)
 
             response = call_api_as(
               pkg_signed_request("POST", "/Api/core/Package/install", pkg_http_body, "roles=sales"),
@@ -921,7 +909,7 @@ module Facet
           install_package_enqueue_only_manager
           without_pkg_registry do
             with_db do |db|
-              pkg_http_reseed(db)
+              reseed_installed_package(db)
 
               response = post_json_package_install(%({"name": "spec-pkg", "version": "1.0.0"}))
               response.status_code.should eq(404)
@@ -935,7 +923,7 @@ module Facet
         it "answers 404 while no registry is configured" do
           without_pkg_registry do
             with_db do |db|
-              pkg_http_reseed(db)
+              reseed_installed_package(db)
 
               response = get_package_catalog
               response.status_code.should eq(404)
@@ -946,7 +934,7 @@ module Facet
 
         it "answers 403 for a caller without the create keys" do
           with_db do |db|
-            pkg_http_reseed(db)
+            reseed_installed_package(db)
 
             # The feature gate reads first, so the URL must name a
             # configured registry for the RBAC pre-gate to answer. The
@@ -962,7 +950,7 @@ module Facet
 
         it "answers for a caller holding only the create on core.Domain the page demands" do
           with_db do |db|
-            pkg_http_reseed(db)
+            reseed_installed_package(db)
 
             # The `/Configure/packages` section guard holds create
             # `core.Domain` alone; the browse route must not demand more
@@ -985,7 +973,7 @@ module Facet
         it "passes the enriched catalogue fields and the installed state through" do
           install_package_enqueue_only_manager
           with_db do |db|
-            pkg_http_reseed(db)
+            reseed_installed_package(db)
 
             routes = {} of String => Bytes
             port = start_pkg_http_registry(routes)
@@ -1024,7 +1012,7 @@ module Facet
       describe "catalog readme route" do
         it "proxies the registry's readme as markdown" do
           with_db do |db|
-            pkg_http_reseed(db)
+            reseed_installed_package(db)
 
             routes = {} of String => Bytes
             port = start_pkg_http_registry(routes)
@@ -1041,7 +1029,7 @@ module Facet
 
         it "answers 404 for a package outside the index" do
           with_db do |db|
-            pkg_http_reseed(db)
+            reseed_installed_package(db)
 
             routes = {} of String => Bytes
             port = start_pkg_http_registry(routes)
@@ -1056,7 +1044,7 @@ module Facet
         it "answers 404 while no registry is configured" do
           without_pkg_registry do
             with_db do |db|
-              pkg_http_reseed(db)
+              reseed_installed_package(db)
 
               response = get_package_readme("spec-pkg")
               response.status_code.should eq(404)
@@ -1067,7 +1055,7 @@ module Facet
 
         it "answers past the gate for a caller holding only the create on core.Domain the page demands" do
           with_db do |db|
-            pkg_http_reseed(db)
+            reseed_installed_package(db)
 
             # The readme proxies for the detail page under the same
             # section guard: the domain-only caller passes the gate, and
@@ -1091,7 +1079,7 @@ module Facet
         it "installs the package, records the InstalledPackage row, and reports the counters" do
           install_package_enqueue_only_manager
           with_db do |db|
-            pkg_http_reseed(db)
+            reseed_installed_package(db)
 
             response = post_package_install(pkg_http_body, "roles=sales")
             job_id = body_json(response)["job_id"].as_s
@@ -1126,7 +1114,7 @@ module Facet
         it "surfaces a failed execution's refusal and drops the expected marker" do
           install_package_enqueue_only_manager
           with_db do |db|
-            pkg_http_reseed(db)
+            reseed_installed_package(db)
 
             # A stored package whose verify fails at execution time: the
             # facet range names a version no build satisfies.
@@ -1177,7 +1165,7 @@ module Facet
         it "fails the install job with the roles gate when the rebuilt caller cannot create iam.Roles" do
           install_package_enqueue_only_manager
           with_db do |db|
-            pkg_http_reseed(db)
+            reseed_installed_package(db)
 
             # A live role the job's rebuilt context elects: the writer
             # pair without the create on `iam.Roles` the ticked roles
@@ -1232,7 +1220,7 @@ module Facet
         it "reports pending with a null result" do
           install_package_enqueue_only_manager
           with_db do |db|
-            pkg_http_reseed(db)
+            reseed_installed_package(db)
 
             response = post_package_install(pkg_http_body)
             job_id = body_json(response)["job_id"].as_s
@@ -1247,7 +1235,7 @@ module Facet
         it "answers 404 for an unknown job, another account's job, and a foreign kind" do
           install_package_enqueue_only_manager
           with_db do |db|
-            pkg_http_reseed(db)
+            reseed_installed_package(db)
 
             get_package_status("01J00000000000000000000000").status_code.should eq(404)
 
@@ -1276,7 +1264,7 @@ module Facet
         it "answers 200 with the plan on dry_run and 202 with a staged job without it" do
           install_package_enqueue_only_manager
           with_db do |db|
-            pkg_http_reseed(db)
+            reseed_installed_package(db)
             pkg_http_install_v1(db)
 
             v2 = pkg_http_body(version: "2.0.0")
@@ -1311,7 +1299,7 @@ module Facet
         it "answers 409 on a drifted surface without allow_partial, and 202 with it" do
           install_package_enqueue_only_manager
           with_db do |db|
-            pkg_http_reseed(db)
+            reseed_installed_package(db)
             pkg_http_install_v1(db)
 
             view_id = pkg_http_view_id(db)
@@ -1331,7 +1319,7 @@ module Facet
         it "answers 422 when the archive does not match the route's package name" do
           install_package_enqueue_only_manager
           with_db do |db|
-            pkg_http_reseed(db)
+            reseed_installed_package(db)
             pkg_http_install_v1(db)
 
             response = post_package_upgrade("other-pkg", pkg_http_body(version: "2.0.0"))
@@ -1343,7 +1331,7 @@ module Facet
         it "answers 422 when a template the release adds collides with a hand-authored row" do
           install_package_enqueue_only_manager
           with_db do |db|
-            pkg_http_reseed(db)
+            reseed_installed_package(db)
             pkg_http_install_v1(db)
 
             # The 2.0.0 release adds a second template; a hand-authored row
@@ -1382,7 +1370,7 @@ module Facet
         it "resolves the JSON registry source: 202 on dry_run and enqueue" do
           install_package_enqueue_only_manager
           with_db do |db|
-            pkg_http_reseed(db)
+            reseed_installed_package(db)
             pkg_http_install_v1(db)
 
             routes = {} of String => Bytes
@@ -1413,7 +1401,7 @@ module Facet
         it "refuses a JSON body naming another package" do
           install_package_enqueue_only_manager
           with_db do |db|
-            pkg_http_reseed(db)
+            reseed_installed_package(db)
             pkg_http_install_v1(db)
 
             routes = {} of String => Bytes
@@ -1432,7 +1420,7 @@ module Facet
         it "executes the upgrade job: the record lands 2.0.0" do
           install_package_enqueue_only_manager
           with_db do |db|
-            pkg_http_reseed(db)
+            reseed_installed_package(db)
             pkg_http_install_v1(db)
 
             response = post_package_upgrade("spec-pkg", pkg_http_body(version: "2.0.0"))
@@ -1462,7 +1450,7 @@ module Facet
         it "executes the partial upgrade job: the record lands partially_upgraded" do
           install_package_enqueue_only_manager
           with_db do |db|
-            pkg_http_reseed(db)
+            reseed_installed_package(db)
             pkg_http_install_v1(db)
 
             view_id = pkg_http_view_id(db)
@@ -1484,7 +1472,7 @@ module Facet
         it "answers 403 when the caller holds create but not update on an existing surface" do
           install_package_enqueue_only_manager
           with_db do |db|
-            pkg_http_reseed(db)
+            reseed_installed_package(db)
             pkg_http_install_v1(db)
 
             response = call_api_as(
@@ -1499,7 +1487,7 @@ module Facet
         it "answers 403 when the caller lacks update on an existing role template" do
           install_package_enqueue_only_manager
           with_db do |db|
-            pkg_http_reseed(db)
+            reseed_installed_package(db)
             pkg_http_install_v1(db)
 
             perms = [rbac_perm("update", "core.Domain"), rbac_perm("create", "iam.RoleTemplate")]
@@ -1518,7 +1506,7 @@ module Facet
         it "answers 403 when the caller lacks update on the packaged doctype surfaces" do
           install_package_enqueue_only_manager
           with_db do |db|
-            pkg_http_reseed(db)
+            reseed_installed_package(db)
             pkg_http_install_v1(db)
 
             perms = [rbac_perm("update", "core.Domain"), rbac_perm("update", "iam.RoleTemplate")]
@@ -1537,7 +1525,7 @@ module Facet
         it "allows an upgrade by a caller holding update on the existing surfaces" do
           install_package_enqueue_only_manager
           with_db do |db|
-            pkg_http_reseed(db)
+            reseed_installed_package(db)
             pkg_http_install_v1(db)
 
             Facet::Document::Create.call(db, "iam", "Roles", %({
@@ -1583,7 +1571,7 @@ module Facet
         it "fails the upgrade job when the rebuilt caller lacks update on an existing surface" do
           install_package_enqueue_only_manager
           with_db do |db|
-            pkg_http_reseed(db)
+            reseed_installed_package(db)
             pkg_http_install_v1(db)
 
             Facet::Document::Create.call(db, "iam", "Roles", %({
@@ -1630,7 +1618,7 @@ module Facet
         it "answers 202, stages the job, and the job tears the package down" do
           install_package_enqueue_only_manager
           with_db do |db|
-            pkg_http_reseed(db)
+            reseed_installed_package(db)
             pkg_http_install_v1(db)
 
             response = post_package_uninstall("spec-pkg")
@@ -1663,7 +1651,7 @@ module Facet
         it "answers 404 for an unknown package" do
           install_package_enqueue_only_manager
           with_db do |db|
-            pkg_http_reseed(db)
+            reseed_installed_package(db)
 
             post_package_uninstall("nosuch").status_code.should eq(404)
           end
@@ -1672,7 +1660,7 @@ module Facet
         it "answers 409 while a draft branched from a package domain is open and never enqueues" do
           install_package_enqueue_only_manager
           with_db do |db|
-            pkg_http_reseed(db)
+            reseed_installed_package(db)
             pkg_http_install_v1(db)
 
             Facet::Domain::Draft.create_from(db, "pkgspec", "system:test").should be_a(Facet::Domain::Draft::Result)
@@ -1687,7 +1675,7 @@ module Facet
         it "answers 409 for an already-uninstalled package" do
           install_package_enqueue_only_manager
           with_db do |db|
-            pkg_http_reseed(db)
+            reseed_installed_package(db)
             pkg_http_install_v1(db)
 
             first = post_package_uninstall("spec-pkg")
@@ -1700,7 +1688,7 @@ module Facet
         it "answers 409 while another installed package requires a provided domain, and enqueues once it is gone" do
           install_package_enqueue_only_manager
           with_db do |db|
-            pkg_http_reseed(db)
+            reseed_installed_package(db)
             pkg_http_install_v1(db)
 
             # The dependent installs through the same route + job path:

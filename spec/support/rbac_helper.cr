@@ -1,12 +1,31 @@
 # SPDX-License-Identifier: BUSL-1.1
 # Copyright (c) 2026 Amplitude Solutions Ltd
 
+require "../../src/util/script_helpers"
 require "json"
 require "pg"
 require "../../src/rbac"
 require "../../src/doctype/definition_store"
 require "../../src/mutation/client"
 require "../../src/document"
+require "../../src/iam/helpers"
+
+# Persists an `iam.Role` document and returns its AuthContext.
+def restore_role_context(db, role_id : String, permissions_json : String) : Facet::RBAC::AuthContext
+  content = %({"name": "#{role_id}", "visible_tags": ["default"], "permissions": [#{permissions_json}]})
+  Facet::Mutation::Client.create(db, "iam", "Role", doc_id: role_id, content: content, actioner_id: "system")
+  role = Facet::RBAC::ActiveRole.from_projection_content(
+    Facet::Mutation::Client.fetch_content(db, "iam", "Role", role_id)
+  )
+  Facet::RBAC::AuthContext.authenticated(role_id, role)
+end
+
+# Builds a Real AuthContext from an existing `iam.Roles` projection.
+def auth_context_for_role(db, account_id : String, role_id : String) : Facet::RBAC::AuthContext
+  role_content = Facet::IAM::Helpers.find_role_content(db, role_id).not_nil!
+  active_role = Facet::RBAC::ActiveRole.from_projection_content(role_content)
+  Facet::RBAC::AuthContext.authenticated(account_id, active_role)
+end
 
 # ── RBAC shared fixtures ─────────────────────────────────────────────────
 #
@@ -206,4 +225,79 @@ def expect_rbac_denied(
     fail("ReadEnforcer.authorized? unexpectedly allowed — " \
          "#{rbac_scope_diagnostics(db, "read", domain, doc_type, doc_id, auth_context)}")
   end
+end
+
+# Builds an AuthContext from a seeded role through `IAM::RoleStore`.
+def role_context(db, role_id : String, account_id : String = "acct_" + Facet::Util::ScriptHelpers.ulid[0..10]) : Facet::RBAC::AuthContext
+  content = Facet::IAM::RoleStore.fetch(db, role_id)
+  raise "seeded role #{role_id} missing" if content.nil?
+  role = Facet::RBAC::ActiveRole.from_projection_content(content.as(JSON::Any))
+  Facet::RBAC::AuthContext.authenticated(account_id, role)
+end
+
+# Builds an editor AuthContext from the seeded `iam.Roles.editor` role.
+def editor_role_context(db, account_id : String) : Facet::RBAC::AuthContext
+  seed_test_roles(db)
+  role = Facet::RBAC::ActiveRole.from_projection_content(
+    Facet::Mutation::Client.fetch_content(db, "iam", "Roles", "iam.Roles.editor")
+  )
+  Facet::RBAC::AuthContext.authenticated(account_id, role)
+end
+
+# Builds an AuthContext from an existing `iam.Roles` projection by role id.
+def auth_context_from_role_id(db, role_id : String, account_id : String) : Facet::RBAC::AuthContext
+  role = Facet::RBAC::ActiveRole.from_projection_content(
+    Facet::Mutation::Client.fetch_content(db, "iam", "Roles", role_id)
+  )
+  Facet::RBAC::AuthContext.authenticated(account_id, role)
+end
+
+# Reads the stored DomainGrant content under the producer, or nil.
+def spec_fetch_grant(db : DB::Connection, producer : String) : JSON::Any?
+  db.query_one?(
+    "SELECT content FROM projections WHERE domain = 'core' AND doc_type = 'DomainGrant' " \
+    "AND deleted_at IS NULL AND meta->>'parent_id' = $1",
+    producer,
+    as: JSON::Any,
+  )
+end
+
+# Creates a live producer domain row through the document service.
+def seed_producer_domain(db : DB::Connection, name : String) : Nil
+  result = Facet::Document::Create.call(
+    db, "core", "Domain", %({"id": "#{name}", "name": "#{name}"}),
+    Facet::RBAC::AuthContext.system,
+  )
+  result.should be_a(Facet::Document::Create::Result)
+end
+
+# Creates a `core.DomainEditor` row linking an account to a domain.
+def create_domain_editor_row(db, account_id : String, domain_id : String) : Nil
+  Facet::Document::Create.call(
+    db, "core", "DomainEditor",
+    %({"account": "iam.Account.#{account_id}", "domain": "#{domain_id}"}),
+    Facet::RBAC::AuthContext.system,
+  )
+end
+
+# Creates a `core.Domain` row marked as draft.
+def create_draft_domain_row(db : DB::Connection, name : String) : Nil
+  Facet::Mutation::Client.create(
+    db, "core", "Domain",
+    doc_id: name,
+    content: %({"draft": true}),
+    actioner_id: "system",
+  )
+end
+
+# Builds an AuthContext carrying the seeded admin role.
+def admin_role_context(db, account_id : String) : Facet::RBAC::AuthContext
+  role_content = Facet::IAM::Helpers.find_role_content(db, "iam.Roles.admin").not_nil!
+  active_role = Facet::RBAC::ActiveRole.from_projection_content(role_content)
+  Facet::RBAC::AuthContext.authenticated(account_id, active_role)
+end
+
+# Returns the system AuthContext.
+def system_auth_context : Facet::RBAC::AuthContext
+  Facet::RBAC::AuthContext.system
 end

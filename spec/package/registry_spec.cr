@@ -108,10 +108,7 @@ def with_pkg_registry(
     registry_signature_max_bytes: signature_max_bytes,
     registry_readme_max_bytes: readme_max_bytes,
   )
-  Facet::Config.instance = Facet::Config.new(
-    artifact_grant_secret: "test-secret",
-    packages: packages_config,
-  )
+  Facet::Config.instance = original.with(packages: packages_config)
   yield
 ensure
   Facet::Config.instance = original if original
@@ -119,7 +116,8 @@ end
 
 describe Facet::Package::Registry do
   describe "fetch_index" do
-    it "fetches and verifies the index" do
+    it "fetches and verifies indexes and refuses invalid, unsigned, malformed, oversized, unreachable or unconfigured registries" do
+      # fetches and verifies the index
       archive = "fake archive bytes".to_slice
       index_body = pkg_reg_index(archive, "http://127.0.0.1:1/crm-1.2.0.facet-pkg")
       sig = pkg_reg_sign_bytes(index_body.to_slice)
@@ -138,9 +136,8 @@ describe Facet::Package::Registry do
         entry.versions.first.version.should eq("1.2.0")
         entry.versions.first.facet.should eq(">=0.0.0")
       end
-    end
 
-    it "refuses an index whose signature does not verify" do
+      # refuses an index whose signature does not verify
       archive = "fake archive bytes".to_slice
       index_body = pkg_reg_index(archive, "http://127.0.0.1:1/crm-1.2.0.facet-pkg")
       other_body = index_body.sub("CRM for B2B", "TAMPERED")
@@ -157,9 +154,8 @@ describe Facet::Package::Registry do
         ex.status.should eq(502)
         ex.message.not_nil!.should contain("signature")
       end
-    end
 
-    it "refuses an unsigned index" do
+      # refuses an unsigned index
       index_body = pkg_reg_index("x".to_slice, "http://127.0.0.1:1/x.facet-pkg")
       port = start_pkg_registry({
         "/index.json"     => index_body.to_slice,
@@ -172,9 +168,8 @@ describe Facet::Package::Registry do
         end
         ex.status.should eq(502)
       end
-    end
 
-    it "refuses a malformed index even under a valid signature" do
+      # refuses a malformed index even under a valid signature
       body = %({"packages": "not an array"}).to_slice
       sig = pkg_reg_sign_bytes(body)
       port = start_pkg_registry({
@@ -188,9 +183,8 @@ describe Facet::Package::Registry do
         end
         ex.status.should eq(502)
       end
-    end
 
-    it "refuses an index over its own cap and removes the spool" do
+      # refuses an index over its own cap and removes the spool
       archive = "fake archive bytes".to_slice
       index_body = pkg_reg_index(archive, "http://127.0.0.1:1/crm-1.2.0.facet-pkg")
       sig = pkg_reg_sign_bytes(index_body.to_slice)
@@ -207,18 +201,16 @@ describe Facet::Package::Registry do
         ex.message.not_nil!.should contain("size cap")
       end
       Dir.glob(File.join(Dir.tempdir, "facet-registry-index*")).should be_empty
-    end
 
-    it "refuses an unreachable registry" do
+      # refuses an unreachable registry
       with_pkg_registry("http://127.0.0.1:1") do
         ex = expect_raises(Facet::Package::Registry::Error) do
           Facet::Package::Registry.fetch_index
         end
         ex.status.should eq(502)
       end
-    end
 
-    it "refuses a 404 on the index" do
+      # refuses a 404 on the index
       port = start_pkg_registry({} of String => Bytes)
 
       with_pkg_registry("http://127.0.0.1:#{port}") do
@@ -227,9 +219,8 @@ describe Facet::Package::Registry do
         end
         ex.status.should eq(502)
       end
-    end
 
-    it "refuses to run when no registry is configured" do
+      # refuses to run when no registry is configured
       with_pkg_registry("") do
         ex = expect_raises(Facet::Package::Registry::Error) do
           Facet::Package::Registry.fetch_index
@@ -241,7 +232,8 @@ describe Facet::Package::Registry do
   end
 
   describe "fetch_package" do
-    it "downloads, verifies sha256 and signature, and spools the bytes" do
+    it "downloads and verifies packages and refuses bad digests, caps, signatures and unknown packages or versions" do
+      # downloads, verifies sha256 and signature, and spools the bytes
       archive = "real package bytes".to_slice
       url_path = "/packages/crm-1.2.0.facet-pkg"
       routes = {} of String => Bytes
@@ -261,9 +253,8 @@ describe Facet::Package::Registry do
           File.delete?(path)
         end
       end
-    end
 
-    it "downloads a valid archive across several chunks" do
+      # downloads a valid archive across several chunks
       archive = Bytes.new(200_000, 0x61_u8)
       url_path = "/packages/crm-1.2.0.facet-pkg"
       routes = {} of String => Bytes
@@ -284,9 +275,8 @@ describe Facet::Package::Registry do
           File.delete?(path)
         end
       end
-    end
 
-    it "refuses bytes whose sha256 does not match the index" do
+      # refuses bytes whose sha256 does not match the index
       archive = "real package bytes".to_slice
       tampered = "tampered package bytes".to_slice
       url_path = "/packages/crm-1.2.0.facet-pkg"
@@ -306,9 +296,8 @@ describe Facet::Package::Registry do
         ex.status.should eq(502)
         ex.message.not_nil!.should contain("sha256")
       end
-    end
 
-    it "refuses a download that exceeds packages.max_bytes" do
+      # refuses a download that exceeds packages.max_bytes
       url_path = "/packages/crm-1.2.0.facet-pkg"
       routes = {} of String => Bytes
       port = start_pkg_registry(routes)
@@ -330,9 +319,8 @@ describe Facet::Package::Registry do
         ex.message.not_nil!.should contain("size cap")
       end
       Dir.glob(File.join(Dir.tempdir, "facet-package-registry*")).should be_empty
-    end
 
-    it "refuses an oversized package signature and removes the archive" do
+      # refuses an oversized package signature and removes the archive
       archive = "real package bytes".to_slice
       url_path = "/packages/crm-1.2.0.facet-pkg"
       routes = {} of String => Bytes
@@ -353,9 +341,8 @@ describe Facet::Package::Registry do
       end
       Dir.glob(File.join(Dir.tempdir, "facet-package-registry*")).should be_empty
       Dir.glob(File.join(Dir.tempdir, "facet-registry-index*")).should be_empty
-    end
 
-    it "refuses an archive whose own signature does not verify" do
+      # refuses an archive whose own signature does not verify
       archive = "real package bytes".to_slice
       url_path = "/packages/crm-1.2.0.facet-pkg"
       routes = {} of String => Bytes
@@ -377,9 +364,8 @@ describe Facet::Package::Registry do
       # The caller never held the spooled path, so the refused archive's
       # temp file must not survive the failure.
       Dir.glob(File.join(Dir.tempdir, "facet-package-registry*")).should be_empty
-    end
 
-    it "answers 404 for an unknown package name" do
+      # answers 404 for an unknown package name
       archive = "real package bytes".to_slice
       index_body = pkg_reg_index(archive, "http://127.0.0.1:9/x.facet-pkg")
       index_sig = pkg_reg_sign_bytes(index_body.to_slice)
@@ -394,9 +380,8 @@ describe Facet::Package::Registry do
         end
         ex.status.should eq(404)
       end
-    end
 
-    it "answers 404 for an unknown version" do
+      # answers 404 for an unknown version
       archive = "real package bytes".to_slice
       index_body = pkg_reg_index(archive, "http://127.0.0.1:9/x.facet-pkg")
       index_sig = pkg_reg_sign_bytes(index_body.to_slice)
@@ -415,7 +400,8 @@ describe Facet::Package::Registry do
   end
 
   describe "index entry metadata" do
-    it "parses the optional catalogue fields and per-version date/notes" do
+    it "parses catalogue metadata, defaults optional fields and drops malformed content" do
+      # parses the optional catalogue fields and per-version date/notes
       archive = "fake archive bytes".to_slice
       digest = OpenSSL::Digest.new("SHA256")
       digest.update(archive)
@@ -467,9 +453,8 @@ describe Facet::Package::Registry do
         entry.versions.first.date.should eq("2026-12-02")
         entry.versions.first.notes.should eq("Deal forecasting fields.")
       end
-    end
 
-    it "defaults the optional fields when the index does not carry them" do
+      # defaults the optional fields when the index does not carry them
       archive = "fake archive bytes".to_slice
       index_body = pkg_reg_index(archive, "http://127.0.0.1:1/crm-1.2.0.facet-pkg")
       sig = pkg_reg_sign_bytes(index_body.to_slice)
@@ -489,9 +474,8 @@ describe Facet::Package::Registry do
         entry.versions.first.date.should be_empty
         entry.versions.first.notes.should be_empty
       end
-    end
 
-    it "drops a malformed content object instead of refusing the index" do
+      # drops a malformed content object instead of refusing the index
       archive = "fake archive bytes".to_slice
       index_body = pkg_reg_index(archive, "http://127.0.0.1:1/crm-1.2.0.facet-pkg")
       # Splice a partial content object into the entry JSON: a shape the
@@ -511,7 +495,8 @@ describe Facet::Package::Registry do
   end
 
   describe "fetch_readme" do
-    it "fetches the entry's readme server-side" do
+    it "fetches readmes and refuses oversized, unknown or upstream-failed readmes" do
+      # fetches the entry's readme server-side
       archive = "fake archive bytes".to_slice
       url_path = "/packages/crm-1.2.0.facet-pkg"
       routes = {} of String => Bytes
@@ -526,9 +511,8 @@ describe Facet::Package::Registry do
         # pkg_reg_index points readme_url at "#{download_url}/readme.md".
         Facet::Package::Registry.fetch_readme("crm").should contain("# CRM for B2B")
       end
-    end
 
-    it "refuses a README over its own cap" do
+      # refuses a README over its own cap
       archive = "fake archive bytes".to_slice
       url_path = "/packages/crm-1.2.0.facet-pkg"
       routes = {} of String => Bytes
@@ -546,9 +530,8 @@ describe Facet::Package::Registry do
         ex.status.should eq(502)
         ex.message.not_nil!.should contain("size cap")
       end
-    end
 
-    it "answers 404 for an unknown package" do
+      # answers 404 for an unknown package
       archive = "fake archive bytes".to_slice
       index_body = pkg_reg_index(archive, "http://127.0.0.1:1/crm-1.2.0.facet-pkg")
       index_sig = pkg_reg_sign_bytes(index_body.to_slice)
@@ -563,9 +546,8 @@ describe Facet::Package::Registry do
         end
         ex.status.should eq(404)
       end
-    end
 
-    it "answers 502 when the readme fetch fails upstream" do
+      # answers 502 when the readme fetch fails upstream
       archive = "fake archive bytes".to_slice
       index_body = pkg_reg_index(archive, "http://127.0.0.1:1/crm-1.2.0.facet-pkg")
       index_sig = pkg_reg_sign_bytes(index_body.to_slice)

@@ -48,14 +48,13 @@ end
 # Helper: create a minimal core.DocType document and return its ID
 def create_test_doctype_id : String
   with_db do |db|
-    # Re-ensure the core doctypes (truncated by before_each) so that the
-    # core.DocumentView definition and the core.DocType definition (with
-    # children.document_view) exist. Idempotent within a single test.
-    %w[core.DocType core.Domain core.DocumentView].each do |dir|
-      domain, doctype = dir.split(".", 2)
-      Facet::Doctype::Seed.ensure_doctype(db, domain, doctype)
-    end
-    Facet::Doctype::DefinitionStore.cache.clear
+    # Re-seed the core definitions (core.DocType, core.Domain,
+    # core.DocumentView) and their seed documents — including the seeded
+    # DocumentView templates. `restore_seeded_baseline` copies the snapshot
+    # back in a few milliseconds; calling `Seed.ensure_doctype` for the three
+    # directories re-ran the full create pipeline for every seeded view on
+    # every call.
+    restore_seeded_baseline(db)
     doctype_name = "TView#{unique_suffix(8)}"
     defn = Facet::Doctype::DoctypeDefinition.new(
       doctype: doctype_name,
@@ -87,7 +86,8 @@ describe "core.DocumentView" do
   # 1. Schema parsing and validation
   # ──────────────────────────────────────────────────────────────────────────
   describe "schema" do
-    it "parses core.DocumentView" do
+    it "parses the DocumentView schema and its seeded child linkage" do
+      # parses core.DocumentView
       defn = view_defn
       defn.doctype.should eq("DocumentView")
       defn.domain.should eq("core")
@@ -95,16 +95,14 @@ describe "core.DocumentView" do
       defn.aggregate_root.should be_false
       defn.member_of.should eq("DocType")
       Facet::Doctype::Validation.validate(defn).should be_empty
-    end
 
-    it "has expected fields: parent_doctype, kind, template" do
+      # has expected fields: parent_doctype, kind, template
       fields = view_defn.fields
       fields.has_key?("parent_doctype").should be_true
       fields.has_key?("kind").should be_true
       fields.has_key?("template").should be_true
-    end
 
-    it "kind is an enum with five valid values" do
+      # kind is an enum with five valid values
       kind = view_defn.fields["kind"]
       kind.type.not_nil!.type_name.should eq("enum")
       kind.values.not_nil!.should contain(Facet::Doctype::EnumValue.new(key: "view"))
@@ -113,21 +111,18 @@ describe "core.DocumentView" do
       kind.values.not_nil!.should contain(Facet::Doctype::EnumValue.new(key: "card"))
       kind.values.not_nil!.should contain(Facet::Doctype::EnumValue.new(key: "quickView"))
       kind.values.not_nil!.size.should eq(5)
-    end
 
-    it "parent_doctype is a required string" do
+      # parent_doctype is a required string
       field = view_defn.fields["parent_doctype"]
       field.type.not_nil!.type_name.should eq("string")
       field.required.should be_true
-    end
 
-    it "template is an optional object" do
+      # template is an optional object
       field = view_defn.fields["template"]
       field.type.not_nil!.type_name.should eq("object")
       field.required.should be_false
-    end
 
-    it "core.DocType seed includes children.document_view → DocumentView" do
+      # core.DocType seed includes children.document_view → DocumentView
       core_dt_defn = Facet::Doctype::DoctypeDefinition.from_yaml(File.read("data/seeds/core.DocType/definition.yml"))
       core_dt_defn.children.has_key?("document_view").should be_true
       core_dt_defn.children["document_view"].doctype.should eq("DocumentView")
@@ -139,46 +134,42 @@ describe "core.DocumentView" do
   # 2. Document-level validation
   # ──────────────────────────────────────────────────────────────────────────
   describe "document validation" do
-    it "accepts a valid DocumentView document" do
+    it "validates kind and required fields on DocumentView documents" do
+      # accepts a valid DocumentView document
       doc = JSON.parse(%({
         "parent_doctype": "hr.Employee",
         "kind": "view"
       }))
       Facet::Document::Validation.validate(doc, view_defn).should be_empty
-    end
 
-    it "accepts a valid DocumentView with template" do
+      # accepts a valid DocumentView with template
       doc = JSON.parse(%({
         "parent_doctype": "hr.Employee",
         "kind": "form",
         "template": { "sections": ["main", "sidebar"] }
       }))
       Facet::Document::Validation.validate(doc, view_defn).should be_empty
-    end
 
-    it "accepts all five valid kinds" do
+      # accepts all five valid kinds
       %w[view form inline card quickView].each do |k|
         doc = JSON.parse(%({"parent_doctype": "test.T", "kind": "#{k}"}))
         Facet::Document::Validation.validate(doc, view_defn).should be_empty
       end
-    end
 
-    it "rejects invalid kind" do
+      # rejects invalid kind
       doc = JSON.parse(%({
         "parent_doctype": "hr.Employee",
         "kind": "invalid_kind"
       }))
       errs = Facet::Document::Validation.validate(doc, view_defn)
       errs.any? { |e| e.field == "kind" && e.message.includes?("invalid_kind") }.should be_true
-    end
 
-    it "rejects missing parent_doctype" do
+      # rejects missing parent_doctype
       doc = JSON.parse(%({"kind": "view"}))
       errs = Facet::Document::Validation.validate(doc, view_defn)
       errs.any? { |e| e.field == "parent_doctype" && e.code == "required" }.should be_true
-    end
 
-    it "rejects missing kind" do
+      # rejects missing kind
       doc = JSON.parse(%({"parent_doctype": "test.T"}))
       errs = Facet::Document::Validation.validate(doc, view_defn)
       errs.any? { |e| e.field == "kind" && e.code == "required" }.should be_true
@@ -196,8 +187,9 @@ describe "core.DocumentView" do
   #   Success: { "data": <content fields>, "meta": { "id": "...", ... } }
   #   Error:   { "error": "message" }
   # ──────────────────────────────────────────────────────────────────────────
-  describe "HTTP child CRUD" do
-    it "creates a view via child route" do
+  describe "HTTP child CRUD", tags: "db" do
+    it "creates, lists, reads, updates and deletes views via the child route" do
+      # creates a view via child route
       doctype_id = create_test_doctype_id
       result = create_view_via_http(doctype_id, "view", %({"type": "section", "label": "Main", "children": []}))
       assert_http_status(result[:resp], 201)
@@ -206,9 +198,9 @@ describe "core.DocumentView" do
       data["kind"].as_s.should eq("view")
       data["template"]["type"].as_s.should eq("section")
       data["parent_doctype"].as_s.should eq(doctype_id)
-    end
 
-    it "lists views for a doctype" do
+      # lists views for a doctype
+      reset_spec_state
       doctype_id = create_test_doctype_id
 
       create_view_via_http(doctype_id, "view")
@@ -218,9 +210,9 @@ describe "core.DocumentView" do
       assert_http_status(response, 200)
       body = JSON.parse(response.body)
       body["data"].as_a.size.should eq(2)
-    end
 
-    it "reads a specific view" do
+      # reads a specific view
+      reset_spec_state
       doctype_id = create_test_doctype_id
       result = create_view_via_http(doctype_id, "card")
       view_meta = result[:data]["meta"]
@@ -231,9 +223,9 @@ describe "core.DocumentView" do
       body = JSON.parse(response.body)
       body["data"]["kind"].as_s.should eq("card")
       body["data"]["parent_doctype"].as_s.should eq(doctype_id)
-    end
 
-    it "updates a view" do
+      # updates a view
+      reset_spec_state
       doctype_id = create_test_doctype_id
       result = create_view_via_http(doctype_id, "inline")
       view_meta = result[:data]["meta"]
@@ -242,9 +234,9 @@ describe "core.DocumentView" do
       patch_body = %({"kind": "card"})
       response = call_api(HTTP::Request.new("PATCH", "/Api/core/DocType/#{doctype_id}/document_view/#{view_id}", headers: HTTP::Headers{"Content-Type" => "application/json"}, body: patch_body))
       assert_http_status(response, 200)
-    end
 
-    it "deletes a view" do
+      # deletes a view
+      reset_spec_state
       doctype_id = create_test_doctype_id
       result = create_view_via_http(doctype_id, "quickView")
       view_meta = result[:data]["meta"]
@@ -262,7 +254,7 @@ describe "core.DocumentView" do
   # holding only `read core.DocType.<name>` lists and reads that doctype's
   # document_view children without a grant on `core.DocType.DocumentView`.
   # ──────────────────────────────────────────────────────────────────────────
-  describe "definition-plane children of a readable doctype" do
+  describe "definition-plane children of a readable doctype", tags: "db" do
     it "lists document_view children for a caller holding only a read on the doctype" do
       doctype_id = create_test_doctype_id
       create_view_via_http(doctype_id, "view")
@@ -283,14 +275,15 @@ describe "core.DocumentView" do
   # ──────────────────────────────────────────────────────────────────────────
   # 4. Duplicate kind enforcement (Lua validation)
   # ──────────────────────────────────────────────────────────────────────────
-  describe "duplicate kind enforcement" do
-    it "creates views with different kinds for the same doctype" do
+  describe "duplicate kind enforcement", tags: "db" do
+    it "enforces unique kinds per doctype while allowing the same kind across doctypes" do
+      # creates views with different kinds for the same doctype
       doctype_id = create_test_doctype_id
       assert_http_status(create_view_via_http(doctype_id, "view")[:resp], 201)
       assert_http_status(create_view_via_http(doctype_id, "form")[:resp], 201)
-    end
 
-    it "rejects creating a view with a duplicate kind for the same doctype" do
+      # rejects creating a view with a duplicate kind for the same doctype
+      reset_spec_state
       doctype_id = create_test_doctype_id
       assert_http_status(create_view_via_http(doctype_id, "view")[:resp], 201)
 
@@ -298,17 +291,17 @@ describe "core.DocumentView" do
       assert_http_status(result[:resp], 422)
       details = result[:data]["details"]
       details.as_a.any? { |d| d["message"].as_s.downcase.includes?("duplicate") }.should be_true
-    end
 
-    it "allows the same kind for different doctypes" do
+      # allows the same kind for different doctypes
+      reset_spec_state
       doctype_id1 = create_test_doctype_id
       doctype_id2 = create_test_doctype_id
 
       assert_http_status(create_view_via_http(doctype_id1, "view")[:resp], 201)
       assert_http_status(create_view_via_http(doctype_id2, "view")[:resp], 201)
-    end
 
-    it "rejects updating a view to a kind that conflicts with another view" do
+      # rejects updating a view to a kind that conflicts with another view
+      reset_spec_state
       doctype_id = create_test_doctype_id
 
       result1 = create_view_via_http(doctype_id, "view")
@@ -338,17 +331,18 @@ describe "core.DocumentView" do
   # type, a `relation.source.rel` that names no relationship, and a
   # duplicate relation column key are all refusals.
   # ────────────────────────────────────────────────────────────────────
-  describe "template gate" do
-    it "refuses a malformed template on the nested create with a 422 naming the problem" do
+  describe "template gate", tags: "db" do
+    it "refuses invalid templates through every write door" do
+      # refuses a malformed template on the nested create with a 422 naming the problem
       doctype_id = create_test_doctype_id
       result = create_view_via_http(doctype_id, "view", malformed_template)
       assert_http_status(result[:resp], 422)
 
       details = result[:data]["details"].as_a
       details.any? { |d| d["code"].as_s == "template" && d["message"].as_s.includes?("type") }.should be_true
-    end
 
-    it "refuses an input bound to an unknown field on the nested create" do
+      # refuses an input bound to an unknown field on the nested create
+      reset_spec_state
       doctype_id = create_test_doctype_id
       template = %({"type": "input", "field": "ghost_field"})
       result = create_view_via_http(doctype_id, "form", template)
@@ -356,27 +350,27 @@ describe "core.DocumentView" do
 
       details = result[:data]["details"].as_a
       details.any? { |d| d["code"].as_s == "template" && d["message"].as_s.includes?("ghost_field") }.should be_true
-    end
 
-    it "refuses duplicate relation column keys on the nested create" do
+      # refuses duplicate relation column keys on the nested create
+      reset_spec_state
       doctype_id = create_test_doctype_id
       result = create_view_via_http(doctype_id, "view", duplicate_columns_template)
       assert_http_status(result[:resp], 422)
 
       details = result[:data]["details"].as_a
       details.any? { |d| d["code"].as_s == "template" && d["message"].as_s.includes?("duplicate relation column") }.should be_true
-    end
 
-    it "refuses an unknown node type on the nested create" do
+      # refuses an unknown node type on the nested create
+      reset_spec_state
       doctype_id = create_test_doctype_id
       result = create_view_via_http(doctype_id, "view", unknown_node_template)
       assert_http_status(result[:resp], 422)
 
       details = result[:data]["details"].as_a
       details.any? { |d| d["code"].as_s == "template" && d["message"].as_s.includes?("unknown template node type 'root'") }.should be_true
-    end
 
-    it "refuses the filed repro: bare-string, keyless, and duplicate relation columns" do
+      # refuses the filed repro: bare-string, keyless, and duplicate relation columns
+      reset_spec_state
       doctype_id = create_test_doctype_id
       template = %({"type": "relation", "label": "R", "doctype": "other.Thing", "source": {"kind": "children", "rel": "things"}, "columns": ["bare-str-col", {"label": "nokey"}, {"key": "f_string", "label": "A"}, {"key": "f_string", "label": "B"}]})
       result = create_view_via_http(doctype_id, "view", template)
@@ -386,9 +380,9 @@ describe "core.DocumentView" do
       details.any? { |d| d["message"].as_s.includes?("must be an object with 'key'") }.should be_true
       details.any? { |d| d["message"].as_s.includes?("missing a non-empty 'key'") }.should be_true
       details.any? { |d| d["message"].as_s.includes?("duplicate relation column") }.should be_true
-    end
 
-    it "refuses a malformed template on the flat PATCH" do
+      # refuses a malformed template on the flat PATCH
+      reset_spec_state
       doctype_id = create_test_doctype_id
       created = create_view_via_http(doctype_id, "view")
       assert_http_status(created[:resp], 201)
@@ -398,9 +392,9 @@ describe "core.DocumentView" do
       assert_http_status(resp, 422)
       details = JSON.parse(resp.body)["details"].as_a
       details.any? { |d| d["code"].as_s == "template" }.should be_true
-    end
 
-    it "refuses a malformed template on the nested PATCH" do
+      # refuses a malformed template on the nested PATCH
+      reset_spec_state
       doctype_id = create_test_doctype_id
       created = create_view_via_http(doctype_id, "view")
       assert_http_status(created[:resp], 201)
@@ -410,9 +404,9 @@ describe "core.DocumentView" do
       assert_http_status(resp, 422)
       details = JSON.parse(resp.body)["details"].as_a
       details.any? { |d| d["code"].as_s == "template" }.should be_true
-    end
 
-    it "stores a valid template on the flat PATCH and accepts a patch that does not touch the template" do
+      # stores a valid template on the flat PATCH and accepts a patch that does not touch the template
+      reset_spec_state
       doctype_id = create_test_doctype_id
       created = create_view_via_http(doctype_id, "view", %({"type": "section", "label": "Main", "children": []}))
       assert_http_status(created[:resp], 201)
@@ -423,9 +417,9 @@ describe "core.DocumentView" do
       data = JSON.parse(resp.body)["data"]
       data["kind"].as_s.should eq("form")
       data["template"]["type"].as_s.should eq("section")
-    end
 
-    it "replaces the stored template on write instead of merging it (F10-02)" do
+      # replaces the stored template on write instead of merging it (F10-02)
+      reset_spec_state
       doctype_id = create_test_doctype_id
       stored = %({"type": "section", "label": "Old", "children": [{"type": "label", "value": "Stale"}]})
       created = create_view_via_http(doctype_id, "quickView", stored)

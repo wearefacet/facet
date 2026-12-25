@@ -67,7 +67,7 @@ module Facet
           end
           {data: {doctype_id: result.doctype_id, issues: issues_json}}.to_json
         in Facet::ServiceError
-          HTTP::Helpers.error_response(env, result.status, result.message)
+          HTTP::Helpers.write_service_error(env, result)
         end
       end
     end

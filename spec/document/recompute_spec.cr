@@ -15,8 +15,9 @@ require "../../src/rbac"
 # `recompute` cause, and continues upward until no parent remains, no
 # relationship matches, the parent content stops changing, or the depth cap
 # is reached.
-describe Facet::Document::Recompute do
-  it "converges the parent total inside a compound create and carries the child create as cause" do
+describe Facet::Document::Recompute, tags: "db" do
+  it "converges on create, patch, delete and cascade, and skips when no compute_when matches" do
+    # converges the parent total inside a compound create and carries the child create as cause
     with_db do |db|
       domain = "recomp-test"
       ensure_domain(db, domain)
@@ -46,9 +47,8 @@ describe Facet::Document::Recompute do
       recompute_rows.size.should eq(3)
       recompute_rows.all? { |row| child_mut_ids.includes?(row["parent"].as(String)) }.should be_true
     end
-  end
 
-  it "updates the parent total when a line qty is patched and records the recompute mutation in the audit log" do
+    # updates the parent total when a line qty is patched and records the recompute mutation in the audit log
     with_db do |db|
       domain = "recomp-test"
       ensure_domain(db, domain)
@@ -72,9 +72,8 @@ describe Facet::Document::Recompute do
       latest["name"].as(String).should eq("recompute")
       latest["parent"].as(String).should eq(patch_mut_id)
     end
-  end
 
-  it "drops the parent total when a line is deleted" do
+    # drops the parent total when a line is deleted
     with_db do |db|
       domain = "recomp-test"
       ensure_domain(db, domain)
@@ -96,9 +95,8 @@ describe Facet::Document::Recompute do
       latest["name"].as(String).should eq("recompute")
       latest["parent"].as(String).should eq(deleted.as(Facet::Document::Delete::Result).mutation_id)
     end
-  end
 
-  it "does not recompute when no field's compute_when names the relationship" do
+    # does not recompute when no field's compute_when names the relationship
     with_db do |db|
       domain = "recomp-test"
       ensure_domain(db, domain)
@@ -117,9 +115,8 @@ describe Facet::Document::Recompute do
 
       parent_mutation_count(db, domain, parent_dt, parent_id).should eq(before)
     end
-  end
 
-  it "cascades the recompute up to the grandparent" do
+    # cascades the recompute up to the grandparent
     with_db do |db|
       domain = "recomp-test"
       ensure_domain(db, domain)
@@ -159,7 +156,8 @@ describe Facet::Document::Recompute do
     end
   end
 
-  it "does not loop when the parent's update hook writes a child" do
+  it "avoids recompute loops, fires mixed compute_when fields and scopes document.list by ctx.doc_id" do
+    # does not loop when the parent's update hook writes a child
     with_db do |db|
       domain = "recomp-test"
       ensure_domain(db, domain)
@@ -207,9 +205,8 @@ describe Facet::Document::Recompute do
       other_line = Facet::Mutation::Client.fetch_projection(db, domain, child_dt, other)
       other_line.content["label"].as_s.should eq("touched")
     end
-  end
 
-  it "fires a field whose compute_when mixes a field name and a relationship name in both passes" do
+    # fires a field whose compute_when mixes a field name and a relationship name in both passes
     with_db do |db|
       domain = "recomp-test"
       ensure_domain(db, domain)
@@ -257,9 +254,8 @@ describe Facet::Document::Recompute do
       parent.content["total"].as_i64.should eq(24)
       parent.content["summary"].as_s.should eq("Renamed/2")
     end
-  end
 
-  it "scopes a compute document.list filter to the computed document through ctx.doc_id" do
+    # scopes a compute document.list filter to the computed document through ctx.doc_id
     with_db do |db|
       domain = "recomp-test"
       ensure_domain(db, domain)

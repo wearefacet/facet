@@ -6,6 +6,7 @@ require "json"
 require "pg"
 require "../database"
 require "../util/cache_freshness"
+require "../util/qualified_ref"
 require "./definition"
 
 module Facet
@@ -155,7 +156,7 @@ module Facet
           end
         end
 
-        @mutex.synchronize { @hooks = rebuilt; @schedule_hooks = rebuilt_schedule; @stale = false; @built_at = Time.instant; @generation += 1 }
+        @mutex.synchronize { @hooks = rebuilt; @schedule_hooks = rebuilt_schedule; @stale = false; @built_at = Util::CacheFreshness.now; @generation += 1 }
 
         Log.debug do
           total = rebuilt.values.sum(&.size)
@@ -222,12 +223,9 @@ module Facet
       # ── Private ──────────────────────────────────────────────────────
 
       private def parse_qualified(qualified : String) : {String?, String?}
-        parts = qualified.split('.', 2)
-        if parts.size == 2
-          {parts[0], parts[1]}
-        else
-          {nil, nil}
-        end
+        split = Util::QualifiedRef.split_doctype?(qualified)
+        return {nil, nil} unless split
+        {split[0], split[1]}
       end
 
       # Fetches the id and content of every non-deleted, non-draft

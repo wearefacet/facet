@@ -49,8 +49,29 @@ end
 
 # ── Specs ────────────────────────────────────────────────────────────────
 
-describe Facet::Cron::TombstoneContentPrune do
-  it "resolves the retention window from the runtime settings on call" do
+private def prune_reset_and_setup : Nil
+  reset_spec_state
+  Facet::SystemSettings.reset_cache!
+  with_db do |db|
+    ensure_domain(db, "prunetest")
+    Facet::Doctype::DefinitionStore.cache.clear
+    body = %({
+      "doctype": "Widget",
+      "domain": "prunetest",
+      "aggregate_root": true, "search": "{{ display_name }}",
+      "fields": {
+        "name": { "type": "string" }
+      }
+    })
+    result = Facet::Document::Create.call(db, "core", "DocType", body, Facet::RBAC::AuthContext.system)
+    raise "prune spec doctype create failed: #{result}" unless result.is_a?(Facet::Document::Create::Result)
+  end
+end
+
+describe Facet::Cron::TombstoneContentPrune, tags: "db" do
+  it "resolves the retention window and prunes tombstones according to the window and key" do
+    prune_reset_and_setup
+    # resolves the retention window from the runtime settings on call
     with_db do |db|
       Facet::Doctype::Seed.ensure_doctype(db, "core", "SystemSettings")
       pin = Facet::Document::Update.call(
@@ -73,9 +94,9 @@ describe Facet::Cron::TombstoneContentPrune do
     ensure
       Facet::SystemSettings.reset_cache!
     end
-  end
 
-  it "keeps every payload when the pinned window is 0 (keep forever)" do
+    # keeps every payload when the pinned window is 0 (keep forever)
+    prune_reset_and_setup
     with_db do |db|
       Facet::Doctype::Seed.ensure_doctype(db, "core", "SystemSettings")
       pin = Facet::Document::Update.call(
@@ -99,26 +120,9 @@ describe Facet::Cron::TombstoneContentPrune do
     ensure
       Facet::SystemSettings.reset_cache!
     end
-  end
 
-  before_each do
-    with_db do |db|
-      ensure_domain(db, "prunetest")
-      Facet::Doctype::DefinitionStore.cache.clear
-      body = %({
-        "doctype": "Widget",
-        "domain": "prunetest",
-        "aggregate_root": true, "search": "{{ display_name }}",
-        "fields": {
-          "name": { "type": "string" }
-        }
-      })
-      result = Facet::Document::Create.call(db, "core", "DocType", body, Facet::RBAC::AuthContext.system)
-      raise "prune spec doctype create failed: #{result}" unless result.is_a?(Facet::Document::Create::Result)
-    end
-  end
-
-  it "clears content/links/search on tombstones older than the retention window" do
+    # clears content/links/search on tombstones older than the retention window
+    prune_reset_and_setup
     doc_id = seed_prune_tombstone("prunetest", "Widget", "expired")
 
     with_db do |db|
@@ -142,9 +146,9 @@ describe Facet::Cron::TombstoneContentPrune do
         doc_id, as: String?)
       pruned.should eq("true")
     end
-  end
 
-  it "prunes only the matching composite key and leaves a same-id row alone" do
+    # prunes only the matching composite key and leaves a same-id row alone
+    prune_reset_and_setup
     doc_id = Facet::Util::ScriptHelpers.ulid
     with_db do |db|
       Facet::Mutation::Client.create(
@@ -183,9 +187,9 @@ describe Facet::Cron::TombstoneContentPrune do
       live[0].should eq(JSON.parse(%({"name": "live-twin"})))
       live[1].should be_nil
     end
-  end
 
-  it "keeps a tombstone lock-order index matching the prune keyset order" do
+    # keeps a tombstone lock-order index matching the prune keyset order
+    prune_reset_and_setup
     with_db do |db|
       definition = db.query_one?(
         "SELECT indexdef FROM pg_indexes WHERE schemaname = 'public' " \
@@ -195,9 +199,9 @@ describe Facet::Cron::TombstoneContentPrune do
       definition.to_s.should contain("COLLATE \"C\"")
       definition.to_s.should contain("deleted_at IS NOT NULL")
     end
-  end
 
-  it "keeps the payload on tombstones inside the retention window" do
+    # keeps the payload on tombstones inside the retention window
+    prune_reset_and_setup
     doc_id = seed_prune_tombstone("prunetest", "Widget", "fresh")
 
     with_db do |db|
@@ -209,9 +213,9 @@ describe Facet::Cron::TombstoneContentPrune do
       content, _links, _search, _deleted_at = tombstone_payload(db, doc_id)
       content.should eq(JSON.parse(%({"name": "fresh"})))
     end
-  end
 
-  it "treats the retention boundary as exclusive (row exactly N days old is cleared)" do
+    # treats the retention boundary as exclusive (row exactly N days old is cleared)
+    prune_reset_and_setup
     doc_id = seed_prune_tombstone("prunetest", "Widget", "boundary")
 
     with_db do |db|
@@ -220,9 +224,9 @@ describe Facet::Cron::TombstoneContentPrune do
       cleared = Facet::Cron::TombstoneContentPrune.prune(db, retention_days: 30)
       cleared.should eq(1)
     end
-  end
 
-  it "never clears display_name (audit views label tombstones with it)" do
+    # never clears display_name (audit views label tombstones with it)
+    prune_reset_and_setup
     doc_id = seed_prune_tombstone("prunetest", "Widget", "labelled")
 
     with_db do |db|
@@ -240,9 +244,9 @@ describe Facet::Cron::TombstoneContentPrune do
         doc_id, as: String?)
       display_name.should eq("labelled")
     end
-  end
 
-  it "is idempotent: a second pass clears nothing" do
+    # is idempotent: a second pass clears nothing
+    prune_reset_and_setup
     doc_id = seed_prune_tombstone("prunetest", "Widget", "twice")
 
     with_db do |db|
@@ -251,9 +255,9 @@ describe Facet::Cron::TombstoneContentPrune do
       Facet::Cron::TombstoneContentPrune.prune(db, retention_days: 30).should eq(1)
       Facet::Cron::TombstoneContentPrune.prune(db, retention_days: 30).should eq(0)
     end
-  end
 
-  it "does not touch live rows" do
+    # does not touch live rows
+    prune_reset_and_setup
     with_db do |db|
       doc_id = Facet::Util::ScriptHelpers.ulid
       Facet::Mutation::Client.create(

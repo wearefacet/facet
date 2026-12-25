@@ -19,10 +19,6 @@ require "../../src/replication"
 # violation refuses the publish, a clean set still publishes.
 
 # Re-registers the core doctypes that the global truncation wiped.
-private def rrg_seed_core(db)
-  restore_seeded_baseline(db)
-  Facet::Doctype::DefinitionStore.cache.clear
-end
 
 # Creates a draft domain and returns its name.
 private def rrg_draft(db) : String
@@ -44,10 +40,11 @@ private def rrg_doctype(db, domain, doctype, fields) : Nil
   )
 end
 
-describe "publish re-runs the replication invariants (B-374)" do
-  it "refuses a draft whose replica-of-replica field resolves only after the source lands" do
+describe "publish re-runs the replication invariants (B-374)", tags: "db" do
+  it "refuses replica-of-replica drafts and publishes single-hop replicate sets" do
+    # refuses a draft whose replica-of-replica field resolves only after the source lands
     with_db do |db|
-      rrg_seed_core(db)
+      restore_seeded_baseline(db)
 
       result = Facet::Database.with_transaction do |txn|
         draft = rrg_draft(txn)
@@ -70,9 +67,7 @@ describe "publish re-runs the replication invariants (B-374)" do
         Facet::Domain::Publish.call(txn, draft, "rrorders", actioner_id: "user-1")
       end
 
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(422)
+      err = expect_service_error(result, 422)
       err.message.should contain("Cannot replicate from a replica")
       err.message.should contain("fnm")
 
@@ -81,11 +76,11 @@ describe "publish re-runs the replication invariants (B-374)" do
         "SELECT count(*) FROM projections WHERE domain = 'rrorders'",
         as: Int64).should eq(0)
     end
-  end
 
-  it "publishes a set whose replicate edges are single-hop" do
+    # publishes a set whose replicate edges are single-hop
+    reset_spec_state
     with_db do |db|
-      rrg_seed_core(db)
+      restore_seeded_baseline(db)
 
       result = Facet::Database.with_transaction do |txn|
         draft = rrg_draft(txn)

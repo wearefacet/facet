@@ -41,101 +41,89 @@ end
 
 describe Facet::Document::DisplayName do
   describe ".compute" do
-    it "returns nil when no template is set" do
+    it "renders templates, references, money formatting, truncation and errors" do
+      # returns nil when no template is set
       defn = build_definition doctype: {"type" => "string"}.to_json
       resolver = StubResolver.new({} of {String, String} => String?)
       Facet::Document::DisplayName.compute(defn, JSON.parse(%({"doctype": "Widget"})), resolver).should be_nil
-    end
 
-    it "returns nil for an empty template" do
+      # returns nil for an empty template
       defn = build_definition("", doctype: {"type" => "string"}.to_json)
       resolver = StubResolver.new({} of {String, String} => String?)
       Facet::Document::DisplayName.compute(defn, JSON.parse(%({"doctype": "Widget"})), resolver).should be_nil
-    end
-
-    it "renders a plain top-level field variable" do
+      # renders field paths and missing values
+      # renders a plain top-level field variable
       defn = build_definition("{{ title }}", title: {"type" => "string"}.to_json)
       resolver = StubResolver.new({} of {String, String} => String?)
       content = JSON.parse(%({"title": "Hello"}))
       Facet::Document::DisplayName.compute(defn, content, resolver).should eq("Hello")
-    end
 
-    it "renders a nested dot-path variable" do
+      # renders a nested dot-path variable
       defn = build_definition("{{ address.city }}", address: {"type" => "object"}.to_json)
       resolver = StubResolver.new({} of {String, String} => String?)
       content = JSON.parse(%({"address": {"city": "Paris"}}))
       Facet::Document::DisplayName.compute(defn, content, resolver).should eq("Paris")
-    end
 
-    it "renders a nested path through the reserved content variable" do
+      # renders a nested path through the reserved content variable
       defn = build_definition("{{ content.address.city }}", address: {"type" => "object"}.to_json)
       resolver = StubResolver.new({} of {String, String} => String?)
       content = JSON.parse(%({"address": {"city": "Paris"}}))
       Facet::Document::DisplayName.compute(defn, content, resolver).should eq("Paris")
-    end
 
-    it "renders a missing field as empty" do
+      # renders a missing field as empty
       defn = build_definition("{{ a }} - {{ b }}", a: {"type" => "string"}.to_json, b: {"type" => "string"}.to_json)
       resolver = StubResolver.new({} of {String, String} => String?)
       content = JSON.parse(%({"a": "X"}))
       Facet::Document::DisplayName.compute(defn, content, resolver).should eq("X - ")
-    end
 
-    it "renders a nested path over a missing parent field as empty" do
+      # renders a nested path over a missing parent field as empty
       defn = build_definition("{{ address.city }}", address: {"type" => "object"}.to_json)
       resolver = StubResolver.new({} of {String, String} => String?)
       content = JSON.parse(%({}))
       Facet::Document::DisplayName.compute(defn, content, resolver).should eq("")
-    end
 
-    it "renders a nested path over a missing member as empty" do
+      # renders a nested path over a missing member as empty
       defn = build_definition("{{ address.city.zip }}", address: {"type" => "object"}.to_json)
       resolver = StubResolver.new({} of {String, String} => String?)
       content = JSON.parse(%({"address": {"other": 1}}))
       Facet::Document::DisplayName.compute(defn, content, resolver).should eq("")
-    end
-
-    it "applies Jinja filters" do
+      # renders filters, control flow, and scalar values
+      # applies Jinja filters
       defn = build_definition("{{ title | upper }}", title: {"type" => "string"}.to_json)
       resolver = StubResolver.new({} of {String, String} => String?)
       content = JSON.parse(%({"title": "hello"}))
       Facet::Document::DisplayName.compute(defn, content, resolver).should eq("HELLO")
-    end
 
-    it "supports control flow on an absent field" do
+      # supports control flow on an absent field
       defn = build_definition("{% if nick %}{{ nick }}{% else %}{{ name }}{% endif %}",
         name: {"type" => "string"}.to_json, nick: {"type" => "string"}.to_json)
       resolver = StubResolver.new({} of {String, String} => String?)
       content = JSON.parse(%({"name": "Ada"}))
       Facet::Document::DisplayName.compute(defn, content, resolver).should eq("Ada")
-    end
 
-    # Crinja treats an empty string as truthy — a deviation from Jinja2's
-    # Python truthiness. Templates that need the empty check must compare
-    # explicitly (e.g. `{{ nick == '' }}`). This spec pins the behaviour.
-    it "treats an empty string as truthy (Crinja deviation from Jinja2)" do
+      # Crinja treats an empty string as truthy — a deviation from Jinja2's
+      # Python truthiness. Templates that need the empty check must compare
+      # explicitly (e.g. `{{ nick == '' }}`). This spec pins the behaviour.
+      # treats an empty string as truthy (Crinja deviation from Jinja2)
       defn = build_definition("{% if nick %}set{% else %}unset{% endif %}",
         nick: {"type" => "string"}.to_json)
       resolver = StubResolver.new({} of {String, String} => String?)
       content = JSON.parse(%({"nick": ""}))
       Facet::Document::DisplayName.compute(defn, content, resolver).should eq("set")
-    end
 
-    it "stringifies numeric and boolean values" do
+      # stringifies numeric and boolean values
       defn = build_definition("{{ n }} - {{ b }}", n: {"type" => "integer"}.to_json, b: {"type" => "boolean"}.to_json)
       resolver = StubResolver.new({} of {String, String} => String?)
       content = JSON.parse(%({"n": 42, "b": true}))
       Facet::Document::DisplayName.compute(defn, content, resolver).should eq("42 - true")
-    end
 
-    it "renders array values via the join filter" do
+      # renders array values via the join filter
       defn = build_definition("{{ tags | join(', ') }}", tags: {"type" => "array"}.to_json)
       resolver = StubResolver.new({} of {String, String} => String?)
       content = JSON.parse(%({"tags": ["alpha", "beta"]}))
       Facet::Document::DisplayName.compute(defn, content, resolver).should eq("alpha, beta")
-    end
-
-    it "resolves a reference variable to the target's stored display_name" do
+      # resolves reference variables with qualified doctype names
+      # resolves a reference variable to the target's stored display_name
       defn = build_definition("{{ company_id }}", company_id: %({"type": "reference", "doctype": "crm.Company"}))
       lookup = {} of {String, String} => String?
       lookup[{"crm.Company", "C1"}] = "Acme Inc."
@@ -143,9 +131,8 @@ describe Facet::Document::DisplayName do
       content = JSON.parse(%({"company_id": "C1"}))
       Facet::Document::DisplayName.compute(defn, content, resolver).should eq("Acme Inc.")
       resolver.calls.should eq([{qualified: "crm.Company", doc_id: "C1"}])
-    end
 
-    it "qualifies a same-domain reference with the source domain when resolving" do
+      # qualifies a same-domain reference with the source domain when resolving
       defn = build_definition("{{ company_id }}", company_id: %({"type": "reference", "doctype": "Company"}))
       # Source doctype lives in `test`; the bare `Company` must be qualified as `test.Company`.
       lookup = {} of {String, String} => String?
@@ -154,24 +141,20 @@ describe Facet::Document::DisplayName do
       content = JSON.parse(%({"company_id": "C9"}))
       Facet::Document::DisplayName.compute(defn, content, resolver).should eq("Local Inc.")
       resolver.calls.should eq([{qualified: "test.Company", doc_id: "C9"}])
-    end
-
-    it "falls back to the target doctype's name when the reference is unresolved" do
+      # falls back to the target doctype name for unresolved or empty references
+      # falls back to the target doctype's name when the reference is unresolved
       defn = build_definition("{{ company_id }}", company_id: %({"type": "reference", "doctype": "crm.Company"}))
       resolver = StubResolver.new({} of {String, String} => String?)
       content = JSON.parse(%({"company_id": "MISSING"}))
       Facet::Document::DisplayName.compute(defn, content, resolver).should eq("Company")
-    end
 
-    it "falls back to the target doctype's name when the reference value is empty" do
+      # falls back to the target doctype's name when the reference value is empty
       defn = build_definition("{{ company_id }}", company_id: %({"type": "reference", "doctype": "crm.Company"}))
       resolver = StubResolver.new({} of {String, String} => String?)
       content = JSON.parse(%({}))
       Facet::Document::DisplayName.compute(defn, content, resolver).should eq("Company")
       resolver.calls.should be_empty
-    end
-
-    it "resolves the first element of a collection reference" do
+      # resolves the first element of a collection reference
       defn = build_definition("{{ contact_ids }}",
         contact_ids: %({"type": "reference", "doctype": "crm.Contact", "collection": true}))
       lookup = {} of {String, String} => String?
@@ -180,75 +163,57 @@ describe Facet::Document::DisplayName do
       resolver = StubResolver.new(lookup)
       content = JSON.parse(%({"contact_ids": ["C1", "C2"]}))
       Facet::Document::DisplayName.compute(defn, content, resolver).should eq("Alice")
-    end
+      # ── Money field formatting ──────────────────────────────────────────
+      #
+      # A money field renders as `"<currency> <value>"` — currency first,
+      # then the decimal amount. The raw `{value,currency}` object is NOT
+      # JSON-dumped into the display_name.
 
-    # ── Money field formatting ──────────────────────────────────────────
-    #
-    # A money field renders as `"<currency> <value>"` — currency first,
-    # then the decimal amount. The raw `{value,currency}` object is NOT
-    # JSON-dumped into the display_name.
-
-    it "formats a money field as '<currency> <value>'" do
+      # formats a money field as '<currency> <value>'
       defn = build_definition("{{ price }}", price: %({"type": "money"}))
       resolver = StubResolver.new({} of {String, String} => String?)
       content = JSON.parse(%({"price": #{money_json("120000", "USD")}}))
       Facet::Document::DisplayName.compute(defn, content, resolver).should eq("USD 120000")
-    end
-
-    it "composes a money field with other variables in the template" do
+      # composes a money field with other variables in the template
       defn = build_definition("{{ title }} - {{ price }}",
         title: %({"type": "string"}),
         price: %({"type": "money"}))
       resolver = StubResolver.new({} of {String, String} => String?)
       content = JSON.parse(%({"title": "Big Deal", "price": #{money_json("45", "EUR")}}))
       Facet::Document::DisplayName.compute(defn, content, resolver).should eq("Big Deal - EUR 45")
-    end
-
-    it "formats a nested money value by shape" do
+      # formats a nested money value by shape
       defn = build_definition("{{ deal.price }}", deal: %({"type": "object"}))
       resolver = StubResolver.new({} of {String, String} => String?)
       content = JSON.parse(%({"deal": {"price": #{money_json("99.95", "GBP")}}}))
       Facet::Document::DisplayName.compute(defn, content, resolver).should eq("GBP 99.95")
-    end
-
-    it "formats a money field with a zero amount" do
+      # formats a money field with a zero amount
       defn = build_definition("{{ price }}", price: %({"type": "money"}))
       resolver = StubResolver.new({} of {String, String} => String?)
       content = JSON.parse(%({"price": #{money_json("0", "JPY")}}))
       Facet::Document::DisplayName.compute(defn, content, resolver).should eq("JPY 0")
-    end
-
-    it "renders empty for a money object whose value member is missing" do
+      # renders empty for a money object whose value member is missing
       defn = build_definition("{{ price }}", price: %({"type": "money"}))
       resolver = StubResolver.new({} of {String, String} => String?)
       # Reachable only via direct snapshot writes; the validator rejects
       # incomplete money objects at write time.
       content = JSON.parse(%({"price": {"currency": "USD"}}))
       Facet::Document::DisplayName.compute(defn, content, resolver).should eq("")
-    end
-
-    it "renders empty for a money object whose currency member is missing" do
+      # renders empty for a money object whose currency member is missing
       defn = build_definition("{{ price }}", price: %({"type": "money"}))
       resolver = StubResolver.new({} of {String, String} => String?)
       content = JSON.parse(%({"price": {"value": "100"}}))
       Facet::Document::DisplayName.compute(defn, content, resolver).should eq("")
-    end
-
-    it "renders empty when a money field stores a non-object value" do
+      # renders empty when a money field stores a non-object value
       defn = build_definition("{{ price }}", price: %({"type": "money"}))
       resolver = StubResolver.new({} of {String, String} => String?)
       content = JSON.parse(%({"price": "not-a-money"}))
       Facet::Document::DisplayName.compute(defn, content, resolver).should eq("")
-    end
-
-    it "renders empty when the money field is absent from the content" do
+      # renders empty when the money field is absent from the content
       defn = build_definition("{{ price }}", price: %({"type": "money"}))
       resolver = StubResolver.new({} of {String, String} => String?)
       content = JSON.parse(%({}))
       Facet::Document::DisplayName.compute(defn, content, resolver).should eq("")
-    end
-
-    it "truncates to 255 characters with ellipsis" do
+      # truncates to 255 characters with ellipsis
       defn = build_definition("{{ long }}", long: {"type" => "string"}.to_json)
       resolver = StubResolver.new({} of {String, String} => String?)
       big = "x" * 300
@@ -256,9 +221,7 @@ describe Facet::Document::DisplayName do
       result = Facet::Document::DisplayName.compute(defn, content, resolver).not_nil!
       result.size.should eq(255)
       result.should end_with("...")
-    end
-
-    it "handles mixed template text and multiple variables" do
+      # handles mixed template text and multiple variables
       field_json = {
         "title"      => JSON.parse(%({"type": "string"})),
         "company_id" => JSON.parse(%({"type": "reference", "doctype": "crm.Company"})),
@@ -277,9 +240,7 @@ describe Facet::Document::DisplayName do
       content = JSON.parse(%({"title": "Big Deal", "company_id": "ACME", "amount": 1500}))
       result = Facet::Document::DisplayName.compute(defn, content, resolver).not_nil!
       result.should eq("Big Deal - Acme - 1500")
-    end
-
-    it "raises Templating::Error when the template fails to render" do
+      # raises Templating::Error when the template fails to render
       defn = build_definition("{{ title.foo() }}", title: {"type" => "string"}.to_json)
       resolver = StubResolver.new({} of {String, String} => String?)
       content = JSON.parse(%({"title": "Hello"}))

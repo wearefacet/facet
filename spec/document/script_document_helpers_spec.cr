@@ -7,11 +7,9 @@ require "json"
 require "../../src/rbac"
 
 module Facet::Document
-  describe "Lua document.* helpers" do
-    it "allows a create hook to create a child document via document.create" do
-      with_temp_doctype("dochelpers") do |db, domain, doctype|
-        ensure_domain(db, domain)
-
+  describe "Lua document.* helpers", tags: "db" do
+    it "supports document.create, document.get, document.list and db connection in script contexts" do
+      with_temp_domain_doctype("dochelpers") do |db, domain, doctype|
         # 1. Create a simple Task doctype (the child)
         task_doctype = %({"doctype": "Task", "domain": "#{domain}", "fields": {"title": {"type": "string"}, "project": {"type": "string"}}})
         result = Facet::Document::Create.call(db, "core", "DocType", task_doctype, Facet::RBAC::AuthContext.system)
@@ -72,12 +70,9 @@ module Facet::Document
         channel.should eq("internal")
         cause_kind.should eq("request")
       end
-    end
 
-    it "handles document.create failure gracefully" do
-      with_temp_doctype("docfail") do |db, domain, doctype|
-        ensure_domain(db, domain)
-
+      # handles document.create failure gracefully
+      with_temp_domain_doctype("docfail") do |db, domain, doctype|
         script = <<-LUA
           local export = {}
           function export.create(ctx)
@@ -102,12 +97,9 @@ module Facet::Document
         proj = expect_create_success(proj_res).projection
         proj.content["error_caught"].as_bool.should be_true
       end
-    end
 
-    it "allows a create hook to read another document via document.get" do
-      with_temp_doctype("docget") do |db, domain, doctype|
-        ensure_domain(db, domain)
-
+      # allows a create hook to read another document via document.get
+      with_temp_domain_doctype("docget") do |db, domain, doctype|
         # Create a simple Config doctype
         config_doctype = %({"doctype": "Config", "domain": "#{domain}", "fields": {"key": {"type": "string"}, "value": {"type": "string"}}})
         result = Facet::Document::Create.call(db, "core", "DocType", config_doctype, Facet::RBAC::AuthContext.system)
@@ -146,12 +138,9 @@ module Facet::Document
         # The script succeeded (no errors) so config content was set
         proj.content["default_role"].should_not be_nil
       end
-    end
 
-    it "allows a create hook to list documents via document.list" do
-      with_temp_doctype("doclist") do |db, domain, doctype|
-        ensure_domain(db, domain)
-
+      # allows a create hook to list documents via document.list
+      with_temp_domain_doctype("doclist") do |db, domain, doctype|
         # Create a simple Note doctype
         note_doctype = %({"doctype": "Note", "domain": "#{domain}", "fields": {"label": {"type": "string"}, "priority": {"type": "integer"}}})
         result = Facet::Document::Create.call(db, "core", "DocType", note_doctype, Facet::RBAC::AuthContext.system)
@@ -192,12 +181,9 @@ module Facet::Document
 
         proj.content["note_count"].as_i64.should eq(2)
       end
-    end
 
-    it "passes db connection to create and action script contexts" do
-      with_temp_doctype("docdbconn") do |db, domain, doctype|
-        ensure_domain(db, domain)
-
+      # passes db connection to create and action script contexts
+      with_temp_domain_doctype("docdbconn") do |db, domain, doctype|
         # Create a "Todo" doctype
         todo_doctype = %({"doctype": "Todo", "domain": "#{domain}", "fields": {"title": {"type": "string"}}})
         result = Facet::Document::Create.call(db, "core", "DocType", todo_doctype, Facet::RBAC::AuthContext.system)

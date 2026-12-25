@@ -38,26 +38,13 @@ HTTPTest.init
 
 PNG_BYTES = Base64.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAvCBxjw=")
 
-private def mb29_with_caps(rows : Int32, bytes : Int32, & : -> Nil) : Nil
-  original = Facet::Config.instance
-  begin
-    Facet::Config.instance = Facet::Config.new(
-      artifact_grant_secret: "test-secret",
-      mcp: Facet::Config::MCPConfig.new(max_result_rows: rows, max_response_bytes: bytes),
-    )
-    yield
-  ensure
-    Facet::Config.instance = original
-  end
-end
-
 def build_artifact_file_doctype(db, domain : String) : {String, String}
   ensure_domain(db, domain)
   doctype = "T#{unique_suffix}"
   defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "aggregate_root": true, "search": "{{ display_name }}",
             "fields": {"file": {"type": "file"}}})
   Facet::Doctype::DefinitionStore.invalidate("#{domain}.#{doctype}")
-  expect_create_success(Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system))
+  create_doctype_service(db, defn)
   {domain, doctype}
 end
 
@@ -91,16 +78,17 @@ private def build_refs_doctype(db, domain : String) : {String, String}
   defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "aggregate_root": true, "search": "{{ display_name }}",
             "fields": {"file": {"type": "file"}, "body": {"type": "longtext"}}})
   Facet::Doctype::DefinitionStore.invalidate("#{domain}.#{doctype}")
-  expect_create_success(Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system))
+  create_doctype_service(db, defn)
   {domain, doctype}
 end
 
-describe "AgentTools::Artifacts" do
+describe "AgentTools::Artifacts", tags: ["db", "redis"] do
   before_each { redis_cleanup }
   after_each { redis_cleanup }
 
   describe "request_artifact_upload" do
-    it "mints a single-use URL bound to the calling principal" do
+    it "mints a single-use URL and rejects oversized or malformed arguments" do
+      # mints a single-use URL bound to the calling principal
       with_db do |db|
         ctx = build_context(db, "iam.Roles.editor")
         result = call_tool(ctx, "request_artifact_upload", %({"filename": "report.pdf", "size_bytes": 1024}))
@@ -122,14 +110,15 @@ describe "AgentTools::Artifacts" do
         # The URL round-trips through consume and carries the minting
         # principal.
         cap = Facet::Artifact::UploadGrants.consume(
-          uri.path.sub("/A/upload/", ""), uri.query_params["exp"]?, uri.query_params["sig"]?,
+          uri.path.sub("/A/upload/", ""), uri.query_params["exp"], uri.query_params["sig"],
         ).as(Facet::Artifact::UploadGrants::Capability)
         cap.account_id.should eq(ctx.account_id)
         cap.role_id.should eq("iam.Roles.editor")
       end
-    end
 
-    it "rejects a size_bytes over the server cap before any bytes move" do
+      # rejects a size_bytes over the server cap before any bytes move
+      redis_cleanup
+      reset_spec_state
       with_db do |db|
         ctx = build_context(db, "iam.Roles.editor")
         max = Facet::Config.instance.artifact.max_upload_bytes
@@ -138,18 +127,20 @@ describe "AgentTools::Artifacts" do
         end
         (ex.message || "").should contain("size_bytes")
       end
-    end
 
-    it "rejects a missing filename" do
+      # rejects a missing filename
+      redis_cleanup
+      reset_spec_state
       with_db do |db|
         ctx = build_context(db, "iam.Roles.editor")
         expect_raises(Facet::AgentTools::InvalidParams, /filename/) do
           call_tool(ctx, "request_artifact_upload", %({}))
         end
       end
-    end
 
-    it "rejects unknown argument keys" do
+      # rejects unknown argument keys
+      redis_cleanup
+      reset_spec_state
       with_db do |db|
         ctx = build_context(db, "iam.Roles.editor")
         expect_raises(Facet::AgentTools::InvalidParams, /Unknown argument/) do
@@ -177,7 +168,8 @@ describe "AgentTools::Artifacts" do
   end
 
   describe "get_artifact" do
-    it "mints a signed download URL whose bytes stream" do
+    it "mints a signed stream URL and denies unknown or out-of-scope artifacts" do
+      # mints a signed download URL whose bytes stream
       artifact_id = nil
       auth = nil
       with_db do |db|
@@ -200,37 +192,40 @@ describe "AgentTools::Artifacts" do
       response = call_api(HTTP::Request.new("GET", path))
       assert_http_status(response, 200)
       response.body.bytesize.should eq(PNG_BYTES.size)
-    end
 
-    it "raises NotFound for an unknown artifact id" do
+      # raises NotFound for an unknown artifact id
+      redis_cleanup
+      reset_spec_state
       with_db do |db|
         ctx = build_context(db, "iam.Roles.viewer")
         expect_raises(Facet::AgentTools::NotFound) do
           call_tool(ctx, "get_artifact", %({"artifact_id": "01UNKNOWNARTIFACT0000000"}))
         end
       end
-    end
 
-    it "raises RbacDenied for an artifact outside the role's scope" do
-      artifact_id = nil
+      # raises RbacDenied for an artifact outside the role's scope
+      redis_cleanup
+      reset_spec_state
+      denied_id = nil
       with_db do |db|
         domain, doctype = build_artifact_file_doctype(db, "mcparts")
         doc_id = create_doc_via_service(db, domain, doctype, %({}))
-        artifact_id = upload_artifact_fixture(db, domain, doctype, doc_id)
+        denied_id = upload_artifact_fixture(db, domain, doctype, doc_id)
       end
 
       with_db do |db|
         # A role whose read grant covers only a different domain.
         other = build_context_with_permissions(db, [{"action" => "read", "on" => "otherdomain.*"}])
         expect_raises(Facet::AgentTools::RbacDenied) do
-          call_tool(other, "get_artifact", %({"artifact_id": "#{artifact_id.as(String)}"}))
+          call_tool(other, "get_artifact", %({"artifact_id": "#{denied_id.as(String)}"}))
         end
       end
     end
   end
 
   describe "list_artifact_refs" do
-    it "lists file-field and longtext references with their placement" do
+    it "lists placements, paginates and filters unreadable or tombstoned referrers" do
+      # lists file-field and longtext references with their placement
       with_db do |db|
         domain, doctype = build_refs_doctype(db, "mcrefs")
         anchor = create_doc_via_service(db, domain, doctype, %({}))
@@ -263,9 +258,10 @@ describe "AgentTools::Artifacts" do
         rows2.first.as_h["id"].as_s.should eq(doc_b)
         rows2.first.as_h["field"].as_s.should eq("body")
       end
-    end
 
-    it "round trips the reference cursor with field and timestamp data" do
+      # round trips the reference cursor with field and timestamp data
+      redis_cleanup
+      reset_spec_state
       with_db do |db|
         domain, doctype = build_refs_doctype(db, "mcrefs")
         anchor = create_doc_via_service(db, domain, doctype, %({}))
@@ -274,7 +270,7 @@ describe "AgentTools::Artifacts" do
         second_doc = create_doc_via_service(db, domain, doctype, %({"file": "#{art}"}))
         ctx = build_context(db, "iam.Roles.viewer")
 
-        mb29_with_caps(1, 1_000_000) do
+        with_mcp_caps(1, 1_000_000) do
           first = call_tool(ctx, "list_artifact_refs", %({"artifact_id": "#{art}"}))
           cursor = first["meta"]["next_cursor"].as_s
           second = call_tool(ctx, "list_artifact_refs", %({"artifact_id": "#{art}", "cursor": #{cursor.to_json}}))
@@ -292,9 +288,10 @@ describe "AgentTools::Artifacts" do
           end
         end
       end
-    end
 
-    it "skips referrers the caller cannot read" do
+      # skips referrers the caller cannot read
+      redis_cleanup
+      reset_spec_state
       with_db do |db|
         d1, t1 = build_refs_doctype(db, "refsdom1")
         d2, t2 = build_refs_doctype(db, "refsdom2")
@@ -322,9 +319,10 @@ describe "AgentTools::Artifacts" do
         data.size.should eq(1)
         data.first.as_h["id"].as_s.should eq(doc1)
       end
-    end
 
-    it "excludes a tombstoned referrer" do
+      # excludes a tombstoned referrer
+      redis_cleanup
+      reset_spec_state
       with_db do |db|
         domain, doctype = build_refs_doctype(db, "mcrefs")
         anchor = create_doc_via_service(db, domain, doctype, %({}))
@@ -339,16 +337,18 @@ describe "AgentTools::Artifacts" do
       end
     end
 
-    it "raises NotFound for an unknown artifact id" do
+    it "raises NotFound on unknown or denied artifacts and enforces read visibility" do
+      # raises NotFound for an unknown artifact id
       with_db do |db|
         ctx = build_context(db, "iam.Roles.viewer")
         expect_raises(Facet::AgentTools::NotFound) do
           call_tool(ctx, "list_artifact_refs", %({"artifact_id": "01UNKNOWNARTIFACT0000000"}))
         end
       end
-    end
 
-    it "raises NotFound for a denied artifact (non-disclosing, unlike get_artifact)" do
+      # raises NotFound for a denied artifact (non-disclosing, unlike get_artifact)
+      redis_cleanup
+      reset_spec_state
       with_db do |db|
         domain, doctype = build_refs_doctype(db, "mcrefs")
         anchor = create_doc_via_service(db, domain, doctype, %({}))
@@ -371,9 +371,10 @@ describe "AgentTools::Artifacts" do
           call_tool(other, "list_artifact_refs", %({"artifact_id": "#{art}"}))
         end
       end
-    end
 
-    it "is visible to a role holding a read grant, hidden from write-only" do
+      # is visible to a role holding a read grant, hidden from write-only
+      redis_cleanup
+      reset_spec_state
       with_db do |db|
         reader = build_context_with_permissions(db, [{"action" => "read", "on" => "*.*"}])
         writer = build_context_with_permissions(db, [{"action" => "create", "on" => "*.*"}])

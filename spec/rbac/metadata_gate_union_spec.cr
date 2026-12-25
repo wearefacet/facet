@@ -31,16 +31,6 @@ private def create_b123_request_doctype(db) : Nil
   )
 end
 
-# Grants `account_id` editorship of `domain_id` — the row the `$domain_editor`
-# scope resolves through the `editor_domains` context set.
-private def create_b123_domain_editor_row(db, account_id : String, domain_id : String) : Nil
-  Facet::Document::Create.call(
-    db, "core", "DomainEditor",
-    %({"account": "iam.Account.#{account_id}", "domain": "#{domain_id}"}),
-    Facet::RBAC::AuthContext.system,
-  )
-end
-
 # The B-123 role: a scoped `read core.DocType` line (the editor's domain
 # scope) PLUS a document grant on `hr.Request`. The scope narrows to `crm`,
 # so `hr.Request` (domain `hr`) is out of the scope's reach.
@@ -60,7 +50,7 @@ private def b123_domain_ctx : Facet::RBAC::AuthContext
 end
 
 module Facet::RBAC
-  describe "structural metadata union (B-123)" do
+  describe "structural metadata union (B-123)", tags: "db" do
     before_each do
       with_db do |db|
         # The per-example TRUNCATE wipes the seed; rebuild the core corpus so
@@ -71,13 +61,14 @@ module Facet::RBAC
         ensure_domain(db, "crm")
         ensure_domain(db, "hr")
         create_b123_request_doctype(db)
-        create_b123_domain_editor_row(db, "acc_editor", "crm")
+        create_domain_editor_row(db, "acc_editor", "crm")
       end
     end
 
     describe ".list_where_clauses" do
-      it "OR-s the scope clause with the metadata clause for core.DocType" do
+      it "OR-s the scope clause with the metadata clause for core.DocType and core.Domain and hides ungranted rows" do
         with_db do |db|
+          # OR-s the scope clause with the metadata clause for core.DocType
           clauses, params = ReadEnforcer.list_where_clauses(db, "core", "DocType", b123_editor_ctx)
           clauses.size.should eq(1)
           sql = clauses.first
@@ -87,20 +78,14 @@ module Facet::RBAC
           # ...and the metadata clause keeps the granted definition.
           sql.should contain("id = $2")
           params.should eq(["crm", "hr.Request"])
-        end
-      end
 
-      it "keeps an ungranted definition absent from the list" do
-        with_db do |db|
+          # keeps an ungranted definition absent from the list
           _clauses, params = ReadEnforcer.list_where_clauses(db, "core", "DocType", b123_editor_ctx)
           # `iam.Roles` is reachable through neither the scope (domain `iam`)
           # nor the metadata gate (no grant on it).
           params.should_not contain("iam.Roles")
-        end
-      end
 
-      it "OR-s the scope clause with the metadata clause for core.Domain" do
-        with_db do |db|
+          # OR-s the scope clause with the metadata clause for core.Domain
           clauses, params = ReadEnforcer.list_where_clauses(db, "core", "Domain", b123_domain_ctx)
           clauses.size.should eq(1)
           sql = clauses.first
@@ -115,14 +100,12 @@ module Facet::RBAC
     end
 
     describe ".authorized?" do
-      it "resolves a granted definition on a single read" do
+      it "resolves a granted definition on a single read and denies an ungranted one (non-disclosing)" do
         with_db do |db|
+          # resolves a granted definition on a single read
           expect_rbac_authorized(db, "core", "DocType", "hr.Request", b123_editor_ctx)
-        end
-      end
 
-      it "denies an ungranted definition (non-disclosing)" do
-        with_db do |db|
+          # denies an ungranted definition (non-disclosing)
           expect_rbac_denied(db, "core", "DocType", "iam.Roles", b123_editor_ctx)
         end
       end

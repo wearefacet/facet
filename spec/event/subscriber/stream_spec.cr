@@ -24,7 +24,7 @@ def stream_spec_shard_lock_held?(redis_url : String, channel : String, group : S
   end
 end
 
-describe Facet::Event::Subscriber::Stream do
+describe Facet::Event::Subscriber::Stream, tags: "redis" do
   redis_url = ENV["EVENT_REDIS_URL"]
   test_domain = "test-domain"
   test_channel = "FACET:RESOURCE:TestEvent"
@@ -72,7 +72,8 @@ describe Facet::Event::Subscriber::Stream do
   end
 
   describe "message delivery" do
-    it "delivers messages published to the stream" do
+    it "delivers messages and their event headers" do
+      # delivers messages published to the stream
       received = [] of Facet::Event::Message
       mutex = Mutex.new
 
@@ -116,9 +117,9 @@ describe Facet::Event::Subscriber::Stream do
       end
 
       subscriber.stop
-    end
 
-    it "delivers messages with event headers" do
+      # delivers messages with event headers
+      with_event_redis(redis_url, &.flushdb)
       received = [] of Facet::Event::Message
       mutex = Mutex.new
 
@@ -239,7 +240,8 @@ describe Facet::Event::Subscriber::Stream do
   # consumer fibers, and the supervised fibers must restart (and report)
   # while Redis is unreachable.
   describe "redis outage resilience" do
-    it "survives one blip without killing consumption" do
+    it "survives blips and restarts supervised fibers while Redis is unreachable" do
+      # survives one blip without killing consumption
       proxy = RedisProxy.new(redis_url)
       proxy_url = proxy.start
       received = [] of Facet::Event::Message
@@ -289,9 +291,9 @@ describe Facet::Event::Subscriber::Stream do
         subscriber.stop
         proxy.close
       end
-    end
 
-    it "restarts the supervised fibers while Redis is unreachable" do
+      # restarts the supervised fibers while Redis is unreachable
+      with_event_redis(redis_url, &.flushdb)
       subscriber = Facet::Event::Subscriber::Stream.new(
         redis_url: "redis://127.0.0.1:1/?initial_pool_size=0", # nothing listens — refused on demand
         consumer_name: "outage-liveness",
@@ -431,7 +433,8 @@ describe Facet::Event::Subscriber::Stream do
       max_block_time: 0.2, min_block_time: 0.02, block_time_delta: 0.5, max_messages_count: 10
     )
 
-    it "does not steal shard locks while the holder's liveness key exists (Lua level)" do
+    it "enforces multi-instance shard locks, liveness and exactly-once delivery" do
+      # does not steal shard locks while the holder's liveness key exists (Lua level)
       channel = "FACET:RESOURCE:StealPathEvent"
       group = "steal-path"
 
@@ -455,9 +458,9 @@ describe Facet::Event::Subscriber::Stream do
         r.get("#{lock_prefix}:#{channel}:0:#{group}").should eq("steal-b")
         r.get("#{lock_prefix}:#{channel}:1:#{group}").should eq("steal-b")
       end
-    end
 
-    it "releases only its own shard locks on unlock (Lua level)" do
+      # releases only its own shard locks on unlock (Lua level)
+      with_event_redis(redis_url, &.flushdb)
       channel = "FACET:RESOURCE:UnlockIsoEvent"
       group = "unlock-iso"
 
@@ -482,9 +485,9 @@ describe Facet::Event::Subscriber::Stream do
         r.get("#{lock_prefix}:#{channel}:0:#{group}").should eq("iso-a")
         r.get("#{lock_prefix}:#{channel}:1:#{group}").should be_nil
       end
-    end
 
-    it "writes the liveness key the lock script reads" do
+      # writes the liveness key the lock script reads
+      with_event_redis(redis_url, &.flushdb)
       subscriber = Facet::Event::Subscriber::Stream.new(
         redis_url: redis_url,
         consumer_name: "liveness-key",
@@ -511,9 +514,9 @@ describe Facet::Event::Subscriber::Stream do
       ensure
         subscriber.stop
       end
-    end
 
-    it "keeps shard ownership disjoint across two live instances" do
+      # keeps shard ownership disjoint across two live instances
+      with_event_redis(redis_url, &.flushdb)
       channel = "FACET:RESOURCE:MiOwnershipEvent"
       group = "mi-ownership"
       id_a = "mi-owner-a"
@@ -565,9 +568,9 @@ describe Facet::Event::Subscriber::Stream do
         sub_a.stop
         sub_b.stop
       end
-    end
 
-    it "delivers each message exactly once across two instances" do
+      # delivers each message exactly once across two instances
+      with_event_redis(redis_url, &.flushdb)
       channel = "FACET:RESOURCE:MiOnceEvent"
       group = "mi-once"
       mutex = Mutex.new

@@ -19,7 +19,7 @@ private def write_enforcer_app_context(role : Facet::RBAC::ActiveRole, grants_js
 end
 
 module Facet::RBAC
-  describe WriteEnforcer do
+  describe WriteEnforcer, tags: "db" do
     before_each do
       with_db do |db|
         ensure_domain(db, "crm")
@@ -30,15 +30,13 @@ module Facet::RBAC
     # ── authorize_create ──────────────────────────────────────────────────
 
     describe ".authorize_create" do
-      it "allows system bypass" do
+      it "enforces create grants and system bypass" do
         with_db do |db|
+          # allows system bypass
           result = WriteEnforcer.authorize_create(db, "crm", "Project", AuthContext.system)
           result.should be_true
-        end
-      end
 
-      it "denies when role has no create permission" do
-        with_db do |db|
+          # denies when role has no create permission
           create_role_projection(db, "read_only", [
             permission_json("read", "crm.Project"),
           ])
@@ -50,11 +48,8 @@ module Facet::RBAC
           ctx = AuthContext.authenticated("reader", role)
           result = WriteEnforcer.authorize_create(db, "crm", "Project", ctx)
           result.should be_false
-        end
-      end
 
-      it "allows create with an unrestricted permission" do
-        with_db do |db|
+          # allows create with an unrestricted permission
           create_role_projection(db, "creator", [
             permission_json("create", "crm.Project"),
           ])
@@ -66,15 +61,12 @@ module Facet::RBAC
           ctx = AuthContext.authenticated("creator_1", role)
           result = WriteEnforcer.authorize_create(db, "crm", "Project", ctx)
           result.should be_true
-        end
-      end
 
-      it "allows create when the permission carries a named scope alias" do
-        # Named scopes apply to existing rows; a row being created cannot
-        # satisfy a content predicate. The create action is authorised as
-        # long as the role has a matching `create` permission line — the
-        # alias is irrelevant at create time.
-        with_db do |db|
+          # allows create when the permission carries a named scope alias
+          # Named scopes apply to existing rows; a row being created cannot
+          # satisfy a content predicate. The create action is authorised as
+          # long as the role has a matching `create` permission line — the
+          # alias is irrelevant at create time.
           create_role_projection(db, "scoped_creator", [
             permission_json("create", "crm.Project", "$mine"),
           ])
@@ -93,16 +85,14 @@ module Facet::RBAC
     # ── authorize_update ──────────────────────────────────────────────────
 
     describe ".authorize_update" do
-      it "allows system bypass" do
+      it "enforces update class grants" do
         with_db do |db|
+          # allows system bypass
           doc_id = create_rbac_test_doc(db, "crm", "Project")
           result = WriteEnforcer.authorize_update(db, "crm", "Project", doc_id, AuthContext.system)
           result.should be_true
-        end
-      end
 
-      it "denies when no update permission" do
-        with_db do |db|
+          # denies when no update permission
           doc_id = create_rbac_test_doc(db, "crm", "Project")
           create_role_projection(db, "read_only", [
             permission_json("read", "crm.Project"),
@@ -115,11 +105,8 @@ module Facet::RBAC
           ctx = AuthContext.authenticated("reader", role)
           result = WriteEnforcer.authorize_update(db, "crm", "Project", doc_id, ctx)
           result.should be_false
-        end
-      end
 
-      it "allows update with an unrestricted permission" do
-        with_db do |db|
+          # allows update with an unrestricted permission
           doc_id = create_rbac_test_doc(db, "crm", "Project")
           create_role_projection(db, "editor", [
             permission_json("update", "crm.Project"),
@@ -135,8 +122,9 @@ module Facet::RBAC
         end
       end
 
-      it "allows update when the named scope's $self predicate matches" do
+      it "enforces named-scope update grants" do
         with_db do |db|
+          # allows update when the named scope's $self predicate matches
           doc_id = create_rbac_test_doc(db, "crm", "Project", {"owner_id" => "iam.Account.owner_1"})
           create_role_projection(db, "self_editor", [
             permission_json("update", "crm.Project", "$mine"),
@@ -149,13 +137,10 @@ module Facet::RBAC
           ctx = AuthContext.authenticated("owner_1", role)
           result = WriteEnforcer.authorize_update(db, "crm", "Project", doc_id, ctx)
           result.should be_true
-        end
-      end
 
-      it "allows update when the named scope's $self predicate matches the bare account id" do
-        # Regression pair with the qualified form above: a plain string
-        # owner field stores the bare id the create-hook recipe writes.
-        with_db do |db|
+          # allows update when the named scope's $self predicate matches the bare account id
+          # Regression pair with the qualified form above: a plain string
+          # owner field stores the bare id the create-hook recipe writes.
           doc_id = create_rbac_test_doc(db, "crm", "Project", {"owner_id" => "bare_owner"})
           create_role_projection(db, "self_editor_bare", [
             permission_json("update", "crm.Project", "$mine"),
@@ -168,6 +153,20 @@ module Facet::RBAC
           ctx = AuthContext.authenticated("bare_owner", role)
           result = WriteEnforcer.authorize_update(db, "crm", "Project", doc_id, ctx)
           result.should be_true
+
+          # fails closed when the named scope is undeclared on the doctype
+          doc_id = create_rbac_test_doc(db, "crm", "Project", {"owner_id" => "owner_1"})
+          create_role_projection(db, "ghost_editor", [
+            permission_json("update", "crm.Project", "$ghost"),
+          ])
+          create_account_projection(db, "ghost_owner", ["ghost_editor"])
+
+          role = ActiveRole.from_projection_content(
+            Mutation::Client.fetch_content(db, "iam", "Role", "ghost_editor")
+          )
+          ctx = AuthContext.authenticated("ghost_owner", role)
+          result = WriteEnforcer.authorize_update(db, "crm", "Project", doc_id, ctx)
+          result.should be_false
         end
       end
 
@@ -187,23 +186,6 @@ module Facet::RBAC
           result.should be_false
         end
       end
-
-      it "fails closed when the named scope is undeclared on the doctype" do
-        with_db do |db|
-          doc_id = create_rbac_test_doc(db, "crm", "Project", {"owner_id" => "owner_1"})
-          create_role_projection(db, "ghost_editor", [
-            permission_json("update", "crm.Project", "$ghost"),
-          ])
-          create_account_projection(db, "ghost_owner", ["ghost_editor"])
-
-          role = ActiveRole.from_projection_content(
-            Mutation::Client.fetch_content(db, "iam", "Role", "ghost_editor")
-          )
-          ctx = AuthContext.authenticated("ghost_owner", role)
-          result = WriteEnforcer.authorize_update(db, "crm", "Project", doc_id, ctx)
-          result.should be_false
-        end
-      end
     end
 
     # ── authorize_delete ──────────────────────────────────────────────────
@@ -217,8 +199,9 @@ module Facet::RBAC
         end
       end
 
-      it "denies when no delete permission" do
+      it "denies delete without a delete grant" do
         with_db do |db|
+          # denies when no delete permission
           doc_id = create_rbac_test_doc(db, "crm", "Project")
           create_role_projection(db, "read_only", [
             permission_json("read", "crm.Project"),
@@ -229,6 +212,20 @@ module Facet::RBAC
             Mutation::Client.fetch_content(db, "iam", "Role", "read_only")
           )
           ctx = AuthContext.authenticated("reader", role)
+          result = WriteEnforcer.authorize_delete(db, "crm", "Project", doc_id, ctx)
+          result.should be_false
+
+          # denies delete when the role only has update (not delete) permission
+          doc_id = create_rbac_test_doc(db, "crm", "Project")
+          create_role_projection(db, "update_only", [
+            permission_json("update", "crm.Project"),
+          ])
+          create_account_projection(db, "updater", ["update_only"])
+
+          role = ActiveRole.from_projection_content(
+            Mutation::Client.fetch_content(db, "iam", "Role", "update_only")
+          )
+          ctx = AuthContext.authenticated("updater", role)
           result = WriteEnforcer.authorize_delete(db, "crm", "Project", doc_id, ctx)
           result.should be_false
         end
@@ -250,38 +247,19 @@ module Facet::RBAC
           result.should be_true
         end
       end
-
-      it "denies delete when the role only has update (not delete) permission" do
-        with_db do |db|
-          doc_id = create_rbac_test_doc(db, "crm", "Project")
-          create_role_projection(db, "update_only", [
-            permission_json("update", "crm.Project"),
-          ])
-          create_account_projection(db, "updater", ["update_only"])
-
-          role = ActiveRole.from_projection_content(
-            Mutation::Client.fetch_content(db, "iam", "Role", "update_only")
-          )
-          ctx = AuthContext.authenticated("updater", role)
-          result = WriteEnforcer.authorize_delete(db, "crm", "Project", doc_id, ctx)
-          result.should be_false
-        end
-      end
     end
 
     # ── authorize_action ──────────────────────────────────────────────────
 
     describe ".authorize_action" do
-      it "allows system bypass" do
+      it "enforces action class grants" do
         with_db do |db|
+          # allows system bypass
           doc_id = create_rbac_test_doc(db, "crm", "Project")
           result = WriteEnforcer.authorize_action(db, "crm", "Project", doc_id, "promote", AuthContext.system)
           result.should be_true
-        end
-      end
 
-      it "denies when no matching action permission" do
-        with_db do |db|
+          # denies when no matching action permission
           doc_id = create_rbac_test_doc(db, "crm", "Project")
           create_role_projection(db, "read_only", [
             permission_json("read", "crm.Project"),
@@ -294,11 +272,8 @@ module Facet::RBAC
           ctx = AuthContext.authenticated("reader", role)
           result = WriteEnforcer.authorize_action(db, "crm", "Project", doc_id, "promote", ctx)
           result.should be_false
-        end
-      end
 
-      it "allows when the permission matches the named action" do
-        with_db do |db|
+          # allows when the permission matches the named action
           doc_id = create_rbac_test_doc(db, "crm", "Project")
           create_role_projection(db, "promoter", [
             permission_json("promote", "crm.Project"),
@@ -348,7 +323,9 @@ module Facet::RBAC
         end
       end
     end
+  end
 
+  describe WriteEnforcer do
     describe "app document-child action grants" do
       it "denies a parent-only action grant when the role allows every level" do
         role = rbac_role([

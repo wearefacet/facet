@@ -33,23 +33,22 @@ end
 
 describe Facet::Document::Search do
   describe ".compute" do
-    it "renders the search template" do
+    it "renders, folds, truncates and falls back for the search corpus" do
+      # renders the search template
       defn = build_search_definition("{{ first_name }} {{ last_name }}",
         first_name: "string", last_name: "string")
       content = JSON.parse(%({"first_name": "Ada", "last_name": "Lovelace"}))
       Facet::Document::Search.compute(defn, content, SearchStubResolver.new({} of {String, String} => String?))
         .should eq("ada lovelace")
-    end
 
-    it "accent-folds the rendered corpus" do
+      # accent-folds the rendered corpus
       defn = build_search_definition("{{ first_name }} {{ last_name }}",
         first_name: "string", last_name: "string")
       content = JSON.parse(%({"first_name": "José", "last_name": "García"}))
       Facet::Document::Search.compute(defn, content, SearchStubResolver.new({} of {String, String} => String?))
         .should eq("jose garcia")
-    end
 
-    it "folds before truncation — the cap applies to the stored length" do
+      # folds before truncation — the cap applies to the stored length
       # Case folding grows the string (ß -> ss): 300 ß fold to 600 s, so a
       # fold after the 256-char truncate would keep two extra characters.
       defn = build_search_definition("{{ long }}", long: "string")
@@ -57,32 +56,28 @@ describe Facet::Document::Search do
       result = Facet::Document::Search.compute(defn, content, SearchStubResolver.new({} of {String, String} => String?)).not_nil!
       result.size.should eq(256)
       result.should eq("s" * 256)
-    end
 
-    it "collapses whitespace runs and strips the corpus" do
+      # collapses whitespace runs and strips the corpus
       defn = build_search_definition("{{ a }}   {{ b }}  ", a: "string", b: "string")
       content = JSON.parse(%({"a": "x"}))
       Facet::Document::Search.compute(defn, content, SearchStubResolver.new({} of {String, String} => String?))
         .should eq("x")
-    end
 
-    it "returns nil when the rendered corpus is empty" do
+      # returns nil when the rendered corpus is empty
       defn = build_search_definition("{{ a }} {{ b }}", a: "string", b: "string")
       content = JSON.parse(%({}))
       Facet::Document::Search.compute(defn, content, SearchStubResolver.new({} of {String, String} => String?))
         .should be_nil
-    end
 
-    it "returns nil when the doctype declares no template and no display_name" do
+      # returns nil when the doctype declares no template and no display_name
       # No template and no display_name value: nothing to stage, the GUC
       # goes empty and the trigger stores NULL.
       defn = build_search_definition(nil, name: "string")
       content = JSON.parse(%({"name": "x"}))
       Facet::Document::Search.compute(defn, content, SearchStubResolver.new({} of {String, String} => String?))
         .should be_nil
-    end
 
-    it "falls back to the folded display_name when the doctype declares no template (B-115)" do
+      # falls back to the folded display_name when the doctype declares no template (B-115)
       # The template-less corpus is the display_name through the same
       # normalise → fold → truncate pipeline, so the bare `search` filter
       # matches the folded label like every templated doctype.
@@ -90,31 +85,27 @@ describe Facet::Document::Search do
       content = JSON.parse(%({"name": "x"}))
       Facet::Document::Search.compute(defn, content, SearchStubResolver.new({} of {String, String} => String?), "  Crème   café  ")
         .should eq("creme cafe")
-    end
 
-    it "returns nil for a blank display_name on a template-less doctype" do
+      # returns nil for a blank display_name on a template-less doctype
       defn = build_search_definition(nil, name: "string")
       content = JSON.parse(%({"name": "x"}))
       resolver = SearchStubResolver.new({} of {String, String} => String?)
       Facet::Document::Search.compute(defn, content, resolver, "").should be_nil
       Facet::Document::Search.compute(defn, content, resolver, nil).should be_nil
-    end
 
-    it "treats an empty template like a missing one" do
+      # treats an empty template like a missing one
       defn = build_search_definition("", name: "string")
       content = JSON.parse(%({"name": "x"}))
       Facet::Document::Search.compute(defn, content, SearchStubResolver.new({} of {String, String} => String?))
         .should be_nil
-    end
 
-    it "renders the reserved display_name variable inside a search template" do
+      # renders the reserved display_name variable inside a search template
       defn = build_search_definition("{{ display_name }} — {{ name }}", name: "string")
       content = JSON.parse(%({"name": "Ada"}))
       Facet::Document::Search.compute(defn, content, SearchStubResolver.new({} of {String, String} => String?), "Ada Lovelace")
         .should eq("ada lovelace — ada")
-    end
 
-    it "applies the same fold-then-truncate cap to the fallback corpus" do
+      # applies the same fold-then-truncate cap to the fallback corpus
       # Case folding grows the string (ß -> ss): the fallback corpus must
       # fold before truncation exactly like the template path.
       defn = build_search_definition(nil, name: "string")
@@ -122,16 +113,14 @@ describe Facet::Document::Search do
       result = Facet::Document::Search.compute(defn, content, SearchStubResolver.new({} of {String, String} => String?), "ß" * 300).not_nil!
       result.size.should eq(256)
       result.should eq("s" * 256)
-    end
 
-    it "truncates the corpus to 256 characters" do
+      # truncates the corpus to 256 characters
       defn = build_search_definition("{{ long }}", long: "string")
       content = JSON.parse(%({"long": "#{("x" * 300)}"}))
       result = Facet::Document::Search.compute(defn, content, SearchStubResolver.new({} of {String, String} => String?)).not_nil!
       result.size.should eq(256)
-    end
 
-    it "raises Templating::Error when the template fails to render" do
+      # raises Templating::Error when the template fails to render
       defn = build_search_definition("{{ a.foo() }}", a: "string")
       content = JSON.parse(%({"a": "x"}))
       expect_raises(Facet::Templating::Error) do
@@ -140,8 +129,9 @@ describe Facet::Document::Search do
     end
   end
 
-  describe ".set_guc" do
-    it "stages an empty GUC when the doctype declares no template and no display_name" do
+  describe ".set_guc", tags: "db" do
+    it "stages an empty GUC and the folded display_name fallback" do
+      # stages an empty GUC when the doctype declares no template and no display_name
       # The trigger turns the empty string into a NULL search column
       # (NULLIF on the GUC read).
       with_db do |db|
@@ -153,9 +143,9 @@ describe Facet::Document::Search do
           value.should eq("")
         end
       end
-    end
 
-    it "stages the folded display_name as the fallback corpus (B-115)" do
+      # stages the folded display_name as the fallback corpus (B-115)
+      reset_spec_state
       with_db do |db|
         defn = build_search_definition(nil, name: "string")
         db.transaction do |tx|

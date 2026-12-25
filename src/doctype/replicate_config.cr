@@ -25,6 +25,8 @@ module Facet
     # }
     # ```
     struct ReplicateConfig
+      extend StrictJson
+
       # The **local reference field** on the same doctype whose target
       # provides the source value. Must name a `reference`-typed field
       # that is itself not a replica.
@@ -49,13 +51,7 @@ module Facet
       # strings; a wrong type answers 422, never a raised cast (B-12).
       def self.from_json(raw : JSON::Any, path : String? = nil) : self
         label = path || "replicate config"
-        h = raw.as_h?
-        unless h
-          raise DefinitionError.new(
-            "#{label} must be a JSON object (got #{StrictKeys.json_kind(raw)})"
-          )
-        end
-        StrictKeys.reject_unknown!(h, KNOWN_KEYS, label)
+        h = require_object(raw, label, KNOWN_KEYS)
 
         new(via: required_string(h, "via", label), field: required_string(h, "field", label))
       end

@@ -12,20 +12,6 @@ require "../support/http_helpers"
 # Initialize the HTTP handler chain once (idempotent across spec files)
 HTTPTest.init
 
-# Registers all CRM doctypes via the service layer (no HTTP calls).
-# Avoids HTTP calls in before_each, which would hit the corrupted handler
-# chain when multiple spec files compile together.
-def setup_crm_doctypes : Nil
-  create_doctype(load_doctype_schema("crm.PipelineStage/definition.yml"))
-  create_doctype(build_doctype_definition("crm.Company/definition.yml", "crm.Company/script.lua"))
-  create_doctype(build_doctype_definition("crm.Prospect/definition.yml", "crm.Prospect/script.lua"))
-  create_doctype(build_doctype_definition("crm.Customer/definition.yml"))
-  create_doctype(build_doctype_definition("crm.Contact/definition.yml", "crm.Contact/script.lua"))
-  create_doctype(build_doctype_definition("crm.CompanyMembership/definition.yml", "crm.CompanyMembership/script.lua"))
-  create_doctype(build_doctype_definition("crm.Deal/definition.yml", "crm.Deal/script.lua"))
-  create_doctype(build_doctype_definition("crm.Activity/definition.yml", "crm.Activity/script.lua"))
-end
-
 # ── Load schemas once for the suite ──────────────────────────────────────
 PIPELINE_STAGE_DEFN     = load_doctype_schema("crm.PipelineStage/definition.yml")
 COMPANY_DEFN            = build_doctype_definition("crm.Company/definition.yml", "crm.Company/script.lua")
@@ -35,6 +21,22 @@ CONTACT_DEFN            = build_doctype_definition("crm.Contact/definition.yml",
 COMPANY_MEMBERSHIP_DEFN = build_doctype_definition("crm.CompanyMembership/definition.yml", "crm.CompanyMembership/script.lua")
 DEAL_DEFN               = build_doctype_definition("crm.Deal/definition.yml", "crm.Deal/script.lua")
 ACTIVITY_DEFN           = build_doctype_definition("crm.Activity/definition.yml", "crm.Activity/script.lua")
+
+# Registers all CRM doctypes via the service layer (no HTTP calls).
+# Avoids HTTP calls in before_each, which would hit the corrupted handler
+# chain when multiple spec files compile together. Reuses the definitions
+# parsed once above: re-reading the YAML files cost ~150 ms per call, and
+# these examples call it after every state reset.
+def setup_crm_doctypes : Nil
+  create_doctype(PIPELINE_STAGE_DEFN)
+  create_doctype(COMPANY_DEFN)
+  create_doctype(PROSPECT_DEFN)
+  create_doctype(CUSTOMER_DEFN)
+  create_doctype(CONTACT_DEFN)
+  create_doctype(COMPANY_MEMBERSHIP_DEFN)
+  create_doctype(DEAL_DEFN)
+  create_doctype(ACTIVITY_DEFN)
+end
 
 # ────────────────────────────────────────────────────────────────────────────
 # CRM Integration Test Suite
@@ -57,7 +59,7 @@ ACTIVITY_DEFN           = build_doctype_definition("crm.Activity/definition.yml"
 #   9. No child leakage across parents
 #  10. Metadata tracking on mutations (action names in _reason)
 # ────────────────────────────────────────────────────────────────────────────
-describe "CRM integration" do
+describe "CRM integration", tags: "redis" do
   around_each do |example|
     Facet::HTTP::AuthHandler.enabled = false
     begin
@@ -72,7 +74,7 @@ describe "CRM integration" do
   # 1. Schema parsing and validation
   # ──────────────────────────────────────────────────────────────────────────
   describe "doctype schemas" do
-    it "parses crm.PipelineStage" do
+    it "parses CRM doctype schemas, fields, references, and computed fields" do
       defn = PIPELINE_STAGE_DEFN
       defn.doctype.should eq("PipelineStage")
       defn.domain.should eq("crm")
@@ -80,9 +82,8 @@ describe "CRM integration" do
       defn.aggregate_root.should be_true
       defn.member_of.should be_nil
       Facet::Doctype::Validation.validate(defn).should be_empty
-    end
 
-    it "parses crm.Company" do
+      # parses crm.Company
       defn = COMPANY_DEFN
       defn.doctype.should eq("Company")
       defn.domain.should eq("crm")
@@ -91,9 +92,8 @@ describe "CRM integration" do
       defn.actions.keys.should contain("convert")
       defn.actions.keys.should contain("merge")
       Facet::Doctype::Validation.validate(defn).should be_empty
-    end
 
-    it "parses crm.Prospect" do
+      # parses crm.Prospect
       defn = PROSPECT_DEFN
       defn.doctype.should eq("Prospect")
       defn.domain.should eq("crm")
@@ -101,9 +101,8 @@ describe "CRM integration" do
       defn.member_of.should be_nil
       defn.actions.keys.should contain("convert")
       Facet::Doctype::Validation.validate(defn).should be_empty
-    end
 
-    it "parses crm.Customer" do
+      # parses crm.Customer
       defn = CUSTOMER_DEFN
       defn.doctype.should eq("Customer")
       defn.domain.should eq("crm")
@@ -111,9 +110,8 @@ describe "CRM integration" do
       defn.member_of.should be_nil
       defn.actions.should be_empty
       Facet::Doctype::Validation.validate(defn).should be_empty
-    end
 
-    it "parses crm.Contact" do
+      # parses crm.Contact
       defn = CONTACT_DEFN
       defn.doctype.should eq("Contact")
       defn.domain.should eq("crm")
@@ -123,9 +121,8 @@ describe "CRM integration" do
       defn.aggregate_root.should be_true
       defn.member_of.should be_nil
       Facet::Doctype::Validation.validate(defn).should be_empty
-    end
 
-    it "parses crm.Deal" do
+      # parses crm.Deal
       defn = DEAL_DEFN
       defn.doctype.should eq("Deal")
       defn.domain.should eq("crm")
@@ -134,9 +131,8 @@ describe "CRM integration" do
       defn.actions.keys.should contain("win")
       defn.actions.keys.should contain("lose")
       Facet::Doctype::Validation.validate(defn).should be_empty
-    end
 
-    it "parses crm.Activity" do
+      # parses crm.Activity
       defn = ACTIVITY_DEFN
       defn.doctype.should eq("Activity")
       defn.domain.should eq("crm")
@@ -144,9 +140,8 @@ describe "CRM integration" do
       defn.member_of.should be_nil
       defn.actions.keys.should contain("complete")
       Facet::Doctype::Validation.validate(defn).should be_empty
-    end
 
-    it "PipelineStage has expected fields" do
+      # PipelineStage has expected fields
       fields = PIPELINE_STAGE_DEFN.fields
       fields.has_key?("name").should be_true
       fields.has_key?("order").should be_true
@@ -160,9 +155,8 @@ describe "CRM integration" do
       fields["order"].required.should be_true
       fields["probability_default"].type.not_nil!.type_name.should eq("integer")
       fields["is_closing_stage"].type.not_nil!.type_name.should eq("boolean")
-    end
 
-    it "Prospect has expected fields and no owned children" do
+      # Prospect has expected fields and no owned children
       fields = PROSPECT_DEFN.fields
       fields.has_key?("name").should be_true
       fields.has_key?("status").should be_true
@@ -177,9 +171,8 @@ describe "CRM integration" do
 
       # Prospect does not own contacts or deals ≈ they belong to the Company.
       PROSPECT_DEFN.children.empty?.should be_true
-    end
 
-    it "Customer has expected fields and no owned children" do
+      # Customer has expected fields and no owned children
       fields = CUSTOMER_DEFN.fields
       fields.has_key?("name").should be_true
       fields.has_key?("status").should be_true
@@ -191,9 +184,8 @@ describe "CRM integration" do
       fields["name"].replicate.not_nil!.field.should eq("name")
 
       CUSTOMER_DEFN.children.empty?.should be_true
-    end
 
-    it "Deal has expected fields, references, and computed fields" do
+      # Deal has expected fields, references, and computed fields
       fields = DEAL_DEFN.fields
       fields.has_key?("title").should be_true
       fields.has_key?("value").should be_true
@@ -220,9 +212,8 @@ describe "CRM integration" do
       # Activity is linked by reference (deal_id), not composition —
       # Deal owns no child doctypes.
       DEAL_DEFN.children.empty?.should be_true
-    end
 
-    it "Activity has computed field activity_preview" do
+      # Activity has computed field activity_preview
       fields = ACTIVITY_DEFN.fields
       fields.has_key?("activity_preview").should be_true
       fields["activity_preview"].type.not_nil!.type_name.should eq("data")
@@ -235,7 +226,7 @@ describe "CRM integration" do
   # 2. Document-level validation
   # ──────────────────────────────────────────────────────────────────────────
   describe "document validation" do
-    it "accepts a valid PipelineStage document" do
+    it "validates CRM documents and rejects invalid enums, readonly replicas, and types" do
       doc = JSON.parse(%({
         "name": "Prospecting",
         "order": 1,
@@ -244,42 +235,37 @@ describe "CRM integration" do
         "color": "#2196F3"
       }))
       Facet::Document::Validation.validate(doc, PIPELINE_STAGE_DEFN).should be_empty
-    end
 
-    it "accepts a valid Prospect document" do
+      # accepts a valid Prospect document
       doc = JSON.parse(%({
         "status": "lead",
         "industry": "technology",
         "company_id": "crm.Company.1"
       }))
       Facet::Document::Validation.validate(doc, PROSPECT_DEFN).should be_empty
-    end
 
-    it "accepts a valid Customer document" do
+      # accepts a valid Customer document
       doc = JSON.parse(%({
         "status": "active"
       }))
       Facet::Document::Validation.validate(doc, CUSTOMER_DEFN).should be_empty
-    end
 
-    it "rejects a Prospect payload that sets the replicated name" do
+      # rejects a Prospect payload that sets the replicated name
       doc = JSON.parse(%({
         "name": "Hand Written",
         "company_id": "crm.Company.1"
       }))
       errs = Facet::Document::Validation.validate(doc, PROSPECT_DEFN)
       errs.any? { |e| e.field == "name" && e.code == "read_only" }.should be_true
-    end
 
-    it "rejects a Prospect with invalid status enum" do
+      # rejects a Prospect with invalid status enum
       doc = JSON.parse(%({
         "status": "unknown"
       }))
       errs = Facet::Document::Validation.validate(doc, PROSPECT_DEFN)
       errs.any? { |e| e.field == "status" && e.message.includes?("unknown") }.should be_true
-    end
 
-    it "accepts a valid Contact document" do
+      # accepts a valid Contact document
       doc = JSON.parse(%({
         "first_name": "Alice",
         "last_name": "Smith",
@@ -289,9 +275,8 @@ describe "CRM integration" do
         "is_primary": true
       }))
       Facet::Document::Validation.validate(doc, CONTACT_DEFN).should be_empty
-    end
 
-    it "rejects a Contact with invalid role enum" do
+      # rejects a Contact with invalid role enum
       doc = JSON.parse(%({
         "first_name": "Bob",
         "last_name": "Jones",
@@ -300,9 +285,8 @@ describe "CRM integration" do
       }))
       errs = Facet::Document::Validation.validate(doc, CONTACT_DEFN)
       errs.any? { |e| e.field == "role" && e.message.includes?("ceo") }.should be_true
-    end
 
-    it "accepts a valid Deal document" do
+      # accepts a valid Deal document
       doc = JSON.parse(%({
         "title": "Big Deal",
         "value": #{money_json("100000.00", "USD")},
@@ -312,9 +296,8 @@ describe "CRM integration" do
         "company_id": "crm.Company.some-company-id"
       }))
       Facet::Document::Validation.validate(doc, DEAL_DEFN).should be_empty
-    end
 
-    it "accepts a valid Activity document" do
+      # accepts a valid Activity document
       doc = JSON.parse(%({
         "type": "meeting",
         "subject": "Project kickoff",
@@ -323,9 +306,8 @@ describe "CRM integration" do
         "duration_minutes": 60
       }))
       Facet::Document::Validation.validate(doc, ACTIVITY_DEFN).should be_empty
-    end
 
-    it "rejects an Activity with invalid type" do
+      # rejects an Activity with invalid type
       doc = JSON.parse(%({
         "type": "workshop",
         "subject": "Bad type",
@@ -340,38 +322,31 @@ describe "CRM integration" do
   # 3. Composition and cardinality
   # ──────────────────────────────────────────────────────────────────────────
   describe "composition and cardinality" do
-    it "Contact has no member_of (free aggregate root)" do
+    it "checks aggregate roots, children, and reference cardinality" do
       CONTACT_DEFN.member_of.should be_nil
       CONTACT_DEFN.aggregate_root.should be_true
-    end
 
-    it "Prospect is an aggregate root" do
+      # Prospect is an aggregate root
       PROSPECT_DEFN.aggregate_root.should be_true
-    end
 
-    it "Customer is an aggregate root" do
+      # Customer is an aggregate root
       CUSTOMER_DEFN.aggregate_root.should be_true
-    end
 
-    it "Deal is an aggregate root" do
+      # Deal is an aggregate root
       DEAL_DEFN.aggregate_root.should be_true
-    end
 
-    it "Prospect has no children (contacts/deals are owned by Company)" do
+      # Prospect has no children (contacts/deals are owned by Company)
       PROSPECT_DEFN.children.empty?.should be_true
-    end
 
-    it "Customer has no children (contacts/deals are owned by Company)" do
+      # Customer has no children (contacts/deals are owned by Company)
       CUSTOMER_DEFN.children.empty?.should be_true
-    end
 
-    it "Company has memberships as collection child (N-N join doctype)" do
+      # Company has memberships as collection child (N-N join doctype)
       COMPANY_DEFN.children.has_key?("memberships").should be_true
       COMPANY_DEFN.children["memberships"].collection?.should be_true
       COMPANY_DEFN.children["memberships"].doctype.should eq("CompanyMembership")
-    end
 
-    it "Deal has no children; Activity references it by deal_id" do
+      # Deal has no children; Activity references it by deal_id
       DEAL_DEFN.children.empty?.should be_true
       deal_field = ACTIVITY_DEFN.fields["deal_id"]
       deal_field.type.not_nil!.type_name.should eq("reference")
@@ -384,28 +359,24 @@ describe "CRM integration" do
   # 4. Actions and workflow (schema-level contracts)
   # ──────────────────────────────────────────────────────────────────────────
   describe "actions" do
-    it "Prospect defines convert action" do
+    it "checks declared CRM actions and reserved action names" do
       actions = PROSPECT_DEFN.actions
       actions.keys.should contain("convert")
-    end
 
-    it "Customer has no actions" do
+      # Customer has no actions
       CUSTOMER_DEFN.actions.should be_empty
-    end
 
-    it "Deal defines expected actions with args" do
+      # Deal defines expected actions with args
       actions = DEAL_DEFN.actions
       actions.keys.should contain("move_stage")
       actions.keys.should contain("win")
       actions.keys.should contain("lose")
-    end
 
-    it "Activity defines complete action" do
+      # Activity defines complete action
       actions = ACTIVITY_DEFN.actions
       actions.keys.should contain("complete")
-    end
 
-    it "no reserved action names used" do
+      # no reserved action names used
       [PROSPECT_DEFN, DEAL_DEFN, ACTIVITY_DEFN].each do |defn|
         defn.actions.each_key do |action_name|
           Facet::Doctype::Validation::RESERVED_ACTIONS.includes?(action_name).should be_false
@@ -418,7 +389,7 @@ describe "CRM integration" do
   # Full HTTP integration scenarios
   # ──────────────────────────────────────────────────────────────────────────
 
-  describe "full HTTP lifecycle" do
+  describe "full HTTP lifecycle", tags: ["db", "redis"] do
     before_each do
       setup_crm_doctypes
     end
@@ -427,7 +398,7 @@ describe "CRM integration" do
     # 5. CRUD operations via HTTP
     # ────────────────────────────────────────────────────────────────────────
     describe "CRUD operations" do
-      it "creates and reads a PipelineStage" do
+      it "creates, reads, updates, deletes, lists, and filters CRM documents" do
         stage_id = create_doc_id_http("crm", "PipelineStage", %({"name": "Prospecting", "order": 1, "probability_default": 10}))
 
         read_resp = get_document_http("crm", "PipelineStage", stage_id)
@@ -436,9 +407,11 @@ describe "CRM integration" do
         read_data["data"]["name"].as_s.should eq("Prospecting")
         read_data["data"]["order"].as_i.should eq(1)
         read_data["data"]["probability_default"].as_i.should eq(10)
-      end
 
-      it "creates a Prospect with default status 'lead' and a replicated name" do
+        # creates a Prospect with default status 'lead' and a replicated name
+        reset_spec_state
+        redis_cleanup
+        setup_crm_doctypes
         company_id = create_doc_id_http("crm", "Company", %({"name": "Prospect Inc"}))
         body = %({"company_id": "#{company_id}"})
         resp = create_document_http("crm", "Prospect", body)
@@ -447,9 +420,11 @@ describe "CRM integration" do
         data["data"]["status"].as_s.should eq("lead")
         # The name is pulled from the referenced Company at create time.
         data["data"]["name"].as_s.should eq("Prospect Inc")
-      end
 
-      it "creates a Customer with default status 'active' and a replicated name" do
+        # creates a Customer with default status 'active' and a replicated name
+        reset_spec_state
+        redis_cleanup
+        setup_crm_doctypes
         company_id = create_doc_id_http("crm", "Company", %({"name": "Customer Inc"}))
         body = %({"company_id": "#{company_id}"})
         resp = create_document_http("crm", "Customer", body)
@@ -458,9 +433,11 @@ describe "CRM integration" do
         data["data"]["status"].as_s.should eq("active")
         # The name is pulled from the referenced Company at create time.
         data["data"]["name"].as_s.should eq("Customer Inc")
-      end
 
-      it "rejects a duplicate company name" do
+        # rejects a duplicate company name
+        reset_spec_state
+        redis_cleanup
+        setup_crm_doctypes
         # Company.name carries the unique constraint the replica fields used
         # to duplicate; the replica on Prospect/Customer follows the source.
         body = %({"name": "Unique Corp"})
@@ -468,9 +445,11 @@ describe "CRM integration" do
         assert_http_status(resp1, 201)
         resp2 = create_document_http("crm", "Company", body)
         assert_http_status(resp2, 422)
-      end
 
-      it "updates a Prospect via PATCH" do
+        # updates a Prospect via PATCH
+        reset_spec_state
+        redis_cleanup
+        setup_crm_doctypes
         company_id = create_doc_id_http("crm", "Company", %({"name": "Prospect Co"}))
         prospect_id = create_doc_id_http("crm", "Prospect", %({"company_id": "#{company_id}", "industry": "technology"}))
 
@@ -482,9 +461,11 @@ describe "CRM integration" do
         content = parse_body(read_resp)["data"]
         content["industry"].as_s.should eq("finance")
         content["name"].as_s.should eq("Prospect Co")
-      end
 
-      it "deletes a Prospect soft" do
+        # deletes a Prospect soft
+        reset_spec_state
+        redis_cleanup
+        setup_crm_doctypes
         company_id = create_doc_id_http("crm", "Company", %({"name": "Doomed Co"}))
         prospect_id = create_doc_id_http("crm", "Prospect", %({"company_id": "#{company_id}"}))
 
@@ -493,9 +474,11 @@ describe "CRM integration" do
 
         read_resp = get_document_http("crm", "Prospect", prospect_id)
         assert_http_status(read_resp, 410)
-      end
 
-      it "lists documents with pagination" do
+        # lists documents with pagination
+        reset_spec_state
+        redis_cleanup
+        setup_crm_doctypes
         company_id = create_doc_id_http("crm", "Company", %({"name": "Pagination Co"}))
         create_document_http("crm", "Prospect", %({"company_id": "#{company_id}"}))
         create_document_http("crm", "Prospect", %({"company_id": "#{company_id}"}))
@@ -505,9 +488,11 @@ describe "CRM integration" do
         list_data = parse_body(list_resp)
         list_data["meta"]["count"].as_i.should eq(2)
         list_data["data"].as_a.size.should eq(2)
-      end
 
-      it "filters documents by field value" do
+        # filters documents by field value
+        reset_spec_state
+        redis_cleanup
+        setup_crm_doctypes
         create_document_http("crm", "PipelineStage", %({"name": "Prospecting", "order": 1}))
         create_document_http("crm", "PipelineStage", %({"name": "Negotiation", "order": 2}))
 
@@ -522,7 +507,7 @@ describe "CRM integration" do
     # 6. Child document routes (Company -> Contact; Deal -> Activity)
     # ──────────────────────────────────────────────────────────────────────
     describe "child document routes" do
-      it "creates a CompanyMembership as child of Company via nested route" do
+      it "creates, lists, links, isolates, and cascade-deletes child CompanyMemberships" do
         company_id = create_doc_id_http("crm", "Company", %({"name": "Prospect Co"}))
 
         # A contact is a free aggregate root -- create it directly, no
@@ -540,9 +525,11 @@ describe "CRM integration" do
         content["role"].as_s.should eq("primary")
         meta = parse_body(read_resp)["meta"]
         meta["parent_id"].as_s.should eq(company_id)
-      end
 
-      it "lists child CompanyMemberships under a Company" do
+        # lists child CompanyMemberships under a Company
+        reset_spec_state
+        redis_cleanup
+        setup_crm_doctypes
         company_id = create_doc_id_http("crm", "Company", %({"name": "Multi Contact Co"}))
 
         # Two contacts (aggregate roots) and two membership rows under the
@@ -556,9 +543,11 @@ describe "CRM integration" do
         assert_http_status(list_resp, 200)
         list_data = parse_body(list_resp)
         list_data["meta"]["count"].as_i.should eq(2)
-      end
 
-      it "creates a Deal as a root document referencing a Company" do
+        # creates a Deal as a root document referencing a Company
+        reset_spec_state
+        redis_cleanup
+        setup_crm_doctypes
         stage_id = create_doc_id_http("crm", "PipelineStage", %({"name": "Prospecting", "order": 1}))
         company_id = create_doc_id_http("crm", "Company", %({"name": "Deal Parent"}))
 
@@ -570,9 +559,11 @@ describe "CRM integration" do
         content["title"].as_s.should eq("Prospect Deal")
         content["status"].as_s.should eq("open")
         content["company_id"].as_s.should eq("crm.Company.#{company_id}")
-      end
 
-      it "creates a Deal referencing a Customer's Company" do
+        # creates a Deal referencing a Customer's Company
+        reset_spec_state
+        redis_cleanup
+        setup_crm_doctypes
         stage_id = create_doc_id_http("crm", "PipelineStage", %({"name": "Prospecting", "order": 1}))
         company_id = create_doc_id_http("crm", "Company", %({"name": "Customer Co"}))
 
@@ -583,9 +574,11 @@ describe "CRM integration" do
         content = parse_body(read_resp)["data"]
         content["title"].as_s.should eq("Customer Deal")
         content["status"].as_s.should eq("open")
-      end
 
-      it "creates an Activity referencing a Deal and lists it by deal_id filter" do
+        # creates an Activity referencing a Deal and lists it by deal_id filter
+        reset_spec_state
+        redis_cleanup
+        setup_crm_doctypes
         stage_id = create_doc_id_http("crm", "PipelineStage", %({"name": "Dev", "order": 1}))
         company_id = create_doc_id_http("crm", "Company", %({"name": "Act Parent"}))
         deal_id = create_doc_id_http("crm", "Deal", %({"title": "Deal with activity", "value": #{money_json("1000.00", "USD")}, "stage_id": "#{stage_id}", "company_id": "#{company_id}"}))
@@ -607,12 +600,14 @@ describe "CRM integration" do
         list_data = parse_body(list_resp)
         list_data["meta"]["count"].as_i.should eq(1)
         list_data["data"].as_a.first["data"]["subject"].as_s.should eq("Initial call")
-      end
 
-      # 8a. Children linkage: Verify meta.parent_id is set on child documents.
-      # The Company -> CompanyMembership edge is the only owned-composition
-      # link in the new model; the membership carries the contact reference.
-      it "sets meta.parent_id on child documents" do
+        # 8a. Children linkage: Verify meta.parent_id is set on child documents.
+        # The Company -> CompanyMembership edge is the only owned-composition
+        # link in the new model; the membership carries the contact reference.
+        # sets meta.parent_id on child documents
+        reset_spec_state
+        redis_cleanup
+        setup_crm_doctypes
         company_id = create_doc_id_http("crm", "Company", %({"name": "Parent Test"}))
         contact_id = create_doc_id_http("crm", "Contact", %({"first_name": "Link", "last_name": "Test", "email": "link@test.com"}))
 
@@ -622,12 +617,14 @@ describe "CRM integration" do
         assert_http_status(read_resp, 200)
         meta = parse_body(read_resp)["meta"]
         meta["parent_id"].as_s.should eq(company_id)
-      end
 
-      # 8b. No child leakage: membership rows under one company do not appear
-      # under another. (The inverse N-N direction -- "memberships of a contact"
-      # -- is filtered via the contact__eq query filter, not the parent route.)
-      it "prevents child leakage between parents" do
+        # 8b. No child leakage: membership rows under one company do not appear
+        # under another. (The inverse N-N direction -- "memberships of a contact"
+        # -- is filtered via the contact__eq query filter, not the parent route.)
+        # prevents child leakage between parents
+        reset_spec_state
+        redis_cleanup
+        setup_crm_doctypes
         company_a_id = create_doc_id_http("crm", "Company", %({"name": "Parent A"}))
         company_b_id = create_doc_id_http("crm", "Company", %({"name": "Parent B"}))
 
@@ -654,16 +651,18 @@ describe "CRM integration" do
         list_b["meta"]["count"].as_i.should eq(1)
         list_b["data"].as_a.size.should eq(1)
         list_b["data"].as_a.first["data"]["contact"].as_s.should eq("crm.Contact.#{contact_b_id}")
-      end
 
-      # 8c. Cascade delete: deleting a Company tombstones its owned
-      # CompanyMembership children. The platform primitive
-      # Document::Delete#cascade_delete_children walks every children: entry
-      # whose target declares member_of == parent_doctype, so the Company ->
-      # CompanyMembership edge is walked automatically -- no Lua hook on
-      # Company is needed (unlike Contact, which is an aggregate root and
-      # owns no membership rows).
-      it "cascade-deletes CompanyMembership children when Company is deleted" do
+        # 8c. Cascade delete: deleting a Company tombstones its owned
+        # CompanyMembership children. The platform primitive
+        # Document::Delete#cascade_delete_children walks every children: entry
+        # whose target declares member_of == parent_doctype, so the Company ->
+        # CompanyMembership edge is walked automatically -- no Lua hook on
+        # Company is needed (unlike Contact, which is an aggregate root and
+        # owns no membership rows).
+        # cascade-deletes CompanyMembership children when Company is deleted
+        reset_spec_state
+        redis_cleanup
+        setup_crm_doctypes
         company_id = create_doc_id_http("crm", "Company", %({"name": "Cascade Co"}))
         contact_a_id = create_doc_id_http("crm", "Contact", %({"first_name": "C1", "last_name": "A", "email": "c1@casc.com"}))
         contact_b_id = create_doc_id_http("crm", "Contact", %({"first_name": "C2", "last_name": "B", "email": "c2@casc.com"}))
@@ -700,7 +699,7 @@ describe "CRM integration" do
     # 7. Named actions with state transitions
     # ────────────────────────────────────────────────────────────────────────
     describe "Prospect actions" do
-      it "convert promotes a Prospect to Customer without transferring children" do
+      it "converts a Prospect to Customer and rejects a repeat convert" do
         # Create a Company the Prospect and its contacts/deals reference
         company_id = create_doc_id_http("crm", "Company", %({"name": "ConvertCo"}))
 
@@ -753,9 +752,11 @@ describe "CRM integration" do
         assert_http_status(read_deal, 200)
         deal_content = parse_body(read_deal)["data"]
         deal_content["company_id"].as_s.should eq("crm.Company.#{company_id}")
-      end
 
-      it "convert rejects if prospect is already converted" do
+        # convert rejects if prospect is already converted
+        reset_spec_state
+        redis_cleanup
+        setup_crm_doctypes
         company_id = create_doc_id_http("crm", "Company", %({"name": "OnceOnly Co"}))
         prospect_id = create_doc_id_http("crm", "Prospect", %({"company_id": "#{company_id}"}))
 
@@ -772,7 +773,7 @@ describe "CRM integration" do
     end
 
     describe "Deal actions" do
-      it "win closes a deal as won with actual_close_date" do
+      it "wins, loses, and moves deals with state-transition guards" do
         stage_id = create_doc_id_http("crm", "PipelineStage", %({"name": "Closing", "order": 5}))
         company_id = create_doc_id_http("crm", "Company", %({"name": "Win Co"}))
         deal_id = create_doc_id_http("crm", "Deal", %({"title": "Winnable Deal", "value": #{money_json("20000.00", "USD")}, "stage_id": "#{stage_id}", "company_id": "#{company_id}"}))
@@ -784,9 +785,11 @@ describe "CRM integration" do
         content = parse_body(read_resp)["data"]
         content["status"].as_s.should eq("won")
         content["actual_close_date"].as_s.should eq("2025-06-15")
-      end
 
-      it "win on a deal referencing a Prospect converts the Prospect to Customer" do
+        # win on a deal referencing a Prospect converts the Prospect to Customer
+        reset_spec_state
+        redis_cleanup
+        setup_crm_doctypes
         # Set up a Company, a Prospect referencing it, a contact and a deal.
         company_id = create_doc_id_http("crm", "Company", %({"name": "WinConvertCo"}))
         prospect_id = create_doc_id_http("crm", "Prospect", %({"status": "lead", "industry": "finance", "company_id": "#{company_id}"}))
@@ -828,9 +831,11 @@ describe "CRM integration" do
         assert_http_status(read_contact, 200)
         contact_content = parse_body(read_contact)["data"]
         contact_content["email"].as_s.should eq("winconv@test.com")
-      end
 
-      it "lose closes a deal as lost with reason and soft-deletes its activities" do
+        # lose closes a deal as lost with reason and soft-deletes its activities
+        reset_spec_state
+        redis_cleanup
+        setup_crm_doctypes
         stage_id = create_doc_id_http("crm", "PipelineStage", %({"name": "Qualification", "order": 2}))
         company_id = create_doc_id_http("crm", "Company", %({"name": "Lost Co"}))
         deal_id = create_doc_id_http("crm", "Deal", %({"title": "Losing Deal", "value": #{money_json("5000.00", "USD")}, "stage_id": "#{stage_id}", "company_id": "#{company_id}"}))
@@ -857,9 +862,11 @@ describe "CRM integration" do
 
         # ...and every other activity survives.
         assert_http_status(get_document_http("crm", "Activity", untouched), 200)
-      end
 
-      it "win rejects if deal is not open" do
+        # win rejects if deal is not open
+        reset_spec_state
+        redis_cleanup
+        setup_crm_doctypes
         stage_id = create_doc_id_http("crm", "PipelineStage", %({"name": "Late", "order": 9}))
         company_id = create_doc_id_http("crm", "Company", %({"name": "Already Lost"}))
         deal_id = create_doc_id_http("crm", "Deal", %({"title": "Closed Deal", "value": #{money_json("1000.00", "USD")}, "stage_id": "#{stage_id}", "company_id": "#{company_id}"}))
@@ -868,9 +875,11 @@ describe "CRM integration" do
 
         action_resp = execute_action_http("crm", "Deal", deal_id, "win", %({"actual_close_date": "2025-06-15"}))
         assert_http_status(action_resp, 422)
-      end
 
-      it "move_stage advances the deal to a new stage" do
+        # move_stage advances the deal to a new stage
+        reset_spec_state
+        redis_cleanup
+        setup_crm_doctypes
         stage1_id = create_doc_id_http("crm", "PipelineStage", %({"name": "Qualification", "order": 1}))
         stage2_id = create_doc_id_http("crm", "PipelineStage", %({"name": "Proposal", "order": 2}))
         company_id = create_doc_id_http("crm", "Company", %({"name": "Move Co"}))
@@ -882,9 +891,11 @@ describe "CRM integration" do
         read_resp = get_document_http("crm", "Deal", deal_id)
         content = parse_body(read_resp)["data"]
         content["stage_id"].as_s.should eq("crm.PipelineStage.#{stage2_id}")
-      end
 
-      it "move_stage rejects moving to the same stage" do
+        # move_stage rejects moving to the same stage
+        reset_spec_state
+        redis_cleanup
+        setup_crm_doctypes
         stage_id = create_doc_id_http("crm", "PipelineStage", %({"name": "Same", "order": 1}))
         company_id = create_doc_id_http("crm", "Company", %({"name": "Same Stage Co"}))
         deal_id = create_doc_id_http("crm", "Deal", %({"title": "Same Stage Deal", "value": #{money_json("3000.00", "USD")}, "stage_id": "#{stage_id}", "company_id": "#{company_id}"}))
@@ -895,7 +906,7 @@ describe "CRM integration" do
     end
 
     describe "Activity actions" do
-      it "complete marks a task as completed" do
+      it "completes tasks and rejects non-task activities" do
         stage_id = create_doc_id_http("crm", "PipelineStage", %({"name": "Task Stage", "order": 1}))
         company_id = create_doc_id_http("crm", "Company", %({"name": "Task Co"}))
         deal_id = create_doc_id_http("crm", "Deal", %({"title": "Task Deal", "value": #{money_json("100.00", "USD")}, "stage_id": "#{stage_id}", "company_id": "#{company_id}"}))
@@ -907,9 +918,11 @@ describe "CRM integration" do
         read_resp = get_document_http("crm", "Activity", activity_id)
         content = parse_body(read_resp)["data"]
         content["completed"].as_bool.should be_true
-      end
 
-      it "complete rejects a non-task activity" do
+        # complete rejects a non-task activity
+        reset_spec_state
+        redis_cleanup
+        setup_crm_doctypes
         activity_id = create_doc_id_http("crm", "Activity", %({"type": "note", "subject": "Just a note", "datetime": "2025-06-01T00:00:00Z"}))
 
         action_resp = execute_action_http("crm", "Activity", activity_id, "complete")
@@ -921,7 +934,7 @@ describe "CRM integration" do
     # 9. Metadata tracking on mutations
     # ────────────────────────────────────────────────────────────────────────
     describe "mutation metadata" do
-      it "action mutations stamp a structured cause with parent linkage on nested document.* creates" do
+      it "stamps structured causes on action mutations" do
         company_id = create_doc_id_http("crm", "Company", %({"name": "MetaTest Co"}))
         prospect_id = create_doc_id_http("crm", "Prospect", %({"company_id": "#{company_id}"}))
 
@@ -947,9 +960,11 @@ describe "CRM integration" do
               !row[2].nil?
           end.should be_true
         end
-      end
 
-      it "deal win action stamps the event name as cause.event on the action update" do
+        # deal win action stamps the event name as cause.event on the action update
+        reset_spec_state
+        redis_cleanup
+        setup_crm_doctypes
         stage_id = create_doc_id_http("crm", "PipelineStage", %({"name": "WinMeta", "order": 1}))
         company_id = create_doc_id_http("crm", "Company", %({"name": "MetaCustomer Co"}))
         deal_id = create_doc_id_http("crm", "Deal", %({"title": "Meta Deal", "value": #{money_json("1000.00", "USD")}, "stage_id": "#{stage_id}", "company_id": "#{company_id}"}))
@@ -978,7 +993,7 @@ describe "CRM integration" do
     # 8. Computed fields (basic — kept from original)
     # ────────────────────────────────────────────────────────────────────────
     describe "computed fields" do
-      it "Deal weighted_value is computed from value and probability" do
+      it "computes deal weighted_value, contact full_name, and activity preview" do
         stage_id = create_doc_id_http("crm", "PipelineStage", %({"name": "Weighted Stage", "order": 1}))
         company_id = create_doc_id_http("crm", "Company", %({"name": "Weighted Co"}))
         deal_id = create_doc_id_http("crm", "Deal", %({"title": "Weighted Deal", "value": #{money_json("100000.00", "USD")}, "probability": 75, "stage_id": "#{stage_id}", "company_id": "#{company_id}"}))
@@ -986,17 +1001,21 @@ describe "CRM integration" do
         read_resp = get_document_http("crm", "Deal", deal_id)
         content = parse_body(read_resp)["data"]
         content["weighted_value"].as_f.should eq(75000.0)
-      end
 
-      it "Contact full_name is computed from first_name and last_name" do
+        # Contact full_name is computed from first_name and last_name
+        reset_spec_state
+        redis_cleanup
+        setup_crm_doctypes
         contact_id = create_doc_id_http("crm", "Contact", %({"first_name": "Jane", "last_name": "Doe", "email": "jane@computed.com"}))
 
         read_resp = get_document_http("crm", "Contact", contact_id)
         content = parse_body(read_resp)["data"]
         content["full_name"].as_s.should eq("Jane Doe")
-      end
 
-      it "Activity preview is first 200 chars of body" do
+        # Activity preview is first 200 chars of body
+        reset_spec_state
+        redis_cleanup
+        setup_crm_doctypes
         body_text = "A" * 500
         activity_id = create_doc_id_http("crm", "Activity", %({"type": "note", "subject": "Long note", "body": "#{body_text}", "datetime": "2025-06-01T00:00:00Z"}))
 
@@ -1073,7 +1092,7 @@ describe "CRM integration" do
     # ────────────────────────────────────────────────────────────────────────
     # Search (trigram substring over the accent-folded `search` column)
     # ────────────────────────────────────────────────────────────────────────
-    it "searches a Company by its full domain value (acme.com)" do
+    it "searches companies by domain and rejects suffixed search keys" do
       create_document_http("crm", "Company", %({"name": "Acme Corp", "domain_name": "acme.com"}))
       create_document_http("crm", "Company", %({"name": "Globex Inc", "domain_name": "globex.com"}))
 
@@ -1085,9 +1104,11 @@ describe "CRM integration" do
       list_data = parse_body(list_resp)
       list_data["meta"]["count"].as_i.should eq(1)
       list_data["data"].as_a.first["data"]["name"].as_s.should eq("Acme Corp")
-    end
 
-    it "answers 422 for a suffixed search filter key (search__match)" do
+      # answers 422 for a suffixed search filter key (search__match)
+      reset_spec_state
+      redis_cleanup
+      setup_crm_doctypes
       # The bare `search` key is the only production of the filter grammar;
       # a suffixed form is refused by the strict grammar (B-20) instead of
       # silently widening to a contains match.

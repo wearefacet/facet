@@ -32,7 +32,7 @@ module Facet::Document::DisplayNameResolver
     )
   end
 
-  describe Facet::Document::DisplayName::DatabaseReferenceResolver do
+  describe Facet::Document::DisplayName::DatabaseReferenceResolver, tags: "db" do
     it "resolves the stored display_name of a live projection" do
       with_db do |db|
         Facet::Mutations.with_db do |mut_db|

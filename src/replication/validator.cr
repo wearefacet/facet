@@ -5,6 +5,7 @@ require "json"
 require "pg"
 require "../doctype/doctype_definition"
 require "../grants"
+require "../util/qualified_ref"
 
 module Facet
   module Replication
@@ -409,12 +410,9 @@ module Facet
       # Parses a qualified doctype string into {domain, doctype}.
       # e.g. "identity.Person" → {"identity", "Person"}
       private def self.parse_qualified_doctype(qualified : String) : {String?, String?}
-        parts = qualified.split('.', 2)
-        if parts.size == 2
-          {parts[0], parts[1]}
-        else
-          {nil, parts[0]?}
-        end
+        split = Util::QualifiedRef.split_doctype?(qualified)
+        return {nil, qualified} unless split
+        {split[0], split[1]}
       end
 
       # Checks if two field types are compatible for replication.

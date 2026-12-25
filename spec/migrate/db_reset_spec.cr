@@ -23,15 +23,10 @@ require "../../src/iam/seed"
 SCRATCH_DB = "facet_test_dbreset_#{Process.pid}"
 
 # Builds the admin (`postgres` database) URL from the current DATABASE_URL.
-private def dbreset_admin_url : String
-  uri = URI.parse(ENV.fetch("DATABASE_URL"))
-  uri.path = "/postgres"
-  uri.to_s
-end
 
 # Terminates stray backends and drops the scratch database. Idempotent.
 private def dbreset_drop_scratch : Nil
-  DB.open(dbreset_admin_url) do |db|
+  DB.open(admin_database_url) do |db|
     db.exec(
       "SELECT pg_terminate_backend(pg_stat_activity.pid) " \
       "FROM pg_stat_activity " \
@@ -42,14 +37,7 @@ private def dbreset_drop_scratch : Nil
   end
 end
 
-# The tickers `data/seeds/core.Currency/documents.yml` carries. The registry
-# keys on `content.ticker`; the seed ids equal the tickers.
-private def dbreset_seed_tickers : Array(String)
-  path = File.join(__DIR__, "..", "..", "data", "seeds", "core.Currency", "documents.yml")
-  YAML.parse(File.read(path)).as_a.map(&.["content"]["ticker"].as_s)
-end
-
-describe "Facet::Migrate.db_reset" do
+describe "Facet::Migrate.db_reset", tags: "db" do
   it "ends with a warm registry hydrated from the seeded core.Currency rows" do
     original_url = ENV.fetch("DATABASE_URL")
     dbreset_drop_scratch
@@ -67,7 +55,7 @@ describe "Facet::Migrate.db_reset" do
       # The registry was refreshed from the scratch database's seeded rows.
       Facet::Currency::Registry.stale?.should be_false
 
-      seed_tickers = dbreset_seed_tickers
+      seed_tickers = seed_currency_tickers
       seed_tickers.each do |ticker|
         Facet::Util::Currency.registered?(ticker).should be_true
       end

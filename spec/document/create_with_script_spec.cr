@@ -39,11 +39,12 @@ def cwss_create_domain_with_context_sets(db, context_sets_json = %({}))
 end
 
 module Facet::Document
-  describe "Script integration" do
+  describe "Script integration", tags: "db" do
     # ── Create with script ───────────────────────────────────────────
 
     describe "create with script" do
-      it "creates a document when the script has no create() function" do
+      it "handles create hooks: pass, mutation, ctx.error, Lua errors, schema order, and doctype syntax" do
+        # creates a document when the script has no create() function
         with_db do |db|
           dt = "T#{unique_suffix(8)}"
           script = <<-LUA
@@ -56,9 +57,9 @@ module Facet::Document
           result = Create.call(db, "sc", dt, %({"title": "hello"}), Facet::RBAC::AuthContext.system)
           expect_create_success(result)
         end
-      end
 
-      it "creates a document when export.create() passes" do
+        # creates a document when export.create() passes
+        reset_spec_state
         with_db do |db|
           dt = "T#{unique_suffix(8)}"
           script = <<-LUA
@@ -75,9 +76,9 @@ module Facet::Document
           res = expect_create_success(result)
           res.projection.content["title"].should eq(JSON.parse(%("hello")))
         end
-      end
 
-      it "mutates the document via ctx.root in the create hook" do
+        # mutates the document via ctx.root in the create hook
+        reset_spec_state
         with_db do |db|
           dt = "T#{unique_suffix(8)}"
           script = <<-LUA
@@ -99,9 +100,9 @@ module Facet::Document
           content["slug"].as_s.should eq("my-document")
           content["status"].as_s.should eq("draft")
         end
-      end
 
-      it "rejects creation when the script calls ctx.error()" do
+        # rejects creation when the script calls ctx.error()
+        reset_spec_state
         with_db do |db|
           dt = "T#{unique_suffix(8)}"
           script = <<-LUA
@@ -121,9 +122,9 @@ module Facet::Document
           err.message.should eq("Script validation failed")
           err.details.not_nil!.map(&.message).should eq(["title cannot be bad"])
         end
-      end
 
-      it "answers 422 with the Lua message when the create hook raises an uncaught Lua error (B-131)" do
+        # answers 422 with the Lua message when the create hook raises an uncaught Lua error (B-131)
+        reset_spec_state
         with_db do |db|
           dt = "T#{unique_suffix(8)}"
           script = <<-LUA
@@ -141,23 +142,12 @@ module Facet::Document
           err.message.should start_with("Script error: ")
           err.message.should contain("no_such_helper")
         end
-      end
 
-      it "rejects creation with multiple script errors" do
+        # rejects creation with multiple script errors
+        reset_spec_state
         with_db do |db|
           dt = "T#{unique_suffix(8)}"
-          script = <<-LUA
-            local export = {}
-            function export.create(ctx)
-              if ctx.root.quantity <= 0 then
-                ctx.error('quantity must be > 0')
-              end
-              if ctx.root.title == nil or ctx.root.title == '' then
-                ctx.error('title is required')
-              end
-            end
-            return export
-          LUA
+          script = LUA_VALIDATE_QUANTITY_AND_TITLE
           fields = %({"title": {"type": "string", "required": true}, "quantity": {"type": "integer"}})
           defn_schema = %({"doctype": "#{dt}", "domain": "sc", "fields": #{fields}, "script": #{script.to_json}})
           create_doctype(Facet::Doctype::DoctypeDefinition.from_json(defn_schema))
@@ -167,9 +157,9 @@ module Facet::Document
           err.details.not_nil!.map(&.message).should contain("quantity must be > 0")
           err.details.not_nil!.map(&.message).should contain("title is required")
         end
-      end
 
-      it "runs schema validation before script validation" do
+        # runs schema validation before script validation
+        reset_spec_state
         with_db do |db|
           dt = "T#{unique_suffix(8)}"
           script = <<-LUA
@@ -189,9 +179,9 @@ module Facet::Document
           err.message.should eq("Document validation failed")
           err.details.not_nil!.any? { |e| e.field == "title" && e.code == "required" }.should be_true
         end
-      end
 
-      it "exposes document fields via ctx.root to the script" do
+        # exposes document fields via ctx.root to the script
+        reset_spec_state
         with_db do |db|
           dt = "T#{unique_suffix(8)}"
           script = <<-LUA
@@ -213,9 +203,9 @@ module Facet::Document
           result = Create.call(db, "sc", dt, %({"title": "My Document", "count": 42}), Facet::RBAC::AuthContext.system)
           expect_create_success(result)
         end
-      end
 
-      it "rejects doctype registration with a Lua syntax error in the script" do
+        # rejects doctype registration with a Lua syntax error in the script
+        reset_spec_state
         with_db do |_|
           dt = "T#{unique_suffix(8)}"
           script = "local export = {}; @@@ invalid @@@; return export"
@@ -231,7 +221,8 @@ module Facet::Document
     # ── ctx.actor integration (RBAC surface in create hook) ───────────
 
     describe "create with ctx.actor" do
-      it "forces author_id from ctx.actor.id when the create permission is scoped $mine" do
+      it "exposes ctx.actor scopes, context sets, system actor, and production fixture behavior" do
+        # forces author_id from ctx.actor.id when the create permission is scoped $mine
         with_db do |db|
           ensure_domain(db, "crm")
           dt = "Project"
@@ -274,9 +265,9 @@ return export).to_json}
           res = expect_create_success(result)
           res.projection.content["author_id"].as_s.should eq("creator_1")
         end
-      end
 
-      it "does not force author_id for an unrestricted creator" do
+        # does not force author_id for an unrestricted creator
+        reset_spec_state
         with_db do |db|
           ensure_domain(db, "crm")
           dt = "Project2"
@@ -318,9 +309,9 @@ return export).to_json}
           # Unrestricted → the hook leaves author_id alone.
           res.projection.content["author_id"].as_s.should eq("someone_else")
         end
-      end
 
-      it "exposes resolved context_sets for the caller's domain" do
+        # exposes resolved context_sets for the caller's domain
+        reset_spec_state
         with_db do |db|
           # Define a `my_teams` context set on a fresh domain.
           domain = cwss_create_domain_with_context_sets(db, %({
@@ -386,9 +377,9 @@ return export).to_json}
           result = Create.call(db, domain, dt, %({"title": "Team Project"}), auth)
           expect_create_success(result)
         end
-      end
 
-      it "exposes a system actor table for system-context create calls" do
+        # exposes a system actor table for system-context create calls
+        reset_spec_state
         with_db do |db|
           ensure_domain(db, "crm")
           dt = "Project4"
@@ -410,9 +401,9 @@ return export).to_json}
           result = Create.call(db, "crm", dt, %({"title": "S"}), Facet::RBAC::AuthContext.system)
           expect_create_success(result)
         end
-      end
 
-      it "fixture: production.Project script forces owner_id from ctx.actor (mine scope)" do
+        # fixture: production.Project script forces owner_id from ctx.actor (mine scope)
+        reset_spec_state
         with_db do |db|
           ensure_domain(db, "production")
           # Load the fixture definition + its co-located script.lua.
@@ -438,9 +429,9 @@ return export).to_json}
           res = expect_create_success(result)
           res.projection.content["owner_id"].as_s.should eq("iam.Account.account_eng_dao")
         end
-      end
 
-      it "fixture: production.Project script leaves owner_id alone for an unrestricted creator" do
+        # fixture: production.Project script leaves owner_id alone for an unrestricted creator
+        reset_spec_state
         with_db do |db|
           ensure_domain(db, "production")
           defn = build_doctype_definition("production.Project/definition.yml", "production.Project/script.lua")
@@ -465,9 +456,9 @@ return export).to_json}
           res = expect_create_success(result)
           res.projection.content["owner_id"].as_s.should eq("iam.Account.existing_owner")
         end
-      end
 
-      it "fixture: production.Project script leaves owner_id alone for system-context create" do
+        # fixture: production.Project script leaves owner_id alone for system-context create
+        reset_spec_state
         with_db do |db|
           ensure_domain(db, "production")
           defn = build_doctype_definition("production.Project/definition.yml", "production.Project/script.lua")

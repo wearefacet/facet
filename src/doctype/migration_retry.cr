@@ -67,13 +67,9 @@ module Facet
       # gives: 400 for a malformed qualified name, 404 for an unknown
       # doctype.
       def self.count(db : DB::Connection, qualified_doctype : String, *, limit : Int32? = nil) : Count | Facet::ServiceError
-        dot = qualified_doctype.index('.')
-        return Facet::ServiceError.new(400, "Invalid qualified doctype '#{qualified_doctype}' (expected 'domain.Doctype')") unless dot && dot > 0
-        domain = qualified_doctype[0...dot]
-        doc_type = qualified_doctype[(dot + 1)..]
-
-        defn = DefinitionStore.fetch(db, qualified_doctype)
-        return Facet::ServiceError.new(404, "Doctype #{qualified_doctype} not found") unless defn
+        resolved = DefinitionStore.resolve_qualified(db, qualified_doctype)
+        return resolved if resolved.is_a?(Facet::ServiceError)
+        domain, doc_type, _defn = resolved
 
         total = db.query_one(<<-SQL, domain, doc_type, as: Int64)
           SELECT count(*) FROM projections
@@ -104,13 +100,9 @@ module Facet
         Facet::Telemetry.trace "doctype.migration_retry" do |span|
           span["qualified_doctype"] = qualified_doctype
 
-          dot = qualified_doctype.index('.')
-          return Facet::ServiceError.new(400, "Invalid qualified doctype '#{qualified_doctype}' (expected 'domain.Doctype')") unless dot && dot > 0
-          domain = qualified_doctype[0...dot]
-          doc_type = qualified_doctype[(dot + 1)..]
-
-          defn = DefinitionStore.fetch(db, qualified_doctype)
-          return Facet::ServiceError.new(404, "Doctype #{qualified_doctype} not found") unless defn
+          resolved = DefinitionStore.resolve_qualified(db, qualified_doctype)
+          return resolved if resolved.is_a?(Facet::ServiceError)
+          domain, doc_type, defn = resolved
 
           stats = Stats.new
           last_id = ""
@@ -178,18 +170,11 @@ module Facet
         id : String,
       ) : Symbol
         Database.with_transaction(db, ignore_if_set: true) do |txn|
-          locked = txn.query_one?(
-            "SELECT id FROM projections WHERE domain = $1 AND doc_type = $2 AND id = $3 AND deleted_at IS NULL FOR UPDATE",
-            domain, doc_type, id,
-            as: String,
-          )
-          next :skipped if locked.nil?
-
-          cur = Mutation::Client.fetch_projection(txn, domain, doc_type, id)
+          cur = Document::Migrate.lock_projection(txn, domain, doc_type, id)
+          next :skipped if cur.nil?
           next :skipped unless Document::Migrate.migration_blocked?(cur)
 
-          cleared_meta = strip_marker(cur.meta)
-          cleared = cur.with_meta(cleared_meta)
+          cleared = cur.with_meta(Document::Migrate.strip_marker(cur.meta))
 
           unless Document::Migrate.migration_needed?(cleared, defn)
             # Already at the current version — only the stale marker remains.
@@ -197,11 +182,7 @@ module Facet
             next :migrated
           end
 
-          result = Document::Migrate.call(txn, defn, cleared)
-          case result
-          in Document::Migrate::Result then :migrated
-          in Facet::ServiceError       then :failed
-          end
+          Document::Migrate.run_outcome(txn, defn, cleared)
         end
       end
 
@@ -215,23 +196,13 @@ module Facet
       ) : Nil
         Document.persist_snapshot_mutation(
           txn, projection.domain, projection.doc_type, projection.id,
-          content: projection.content, meta: strip_marker(projection.meta),
+          content: projection.content, meta: Document::Migrate.strip_marker(projection.meta),
           actioner_id: Actioner,
           cause: Cause,
           definition: defn,
           version: projection.version,
           created_at: projection.created_at.to_rfc3339,
         )
-      end
-
-      # Returns a copy of *meta* without the `migration_error` key.
-      private def self.strip_marker(meta : JSON::Any) : JSON::Any
-        h = meta.as_h?
-        return meta if h.nil?
-
-        new_h = h.dup
-        new_h.delete("migration_error")
-        JSON::Any.new(new_h)
       end
 
       Log = ::Log.for("facet.doctype.migration_retry")

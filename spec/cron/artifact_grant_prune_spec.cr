@@ -59,15 +59,24 @@ private def agp_age_grant(db : DB::Connection, grant_id : String, days : Int32, 
   )
 end
 
+# Restores the per-example state between inlined scenarios.
+private def agp_reset_scenario(db : DB::Connection) : Nil
+  db.exec("TRUNCATE #{SeededBaseline::TABLES.join(", ")}, artifact_references, artifact_grants, artifact_owners, artifacts RESTART IDENTITY CASCADE")
+  reset_spec_caches
+  Facet::SystemSettings.reset_cache!
+  Facet::MetricsCollectors.reset!
+end
+
 # ── Specs ────────────────────────────────────────────────────────────────
 
-describe Facet::Cron::ArtifactGrantPrune do
+describe Facet::Cron::ArtifactGrantPrune, tags: "db" do
   before_each do
-    with_db &.exec("TRUNCATE mutations, projections, artifact_references, artifact_grants, artifact_owners, artifacts RESTART IDENTITY CASCADE")
+    with_db { |db| agp_reset_scenario(db) }
   end
 
-  it "deletes expired ephemeral grants past the retention window" do
+  it "prunes expired ephemeral grants, keeps fresh and permanent ones and honors a 0 window" do
     with_db do |db|
+      # deletes expired ephemeral grants past the retention window
       artifact_id = agp_insert_artifact(db, "agp-expired.png")
       owner_id = agp_insert_owner(db, artifact_id)
       grant_id = agp_insert_grant(db, artifact_id, owner_id, "ephemeral", nil)
@@ -75,11 +84,9 @@ describe Facet::Cron::ArtifactGrantPrune do
 
       Facet::Cron::ArtifactGrantPrune.call
       agp_grant_exists(db, grant_id).should be_false
-    end
-  end
 
-  it "keeps ephemeral grants inside the retention window" do
-    with_db do |db|
+      # keeps ephemeral grants inside the retention window
+      agp_reset_scenario(db)
       artifact_id = agp_insert_artifact(db, "agp-fresh.png")
       owner_id = agp_insert_owner(db, artifact_id)
       grant_id = agp_insert_grant(db, artifact_id, owner_id, "ephemeral", nil)
@@ -87,11 +94,9 @@ describe Facet::Cron::ArtifactGrantPrune do
 
       Facet::Cron::ArtifactGrantPrune.call
       agp_grant_exists(db, grant_id).should be_true
-    end
-  end
 
-  it "keeps permanent grants no matter how long ago they were minted" do
-    with_db do |db|
+      # keeps permanent grants no matter how long ago they were minted
+      agp_reset_scenario(db)
       artifact_id = agp_insert_artifact(db, "agp-permanent.png")
       owner_id = agp_insert_owner(db, artifact_id)
       grant_id = agp_insert_grant(db, artifact_id, owner_id, "permanent", nil)
@@ -102,11 +107,9 @@ describe Facet::Cron::ArtifactGrantPrune do
       # The primitive honors the same contract for direct callers.
       Facet::Artifact::Grants.prune_expired(db, retention_days: 7).should eq(0)
       agp_grant_exists(db, grant_id).should be_true
-    end
-  end
 
-  it "deletes nothing when the caller passes a 0 window (keep forever)" do
-    with_db do |db|
+      # deletes nothing when the caller passes a 0 window (keep forever)
+      agp_reset_scenario(db)
       artifact_id = agp_insert_artifact(db, "agp-forever.png")
       owner_id = agp_insert_owner(db, artifact_id)
       grant_id = agp_insert_grant(db, artifact_id, owner_id, "ephemeral", nil)
@@ -117,8 +120,9 @@ describe Facet::Cron::ArtifactGrantPrune do
     end
   end
 
-  it "keeps a row expired less than the window ago and deletes one expired longer" do
+  it "honors the retention boundary and is idempotent" do
     with_db do |db|
+      # keeps a row expired less than the window ago and deletes one expired longer
       artifact_id = agp_insert_artifact(db, "agp-boundary.png")
       owner_id = agp_insert_owner(db, artifact_id)
       inside = agp_insert_grant(db, artifact_id, owner_id, "ephemeral", nil)
@@ -131,11 +135,9 @@ describe Facet::Cron::ArtifactGrantPrune do
       Facet::Artifact::Grants.prune_expired(db, retention_days: 7).should eq(1)
       agp_grant_exists(db, inside).should be_true
       agp_grant_exists(db, past).should be_false
-    end
-  end
 
-  it "is idempotent: a second pass deletes nothing" do
-    with_db do |db|
+      # is idempotent: a second pass deletes nothing
+      agp_reset_scenario(db)
       artifact_id = agp_insert_artifact(db, "agp-twice.png")
       owner_id = agp_insert_owner(db, artifact_id)
       grant_id = agp_insert_grant(db, artifact_id, owner_id, "ephemeral", nil)
@@ -149,6 +151,7 @@ describe Facet::Cron::ArtifactGrantPrune do
 
   it "resolves the retention window from the runtime settings on call" do
     with_db do |db|
+      # resolves the retention window from the runtime settings on call
       Facet::Doctype::Seed.ensure_doctype(db, "core", "SystemSettings")
       pin = Facet::Document::Update.call(
         db, "core", "SystemSettings", Facet::SystemSettings::DOC_ID,
@@ -172,10 +175,10 @@ describe Facet::Cron::ArtifactGrantPrune do
     ensure
       Facet::SystemSettings.reset_cache!
     end
-  end
 
-  it "honors a pinned 0 from the settings (keep forever)" do
     with_db do |db|
+      agp_reset_scenario(db)
+      # honors a pinned 0 from the settings (keep forever)
       Facet::Doctype::Seed.ensure_doctype(db, "core", "SystemSettings")
       pin = Facet::Document::Update.call(
         db, "core", "SystemSettings", Facet::SystemSettings::DOC_ID,

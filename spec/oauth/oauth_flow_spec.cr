@@ -56,28 +56,13 @@ def oauth_post_token(body_string) : HTTP::Client::Response
     headers: headers, body: body_string))
 end
 
-describe "OAuth — full HTTP flow" do
-  around_each do |example|
-    redis_cleanup
-    Facet::HTTP::AuthHandler.enabled = true
-    Facet::OAuth::OriginCache.reset
-    begin
-      example.run
-    ensure
-      Facet::HTTP::AuthHandler.enabled = false
-      Facet::OAuth::OriginCache.reset
-      redis_cleanup
-    end
-  end
+describe "OAuth — full HTTP flow", tags: ["db", "redis"] do
+  around_each { |example| with_oauth_http_auth_handler(example) }
 
-  before_each do
-    with_db do |db|
-      seed_app_doctypes(db)
-      seed_iam_doctypes(db)
-    end
-  end
+  before_each_seed_app_iam
 
-  it "happy path: authorize → consent → role election → token → API call constrained by Phase 3" do
+  it "runs the OAuth authorization-code flow end to end and enforces its error paths" do
+    # happy path: authorize → consent → role election → token → API call constrained by Phase 3
     with_db do |db|
       _, client_id = create_test_app(db, "test-app",
         redirect_uris: ["https://app.example.com/cb"],
@@ -167,9 +152,14 @@ describe "OAuth — full HTTP flow" do
       assert_http_status(read_resp, 200)
       JSON.parse(read_resp.body)["data"]["name"].as_s.should eq("Alice")
     end
-  end
 
-  it "redirects an unauthenticated GET /OAuth/authorize to the login page" do
+    # redirects an unauthenticated GET /OAuth/authorize to the login page
+    redis_cleanup
+    Facet::OAuth::OriginCache.reset
+    reset_spec_state
+    with_db do |db|
+      seed_app_iam_doctypes(db)
+    end
     with_db do |db|
       _, client_id = create_test_app(db, "test-app")
       query = URI::Params.encode({
@@ -189,9 +179,14 @@ describe "OAuth — full HTTP flow" do
       target = URI.parse(location).query_params.fetch("redirectTo", "")
       target.should eq("/OAuth/authorize?#{query}")
     end
-  end
 
-  it "rejects `plain` challenge method at authorize (4xx JSON, never redirects)" do
+    # rejects `plain` challenge method at authorize (4xx JSON, never redirects)
+    redis_cleanup
+    Facet::OAuth::OriginCache.reset
+    reset_spec_state
+    with_db do |db|
+      seed_app_iam_doctypes(db)
+    end
     with_db do |db|
       _, client_id = create_test_app(db, "test-app")
       create_test_account(db, roles: ["iam.Roles.admin"], default_role: "iam.Roles.admin")
@@ -209,9 +204,14 @@ describe "OAuth — full HTTP flow" do
       body = JSON.parse(resp.body)
       body["error"]?.should_not be_nil
     end
-  end
 
-  it "rejects a redirect_uri mismatch at authorize (4xx JSON, never redirected)" do
+    # rejects a redirect_uri mismatch at authorize (4xx JSON, never redirected)
+    redis_cleanup
+    Facet::OAuth::OriginCache.reset
+    reset_spec_state
+    with_db do |db|
+      seed_app_iam_doctypes(db)
+    end
     with_db do |db|
       _, client_id = create_test_app(db, "test-app",
         redirect_uris: ["https://app.example.com/cb"])
@@ -230,9 +230,14 @@ describe "OAuth — full HTTP flow" do
       body = JSON.parse(resp.body)
       body["error"]?.should_not be_nil
     end
-  end
 
-  it "zero usable roles → access_denied on POST /OAuth/authorize (no code issued)" do
+    # zero usable roles → access_denied on POST /OAuth/authorize (no code issued)
+    redis_cleanup
+    Facet::OAuth::OriginCache.reset
+    reset_spec_state
+    with_db do |db|
+      seed_app_iam_doctypes(db)
+    end
     with_db do |db|
       _, client_id = create_test_app(db, "test-app",
         grants: [oauth_grant("crm.Contact", [oauth_action("read", required: true)])])
@@ -260,9 +265,14 @@ describe "OAuth — full HTTP flow" do
       body_json["error"]?.should eq("access_denied")
       body_json["code"]?.should be_nil # no code is ever issued on access_denied
     end
-  end
 
-  it "multiple usable roles → consent shows picker; the chosen role lands in the token" do
+    # multiple usable roles → consent shows picker; the chosen role lands in the token
+    redis_cleanup
+    Facet::OAuth::OriginCache.reset
+    reset_spec_state
+    with_db do |db|
+      seed_app_iam_doctypes(db)
+    end
     with_db do |db|
       _, client_id = create_test_app(db, "test-app",
         grants: [oauth_grant("crm.Contact", [oauth_action("read", required: true)])])
@@ -315,9 +325,14 @@ describe "OAuth — full HTTP flow" do
       decoded = Facet::IAM::JWT.decode(access_token, Facet::IAM::TokenEmitter.keys)
       decoded.payload["role"].as_s.should eq("iam.Roles.support")
     end
-  end
 
-  it "code replay fails; wrong verifier fails; mismatched redirect_uri fails at token" do
+    # code replay fails; wrong verifier fails; mismatched redirect_uri fails at token
+    redis_cleanup
+    Facet::OAuth::OriginCache.reset
+    reset_spec_state
+    with_db do |db|
+      seed_app_iam_doctypes(db)
+    end
     with_db do |db|
       _, client_id = create_test_app(db, "test-app",
         grants: [oauth_grant("crm.Contact", [oauth_action("read", required: true)])])
@@ -396,9 +411,14 @@ describe "OAuth — full HTTP flow" do
       assert_http_status(replay, 400)
       JSON.parse(replay.body)["error"].as_s.should eq("invalid_grant")
     end
-  end
 
-  it "CORS: token endpoint echoes the registered origin" do
+    # CORS: token endpoint echoes the registered origin
+    redis_cleanup
+    Facet::OAuth::OriginCache.reset
+    reset_spec_state
+    with_db do |db|
+      seed_app_iam_doctypes(db)
+    end
     with_db do |db|
       create_test_app(db, "test-app",
         allowed_origins: ["https://app.example.com"])

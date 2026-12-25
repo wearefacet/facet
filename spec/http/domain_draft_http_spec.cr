@@ -81,7 +81,7 @@ def seed_draft_with_doctype_shape(
   draft
 end
 
-describe "POST /Api/core/Domain/:id/draft" do
+describe "POST /Api/core/Domain/:id/draft", tags: "db" do
   before_each do
     with_db { |db| seed_live_domain_with_doctype(db) }
     Facet::Event::Publisher.flush
@@ -221,7 +221,7 @@ end
 # (All) `create core.Domain` grant does not skip it. The route enforcer
 # passes `Scoped`/`All` (presence-only at create time), so the service gate
 # (`Domain::Editors.authorize_draft_from?`) is the enforcement point.
-describe "POST /Api/core/Domain/:id/draft — source-membership gate (B-240)" do
+describe "POST /Api/core/Domain/:id/draft — source-membership gate (B-240)", tags: "db" do
   before_each do
     with_db { |db| seed_live_domain_with_doctype(db) }
     Facet::Event::Publisher.flush
@@ -291,7 +291,7 @@ describe "POST /Api/core/Domain/:id/draft — source-membership gate (B-240)" do
   end
 end
 
-describe "POST /Api/core/Domain/draft — creation gate" do
+describe "POST /Api/core/Domain/draft — creation gate", tags: "db" do
   after_each { Fiber.current.auth_context = nil }
 
   it "names the elected-role requirement when the route gate denies a caller without create core.Domain" do
@@ -305,7 +305,7 @@ describe "POST /Api/core/Domain/draft — creation gate" do
   end
 end
 
-describe "POST /Api/core/Domain/:id/publish" do
+describe "POST /Api/core/Domain/:id/publish", tags: "db" do
   before_each do
     with_db { |db| seed_live_domain_with_doctype(db) }
     Facet::Event::Publisher.flush
@@ -450,7 +450,7 @@ describe "POST /Api/core/Domain/:id/publish" do
   end
 end
 
-describe "POST /Api/core/Domain/:id/publish with overwrite" do
+describe "POST /Api/core/Domain/:id/publish with overwrite", tags: "db" do
   before_each do
     with_db { |db| seed_live_domain_with_doctype(db) }
     Facet::Event::Publisher.flush

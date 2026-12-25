@@ -121,13 +121,6 @@ def create_scoped_collection_role(db, role_id : String, scoped : Bool = true) : 
   result.should be_a(String)
 end
 
-def scoped_auth_context(db, role_id : String, account_id : String) : Facet::RBAC::AuthContext
-  role = Facet::RBAC::ActiveRole.from_projection_content(
-    Facet::Mutation::Client.fetch_content(db, "iam", "Roles", role_id)
-  )
-  Facet::RBAC::AuthContext.authenticated(account_id, role)
-end
-
 def collection_message(doc_id : String, event : String = "created") : Facet::Event::Message
   Facet::Event::Message.unpack(
     %({"i":"m-#{doc_id}","c":{"id":"#{doc_id}"},"h":{"event":"#{event}"}}),
@@ -137,7 +130,7 @@ end
 
 # ── Specs ────────────────────────────────────────────────────────────────
 
-describe "WebSocket collection subscriptions" do
+describe "WebSocket collection subscriptions", tags: "db" do
   before_each do
     with_db do |db|
       setup_collection_doctype(db)
@@ -167,7 +160,7 @@ describe "WebSocket collection subscriptions" do
         # A role whose ONLY read grant targets an unrelated doctype — the
         # role ceiling denies colltest.Ticket at subscribe time.
         create_scoped_collection_role(db, "iam.Roles.coll_noaccess", scoped: false)
-        auth = scoped_auth_context(db, "iam.Roles.coll_noaccess", "account_coll")
+        auth = auth_context_from_role_id(db, "iam.Roles.coll_noaccess", "account_coll")
 
         resolved = Facet::Websocket::SubscriptionResolver.resolve_and_authorize(
           db, "/#{COLLTEST_DOMAIN}/Ticket", auth
@@ -193,7 +186,7 @@ describe "WebSocket collection subscriptions" do
     it "delivers to a connection whose scope matches the document" do
       with_db do |db|
         create_scoped_collection_role(db, "iam.Roles.coll_owner")
-        auth = scoped_auth_context(db, "iam.Roles.coll_owner", "account_coll")
+        auth = auth_context_from_role_id(db, "iam.Roles.coll_owner", "account_coll")
         create_collection_ticket(db, "#{COLLTEST_DOMAIN}.Ticket.t1", "account_coll")
 
         fanout = CollectionFakeFanout.new
@@ -211,7 +204,7 @@ describe "WebSocket collection subscriptions" do
     it "suppresses delivery to a connection whose scope does not match" do
       with_db do |db|
         create_scoped_collection_role(db, "iam.Roles.coll_owner")
-        auth = scoped_auth_context(db, "iam.Roles.coll_owner", "account_coll")
+        auth = auth_context_from_role_id(db, "iam.Roles.coll_owner", "account_coll")
         # Owned by someone else — the scoped principal must not see it.
         create_collection_ticket(db, "#{COLLTEST_DOMAIN}.Ticket.t2", "someone_else")
 
@@ -249,7 +242,7 @@ describe "WebSocket collection subscriptions" do
     it "delivers directly with no per-emit RBAC check" do
       with_db do |db|
         create_scoped_collection_role(db, "iam.Roles.coll_owner")
-        auth = scoped_auth_context(db, "iam.Roles.coll_owner", "account_coll")
+        auth = auth_context_from_role_id(db, "iam.Roles.coll_owner", "account_coll")
         # Owned by someone else: the per-emit filter WOULD suppress this on
         # the collection channel. The per-document channel must not filter.
         create_collection_ticket(db, "#{COLLTEST_DOMAIN}.Ticket.t3", "someone_else")

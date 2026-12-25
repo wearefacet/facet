@@ -25,7 +25,8 @@ end
 
 module Facet::Doctype
   describe ViewTemplateValidator do
-    it "points the object and dictionary container hints at the fallback form, never an input node (F10-N8)" do
+    it "points container hints at the fallback form and keeps the object wrapper repair (F10-N8)" do
+      # points the object and dictionary container hints at the fallback form, never an input node (F10-N8)
       {"config" => "object", "metadata" => "dictionary"}.each do |field, type_name|
         template = JSON.parse(%({
           "type": "col",
@@ -44,9 +45,8 @@ module Facet::Doctype
         message.should_not contain("'input' node for"), type_name
         message.should_not contain("schema-checked JSON editor"), type_name
       end
-    end
 
-    it "keeps the object wrapper repair in the object hint (F10-N8)" do
+      # keeps the object wrapper repair in the object hint (F10-N8)
       template = JSON.parse(%({
         "type": "col",
         "children": [

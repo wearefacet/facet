@@ -4,7 +4,7 @@
 require "../spec_helper"
 require "../../src/iam"
 
-describe Facet::IAM::Logout do
+describe Facet::IAM::Logout, tags: ["db", "redis"] do
   before_each do
     redis_cleanup
   end

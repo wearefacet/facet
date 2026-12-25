@@ -38,7 +38,7 @@ private def pin_mail(db, patch : String) : Nil
   Facet::SystemSettings.mark_stale
 end
 
-describe "Mail hot settings" do
+describe "Mail hot settings", tags: "db" do
   before_each do
     Facet::SystemSettings.reset_cache!
     Facet::BaseEmail.reset_configuration!

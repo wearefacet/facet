@@ -10,6 +10,7 @@ require "../doctype/definition_store"
 require "../document/update"
 require "../grants"
 require "../mutation/client"
+require "../util/qualified_ref"
 require "./binding"
 require "./manager"
 require "./resolver"
@@ -334,8 +335,9 @@ module Facet
       # Returns `nil` when the source is missing, deleted, or the field is
       # absent — the caller then leaves the replica untouched.
       private def self.fetch_source_value(db : DB::Connection, binding : Binding, via_value : String) : JSON::Any?
-        source_domain, source_doctype = binding.source_doctype.split('.', 2)
-        return nil if source_doctype.nil?
+        split = Util::QualifiedRef.split_doctype?(binding.source_doctype)
+        return nil unless split
+        source_domain, source_doctype = split
 
         opaque_id = strip_qualified_prefix(via_value, binding.source_doctype)
 

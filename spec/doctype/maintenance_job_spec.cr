@@ -46,10 +46,9 @@ def stored_search(db, id) : String?
 end
 
 module Facet::Doctype
-  describe ReprojectJob do
+  describe ReprojectJob, tags: "db" do
     it "re-projects the derived columns and reports the stats" do
-      with_temp_doctype("reprojjob") do |db, domain, dt|
-        ensure_domain(db, domain)
+      with_temp_domain_doctype("reprojjob") do |db, domain, dt|
         create_schema = %({
           "doctype": "#{dt}", "domain": "#{domain}",
           "display_name": "{{ name }}",
@@ -85,8 +84,7 @@ module Facet::Doctype
     end
 
     it "aborts at start when the definition changed after enqueue" do
-      with_temp_doctype("reprojjobstale") do |db, domain, dt|
-        ensure_domain(db, domain)
+      with_temp_domain_doctype("reprojjobstale") do |db, domain, dt|
         create_schema = %({
           "doctype": "#{dt}", "domain": "#{domain}",
           "display_name": "{{ name }}",
@@ -115,7 +113,7 @@ module Facet::Doctype
     end
   end
 
-  describe AheadMigrationJob do
+  describe AheadMigrationJob, tags: "db" do
     it "migrates the corpus and reports the stats" do
       with_temp_doctype("aheadjob") do |db, domain, dt|
         ids = seed_v1_documents(db, domain, dt, 2)

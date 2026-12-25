@@ -43,34 +43,44 @@ end
 
 # ── Specs ────────────────────────────────────────────────────────────────
 
-describe Facet::IAM::AuthState do
+private def auth_state_setup : Nil
+  with_db do |db|
+    ensure_domain(db, AUTH_STATE_DOMAIN)
+    Facet::Doctype::DefinitionStore.cache.clear
+    body = %({
+      "doctype": "#{AUTH_STATE_DOCTYPE}",
+      "domain": "#{AUTH_STATE_DOMAIN}",
+      "aggregate_root": true, "search": "{{ display_name }}",
+      "fields": {
+        "name": { "type": "string" }
+      }
+    })
+    result = Facet::Document::Create.call(db, "core", "DocType", body, Facet::RBAC::AuthContext.system)
+    raise "auth_state spec doctype create failed: #{result}" unless result.is_a?(Facet::Document::Create::Result)
+  end
+end
+
+private def auth_state_reset : Nil
+  reset_spec_state
+  auth_state_setup
+end
+
+describe Facet::IAM::AuthState, tags: "db" do
   before_each do
-    with_db do |db|
-      ensure_domain(db, AUTH_STATE_DOMAIN)
-      Facet::Doctype::DefinitionStore.cache.clear
-      body = %({
-        "doctype": "#{AUTH_STATE_DOCTYPE}",
-        "domain": "#{AUTH_STATE_DOMAIN}",
-        "aggregate_root": true, "search": "{{ display_name }}",
-        "fields": {
-          "name": { "type": "string" }
-        }
-      })
-      result = Facet::Document::Create.call(db, "core", "DocType", body, Facet::RBAC::AuthContext.system)
-      raise "auth_state spec doctype create failed: #{result}" unless result.is_a?(Facet::Document::Create::Result)
-    end
+    auth_state_setup
   end
 
-  it "accepts the first step and upserts the row" do
+  it "advances TOTP steps monotonically and serializes concurrent advances" do
+    # accepts the first step and upserts the row
     doc_id = create_auth_state_doc("totp-first")
     ref = auth_state_doc_ref(doc_id)
     with_db do |db|
       Facet::IAM::AuthState.try_advance_totp_step(db, ref, 42_i64).should be_true
       fetch_last_totp_step(doc_id).should eq(42_i64)
     end
-  end
 
-  it "accepts a strictly greater step" do
+    # accepts a strictly greater step
+    auth_state_reset
     doc_id = create_auth_state_doc("totp-greater")
     ref = auth_state_doc_ref(doc_id)
     with_db do |db|
@@ -78,9 +88,9 @@ describe Facet::IAM::AuthState do
       Facet::IAM::AuthState.try_advance_totp_step(db, ref, 43_i64).should be_true
       fetch_last_totp_step(doc_id).should eq(43_i64)
     end
-  end
 
-  it "rejects a replayed equal step" do
+    # rejects a replayed equal step
+    auth_state_reset
     doc_id = create_auth_state_doc("totp-replay")
     ref = auth_state_doc_ref(doc_id)
     with_db do |db|
@@ -88,9 +98,9 @@ describe Facet::IAM::AuthState do
       Facet::IAM::AuthState.try_advance_totp_step(db, ref, 42_i64).should be_false
       fetch_last_totp_step(doc_id).should eq(42_i64)
     end
-  end
 
-  it "rejects a lower step" do
+    # rejects a lower step
+    auth_state_reset
     doc_id = create_auth_state_doc("totp-lower")
     ref = auth_state_doc_ref(doc_id)
     with_db do |db|
@@ -98,9 +108,9 @@ describe Facet::IAM::AuthState do
       Facet::IAM::AuthState.try_advance_totp_step(db, ref, 41_i64).should be_false
       fetch_last_totp_step(doc_id).should eq(42_i64)
     end
-  end
 
-  it "serializes concurrent advances — exactly one of two identical steps wins" do
+    # serializes concurrent advances — exactly one of two identical steps wins
+    auth_state_reset
     doc_id = create_auth_state_doc("totp-race")
     ref = auth_state_doc_ref(doc_id)
 

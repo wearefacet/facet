@@ -84,7 +84,8 @@ end
 module Facet::RBAC
   describe ScopePredicateSql do
     describe "Ne against a context set (fail closed)" do
-      it "emits FALSE for an empty resolved set (no rows, never vacuous-true)" do
+      it "fails closed for Ne against empty or missing context sets and emits ANY for non-empty sets" do
+        # emits FALSE for an empty resolved set (no rows, never vacuous-true)
         predicates = ScopePredicateParser.parse_where({"team__ne" => "$my_teams"})
         clause, params, idx = ScopePredicateSql.build_clauses(
           predicates, ScopeContext.new("account_1", "/engineering/"),
@@ -93,18 +94,16 @@ module Facet::RBAC
         clause.should eq("FALSE")
         params.should be_empty
         idx.should eq(1)
-      end
 
-      it "treats a missing set name as an empty set and emits FALSE" do
+        # treats a missing set name as an empty set and emits FALSE
         predicates = ScopePredicateParser.parse_where({"team__ne" => "$my_teams"})
         clause, _params, _idx = ScopePredicateSql.build_clauses(
           predicates, ScopeContext.new("account_1", "/engineering/"),
           {} of String => Array(String), 1, nil,
         )
         clause.should eq("FALSE")
-      end
 
-      it "emits NOT (... = ANY(...)) for a non-empty resolved set" do
+        # emits NOT (... = ANY(...)) for a non-empty resolved set
         predicates = ScopePredicateParser.parse_where({"team__ne" => "$my_teams"})
         clause, params, idx = ScopePredicateSql.build_clauses(
           predicates, ScopeContext.new("account_1", "/engineering/"),
@@ -120,7 +119,8 @@ module Facet::RBAC
     end
 
     describe "Eq and pattern clauses through the unified compiler" do
-      it "emits membership for Eq against a non-empty resolved set" do
+      it "emits membership, FALSE and escaped pattern clauses for Eq and Match context sets" do
+        # emits membership for Eq against a non-empty resolved set
         predicates = ScopePredicateParser.parse_where({"team" => "$my_teams"})
         clause, params, idx = ScopePredicateSql.build_clauses(
           predicates, ScopeContext.new("account_1", "/engineering/"),
@@ -131,9 +131,8 @@ module Facet::RBAC
         clause.should eq("content->>'team' = ANY(ARRAY[$1, $2])")
         params.should eq(["eng", "design"] of ::DB::Any)
         idx.should eq(3)
-      end
 
-      it "emits FALSE for Eq against an empty resolved set" do
+        # emits FALSE for Eq against an empty resolved set
         predicates = ScopePredicateParser.parse_where({"team" => "$my_teams"})
         clause, params, _idx = ScopePredicateSql.build_clauses(
           predicates, ScopeContext.new("account_1", "/engineering/"),
@@ -144,9 +143,8 @@ module Facet::RBAC
         # branches keep their own `1=0`).
         clause.should eq("FALSE")
         params.should be_empty
-      end
 
-      it "emits a per-value escaped pattern clause for Match against a non-empty set" do
+        # emits a per-value escaped pattern clause for Match against a non-empty set
         predicates = ScopePredicateParser.parse_where({"team__match" => "$my_teams"})
         clause, params, idx = ScopePredicateSql.build_clauses(
           predicates, ScopeContext.new("account_1", "/engineering/"),
@@ -159,9 +157,8 @@ module Facet::RBAC
         clause.should eq("content->>'team' ILIKE '%' || $1 || '%' ESCAPE '\\'")
         params.should eq(["eng"] of ::DB::Any)
         idx.should eq(2)
-      end
 
-      it "emits FALSE for Match against an empty resolved set" do
+        # emits FALSE for Match against an empty resolved set
         predicates = ScopePredicateParser.parse_where({"team__match" => "$my_teams"})
         clause, params, _idx = ScopePredicateSql.build_clauses(
           predicates, ScopeContext.new("account_1", "/engineering/"),
@@ -173,7 +170,8 @@ module Facet::RBAC
     end
 
     describe "$self across both stored principal forms" do
-      it "binds the bare id and the qualified reference for Eq" do
+      it "binds both $self forms for Eq, Ne and StartsWith" do
+        # binds the bare id and the qualified reference for Eq
         predicates = ScopePredicateParser.parse_where({"owner_id" => "$self"})
         clause, params, idx = ScopePredicateSql.build_clauses(
           predicates, ScopeContext.new("account_1", "/engineering/"),
@@ -182,9 +180,8 @@ module Facet::RBAC
         clause.should eq("(content->>'owner_id' = $1 OR content->>'owner_id' = $2)")
         params.should eq(["account_1", "iam.Account.account_1"] of ::DB::Any)
         idx.should eq(3)
-      end
 
-      it "keeps IS DISTINCT FROM for Ne across both forms" do
+        # keeps IS DISTINCT FROM for Ne across both forms
         predicates = ScopePredicateParser.parse_where({"owner_id__ne" => "$self"})
         clause, params, idx = ScopePredicateSql.build_clauses(
           predicates, ScopeContext.new("account_1", "/engineering/"),
@@ -195,9 +192,8 @@ module Facet::RBAC
         )
         params.should eq(["account_1", "iam.Account.account_1"] of ::DB::Any)
         idx.should eq(3)
-      end
 
-      it "ORs the StartsWith pattern across both forms" do
+        # ORs the StartsWith pattern across both forms
         predicates = ScopePredicateParser.parse_where({"owner_id__starts_with" => "$self"})
         clause, params, idx = ScopePredicateSql.build_clauses(
           predicates, ScopeContext.new("account_1", "/engineering/"),
@@ -213,7 +209,7 @@ module Facet::RBAC
         idx.should eq(3)
       end
 
-      it "matches both stored forms against real rows (regression pair)" do
+      it "matches both stored forms against real rows (regression pair)", tags: "db" do
         with_db do |db|
           ensure_domain(db, "crm")
           create_rbac_project_doctype(db)
@@ -243,7 +239,8 @@ module Facet::RBAC
     end
 
     describe "money / range dispatch (field-driven)" do
-      it "routes gt on a money field to the numeric money value clause" do
+      it "dispatches money, typed, text and period operators and fails closed without definitions" do
+        # routes gt on a money field to the numeric money value clause
         predicates = ScopePredicateParser.parse_where({"price__gt" => "5"})
         clause, params, idx = ScopePredicateSql.build_clauses(
           predicates, ScopeContext.new("account_1", "/engineering/"),
@@ -252,9 +249,8 @@ module Facet::RBAC
         clause.should eq("facet_money_value_as_numeric(content->'price') > $1::numeric")
         params.size.should eq(1)
         idx.should eq(2)
-      end
 
-      it "never falls back to a text comparison on a money field" do
+        # never falls back to a text comparison on a money field
         predicates = ScopePredicateParser.parse_where({"price__lte" => "5"})
         clause, _params, _idx = ScopePredicateSql.build_clauses(
           predicates, ScopeContext.new("account_1", "/engineering/"),
@@ -263,9 +259,8 @@ module Facet::RBAC
         clause.should_not be_nil
         clause.to_s.should contain("facet_money_value_as_numeric")
         clause.to_s.should_not contain("content->>'price'")
-      end
 
-      it "routes the currency operator on a money field to the ticker clause" do
+        # routes the currency operator on a money field to the ticker clause
         predicates = ScopePredicateParser.parse_where({"price__currency" => "USD"})
         clause, params, idx = ScopePredicateSql.build_clauses(
           predicates, ScopeContext.new("account_1", "/engineering/"),
@@ -274,9 +269,8 @@ module Facet::RBAC
         clause.should eq("content#>>'{price,currency}' = $1")
         params.should eq(["USD"] of ::DB::Any)
         idx.should eq(2)
-      end
 
-      it "fails closed for between on a money field (single-string RHS cannot express two bounds)" do
+        # fails closed for between on a money field (single-string RHS cannot express two bounds)
         predicates = ScopePredicateParser.parse_where({"price__between" => "5"})
         clause, params, _idx = ScopePredicateSql.build_clauses(
           predicates, ScopeContext.new("account_1", "/engineering/"),
@@ -284,9 +278,8 @@ module Facet::RBAC
         )
         clause.should eq("FALSE")
         params.should be_empty
-      end
 
-      it "fails closed for the currency operator on a non-money field" do
+        # fails closed for the currency operator on a non-money field
         predicates = ScopePredicateParser.parse_where({"name__currency" => "USD"})
         clause, params, _idx = ScopePredicateSql.build_clauses(
           predicates, ScopeContext.new("account_1", "/engineering/"),
@@ -294,9 +287,8 @@ module Facet::RBAC
         )
         clause.should eq("FALSE")
         params.should be_empty
-      end
 
-      it "routes gte on a typed field to the numeric cast clause" do
+        # routes gte on a typed field to the numeric cast clause
         predicates = ScopePredicateParser.parse_where({"level__gte" => "5"})
         clause, params, idx = ScopePredicateSql.build_clauses(
           predicates, ScopeContext.new("account_1", "/engineering/"),
@@ -305,9 +297,8 @@ module Facet::RBAC
         clause.should eq("jsonb_as_numeric(content->'level') >= $1::numeric")
         params.should eq(["5"] of ::DB::Any)
         idx.should eq(2)
-      end
 
-      it "falls back to a text comparison for gt on a text field" do
+        # falls back to a text comparison for gt on a text field
         predicates = ScopePredicateParser.parse_where({"name__gt" => "b"})
         clause, params, idx = ScopePredicateSql.build_clauses(
           predicates, ScopeContext.new("account_1", "/engineering/"),
@@ -316,9 +307,8 @@ module Facet::RBAC
         clause.should eq("content->>'name' > $1")
         params.should eq(["b"] of ::DB::Any)
         idx.should eq(2)
-      end
 
-      it "routes contains on a period field to the tstzrange clause" do
+        # routes contains on a period field to the tstzrange clause
         predicates = ScopePredicateParser.parse_where({"window__contains" => "2026-01-01T00:00:00Z"})
         clause, params, _idx = ScopePredicateSql.build_clauses(
           predicates, ScopeContext.new("account_1", "/engineering/"),
@@ -328,9 +318,8 @@ module Facet::RBAC
         clause.to_s.should contain("facet_tstzrange")
         clause.to_s.should contain("@>")
         params.should eq(["2026-01-01T00:00:00Z"] of ::DB::Any)
-      end
 
-      it "fails closed for a range operator without a definition" do
+        # fails closed for a range operator without a definition
         predicates = ScopePredicateParser.parse_where({"window__contains" => "2026-01-01T00:00:00Z"})
         clause, _params, _idx = ScopePredicateSql.build_clauses(
           predicates, ScopeContext.new("account_1", "/engineering/"),
@@ -341,7 +330,8 @@ module Facet::RBAC
     end
 
     describe "JSONB container fields (array / collection reference)" do
-      it "emits any-membership for Eq against a non-empty resolved set on an array field" do
+      it "emits array membership, overlaps, contains, null and self clauses and fails closed" do
+        # emits any-membership for Eq against a non-empty resolved set on an array field
         predicates = ScopePredicateParser.parse_where({"tags" => "$my_tags"})
         clause, params, idx = ScopePredicateSql.build_clauses(
           predicates, ScopeContext.new("account_1", "/engineering/"),
@@ -350,9 +340,8 @@ module Facet::RBAC
         clause.should eq("(content->'tags' ? $1 OR content->'tags' ? $2)")
         params.should eq(["eng", "design"] of ::DB::Any)
         idx.should eq(3)
-      end
 
-      it "emits any-membership for Overlaps against a resolved set on an array field" do
+        # emits any-membership for Overlaps against a resolved set on an array field
         predicates = ScopePredicateParser.parse_where({"tags__overlaps" => "$my_tags"})
         clause, params, _idx = ScopePredicateSql.build_clauses(
           predicates, ScopeContext.new("account_1", "/engineering/"),
@@ -360,9 +349,8 @@ module Facet::RBAC
         )
         clause.should eq("content->'tags' ? $1")
         params.should eq(["eng"] of ::DB::Any)
-      end
 
-      it "emits all-of for Contains against a resolved set on an array field" do
+        # emits all-of for Contains against a resolved set on an array field
         predicates = ScopePredicateParser.parse_where({"tags__contains" => "$my_tags"})
         clause, params, _idx = ScopePredicateSql.build_clauses(
           predicates, ScopeContext.new("account_1", "/engineering/"),
@@ -370,9 +358,8 @@ module Facet::RBAC
         )
         clause.should eq("content->'tags' @> $1::jsonb")
         params.should eq(["[\"eng\",\"design\"]"] of ::DB::Any)
-      end
 
-      it "fails closed for Eq against an empty resolved set on an array field" do
+        # fails closed for Eq against an empty resolved set on an array field
         predicates = ScopePredicateParser.parse_where({"tags" => "$my_tags"})
         clause, params, _idx = ScopePredicateSql.build_clauses(
           predicates, ScopeContext.new("account_1", "/engineering/"),
@@ -380,9 +367,8 @@ module Facet::RBAC
         )
         clause.should eq("FALSE")
         params.should be_empty
-      end
 
-      it "treats a missing set name as an empty set on an array field" do
+        # treats a missing set name as an empty set on an array field
         predicates = ScopePredicateParser.parse_where({"tags" => "$my_tags"})
         clause, params, _idx = ScopePredicateSql.build_clauses(
           predicates, ScopeContext.new("account_1", "/engineering/"),
@@ -390,9 +376,8 @@ module Facet::RBAC
         )
         clause.should eq("FALSE")
         params.should be_empty
-      end
 
-      it "emits element containment for a literal Eq on an array field" do
+        # emits element containment for a literal Eq on an array field
         predicates = ScopePredicateParser.parse_where({"tags__contains" => "eng"})
         clause, params, _idx = ScopePredicateSql.build_clauses(
           predicates, ScopeContext.new("account_1", "/engineering/"),
@@ -400,9 +385,8 @@ module Facet::RBAC
         )
         clause.should eq("content->'tags' @> $1::jsonb")
         params.should eq(["[\"eng\"]"] of ::DB::Any)
-      end
 
-      it "binds both $self principal forms for Eq on an array field" do
+        # binds both $self principal forms for Eq on an array field
         predicates = ScopePredicateParser.parse_where({"tags" => "$self"})
         clause, params, idx = ScopePredicateSql.build_clauses(
           predicates, ScopeContext.new("account_1", "/engineering/"),
@@ -411,9 +395,8 @@ module Facet::RBAC
         clause.should eq("(content->'tags' ? $1 OR content->'tags' ? $2)")
         params.should eq(["account_1", "iam.Account.account_1"] of ::DB::Any)
         idx.should eq(3)
-      end
 
-      it "keeps $self forms alternative for Contains on an array field" do
+        # keeps $self forms alternative for Contains on an array field
         predicates = ScopePredicateParser.parse_where({"tags__contains" => "$self"})
         clause, params, idx = ScopePredicateSql.build_clauses(
           predicates, ScopeContext.new("account_1", "/engineering/"),
@@ -424,9 +407,8 @@ module Facet::RBAC
         )
         params.should eq(["[\"account_1\"]", "[\"iam.Account.account_1\"]"] of ::DB::Any)
         idx.should eq(3)
-      end
 
-      it "fails closed for Contains against an empty resolved set on an array field" do
+        # fails closed for Contains against an empty resolved set on an array field
         predicates = ScopePredicateParser.parse_where({"tags__contains" => "$my_tags"})
         clause, params, _idx = ScopePredicateSql.build_clauses(
           predicates, ScopeContext.new("account_1", "/engineering/"),
@@ -435,9 +417,8 @@ module Facet::RBAC
         # A vacuous all-of would emit `@> '[]'::jsonb` and match every row.
         clause.should eq("FALSE")
         params.should be_empty
-      end
 
-      it "treats a missing set name as an empty set for Contains on an array field" do
+        # treats a missing set name as an empty set for Contains on an array field
         predicates = ScopePredicateParser.parse_where({"tags__contains" => "$my_tags"})
         clause, params, _idx = ScopePredicateSql.build_clauses(
           predicates, ScopeContext.new("account_1", "/engineering/"),
@@ -445,9 +426,8 @@ module Facet::RBAC
         )
         clause.should eq("FALSE")
         params.should be_empty
-      end
 
-      it "emits IS NULL for $null Eq on an array field" do
+        # emits IS NULL for $null Eq on an array field
         predicates = ScopePredicateParser.parse_where({"tags" => "$null"})
         clause, params, _idx = ScopePredicateSql.build_clauses(
           predicates, ScopeContext.new("account_1", "/engineering/"),
@@ -459,7 +439,7 @@ module Facet::RBAC
         params.should be_empty
       end
 
-      it "matches both absent and JSON-null arrays for $null Eq (regression)" do
+      it "matches both absent and JSON-null arrays for $null Eq (regression)", tags: "db" do
         with_db do |db|
           ensure_domain(db, "crm")
           create_container_array_doctype(db)
@@ -488,7 +468,8 @@ module Facet::RBAC
         end
       end
 
-      it "fails closed for operators outside the container surface" do
+      it "fails closed outside containers and expands collection references to bare and qualified forms" do
+        # fails closed for operators outside the container surface
         {"tags__ne" => "eng", "tags__match" => "eng", "tags__gt" => "eng"}.each do |key, value|
           predicates = ScopePredicateParser.parse_where({key => value})
           clause, params, _idx = ScopePredicateSql.build_clauses(
@@ -498,9 +479,8 @@ module Facet::RBAC
           clause.should eq("FALSE")
           params.should be_empty
         end
-      end
 
-      it "expands a collection reference to bare + qualified stored forms for Eq" do
+        # expands a collection reference to bare + qualified stored forms for Eq
         predicates = ScopePredicateParser.parse_where({"machines" => "$my_machines"})
         clause, params, _idx = ScopePredicateSql.build_clauses(
           predicates, ScopeContext.new("account_1", "/engineering/"),
@@ -511,9 +491,8 @@ module Facet::RBAC
           "content->'machines' ? $3 OR content->'machines' ? $4)"
         )
         params.should eq(["m1", "crm.Machine.m1", "m2", "crm.Machine.m2"] of ::DB::Any)
-      end
 
-      it "keeps already-qualified set values single-form for Eq" do
+        # keeps already-qualified set values single-form for Eq
         predicates = ScopePredicateParser.parse_where({"machines" => "$my_machines"})
         clause, params, _idx = ScopePredicateSql.build_clauses(
           predicates, ScopeContext.new("account_1", "/engineering/"),
@@ -521,9 +500,8 @@ module Facet::RBAC
         )
         clause.should eq("(content->'machines' ? $1 OR content->'machines' ? $2)")
         params.should eq(["m1", "crm.Machine.m1"] of ::DB::Any)
-      end
 
-      it "combines Contains per value with form alternatives on a collection reference" do
+        # combines Contains per value with form alternatives on a collection reference
         predicates = ScopePredicateParser.parse_where({"machines__contains" => "$my_machines"})
         clause, params, idx = ScopePredicateSql.build_clauses(
           predicates, ScopeContext.new("account_1", "/engineering/"),
@@ -540,7 +518,7 @@ module Facet::RBAC
         idx.should eq(5)
       end
 
-      it "matches rows whose array shares an element with the resolved set (regression)" do
+      it "matches rows whose array shares an element with the resolved set (regression)", tags: "db" do
         with_db do |db|
           ensure_domain(db, "crm")
           create_container_array_doctype(db)

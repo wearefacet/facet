@@ -25,6 +25,10 @@ module Facet
     # are cookie-authenticated, so a cross-site request without the
     # `X-Requested-With` header must not reach the handler.
     module Routes
+      # `:id` is the app's projection id, not its slug. The 404 names the
+      # remedy so a caller that passed the slug can correct the request.
+      APP_NOT_FOUND_MESSAGE = "App not found — use the app's projection id, not its slug"
+
       def self.register : Nil
         register_issue
         register_status
@@ -53,7 +57,7 @@ module Facet
 
           case result
           in Facet::ServiceError
-            HTTP::Helpers.error_response(env, result.status, result.message)
+            HTTP::Helpers.write_service_error(env, result)
           in ApiKeys::Issued
             HTTP::Helpers.write_json(env, 201, {
               id:                 result.id,
@@ -77,14 +81,14 @@ module Facet
             unless RBAC::ReadEnforcer.authorized?(db, "app", "App", app_id, context)
               next Facet::ServiceError.new(403, "Forbidden")
             end
-            next Facet::ServiceError.new(404, "App not found") unless app_exists?(db, app_id)
+            next Facet::ServiceError.new(404, APP_NOT_FOUND_MESSAGE) unless app_exists?(db, app_id)
 
             ApiKeys.active_key(db, app_id)
           end
 
           case result
           in Facet::ServiceError
-            HTTP::Helpers.error_response(env, result.status, result.message)
+            HTTP::Helpers.write_service_error(env, result)
           in Nil
             HTTP::Helpers.write_json(env, 200, {active: false})
           in ApiKeys::Active
@@ -113,7 +117,7 @@ module Facet
             unless RBAC::WriteEnforcer.authorize_update(db, "app", "App", app_id, context)
               next Facet::ServiceError.new(403, "Forbidden")
             end
-            next Facet::ServiceError.new(404, "App not found") unless app_exists?(db, app_id)
+            next Facet::ServiceError.new(404, APP_NOT_FOUND_MESSAGE) unless app_exists?(db, app_id)
 
             ApiKeys.revoke(db, app_id)
           end
@@ -121,7 +125,7 @@ module Facet
 
           case result
           in Facet::ServiceError
-            HTTP::Helpers.error_response(env, result.status, result.message)
+            HTTP::Helpers.write_service_error(env, result)
           in Bool
             HTTP::Helpers.write_json(env, 200, {revoked: result})
           end

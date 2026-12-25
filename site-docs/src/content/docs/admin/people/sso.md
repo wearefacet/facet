@@ -49,7 +49,7 @@ Fill the fields:
 | --- | --- | --- |
 | `name` | The URL segment in `/auth/oidc/{name}` | Lowercase letters, digits, hyphens. Immutable after create. |
 | `label` | The text on the sign-in button | Defaults to the name. |
-| `issuer` | The provider's issuer URL | Must be an absolute `https` URL. Plain `http` is accepted only on a loopback host, for a development mock provider. |
+| `issuer` | The provider's issuer URL | Must be an absolute `https` URL with no query or fragment. |
 | `client_id` | The OIDC client id at the provider | From your provider's client registration. |
 | `client_secret` | The confidential-client secret | Stored in the secret store. The form stages it out-of-band; documents carry only a marker. Never shown again. |
 | `domains` | Email-domain allowlist | Lowercase entries, for example `example.tld`. Empty means link-based sign-in only. |

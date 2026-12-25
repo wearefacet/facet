@@ -20,7 +20,7 @@ private def store_cursor_owner(db, artifact_id : String, id : String, created_at
   )
 end
 
-describe Facet::Artifact::Store do
+describe Facet::Artifact::Store, tags: "db" do
   before_each do
     with_db &.exec("TRUNCATE artifact_references, artifact_grants, artifact_owners, artifacts RESTART IDENTITY CASCADE")
   end

@@ -74,26 +74,10 @@ end
 # 5. Layer-1 enforcement: a document read inside theGranted grant succeeds;
 #    outside it produces 403/404 (per `app_enforcement_spec.cr`'s contract).
 
-describe "AuthHandler — app token (typ: app)" do
-  around_each do |example|
-    redis_cleanup
-    Facet::HTTP::AuthHandler.enabled = true
-    Facet::OAuth::OriginCache.reset
-    begin
-      example.run
-    ensure
-      Facet::HTTP::AuthHandler.enabled = false
-      Facet::OAuth::OriginCache.reset
-      redis_cleanup
-    end
-  end
+describe "AuthHandler — app token (typ: app)", tags: ["db", "redis"] do
+  around_each { |example| with_oauth_http_auth_handler(example) }
 
-  before_each do
-    with_db do |db|
-      seed_app_doctypes(db)
-      seed_iam_doctypes(db)
-    end
-  end
+  before_each_seed_app_iam
 
   # Signs an app token using the same backing key + factory as `OAuth::Token`.
   # (Helper lives in `spec/support/oauth_helper.cr` as `sign_app_token`.)
@@ -373,7 +357,7 @@ end
 # `auth_context_from_token` with the subprotocol scheme. That transport is
 # pinned to `typ: "app"`: static keys never ride a handshake header, and the
 # browser SDK has no use for the browser-session/preview token kinds.
-describe "AuthHandler — WebSocket subprotocol transport" do
+describe "AuthHandler — WebSocket subprotocol transport", tags: ["db", "redis"] do
   around_each do |example|
     redis_cleanup
     Facet::HTTP::AuthHandler.enabled = true
@@ -384,12 +368,7 @@ describe "AuthHandler — WebSocket subprotocol transport" do
     end
   end
 
-  before_each do
-    with_db do |db|
-      seed_app_doctypes(db)
-      seed_iam_doctypes(db)
-    end
-  end
+  before_each_seed_app_iam
 
   it "builds an app-scoped AuthContext from a typ: app token" do
     with_db do |db|

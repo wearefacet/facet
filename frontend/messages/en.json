@@ -1131,7 +1131,7 @@
 	"configure_role_assistant_label": "Connectivity",
 	"configure_role_assistant_toggle": "Workspace Assistant Access",
 	"configure_role_channels_helper": "Programmatic channels this role may use. Empty = a workplace-only role (the core application and hosted apps only).",
-	"configure_role_anonymous_note": "Requests that carry no credential run under this role, so its read grants are the public API surface. Deleting the role turns unauthenticated access off (401).",
+	"configure_role_anonymous_note": "Requests that carry no credential run under this role, so its read grants are the public API surface. Only a role at level 100 can edit or delete it. Deleting the role turns unauthenticated access off (401).",
 	"configure_role_channel_api_label": "API",
 	"configure_role_channel_api_desc": "REST calls with an API key",
 	"configure_role_channel_mcp_label": "MCP",

@@ -21,14 +21,23 @@ describe Facet::Event::Subscriber::SystemSettingsCache do
     Facet::SystemSettings.reset_cache!
   end
 
-  it "subscribes to the singleton's fanout pattern" do
+  it "subscribes to the singleton's fanout pattern and re-arms the mail rebuild hook" do
+    # subscribes to the singleton's fanout pattern
     patterns = Facet::Event::Subscriber::SystemSettingsCache.new("redis://localhost:6379/9", "spec").patterns
 
     patterns.size.should eq(1)
     patterns[0].should eq("fanout:core.SystemSettings:*")
+
+    # re-arms the mail rebuild hook on a settings fanout
+    # The subscriber's dispatch must reach both invalidation targets. The
+    # settings flag is asserted in the db-tagged example; here the mail hook
+    # side runs without error (the adapter-rebuild behavior itself is covered
+    # by the mail hot-change spec, which observes a rebuild end to end).
+    subscriber = Facet::Event::Subscriber::SystemSettingsCache.new("redis://localhost:6379/9", "spec")
+    subscriber.handle_message("fanout:core.SystemSettings:settings", "{}")
   end
 
-  it "marks the settings cache stale on a settings fanout" do
+  it "marks the settings cache stale on a settings fanout", tags: "db" do
     Facet::Database.with_db do |db|
       # Warm the cache (the projections table may be truncated — a missing
       # document still marks the cache fresh, following the file).
@@ -40,14 +49,5 @@ describe Facet::Event::Subscriber::SystemSettingsCache do
     subscriber.handle_message("fanout:core.SystemSettings:settings", "{}")
 
     Facet::SystemSettings.stale?.should be_true
-  end
-
-  it "re-arms the mail rebuild hook on a settings fanout" do
-    # The subscriber's dispatch must reach both invalidation targets. The
-    # settings flag is asserted above; here the mail hook side runs without
-    # error (the adapter-rebuild behavior itself is covered by the mail
-    # hot-change spec, which observes a rebuild end to end).
-    subscriber = Facet::Event::Subscriber::SystemSettingsCache.new("redis://localhost:6379/9", "spec")
-    subscriber.handle_message("fanout:core.SystemSettings:settings", "{}")
   end
 end

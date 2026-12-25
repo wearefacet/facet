@@ -31,11 +31,15 @@ require "../../src/domain/portable"
 # alone is `spec/doctype/seed_validity_spec.cr`'s job, and it passed while
 # the behavior was broken.
 module Facet::Doctype
-  describe "Seed projection staging" do
-    it "renders the search corpus and display_name for a definition row" do
+  describe "Seed projection staging", tags: "db" do
+    it "renders corpora and display names from the stored core.DocType definition" do
+      # The first seven scenarios are read-only assertions over the same
+      # seeded corpus. One `Seed.seed` (~380 ms) serves them all instead of
+      # re-seeding after every reset.
       with_db do |db|
         Facet::Doctype::Seed.seed(db)
 
+        # renders the search corpus and display_name for a definition row
         row = db.query_one(<<-SQL, as: {search: String?, display_name: String?})
           SELECT search, display_name
           FROM projections
@@ -46,13 +50,8 @@ module Facet::Doctype
         # the qualified id (the label token is dropped by the `{% if %}`).
         row[:search].should eq("core.doctype")
         row[:display_name].should eq("DocType")
-      end
-    end
 
-    it "renders every definition row whose staging path could know the template" do
-      with_db do |db|
-        Facet::Doctype::Seed.seed(db)
-
+        # renders every definition row whose staging path could know the template
         # Seeded definition rows render their corpus from the stored
         # `core.DocType` definition, so each row's corpus is its qualified
         # id. A NULL corpus on any listed row is a staging gap — the row
@@ -70,13 +69,8 @@ module Facet::Doctype
             )
           SQL
         offenders.should eq([] of String)
-      end
-    end
 
-    it "keeps a definition row matching through the generic list filter" do
-      with_db do |db|
-        Facet::Doctype::Seed.seed(db)
-
+        # keeps a definition row matching through the generic list filter
         result = Facet::Document::List.call(
           db, "core", "DocType",
           {"search" => JSON::Any.new("doctype")},
@@ -84,13 +78,8 @@ module Facet::Doctype
         result.should be_a(Facet::Document::List::Result)
         ids = result.as(Facet::Document::List::Result).items.map(&.id)
         ids.should contain("core.DocType")
-      end
-    end
 
-    it "stages from the stored core.DocType definition, not the seeded one" do
-      with_db do |db|
-        Facet::Doctype::Seed.seed(db)
-
+        # stages from the stored core.DocType definition, not the seeded one
         # `iam.Account` declares `search: "{{ email }} {{ name }}"`.
         # Staged from that definition, the row rendered the literal template
         # fragment (definition content has a `display_name` declaration, not
@@ -104,13 +93,8 @@ module Facet::Doctype
           SQL
         row[:search].should eq("iam.account")
         row[:display_name].should eq("Account")
-      end
-    end
 
-    it "seeds core.DocType ahead of its siblings so every row reaches the stored definition" do
-      with_db do |db|
-        Facet::Doctype::Seed.seed(db)
-
+        # seeds core.DocType ahead of its siblings so every row reaches the stored definition
         # Sorted seed order puts `app.App` before `core.DocType`; before the
         # hoist its row hit the no-definition branch (its own display_name
         # template rendered the literal declaration). Hoisted, it stages
@@ -122,18 +106,13 @@ module Facet::Doctype
           SQL
         row[:search].should eq("app.app")
         row[:display_name].should eq("App")
-      end
-    end
 
-    it "renders rows whose seed does not parse as a definition" do
-      with_db do |db|
+        # renders rows whose seed does not parse as a definition
         # `core.Domain`'s seed uses an unregistered field type (`"type": "any"`),
         # so it cannot parse as a DoctypeDefinition. That no longer decides
         # the staging: the templates come from the stored `core.DocType`
         # definition, so the row renders like any pipeline write instead of
         # landing on the no-definition branch with NULL derived columns.
-        Facet::Doctype::Seed.seed(db)
-
         row = db.query_one?(<<-SQL, as: {search: String?, display_name: String?})
           SELECT search, display_name
           FROM projections
@@ -142,13 +121,8 @@ module Facet::Doctype
         row.should_not be_nil
         row.not_nil![:search].should eq("core.domain")
         row.not_nil![:display_name].should eq("Domain")
-      end
-    end
 
-    it "leaves no live definition row with a NULL corpus" do
-      with_db do |db|
-        Facet::Doctype::Seed.seed(db)
-
+        # leaves no live definition row with a NULL corpus
         # Every `core.DocType` row stages from the stored `core.DocType`
         # definition, whose template renders the qualified id (`domain` and
         # `doctype` are present on every definition row; the label token
@@ -163,9 +137,9 @@ module Facet::Doctype
           SQL
         offenders.should eq([] of String)
       end
-    end
 
-    it "renders fixture-imported definition rows end to end" do
+      # renders fixture-imported definition rows end to end
+      reset_spec_state
       with_db do |db|
         Facet::Doctype::Seed.seed(db)
         Facet::Doctype::DefinitionStore.cache.clear

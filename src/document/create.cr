@@ -886,7 +886,7 @@ module Facet
       ) : Facet::ServiceError?
         if {domain, doc_type} == {"core", "CollectionView"}
           errors = CollectionViewGate.create_errors(db, parent_id, document)
-          errors += collection_view_title_template_errors(db, parent_id, document["config"]?)
+          errors += CollectionViewGate.title_template_errors(db, parent_id, document["config"]?)
           return Facet::ServiceError.new(422, "Collection view validation failed", details: errors) unless errors.empty?
         end
 
@@ -896,29 +896,6 @@ module Facet
         end
 
         nil
-      end
-
-      # Extracts the calendar title template from a `core.CollectionView`
-      # `config` value and validates it against the parent doctype's
-      # definition. Returns an empty array when there is nothing to check (no
-      # calendar config or no template) or when the parent definition cannot
-      # be resolved.
-      private def self.collection_view_title_template_errors(
-        db : DB::Connection,
-        parent_id : String?,
-        config : JSON::Any?,
-      ) : Array(ValidationError)
-        return [] of ValidationError unless parent_id
-
-        template = config.try(&.dig?("calendar", "title_template")).try(&.as_s?)
-        return [] of ValidationError unless template
-
-        case defn = Doctype::DefinitionStore.fetch!(db, parent_id)
-        when Doctype::DoctypeDefinition
-          Doctype::CollectionView::TitleTemplate.validate(template, defn)
-        else
-          [] of ValidationError
-        end
       end
 
       # Authoring-time `core.DomainGrant` checks shared by create and

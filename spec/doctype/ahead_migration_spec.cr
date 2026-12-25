@@ -18,7 +18,7 @@ require "../../src/rbac"
 # builders live in `spec/support/migration_fixtures.cr`.
 
 module Facet::Doctype
-  describe AheadMigration do
+  describe AheadMigration, tags: "db" do
     it "migrates every v1 document to the current version" do
       with_temp_doctype("aheadok") do |db, domain, dt|
         ids = seed_v1_documents(db, domain, dt, 3)
@@ -139,16 +139,14 @@ module Facet::Doctype
     it "returns 404 for an unknown doctype" do
       with_db do |db|
         result = AheadMigration.call(db, "ghost.Missing#{unique_suffix(6)}")
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(404)
+        expect_service_error(result, 404)
       end
     end
 
     it "returns 400 for a malformed qualified doctype" do
       with_db do |db|
         result = AheadMigration.call(db, "no-dot")
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(400)
+        expect_service_error(result, 400)
       end
     end
   end

@@ -40,7 +40,7 @@ private def mme_write_marker(db, doc_id : String, message : String) : Nil
   )
 end
 
-describe "meta.migration_error on REST responses (B-342)" do
+describe "meta.migration_error on REST responses (B-342)", tags: "db" do
   it "surfaces migration_error on the read response" do
     with_db do |db|
       doctype = mme_seed_doctype(db)

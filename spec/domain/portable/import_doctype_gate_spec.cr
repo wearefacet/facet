@@ -24,10 +24,6 @@ require "../../../src/rbac"
 # wipes them) and builds its bundle in memory — no fixture files.
 
 # Re-registers the core doctypes that the global truncation wiped.
-private def dtg_reseed_core(db)
-  restore_seeded_baseline(db)
-  Facet::Doctype::DefinitionStore.cache.clear
-end
 
 # Wraps raw content into a bundle entry (empty meta — doctype entries
 # carry no parent linkage; the import rewrites the domain field itself).
@@ -181,17 +177,15 @@ DTG_DOMAIN_DRIFT = %({
   "fields": {"name": {"type": "string"}}
 })
 
-describe "Domain::Portable import doctype authoring gate (B-302)" do
+describe "Domain::Portable import doctype authoring gate (B-302)", tags: "db" do
   it "refuses a fresh import whose search template references a secret field (422, all-or-nothing)" do
     with_db do |db|
-      dtg_reseed_core(db)
+      restore_seeded_baseline(db)
 
       bundle = dtg_bundle("dtgate", [DTG_SECRET_SEARCH, DTG_VALID_WIDGET])
       result = Facet::Domain::Portable::Import.call(db, bundle)
 
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(422)
+      err = expect_service_error(result, 422)
       err.message.should contain("dtgate.Vault")
       err.message.should contain("schema validation failed")
 
@@ -209,14 +203,12 @@ describe "Domain::Portable import doctype authoring gate (B-302)" do
 
   it "refuses a fresh import whose search template references an undefined field (422)" do
     with_db do |db|
-      dtg_reseed_core(db)
+      restore_seeded_baseline(db)
 
       bundle = dtg_bundle("dtgate", [DTG_UNDEFINED_SEARCH])
       result = Facet::Domain::Portable::Import.call(db, bundle)
 
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(422)
+      err = expect_service_error(result, 422)
       err.message.should contain("dtgate.Thing")
       err.message.should contain("schema validation failed")
     end
@@ -224,14 +216,12 @@ describe "Domain::Portable import doctype authoring gate (B-302)" do
 
   it "refuses a fresh import whose named scope references an undeclared context set (422)" do
     with_db do |db|
-      dtg_reseed_core(db)
+      restore_seeded_baseline(db)
 
       bundle = dtg_bundle("dtgate", [DTG_UNKNOWN_SCOPE])
       result = Facet::Domain::Portable::Import.call(db, bundle)
 
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(422)
+      err = expect_service_error(result, 422)
       err.message.should contain("dtgate.Scoped")
       err.message.should contain("named scope validation failed")
     end
@@ -239,14 +229,12 @@ describe "Domain::Portable import doctype authoring gate (B-302)" do
 
   it "refuses a fresh import whose reference targets a draft domain (422)" do
     with_db do |db|
-      dtg_reseed_core(db)
+      restore_seeded_baseline(db)
 
       bundle = dtg_bundle("dtgate", [DTG_DRAFT_TARGET])
       result = Facet::Domain::Portable::Import.call(db, bundle)
 
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(422)
+      err = expect_service_error(result, 422)
       err.message.should contain("dtgate.Ref")
       err.message.should contain("draft domain")
     end
@@ -254,7 +242,7 @@ describe "Domain::Portable import doctype authoring gate (B-302)" do
 
   it "refuses a merge import that creates a missing doctype with an invalid definition (422)" do
     with_db do |db|
-      dtg_reseed_core(db)
+      restore_seeded_baseline(db)
 
       # Land the valid base first, so the merge reaches the create door
       # only through the missing-row branch.
@@ -266,9 +254,7 @@ describe "Domain::Portable import doctype authoring gate (B-302)" do
       bundle = dtg_bundle("dtgate", [DTG_VALID_WIDGET, DTG_SECRET_SEARCH])
       result = Facet::Domain::Portable::Import.call(db, bundle, merge: true)
 
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(422)
+      err = expect_service_error(result, 422)
       err.message.should contain("dtgate.Vault")
       err.message.should contain("schema validation failed")
 
@@ -286,7 +272,7 @@ describe "Domain::Portable import doctype authoring gate (B-302)" do
 
   it "imports a doctype whose script is the empty string (fresh and merge re-import)" do
     with_db do |db|
-      dtg_reseed_core(db)
+      restore_seeded_baseline(db)
 
       # Fresh import runs the authoring gate on the bundled definition.
       bundle = dtg_bundle("dtgate", [DTG_EMPTY_SCRIPT])
@@ -310,14 +296,12 @@ describe "Domain::Portable import doctype authoring gate (B-302)" do
 
   it "refuses a doctype that declares actions with an empty script (422)" do
     with_db do |db|
-      dtg_reseed_core(db)
+      restore_seeded_baseline(db)
 
       bundle = dtg_bundle("dtgate", [DTG_ACTIONS_EMPTY_SCRIPT])
       result = Facet::Domain::Portable::Import.call(db, bundle)
 
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(422)
+      err = expect_service_error(result, 422)
       err.message.should contain("dtgate.Acted")
       err.message.should contain("schema validation failed")
       err.details.not_nil!.any?(&.message.includes?("actions are declared but no script is defined")).should be_true
@@ -326,14 +310,12 @@ describe "Domain::Portable import doctype authoring gate (B-302)" do
 
   it "names the bundle, not a stored definition, when a bundled field misses 'type' (422)" do
     with_db do |db|
-      dtg_reseed_core(db)
+      restore_seeded_baseline(db)
 
       bundle = dtg_bundle("dtgate", [DTG_MISSING_TYPE])
       result = Facet::Domain::Portable::Import.call(db, bundle)
 
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(422)
+      err = expect_service_error(result, 422)
       err.message.should contain("dtgate.Leech")
       err.message.should contain("bundle doctype definition is invalid")
       err.message.should contain("must declare a 'type'")
@@ -343,7 +325,7 @@ describe "Domain::Portable import doctype authoring gate (B-302)" do
 
   it "refuses a doctype whose doctype field disagrees with its file name (422, nothing lands)" do
     with_db do |db|
-      dtg_reseed_core(db)
+      restore_seeded_baseline(db)
 
       # dtg_bundle keys the entry on the content's doctype, so the drift
       # shape is built by hand: the file says dtgate.Item, the definition
@@ -360,9 +342,7 @@ describe "Domain::Portable import doctype authoring gate (B-302)" do
       )
       result = Facet::Domain::Portable::Import.call(db, bundle)
 
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(422)
+      err = expect_service_error(result, 422)
       err.message.should contain("dtgate.Item")
       err.message.should contain("dtgate.Task")
       err.message.should contain("must agree")
@@ -377,7 +357,7 @@ describe "Domain::Portable import doctype authoring gate (B-302)" do
 
   it "normalizes a definition whose domain field lags behind the bundle rename" do
     with_db do |db|
-      dtg_reseed_core(db)
+      restore_seeded_baseline(db)
 
       # The `domain` field is stamped to the target before the gate runs
       # (`domained_content`), so a content that lags a `--into` rename is
@@ -404,7 +384,7 @@ describe "Domain::Portable import doctype authoring gate (B-302)" do
 
   it "still imports a valid bundle with two clean definitions" do
     with_db do |db|
-      dtg_reseed_core(db)
+      restore_seeded_baseline(db)
 
       bundle = dtg_bundle("dtgate", [DTG_VALID_WIDGET, DTG_VALID_GADGET])
       result = Facet::Domain::Portable::Import.call(db, bundle)
@@ -417,6 +397,39 @@ describe "Domain::Portable import doctype authoring gate (B-302)" do
         "SELECT count(*) FROM projections WHERE domain = 'core' AND doc_type = 'DocType' AND id LIKE 'dtgate.%'",
         as: Int64
       ).should eq(2)
+    end
+  end
+
+  it "refuses a merge import that changes a seeded doctype and accepts the unchanged seed (422)" do
+    with_db do |db|
+      restore_seeded_baseline(db)
+
+      seed_content = Facet::Doctype::Seed.canonical_definition_for("app.App")
+      seed_content.should_not be_nil
+      seed = JSON.parse(seed_content.not_nil!)
+      seed_default = seed["fields"]["no_asset"]["default"].as_bool
+
+      # A bundle that re-declares the seeded doctype with its seed content
+      # still passes — the iam fixture bundle relies on this.
+      unchanged = Facet::Domain::Portable::Import.call(
+        db, dtg_bundle("app", [seed.to_json]), merge: true)
+      unchanged.should be_a(Facet::Domain::Portable::Import::Result)
+      unchanged.as(Facet::Domain::Portable::Import::Result).doctypes_unchanged.should eq(1)
+
+      # Flipping a field default on the seeded definition is refused: the
+      # seed corpus owns the definition.
+      changed = JSON.parse(seed.to_json)
+      changed["fields"]["no_asset"].as_h["default"] = JSON::Any.new(!seed_default)
+      result = Facet::Domain::Portable::Import.call(
+        db, dtg_bundle("app", [changed.to_json]), merge: true)
+
+      err = expect_service_error(result, 422)
+      err.message.should contain("app.App")
+      err.message.should contain("seed corpus")
+      err.message.should contain("cannot be changed by import")
+
+      stored = Facet::Mutation::Client.fetch_content(db, "core", "DocType", "app.App")
+      stored["fields"]["no_asset"]["default"].as_bool.should eq(seed_default)
     end
   end
 end

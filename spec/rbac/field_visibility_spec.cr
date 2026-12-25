@@ -111,7 +111,7 @@ describe "RBAC::FieldVisibility" do
 
   # ── Read masking ────────────────────────────────────────────────────
 
-  it "masks nested invisible values on reads" do
+  it "masks invisible reads, guards writes, and flags invisible changed paths" do
     content = JSON.parse(%({
       "name": "alice",
       "ssn": "123-45-6789",
@@ -132,9 +132,8 @@ describe "RBAC::FieldVisibility" do
     masked["attachments"].as_a[0].as_h["token"]?.should be_nil
     masked["tagged_items"].as_a.should eq([] of JSON::Any)
     masked["metadata"].as_h.should eq({} of String => JSON::Any)
-  end
 
-  it "keeps an invisible parent's whole subtree invisible" do
+    # keeps an invisible parent's whole subtree invisible
     content = JSON.parse(%({"profile": {"bio": "hi", "deep": {"note": "n"}}}))
     defn = fv_definition
     # A caller that cannot see `profile` at all.
@@ -145,9 +144,8 @@ describe "RBAC::FieldVisibility" do
     ctx = Facet::RBAC::AuthContext.authenticated("fv", role)
     masked = Facet::RBAC::FieldVisibility.mask_content(content, ctx, defn)
     masked["profile"]?.should be_nil
-  end
 
-  it "omits unknown content keys for Real principals and keeps them for System and Preview" do
+    # omits unknown content keys for Real principals and keeps them for System and Preview
     content = JSON.parse(%({"name": "alice", "junk_field": "x"}))
     defn = fv_definition
 
@@ -161,9 +159,8 @@ describe "RBAC::FieldVisibility" do
     preview = Facet::RBAC::AuthContext.preview("pv", "_draft_domain")
     pv_masked = Facet::RBAC::FieldVisibility.mask_content(content, preview, defn)
     pv_masked.should eq(content)
-  end
 
-  it "shows wildcard-tag callers everything at every level" do
+    # shows wildcard-tag callers everything at every level
     content = JSON.parse(%({
       "ssn": "x",
       "profile": {"salary": 1, "deep": {"secret": "s"}},
@@ -172,11 +169,10 @@ describe "RBAC::FieldVisibility" do
     }))
     masked = Facet::RBAC::FieldVisibility.mask_content(content, fv_ctx(["*"]), fv_definition)
     masked.should eq(content)
-  end
 
-  # ── Write guard ─────────────────────────────────────────────────────
+    # ── Write guard ─────────────────────────────────────────────────────
 
-  it "names invisible paths on submitted writes, explicit null included" do
+    # names invisible paths on submitted writes, explicit null included
     submitted = JSON.parse(%({
       "name": "alice",
       "ssn": null,
@@ -189,9 +185,8 @@ describe "RBAC::FieldVisibility" do
     paths.should contain("profile.salary")
     paths.should contain("metadata.k")
     paths.size.should eq(3)
-  end
 
-  it "passes visible-only writes and stays silent for System and Preview" do
+    # passes visible-only writes and stays silent for System and Preview
     submitted = JSON.parse(%({"name": "alice", "profile": {"bio": "hi", "deep": {"note": "n"}}}))
     Facet::RBAC::FieldVisibility.write_violations(fv_ctx(["default"]), fv_definition, submitted)
       .should eq([] of Array(String))
@@ -202,9 +197,8 @@ describe "RBAC::FieldVisibility" do
     preview = Facet::RBAC::AuthContext.preview("pv", "_draft_domain")
     Facet::RBAC::FieldVisibility.write_violations(preview, fv_definition, secret)
       .should eq([] of Array(String))
-  end
 
-  it "flags invisible array items and tagged array element writes" do
+    # flags invisible array items and tagged array element writes
     submitted = JSON.parse(%({
       "attachments": [{"url": "u", "token": "t"}],
       "tagged_items": ["a"]
@@ -213,11 +207,10 @@ describe "RBAC::FieldVisibility" do
     paths = violations.map(&.join("."))
     paths.should contain("attachments.token")
     paths.should contain("tagged_items")
-  end
 
-  # ── Changed-path guard ──────────────────────────────────────────────
+    # ── Changed-path guard ──────────────────────────────────────────────
 
-  it "flags changed paths that land in invisible fields" do
+    # flags changed paths that land in invisible fields
     before = JSON.parse(%({"name": "a", "profile": {"bio": "b", "deep": {"secret": "s", "note": "n"}}}))
     after = JSON.parse(%({"name": "a2", "profile": {"bio": "b2", "deep": {"secret": "s2", "note": "n2"}}}))
     violations = Facet::RBAC::FieldVisibility.changed_violations(fv_ctx(["default"]), fv_definition, before, after)
@@ -226,16 +219,14 @@ describe "RBAC::FieldVisibility" do
     paths.should_not contain("name")
     paths.should_not contain("profile.bio")
     paths.should_not contain("profile.deep.note")
-  end
 
-  it "passes a transition with unchanged invisible content and a visible-only actual diff" do
+    # passes a transition with unchanged invisible content and a visible-only actual diff
     before = JSON.parse(%({"name": "a", "profile": {"bio": "b", "deep": {"secret": "same", "note": "same"}}}))
     after = JSON.parse(%({"name": "a2", "profile": {"bio": "b", "deep": {"secret": "same", "note": "same"}}}))
     violations = Facet::RBAC::FieldVisibility.changed_violations(fv_ctx(["default"]), fv_definition, before, after)
     violations.should eq([] of Array(String))
-  end
 
-  it "flags member sub-path changes under invisible fields and descriptors" do
+    # flags member sub-path changes under invisible fields and descriptors
     before = JSON.parse(%({
       "fee": {"value": "1.00", "currency": "EUR"},
       "tagged_days": {"start": "2026-01-01", "end": "2026-01-31"},
@@ -261,9 +252,8 @@ describe "RBAC::FieldVisibility" do
     paths.should contain("api_key.version")
     paths.should contain("tagged_free.k")
     paths.size.should eq(6)
-  end
 
-  it "passes member sub-path changes under visible fields" do
+    # passes member sub-path changes under visible fields
     before = JSON.parse(%({
       "public_fee": {"value": "1.00", "currency": "EUR"},
       "days": {"start": "2026-01-01", "end": "2026-01-31"},
@@ -282,28 +272,32 @@ describe "RBAC::FieldVisibility" do
     }))
     violations = Facet::RBAC::FieldVisibility.changed_violations(fv_ctx(["default"]), fv_definition, before, after)
     violations.should eq([] of Array(String))
-  end
 
-  it "flags an unset dictionary key under a tagged value descriptor" do
+    # flags an unset dictionary key under a tagged value descriptor
     before = JSON.parse(%({"metadata": {"k": "v"}, "open_metadata": {"k": "v"}}))
     after = JSON.parse(%({"metadata": {}, "open_metadata": {}}))
     violations = Facet::RBAC::FieldVisibility.changed_violations(fv_ctx(["default"]), fv_definition, before, after)
     paths = violations.map(&.join("."))
     paths.should eq(["metadata.k"])
-  end
 
-  it "stays silent for unresolvable historical paths" do
+    # stays silent for unresolvable historical paths
     before = JSON.parse(%({"name": {"sub": "a"}, "gone": {"x": "1"}}))
     after = JSON.parse(%({"name": {"sub": "b"}, "gone": {"x": "2"}}))
     violations = Facet::RBAC::FieldVisibility.changed_violations(fv_ctx(["default"]), fv_definition, before, after)
     violations.should eq([] of Array(String))
   end
+end
+
+# Keep the same describe name so full example names stay stable.
+describe "RBAC::FieldVisibility", tags: "db" do
+  before_each do
+    register_seed_currencies
+  end
 
   # ── Pipeline: create / update ───────────────────────────────────────
 
-  it "refuses an invisible create write with 403 naming the path" do
-    with_temp_doctype("fvcr") do |db, domain, doctype|
-      ensure_domain(db, domain)
+  it "enforces invisible field access across create, update, actions, rollback, and trusted hooks" do
+    with_temp_domain_doctype("fvcr") do |db, domain, doctype|
       fields = %({
         "name": {"type": "string"},
         "ssn": {"type": "string", "tags": ["confidential"]}
@@ -318,22 +312,19 @@ describe "RBAC::FieldVisibility" do
       ctx = Facet::RBAC::AuthContext.authenticated("fv", role)
 
       result = Facet::Document::Create.call(db, domain, doctype, %({"name": "a", "ssn": "x"}), ctx)
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(403)
+      err = expect_service_error(result, 403)
       detail = err.details.try(&.first?)
       detail.should_not be_nil
       detail.as(Facet::ValidationError).message.should contain("ssn")
     end
-  end
 
-  # B-325: format validation runs after the field-write guard, so a caller
-  # whose role cannot see a field never learns the field's type contract
-  # from a 422 — a bad value on an invisible field answers the same 403 as
-  # any other write into it, on create and update alike.
-  it "answers 403, not a format 422, for a bad value on an invisible secret field (B-325)" do
-    with_temp_doctype("fvsec") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    # B-325: format validation runs after the field-write guard, so a caller
+    # whose role cannot see a field never learns the field's type contract
+    # from a 422 — a bad value on an invisible field answers the same 403 as
+    # any other write into it, on create and update alike.
+    # answers 403, not a format 422, for a bad value on an invisible secret field (B-325)
+    reset_spec_state
+    with_temp_domain_doctype("fvsec") do |db, domain, doctype|
       fields = %({
         "name": {"type": "string"},
         "salary": {"type": "secret", "mode": "hash", "tags": ["confidential"]}
@@ -353,23 +344,19 @@ describe "RBAC::FieldVisibility" do
       # Create: the plaintext value on the invisible field answers 403
       # before secret format validation could answer 422.
       created = Facet::Document::Create.call(db, domain, doctype, %({"name": "a", "salary": "120000"}), ctx)
-      created.should be_a(Facet::ServiceError)
-      err = created.as(Facet::ServiceError)
-      err.status.should eq(403)
+      err = expect_service_error(created, 403)
       err.message.should contain("invisible field")
 
       # Update: the same ordering on the patch path.
       doc = Facet::Document::Create.call(db, domain, doctype, %({"name": "a"}), Facet::RBAC::AuthContext.system)
         .as(Facet::Document::Create::Result)
       denied = Facet::Document::Update.call(db, domain, doctype, doc.projection.id, %({"salary": "120000"}), ctx)
-      denied.should be_a(Facet::ServiceError)
-      denied.as(Facet::ServiceError).status.should eq(403)
+      expect_service_error(denied, 403)
     end
-  end
 
-  it "refuses an invisible update write, explicit null included, and allows visible edits" do
-    with_temp_doctype("fvup") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    # refuses an invisible update write, explicit null included, and allows visible edits
+    reset_spec_state
+    with_temp_domain_doctype("fvup") do |db, domain, doctype|
       fields = %({
         "name": {"type": "string"},
         "salary": {"type": "integer", "tags": ["confidential"]}
@@ -392,22 +379,19 @@ describe "RBAC::FieldVisibility" do
 
       # A write into the invisible field refuses (403), value or null.
       denied = Facet::Document::Update.call(db, domain, doctype, doc_id, %({"salary": 5}), ctx)
-      denied.should be_a(Facet::ServiceError)
-      denied.as(Facet::ServiceError).status.should eq(403)
+      expect_service_error(denied, 403)
 
       nulled = Facet::Document::Update.call(db, domain, doctype, doc_id, %({"salary": null}), ctx)
-      nulled.should be_a(Facet::ServiceError)
-      nulled.as(Facet::ServiceError).status.should eq(403)
+      expect_service_error(nulled, 403)
 
       # A visible-only edit passes.
       ok = Facet::Document::Update.call(db, domain, doctype, doc_id, %({"name": "b"}), ctx)
       ok.should be_a(Facet::Document::Update::Result)
     end
-  end
 
-  it "keeps the GET → edit → PUT round trip safe" do
-    with_temp_doctype("fvrt") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    # keeps the GET → edit → PUT round trip safe
+    reset_spec_state
+    with_temp_domain_doctype("fvrt") do |db, domain, doctype|
       fields = %({
         "name": {"type": "string"},
         "salary": {"type": "integer", "tags": ["confidential"]}
@@ -442,13 +426,12 @@ describe "RBAC::FieldVisibility" do
       result = Facet::Document::Update.call(db, domain, doctype, doc_id, patch, ctx)
       result.should be_a(Facet::Document::Update::Result)
     end
-  end
 
-  # ── Pipeline: action / rollback ─────────────────────────────────────
+    # ── Pipeline: action / rollback ─────────────────────────────────────
 
-  it "refuses an action that changes an invisible field and allows a visible-only action" do
-    with_temp_doctype("fvact") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    # refuses an action that changes an invisible field and allows a visible-only action
+    reset_spec_state
+    with_temp_domain_doctype("fvact") do |db, domain, doctype|
       script = <<-LUA
         local export = {}
         function export.create(ctx) end
@@ -479,17 +462,15 @@ describe "RBAC::FieldVisibility" do
       doc_id = doc.projection.id
 
       denied = Facet::Document::Action.call(db, domain, doctype, doc_id, "touch_secret", "{}", ctx)
-      denied.should be_a(Facet::ServiceError)
-      denied.as(Facet::ServiceError).status.should eq(403)
+      expect_service_error(denied, 403)
 
       ok = Facet::Document::Action.call(db, domain, doctype, doc_id, "touch_visible", "{}", ctx)
       ok.should be_a(Facet::Document::Action::Result)
     end
-  end
 
-  it "refuses a rollback that rewinds an invisible value even when the target mutation touched only a visible field" do
-    with_temp_doctype("fvrb") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    # refuses a rollback that rewinds an invisible value even when the target mutation touched only a visible field
+    reset_spec_state
+    with_temp_domain_doctype("fvrb") do |db, domain, doctype|
       fields = %({
         "name": {"type": "string"},
         "salary": {"type": "integer", "tags": ["confidential"]}
@@ -524,14 +505,12 @@ describe "RBAC::FieldVisibility" do
       name_update = history.items.reverse_each.find { |m| m.action == "update" }.should_not be_nil
 
       result = Facet::Audit::Rollback.call(db, name_update.id, ctx)
-      result.should be_a(Facet::ServiceError)
-      result.as(Facet::ServiceError).status.should eq(403)
+      expect_service_error(result, 403)
     end
-  end
 
-  it "allows a rollback with unchanged invisible content and a visible-only actual diff" do
-    with_temp_doctype("fvrb2") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    # allows a rollback with unchanged invisible content and a visible-only actual diff
+    reset_spec_state
+    with_temp_domain_doctype("fvrb2") do |db, domain, doctype|
       fields = %({
         "name": {"type": "string"},
         "salary": {"type": "integer", "tags": ["confidential"]}
@@ -564,11 +543,10 @@ describe "RBAC::FieldVisibility" do
       result = Facet::Audit::Rollback.call(db, first_rename.id, ctx)
       result.should be_a(Facet::Audit::Rollback::Result)
     end
-  end
 
-  it "refuses an action that changes an invisible money member and allows a visible one" do
-    with_temp_doctype("fvmoney") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    # refuses an action that changes an invisible money member and allows a visible one
+    reset_spec_state
+    with_temp_domain_doctype("fvmoney") do |db, domain, doctype|
       script = <<-LUA
         local export = {}
         function export.create(ctx) end
@@ -601,17 +579,15 @@ describe "RBAC::FieldVisibility" do
       doc_id = doc.projection.id
 
       denied = Facet::Document::Action.call(db, domain, doctype, doc_id, "bump_hidden", "{}", ctx)
-      denied.should be_a(Facet::ServiceError)
-      denied.as(Facet::ServiceError).status.should eq(403)
+      expect_service_error(denied, 403)
 
       ok = Facet::Document::Action.call(db, domain, doctype, doc_id, "bump_visible", "{}", ctx)
       ok.should be_a(Facet::Document::Action::Result)
     end
-  end
 
-  it "refuses a rollback that rewinds an invisible money member and allows a visible one" do
-    with_temp_doctype("fvrbs") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    # refuses a rollback that rewinds an invisible money member and allows a visible one
+    reset_spec_state
+    with_temp_domain_doctype("fvrbs") do |db, domain, doctype|
       fields = %({
         "name": {"type": "string"},
         "fee": {"type": "money", "currency": "EUR", "tags": ["confidential"]},
@@ -647,8 +623,7 @@ describe "RBAC::FieldVisibility" do
       rename = history.items.reverse_each.find { |m| m.action == "update" }.should_not be_nil
 
       denied = Facet::Audit::Rollback.call(db, rename.id, ctx)
-      denied.should be_a(Facet::ServiceError)
-      denied.as(Facet::ServiceError).status.should eq(403)
+      expect_service_error(denied, 403)
 
       # The same rewind on the visible money member passes.
       doc2 = Facet::Document::Create.call(db, domain, doctype, content, sys).as(Facet::Document::Create::Result)
@@ -665,13 +640,12 @@ describe "RBAC::FieldVisibility" do
       allowed = Facet::Audit::Rollback.call(db, rename2.id, ctx)
       allowed.should be_a(Facet::Audit::Rollback::Result)
     end
-  end
 
-  # ── Trusted lifecycle writes ────────────────────────────────────────
+    # ── Trusted lifecycle writes ────────────────────────────────────────
 
-  it "lets defaults, computed values, replication, and hooks populate invisible fields" do
-    with_temp_doctype("fvhook") do |db, domain, doctype|
-      ensure_domain(db, domain)
+    # lets defaults, computed values, replication, and hooks populate invisible fields
+    reset_spec_state
+    with_temp_domain_doctype("fvhook") do |db, domain, doctype|
       script = <<-LUA
         local export = {}
         function export.create(ctx) ctx.root.salary = 777 end
@@ -696,8 +670,8 @@ describe "RBAC::FieldVisibility" do
       # hook both populate the invisible one — trusted lifecycle work.
       result = Facet::Document::Create.call(db, domain, doctype, %({"name": "a"}), ctx)
       result.should be_a(Facet::Document::Create::Result)
-      content = result.as(Facet::Document::Create::Result).projection.content
-      content["salary"].as_i.should eq(777)
+      saved_content = result.as(Facet::Document::Create::Result).projection.content
+      saved_content["salary"].as_i.should eq(777)
     end
   end
 end

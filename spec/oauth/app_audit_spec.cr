@@ -82,26 +82,21 @@ def p6_last_login_event(db, event : String, app : String? = nil) : JSON::Any?
   end
 end
 
-describe "App System Phase 6 — audit + observability" do
-  around_each do |example|
-    redis_cleanup
-    Facet::HTTP::AuthHandler.enabled = true
-    Facet::OAuth::OriginCache.reset
-    begin
-      example.run
-    ensure
-      Facet::HTTP::AuthHandler.enabled = false
-      Facet::OAuth::OriginCache.reset
-      redis_cleanup
-    end
+# Re-establishes the group `before_each` and `around_each` contract between
+# inlined scenarios.
+private def reset_app_audit_login_event_scenario! : Nil
+  reset_spec_state
+  Facet::OAuth::OriginCache.reset
+  redis_cleanup
+  with_db do |db|
+    seed_app_iam_doctypes(db)
   end
+end
 
-  before_each do
-    with_db do |db|
-      seed_app_doctypes(db)
-      seed_iam_doctypes(db)
-    end
-  end
+describe "App System Phase 6 — audit + observability", tags: ["db", "redis"] do
+  around_each { |example| with_oauth_http_auth_handler(example) }
+
+  before_each_seed_app_iam
 
   # ── 1. Mutation attribution ─────────────────────────────────────────────
 
@@ -185,7 +180,8 @@ describe "App System Phase 6 — audit + observability" do
   # ── 3. OAuth + Layer-1 denial events ─────────────────────────────────────
 
   describe "app-attributed LoginEvents" do
-    it "writes consent_granted on authorize confirm with the app id" do
+    it "writes consent_granted, refresh_failed and layer1_denied app-attributed LoginEvents" do
+      # writes consent_granted on authorize confirm with the app id
       with_db do |db|
         app_id, client_id = create_test_app(db, "consent-app",
           grants: [oauth_grant("crm.Widget", [oauth_action("create", required: true)])])
@@ -199,9 +195,10 @@ describe "App System Phase 6 — audit + observability" do
         ev.should_not be_nil
         ev.not_nil!["app"].as_s.should eq(app_id)
       end
-    end
 
-    it "writes refresh_failed with app attribution when the app is disabled mid-session" do
+      reset_app_audit_login_event_scenario!
+
+      # writes refresh_failed with app attribution when the app is disabled mid-session
       with_db do |db|
         app_id, client_id = create_test_app(db, "rfail-app",
           grants: [oauth_grant("crm.Widget", [oauth_action("write", required: true)])])
@@ -228,9 +225,10 @@ describe "App System Phase 6 — audit + observability" do
         ev.should_not be_nil
         ev.not_nil!["app"].as_s.should eq(app_id)
       end
-    end
 
-    it "writes layer1_denied when an app-scoped create is refused by the grant" do
+      reset_app_audit_login_event_scenario!
+
+      # writes layer1_denied when an app-scoped create is refused by the grant
       with_db do |db|
         p6_create_doctype(db, "crm", "Secret")
 
@@ -245,17 +243,17 @@ describe "App System Phase 6 — audit + observability" do
         ctx = Facet::RBAC::AuthContext.app_scoped("alice", r, grant, app_id)
 
         result = Facet::Document::Create.call(db, "crm", "Secret", %({"name":"s1"}), ctx)
-        result.should be_a(Facet::ServiceError)
-        result.as(Facet::ServiceError).status.should eq(403)
+        expect_service_error(result, 403)
 
         ev = p6_last_login_event(db, "layer1_denied", app: app_id)
         ev.should_not be_nil
         ev.not_nil!["app"].as_s.should eq(app_id)
         ev.not_nil!["details"].as_s.should contain("create")
       end
-    end
 
-    it "does not write layer1_denied for ordinary browser-session denials" do
+      reset_app_audit_login_event_scenario!
+
+      # does not write layer1_denied for ordinary browser-session denials
       with_db do |db|
         p6_create_doctype(db, "crm", "Locked")
 

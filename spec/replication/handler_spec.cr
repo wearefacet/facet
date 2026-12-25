@@ -61,21 +61,9 @@ def employee_full_name(db, employee_id) : JSON::Any?
 end
 
 # Builds a synthetic Message for a source doctype event.
-def source_message(domain, doc_type, event_name, source_id, *, reentrant = false) : Facet::Event::Message
-  headers = {
-    "domain"   => JSON::Any.new(domain),
-    "doc_type" => JSON::Any.new(doc_type),
-    "event"    => JSON::Any.new(event_name),
-  }
-  headers["reentrant"] = JSON::Any.new(true) if reentrant
-  Facet::Event::Message.new(
-    content: JSON::Any.new({"id" => JSON::Any.new(source_id)}),
-    headers: headers,
-  )
-end
 
 module Facet::Replication
-  describe Handler do
+  describe Handler, tags: "db" do
     # ── Async propagation (plan tests 5 & 6) ───────────────────────────
 
     it "updates consumer replica when source field changes" do
@@ -92,7 +80,7 @@ module Facet::Replication
           diff_json: %({"set": [{"path": ["full_name"], "value": "Alicia Liddell"}]}),
         )
 
-        handler.call(source_message("identity", "Person", "updated", person_id))
+        handler.call(event_source_message("identity", "Person", "updated", person_id))
 
         employee_full_name(db, employee_id).try(&.as_s).should eq("Alicia Liddell")
       end
@@ -112,7 +100,7 @@ module Facet::Replication
           diff_json: %({"set": [{"path": ["email"], "value": "alice@new.example"}]}),
         )
 
-        handler.call(source_message("identity", "Person", "updated", person_id))
+        handler.call(event_source_message("identity", "Person", "updated", person_id))
 
         # Replica is unchanged — empty-diff suppression / pre-check kicked in.
         employee_full_name(db, employee_id).try(&.as_s).should eq("Alice Liddell")
@@ -130,7 +118,7 @@ module Facet::Replication
         handler = Handler.new(registry)
 
         Facet::Mutation::Client.delete(db, "identity", "Person", person_id)
-        handler.call(source_message("identity", "Person", "deleted", person_id))
+        handler.call(event_source_message("identity", "Person", "deleted", person_id))
 
         content = Facet::Mutation::Client.fetch_content(db, "hr", "Employee", employee_id).as_h
         content["person_full_name"]?.try(&.as_s).should eq("Alice Liddell")
@@ -147,7 +135,7 @@ module Facet::Replication
         handler = Handler.new(registry)
 
         Facet::Mutation::Client.delete(db, "identity", "Person", person_id)
-        handler.call(source_message("identity", "Person", "deleted", person_id))
+        handler.call(event_source_message("identity", "Person", "deleted", person_id))
 
         content = Facet::Mutation::Client.fetch_content(db, "hr", "Employee", employee_id).as_h
         # Replica field is unset via a partial-patch body `{"<replica_field>": null}`
@@ -186,7 +174,7 @@ module Facet::Replication
           db, "identity", "Person", person_id,
           diff_json: %({"set": [{"path": ["full_name"], "value": "Alicia Liddell"}]}),
         )
-        handler.call(source_message("identity", "Person", "updated", person_id))
+        handler.call(event_source_message("identity", "Person", "updated", person_id))
 
         # Replica was never populated.
         employee_full_name(db, employee_id).should be_nil
@@ -211,7 +199,7 @@ module Facet::Replication
           diff_json: %({"set": [{"path": ["full_name"], "value": "Alicia Liddell"}]}),
         )
 
-        handler.call(source_message("identity", "Person", "updated", person_id, reentrant: true))
+        handler.call(event_source_message("identity", "Person", "updated", person_id, reentrant: true))
 
         # Consumer untouched.
         employee_full_name(db, employee_id).try(&.as_s).should eq("Alice Liddell")
@@ -238,7 +226,7 @@ module Facet::Replication
           employee_id,
           as: Int64
         )
-        handler.call(source_message("identity", "Person", "updated", person_id))
+        handler.call(event_source_message("identity", "Person", "updated", person_id))
         after_count = db.query_one(
           "SELECT count(*) FROM mutations WHERE doc_id = $1",
           employee_id,
@@ -339,7 +327,7 @@ module Facet::Replication
         employee_id = create_employee(db, person_id)
 
         # Replicate: source avatar → consumer person_avatar.
-        handler.call(source_message("identity", "Person", "updated", person_id))
+        handler.call(event_source_message("identity", "Person", "updated", person_id))
 
         # The consumer's replicated file field holds the artifact id.
         content = Facet::Mutation::Client.fetch_content(db, "hr", "Employee", employee_id).as_h

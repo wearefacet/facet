@@ -32,15 +32,6 @@ private def restore_http_create_doctype(db, doctype : String, scopes_json = "{}"
   result.should be_a(Facet::Document::Create::Result)
 end
 
-private def restore_http_role(db, role_id : String, permissions_json : String) : Facet::RBAC::AuthContext
-  content = %({"name": "#{role_id}", "visible_tags": ["default"], "permissions": [#{permissions_json}]})
-  Facet::Mutation::Client.create(db, "iam", "Role", doc_id: role_id, content: content, actioner_id: "system")
-  role = Facet::RBAC::ActiveRole.from_projection_content(
-    Facet::Mutation::Client.fetch_content(db, "iam", "Role", role_id)
-  )
-  Facet::RBAC::AuthContext.authenticated(role_id, role)
-end
-
 private def restore_http_post_restore(
   domain : String,
   doctype : String,
@@ -87,7 +78,7 @@ private def restore_http_create_relation_doctypes(db) : Nil
   end
 end
 
-describe "Document restore HTTP endpoint" do
+describe "Document restore HTTP endpoint", tags: "db" do
   before_each do
     with_db do |db|
       restore_http_create_doctype(db, "Task")
@@ -140,7 +131,7 @@ describe "Document restore HTTP endpoint" do
 
   it "returns 403 when the caller may not update the document" do
     auth = with_db do |db|
-      restore_http_role(db, "restore_viewer_role", %({"action": "read", "on": "trash.Task"}))
+      restore_role_context(db, "restore_viewer_role", %({"action": "read", "on": "trash.Task"}))
     end
     doc_id = create_doc_id_http("trash", "Task", %({"name": "owned", "department": "eng"}))
     delete_document_http("trash", "Task", doc_id)
@@ -169,7 +160,7 @@ describe "Document restore HTTP endpoint" do
     delete_document_http("trash", "RestoreChild", child_id)
 
     ancestor_denied = with_db do |db|
-      restore_http_role(db, "restore_child_no_parent", %({"action": "update", "on": "trash.RestoreChild"}))
+      restore_role_context(db, "restore_child_no_parent", %({"action": "update", "on": "trash.RestoreChild"}))
     end
     denied_ancestor = restore_http_post_restore("trash", "RestoreChild", child_id, ancestor_denied)
     assert_http_status(denied_ancestor, 404)
@@ -181,7 +172,7 @@ describe "Document restore HTTP endpoint" do
       )
     end
     parent_reader = with_db do |db|
-      restore_http_role(db, "restore_child_parent_read",
+      restore_role_context(db, "restore_child_parent_read",
         %({"action": "update", "on": "trash.RestoreChild"}, {"action": "read", "on": "trash.RestoreParent"}))
     end
     wrong_parent = restore_http_post_restore("trash", "RestoreChild", child_id, parent_reader)
@@ -194,7 +185,7 @@ describe "Document restore HTTP endpoint" do
   end
 end
 
-describe "Trash listing (?deleted=true)" do
+describe "Trash listing (?deleted=true)", tags: "db" do
   before_each do
     with_db do |db|
       restore_http_create_doctype(
@@ -231,7 +222,7 @@ describe "Trash listing (?deleted=true)" do
     delete_document_http("trash", "Project", mkt)
 
     auth = with_db do |db|
-      restore_http_role(
+      restore_role_context(
         db, "scoped_reader_role",
         %({"action": "read", "on": "trash.Project", "scope": "$engineering"}),
       )

@@ -23,7 +23,8 @@ end
 # - Sad paths: context/removed-line mismatches raise at apply time.
 describe Facet::Mutation::JsonDiff do
   describe "patch emission" do
-    it "emits a plain value for short string changes" do
+    it "emits plain values or hunks depending on string length and patch size" do
+      # emits a plain value for short string changes
       old = JSON.parse(%({"name": "Alice"}))
       new = JSON.parse(%({"name": "Bob"}))
       result = Facet::Mutation::JsonDiff.diff(old, new)
@@ -31,9 +32,8 @@ describe Facet::Mutation::JsonDiff do
       entry = result.set.first
       entry.patch.should be_nil
       entry.value.should eq "Bob"
-    end
 
-    it "emits a plain value when the new string is below the threshold" do
+      # emits a plain value when the new string is below the threshold
       # Old is long, new is short — the new value is what would be stored.
       long_old = "x" * 300
       short_new = "tiny"
@@ -42,9 +42,8 @@ describe Facet::Mutation::JsonDiff do
       entry = result.set.first
       entry.patch.should be_nil
       entry.value.should eq short_new
-    end
 
-    it "emits a patch for a small edit in a long string" do
+      # emits a patch for a small edit in a long string
       old_str = build_long_string(50)
       new_str = old_str.gsub("line 25", "line 25 (edited)")
 
@@ -56,9 +55,8 @@ describe Facet::Mutation::JsonDiff do
 
       # Applying the patch to the old string yields the new string.
       Facet::Mutation::JsonDiff.apply_patch(old_str, entry.patch.not_nil!).should eq(new_str)
-    end
 
-    it "falls back to a full value when the patch is larger than the value" do
+      # falls back to a full value when the patch is larger than the value
       # Construct a case where almost every line changes — the patch
       # would be roughly the same size as the new value, so emit value.
       old_str = (1..40).map { |i| "old line #{i}\n" }.join
@@ -70,9 +68,8 @@ describe Facet::Mutation::JsonDiff do
       # When the patch is not smaller, we should get a plain value.
       entry.value.should eq new_str
       entry.patch.should be_nil
-    end
 
-    it "includes context lines around changes" do
+      # includes context lines around changes
       old_str = build_long_string(50)
       new_str = old_str.gsub("line 25", "line 25 (edited)")
 
@@ -84,9 +81,8 @@ describe Facet::Mutation::JsonDiff do
       hunk.lines.count(&.starts_with?(' ')).should eq 6
       hunk.lines.count(&.starts_with?('-')).should eq 1
       hunk.lines.count(&.starts_with?('+')).should eq 1
-    end
 
-    it "merges nearby changes into a single hunk" do
+      # merges nearby changes into a single hunk
       old_str = build_long_string(60)
       # Two edits 2 lines apart — gap is < 2*CONTEXT_LINES+1, so they merge.
       new_str = old_str
@@ -97,9 +93,8 @@ describe Facet::Mutation::JsonDiff do
       result.set.first.patch.not_nil!.hunks.size.should eq 1
 
       Facet::Mutation::JsonDiff.apply_patch(old_str, result.set.first.patch.not_nil!).should eq(new_str)
-    end
 
-    it "splits distant changes into separate hunks" do
+      # splits distant changes into separate hunks
       old_str = build_long_string(80)
       # Two edits more than 2*CONTEXT_LINES+1 = 7 lines apart.
       new_str = old_str
@@ -114,7 +109,8 @@ describe Facet::Mutation::JsonDiff do
   end
 
   describe "no-newline-at-end" do
-    it "patches when the old text has no trailing newline" do
+    it "patches when the old text has no trailing newline or the edit adds one" do
+      # patches when the old text has no trailing newline
       old_str = (1..60).map { |i| "line #{i}" }.join('\n') # No trailing newline
       new_str = old_str.gsub("line 30", "line 30 (edited)")
 
@@ -123,9 +119,8 @@ describe Facet::Mutation::JsonDiff do
 
       entry.patch.should_not be_nil
       Facet::Mutation::JsonDiff.apply_patch(old_str, entry.patch.not_nil!).should eq(new_str)
-    end
 
-    it "patches when the edit introduces a trailing newline" do
+      # patches when the edit introduces a trailing newline
       old_str = (1..60).map { |i| "line #{i}" }.join('\n')
       new_str = old_str + '\n' # Add trailing newline
 
@@ -157,7 +152,8 @@ describe Facet::Mutation::JsonDiff do
   end
 
   describe ".apply_patch sad paths" do
-    it "raises on a context line mismatch" do
+    it "raises on a context mismatch, an invalid marker or a hunk beyond the old text" do
+      # raises on a context line mismatch
       old_str = build_long_string(50)
       new_str = old_str.gsub("line 25", "line 25 (edited)")
       result = Facet::Mutation::JsonDiff.diff(JSON.parse(%({"body": #{old_str.inspect}})), JSON.parse(%({"body": #{new_str.inspect}})))
@@ -169,9 +165,8 @@ describe Facet::Mutation::JsonDiff do
       expect_raises(ArgumentError, /context mismatch/i) do
         Facet::Mutation::JsonDiff.apply_patch(wrong_str, patch)
       end
-    end
 
-    it "raises on an invalid line marker" do
+      # raises on an invalid line marker
       patch = Facet::Mutation::JsonDiff::Patch.new([
         Facet::Mutation::JsonDiff::Hunk.new(
           old_start: 1, old_count: 1, new_start: 1, new_count: 1,
@@ -181,9 +176,8 @@ describe Facet::Mutation::JsonDiff do
       expect_raises(ArgumentError, /invalid patch line marker/i) do
         Facet::Mutation::JsonDiff.apply_patch("hello\n", patch)
       end
-    end
 
-    it "raises when a hunk extends past the end of the old text" do
+      # raises when a hunk extends past the end of the old text
       patch = Facet::Mutation::JsonDiff::Patch.new([
         Facet::Mutation::JsonDiff::Hunk.new(
           old_start: 5, old_count: 1, new_start: 5, new_count: 1,
@@ -197,7 +191,8 @@ describe Facet::Mutation::JsonDiff do
   end
 
   describe ".invert" do
-    it "restores the original string: apply_patch(apply_patch(s, p), invert(p)) == s" do
+    it "restores the original string, swaps markers and counts, and holds for random inputs" do
+      # restores the original string: apply_patch(apply_patch(s, p), invert(p)) == s
       old_str = build_long_string(50)
       new_str = old_str.gsub("line 25", "line 25 (edited)")
 
@@ -206,9 +201,8 @@ describe Facet::Mutation::JsonDiff do
 
       inverted = Facet::Mutation::JsonDiff.invert(patch)
       Facet::Mutation::JsonDiff.apply_patch(new_str, inverted).should eq(old_str)
-    end
 
-    it "restores the original for a multi-hunk patch" do
+      # restores the original for a multi-hunk patch
       old_str = build_long_string(120)
       new_str = old_str.gsub("line 10", "line ten").gsub("line 60", "line sixty").gsub("line 110", "line one-ten")
 
@@ -218,9 +212,8 @@ describe Facet::Mutation::JsonDiff do
 
       inverted = Facet::Mutation::JsonDiff.invert(patch)
       Facet::Mutation::JsonDiff.apply_patch(new_str, inverted).should eq(old_str)
-    end
 
-    it "swaps markers and counts, keeps context lines" do
+      # swaps markers and counts, keeps context lines
       patch = Facet::Mutation::JsonDiff::Patch.new([
         Facet::Mutation::JsonDiff::Hunk.new(
           old_start: 10, old_count: 3, new_start: 10, new_count: 4,
@@ -235,9 +228,8 @@ describe Facet::Mutation::JsonDiff do
       hunk.new_start.should eq(10)
       hunk.new_count.should eq(3)
       hunk.lines.should eq([" ctx\n", "+old\n", "-new\n", "-added\n", " ctx2\n"])
-    end
 
-    it "inverts a pure insertion to a pure deletion (position conventions kept)" do
+      # inverts a pure insertion to a pure deletion (position conventions kept)
       old_str = build_long_string(50)
       # Insert lines in the middle: a hunk with old_count == 0.
       new_str = old_str.gsub("line 25\n", "inserted A\ninserted B\nline 25\n")
@@ -248,9 +240,8 @@ describe Facet::Mutation::JsonDiff do
 
       inverted = Facet::Mutation::JsonDiff.invert(patch)
       Facet::Mutation::JsonDiff.apply_patch(new_str, inverted).should eq(old_str)
-    end
 
-    it "inverts a patch whose final line has no trailing newline" do
+      # inverts a patch whose final line has no trailing newline
       old_str = (1..60).map { |i| "line #{i}" }.join('\n') # no trailing newline
       new_str = old_str.gsub("line 30", "line 30 (edited)")
 
@@ -259,9 +250,8 @@ describe Facet::Mutation::JsonDiff do
 
       inverted = Facet::Mutation::JsonDiff.invert(patch)
       Facet::Mutation::JsonDiff.apply_patch(new_str, inverted).should eq(old_str)
-    end
 
-    it "satisfies the inversion property for random strings and edits" do
+      # satisfies the inversion property for random strings and edits
       random = Random.new(20260929)
       25.times do
         base = String.build do |io|
@@ -273,12 +263,12 @@ describe Facet::Mutation::JsonDiff do
           JSON.parse(%({"body": #{base.inspect}})),
           JSON.parse(%({"body": #{edited.inspect}}))
         )
-        patch = result.set.first.patch
-        next if patch.nil? # below threshold or not smaller — literal entry
+        patch6 = result.set.first.patch
+        next if patch6.nil? # below threshold or not smaller — literal entry
 
-        inverted = Facet::Mutation::JsonDiff.invert(patch)
+        inverted = Facet::Mutation::JsonDiff.invert(patch6)
         Facet::Mutation::JsonDiff.apply_patch(
-          Facet::Mutation::JsonDiff.apply_patch(base, patch), inverted
+          Facet::Mutation::JsonDiff.apply_patch(base, patch6), inverted
         ).should eq(base)
       end
     end

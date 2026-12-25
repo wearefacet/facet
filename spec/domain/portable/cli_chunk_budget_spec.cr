@@ -6,21 +6,8 @@ require "json"
 
 require "../../../src/domain/portable/cli"
 
-private def run_chunk_cli_child(args : Array(String)) : {Int32, String}
-  stdout_io = IO::Memory.new
-  stderr_io = IO::Memory.new
-  status = Process.run(
-    Process.executable_path.not_nil!,
-    ["--example", ".run_import"],
-    env: {"FACET_CLI_CHUNK_ARGS" => args.to_json},
-    output: stdout_io,
-    error: stderr_io,
-  )
-  {status.exit_code, stderr_io.to_s}
-end
-
 if child_args = ENV["FACET_CLI_CHUNK_ARGS"]?
-  exit Facet::Domain::Portable::CLI.run_import(Array(String).from_json(child_args))
+  exit_spec_child(Facet::Domain::Portable::CLI.run_import(Array(String).from_json(child_args)))
 end
 
 describe "portable CLI chunk budgets" do
@@ -35,7 +22,7 @@ describe "portable CLI chunk budgets" do
     ]
 
     cases.each do |args, message|
-      code, stderr = run_chunk_cli_child(args)
+      code, _stdout, stderr = run_spec_child(".run_import", {"FACET_CLI_CHUNK_ARGS" => args.to_json})
       code.should eq(1), "args=#{args} stderr=#{stderr}"
       stderr.should contain(message)
       stderr.should_not contain("Unhandled exception")

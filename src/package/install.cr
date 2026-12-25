@@ -11,6 +11,7 @@ require "./records"
 require "../database"
 require "../error"
 require "../rbac"
+require "../iam/roles"
 require "../util/projections"
 require "../util/script_helpers"
 require "../document/create"
@@ -123,6 +124,7 @@ module Facet
         verify_template_names(db, envelope).try { |err| return err }
         verify_roles(envelope, roles).try { |err| return err }
         verify_role_levels(envelope, roles, caller).try { |err| return err }
+        verify_anonymous_writes(envelope, roles, caller).try { |err| return err }
 
         map = resolve_map(envelope, into)
         Plan.new(
@@ -148,6 +150,7 @@ module Facet
         verify_template_names(db, envelope).try { |err| return err }
         verify_roles(envelope, roles).try { |err| return err }
         verify_role_levels(envelope, roles, caller).try { |err| return err }
+        verify_anonymous_writes(envelope, roles, caller).try { |err| return err }
 
         map = resolve_map(envelope, into)
         manifest = envelope.manifest
@@ -380,6 +383,32 @@ module Facet
           return Facet::ServiceError.new(403,
             "Role authority refused this write: package role '#{role.name}' " \
             "(level #{level}) is above the caller level (#{caller_level})")
+        end
+        nil
+      end
+
+      # The anonymous role stays above any caller below the top authority
+      # level. Package suggested roles and seed rows are written under the
+      # System actor, so the caller preflight enforces the same gate
+      # `RoleAuthority` applies to a hand-written write: a package cannot
+      # mint `iam.Roles.anonymous` for a lower caller.
+      private def self.verify_anonymous_writes(envelope : Archive::Envelope, roles : Array(String), caller : RBAC::AuthContext?) : Facet::ServiceError?
+        return nil if caller.nil?
+        return nil if caller.system? || caller.preview?
+
+        envelope.roles.each do |role|
+          next unless roles.includes?(role.name)
+          next unless role.name == IAM::ANONYMOUS_ROLE_NAME || IAM.anonymous_role_content?(role.content)
+          if err = RBAC::RoleAuthority.anonymous_write_denial(caller)
+            return err
+          end
+        end
+
+        envelope.seed.each_row do |source_qualified, doc|
+          next unless IAM.anonymous_role_row?(source_qualified, doc.id, doc.entry.content)
+          if err = RBAC::RoleAuthority.anonymous_write_denial(caller)
+            return err
+          end
         end
         nil
       end

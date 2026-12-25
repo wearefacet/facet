@@ -49,7 +49,7 @@ stays off until an admin configures one.
 |---|---|---|
 | `name` | string, required, `unique: true` | URL segment in `/auth/oidc/{name}`. Lua: `[a-z0-9-]+`; immutable after create (the update hook rejects `patch.name`). The create hook refuses a name a tombstoned provider still holds — accounts keep links under the name, and a re-creation against a different issuer would re-authenticate them. |
 | `label` | string | Display name. Create hook defaults it to `name`. |
-| `issuer` | string, required | Lua via `util.valid_issuer_url`: absolute https URL, or plain http on a loopback host (`localhost`, `*.localhost`, `127.0.0.1`, `::1`) — the dev/e2e mock-IdP carve-out (B-329). |
+| `issuer` | string, required | Lua via `util.valid_issuer_url`: an absolute https URL with no query or fragment. |
 | `client_id` | string, required | OIDC client id at the IdP. |
 | `client_secret` | `secret`, mode `sealed`, required | Top-level field. Staged through `POST /Api/secrets/stage`, adopted in the mutation; content carries only the marker. Revealed once per token exchange (`Secrets.reveal` against `iam.OIDCProvider.{id}`); never in `search` or `display_name`. A missing or unreadable slot denies the login (fail closed). |
 | `domains` | array of string | Email-domain allowlist. Lua: lowercase, non-empty entries. Empty = link-based login only, so it cannot be combined with `auto_provision`. |
@@ -90,12 +90,10 @@ malformed provider answers `422` at save time:
 
 - `name` must match `[a-z0-9-]+` (it appears in URLs) and must be unique
   among live rows **and** tombstones.
-- `issuer` must be an absolute https URL with a host, or plain `http` on a
-  loopback host (`localhost`, `*.localhost`, `127.0.0.1`, `::1`) —
-  `util.valid_issuer_url`. The loopback carve-out is a save-time shape
-  rule only (B-329); the runtime destination gate still requires every
-  discovery, JWKS, and token fetch to use `https` and resolve to a public
-  address. The gate does not consult `webhook.allowed_hosts`.
+- `issuer` must be an absolute https URL with a host and no query or
+  fragment — `util.valid_issuer_url`. The runtime destination gate requires
+  every discovery, JWKS, and token fetch to use `https` and resolve to a
+  public address; it does not consult `webhook.allowed_hosts`.
 - `domains` / `scopes` entries must be non-empty strings; domains
   lowercase at write time.
 - `auto_provision` with an empty `domains` list is refused. The email

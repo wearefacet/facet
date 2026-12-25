@@ -5,15 +5,13 @@ require "../spec_helper"
 require "../../src/http/nested_path_resolver"
 
 describe Facet::HTTP::NestedPathResolver do
-  describe ".resolve" do
+  describe ".resolve", tags: "db" do
     it "returns Error for empty rest segments" do
       with_db do |db|
         result = Facet::HTTP::NestedPathResolver.resolve(
           db, "hr", "Employee", "e1", [] of String
         )
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(400)
+        expect_service_error(result, 400)
       end
     end
   end

@@ -83,20 +83,9 @@ A new scenario file **must** be listed in `scenarios.txt` — the config guard f
 
 ## OIDC mock issuer recipe
 
-An OIDC scenario needs a mock identity provider (IdP) in the stack. The backend checks the `issuer` URL when you save the provider document: it accepts an absolute `https` URL, or plain `http` on a loopback host only — `localhost`, `127.0.0.1`, `::1`, `*.localhost` (`src/util/redirect_uri.cr`; see [`doc/backend/oidc.md`](../doc/backend/oidc.md)). A `<name>.localhost` name is a loopback name (RFC 6761), so plain `http` stays on the machine.
+The OIDC destination gate requires every discovery, JWKS, and token fetch to use `https` and resolve the host to a public address. Loopback, private, link-local, and unresolved hosts are refused at runtime, and the gate does not consult `webhook.allowed_hosts` (`src/iam/oidc/discovery.cr`, `src/webhook/target_check.cr`). The provider `issuer` field applies the same shape rule at save time — an absolute `https` URL with a host and no query or fragment (`util.valid_issuer_url`; see [`doc/backend/oidc.md`](../doc/backend/oidc.md)).
 
-A bare service name such as `keycloak` fails the check with 422. The refusal is deliberate: the backend fetches the IdP discovery document server-side, and plain `http` to a non-loopback host can let credentials leave the machine. Do not widen the rule. Give the mock a `<name>.localhost` name, and put a network alias on the service so the stack network resolves the name to the mock's container — the pattern Caddy uses for the dev vhosts:
-
-```yaml
-  keycloak:
-    image: <mock-idp-image>
-    networks:
-      default:
-        aliases:
-          - keycloak.localhost
-```
-
-Create the provider with issuer `http://keycloak.localhost:8080`. The port is the mock's container port — nothing is published to the host.
+A plain-`http` or loopback mock IdP (for example `http://keycloak.localhost:8080` on the stack network) cannot be used: the save hook rejects it with 422, and the destination gate rejects the private address even if it saved. An OIDC scenario therefore needs a mock IdP reachable over `https` at a host that resolves to a public address (for example a public tunnel or a remote test IdP). The stack network alone cannot serve it.
 
 ## What to read next
 

@@ -6,7 +6,8 @@ require "json"
 
 describe Facet::Event::InProcessManager do
   describe "fanout publication" do
-    it "stores the event on both the resource channel and the fanout channel" do
+    it "publishes to resource and fanout channels with the expected format" do
+      # stores the event on both the resource channel and the fanout channel
       manager = Facet::Event::InProcessManager.new
 
       manager.publish_resource_event(
@@ -29,9 +30,8 @@ describe Facet::Event::InProcessManager do
 
       fanout_events[0].content["name"].should eq(::JSON::Any.new("Alice"))
       fanout_events[0].headers["event"]?.try(&.as_s).should eq("hired")
-    end
 
-    it "uses the correct fanout channel format per domain and resource_id" do
+      # uses the correct fanout channel format per domain and resource_id
       manager = Facet::Event::InProcessManager.new
 
       manager.publish_resource_event(
@@ -45,9 +45,8 @@ describe Facet::Event::InProcessManager do
       fanout_events = manager.events_for("fanout:finance.Invoice:inv-456")
       fanout_events.size.should eq(1)
       fanout_events[0].content["amount"].should eq(::JSON::Any.new(500_i64))
-    end
 
-    it "handles resource_type without colon separator" do
+      # handles resource_type without colon separator
       manager = Facet::Event::InProcessManager.new
 
       manager.publish_resource_event(

@@ -166,6 +166,50 @@ module Facet
         meta_h.has_key?("migration_error") && meta_h["migration_error"]?.try(&.as_s?) != nil
       end
 
+      # Returns a copy of `meta` without the `migration_error` marker. Shared
+      # by the operator-retry and ahead-migration passes.
+      def self.strip_marker(meta : JSON::Any) : JSON::Any
+        h = meta.as_h?
+        return meta if h.nil?
+
+        new_h = h.dup
+        new_h.delete("migration_error")
+        JSON::Any.new(new_h)
+      end
+
+      # Locks one live projection row `FOR UPDATE` and returns it, or nil
+      # when the row is gone (or soft-deleted). The caller runs inside one
+      # transaction — the lock holds until commit. Shared by the
+      # ahead-migration and retry passes.
+      def self.lock_projection(
+        txn : DB::Connection,
+        domain : String,
+        doc_type : String,
+        id : String,
+      ) : Mutation::Client::Projection?
+        locked = txn.query_one?(
+          "SELECT id FROM projections WHERE domain = $1 AND doc_type = $2 AND id = $3 AND deleted_at IS NULL FOR UPDATE",
+          domain, doc_type, id,
+          as: String,
+        )
+        return nil if locked.nil?
+        Mutation::Client.fetch_projection(txn, domain, doc_type, id)
+      end
+
+      # Runs `Document::Migrate.call` and maps its result to the job outcome
+      # symbol: `:migrated` on success, `:failed` on a `ServiceError`.
+      def self.run_outcome(
+        txn : DB::Connection,
+        definition : Doctype::DoctypeDefinition,
+        projection : Mutation::Client::Projection,
+      ) : Symbol
+        result = call(txn, definition, projection)
+        case result
+        in Document::Migrate::Result then :migrated
+        in Facet::ServiceError       then :failed
+        end
+      end
+
       # Extracts the schema_version from a projection's meta.
       # Defaults to 1 if not present.
       private def self.extract_schema_version(projection : Mutation::Client::Projection) : Int32
