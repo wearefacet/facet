@@ -90,13 +90,17 @@ module Facet
         normalized = email.strip.downcase
         account = Helpers.find_account_by_email(db, normalized)
         if account.nil?
+          # Burn one dummy bcrypt comparison so an unknown email costs the
+          # same time as a wrong password — no timing oracle for account
+          # existence.
+          Secrets.burn_dummy_verify(password)
           return Facet::ServiceError.new(401, "Invalid credentials")
         end
 
         account_id = account[:id]
 
-        # 2. Pre-auth checks (lockout, account status, attempt thresholds)
-        pre_result = pre_auth_checks(db, account_id, account[:status], account[:service_account], ip)
+        # 2. Pre-auth checks (lockout and attempt thresholds)
+        pre_result = pre_auth_checks(db, account_id, ip)
         return pre_result if pre_result.is_a?(Facet::ServiceError)
 
         # 3. Verify password against the `password` slot. The returned
@@ -121,6 +125,16 @@ module Facet
           end
           return Facet::ServiceError.new(401, "Invalid credentials",
             meta: {"remaining_attempts" => remaining.to_s})
+        end
+
+        # 3-bis. Status and service-account gates run AFTER verification so
+        # an unauthenticated probe cannot distinguish a disabled, suspended,
+        # or service account from a wrong password.
+        if account[:status] != "active" && account[:status] != "pending"
+          return Facet::ServiceError.new(403, "Account is #{account[:status]}")
+        end
+        if account[:service_account]
+          return Facet::ServiceError.new(403, "Service accounts cannot use password login")
         end
 
         LoginThrottle.reset_pwd_attempts(account_id, ip)
@@ -234,23 +248,12 @@ module Facet
         nil
       end
 
-      # Checks lockout, account status, and attempt thresholds before password verification.
-      # A service account cannot log in with email + password — it is a
-      # machine identity that authenticates through API keys instead.
-      private def self.pre_auth_checks(db : DB::Connection, account_id : String, status : String, service_account : Bool, ip : String?) : Facet::ServiceError?
+      # Checks lockout and attempt thresholds before password verification.
+      # Account status and service-account gates run after verification (see
+      # `call`) so they cannot act as an unauthenticated enumeration oracle.
+      private def self.pre_auth_checks(db : DB::Connection, account_id : String, ip : String?) : Facet::ServiceError?
         if LoginThrottle.locked_out?(account_id)
           return Facet::ServiceError.new(429, "Too many attempts. Try again later.")
-        end
-
-        # `pending` is password-login-only: an invited account may complete
-        # its bootstrap through the login pipeline, but no app token or API
-        # key liveness check accepts it.
-        if status != "active" && status != "pending"
-          return Facet::ServiceError.new(403, "Account is #{status}")
-        end
-
-        if service_account
-          return Facet::ServiceError.new(403, "Service accounts cannot use password login")
         end
 
         check_attempt_thresholds(db, account_id, ip)
