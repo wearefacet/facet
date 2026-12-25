@@ -89,7 +89,7 @@
 		secret: string;
 		otpauthUri: string;
 		account: string;
-		confirmation: MfaConfirmation;
+		confirmation?: MfaConfirmation;
 		done: boolean;
 		backupCodes: string[];
 	} | null>(null);
@@ -187,15 +187,38 @@
 		try {
 			const me = await getMfaState();
 			if (shouldPromptEnrollment(me)) {
-				loading = false;
-				mfaConfirmAccount = me.email;
-				step = 'mfa_confirm';
+				await beginEnrollment(me.email);
 				return;
 			}
 		} catch {
 			/* interstitial is best-effort */
 		}
 		await finish();
+	}
+
+	/** Starts `preferred`-mode enrollment. The login just minted the session,
+	 * so the backend accepts it as the recent confirmation and no password
+	 * prompt is needed. A backend that still asks for one (a session past the
+	 * fresh window) falls back to the confirm screen. */
+	async function beginEnrollment(account: string): Promise<void> {
+		loading = true;
+		error = null;
+		try {
+			const setup = await mfaSetup(undefined, account);
+			prompt = {
+				secret: setup.secret,
+				otpauthUri: setup.otpauthUri,
+				account,
+				done: false,
+				backupCodes: []
+			};
+			loading = false;
+			step = 'mfa_interstitial';
+		} catch {
+			mfaConfirmAccount = account;
+			loading = false;
+			step = 'mfa_confirm';
+		}
 	}
 
 	/** F05-07 — drops the persisted enroll context and its TTL mirror. */

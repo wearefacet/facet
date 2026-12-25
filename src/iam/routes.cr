@@ -41,6 +41,14 @@ module Facet
       CONFIRM_PASSWORD_FIELDS = ["password", "current_password", "old_password", "confirm_password"]
       CONFIRM_MFA_FIELDS      = ["mfa_code", "current_code", "totp_code", "otp", "confirmation_code", "backup_code"]
 
+      # A browser session minted within this window counts as a recent
+      # authentication for the MFA management routes: the login that minted
+      # it proved the password. `setup` and `verify` accept such a session in
+      # place of a password or MFA confirmation, so the `preferred`-mode
+      # enrollment prompt right after a login does not ask for the password
+      # again. Matches the enroll-token TTL (`EnrollToken::ENROLL_TTL`).
+      MFA_FRESH_SESSION_WINDOW_S = 300
+
       # Registers all IAM routes on the Kemal router. Grouped by concern —
       # one private method per group, each holding only the route
       # declarations. Each route block calls one `handle_*` method that
@@ -953,7 +961,8 @@ module Facet
         account_id = Facet::HTTP::Helpers.require_browser_session_account(env) || return
 
         parsed = Facet::HTTP::Helpers.parse_json_object(env, body) || return
-        return unless confirm_mfa_management(env, parsed, account_id, allow_code: true)
+        return unless fresh_browser_session?(env, account_id) ||
+                      confirm_mfa_management(env, parsed, account_id, allow_code: true)
         account_name = parsed["account"]?.try(&.as_s?) || account_id
 
         result = Database.with_db do |db|
@@ -976,7 +985,8 @@ module Facet
 
         parsed = Facet::HTTP::Helpers.parse_json_object(env, body) || return
         code = require_field(env, parsed, "code") || return
-        return unless confirm_mfa_management(env, parsed, account_id, allow_code: false)
+        return unless fresh_browser_session?(env, account_id) ||
+                      confirm_mfa_management(env, parsed, account_id, allow_code: false)
 
         result = Database.with_db do |db|
           Facet::IAM::MFA.verify(db, account_id, code)
@@ -1595,6 +1605,31 @@ module Facet
           return false
         end
         true
+      end
+
+      # True when the caller's browser session was minted within
+      # `MFA_FRESH_SESSION_WINDOW_S`. A just-created session is itself a
+      # recent authentication — the login that minted it proved the password
+      # — so `setup` and `verify` accept it in place of a password or MFA
+      # confirmation. A session past the window still needs the confirmation.
+      # `disable` never uses this: it targets another account.
+      private def self.fresh_browser_session?(env, account_id : String) : Bool
+        session_id = extract_session_id(env)
+        session = session_id.try { |sid| Facet::IAM::RedisSession.load(sid) }
+        return false if session.nil? || session.account_id != account_id
+
+        created_at = parse_session_time(session.created_at)
+        return false if created_at.nil?
+
+        Time.utc - created_at <= MFA_FRESH_SESSION_WINDOW_S.seconds
+      end
+
+      # Parses a session timestamp; `nil` for an empty or malformed value.
+      private def self.parse_session_time(raw : String) : Time?
+        return nil if raw.empty?
+        Time.parse_rfc3339(raw)
+      rescue
+        nil
       end
 
       # Extracts the caller identity for the profile reads. The verified auth

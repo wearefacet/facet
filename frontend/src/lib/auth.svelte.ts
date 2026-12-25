@@ -339,12 +339,14 @@ export async function getMfaState(): Promise<MeMfaState> {
  * `preferred`-mode prompt): stores a provisional secret and returns it with
  * the `otpauth://` URI for the QR code. Safe to re-run — each call replaces
  * the provisional secret; `mfa_enabled` only flips on verify. The route
- * requires a recent confirmation (`password` or `mfa_code`) and a plain
- * browser session; a missing or wrong confirmation answers 403.
- * `redirectOnFailure: false`: post-login call on the auth pages — the page
- * owns its flow, the generic bounce must not fire (see `getMfaState`). */
+ * requires a plain browser session; a recent confirmation (`password` or
+ * `mfa_code`) is required only for a session past the fresh window, so the
+ * post-login enrollment prompt omits it — the login that minted the session
+ * is the recent authentication. `redirectOnFailure: false`: post-login call
+ * on the auth pages — the page owns its flow, the generic bounce must not
+ * fire (see `getMfaState`). */
 export async function mfaSetup(
-	confirmation: MfaConfirmation,
+	confirmation?: MfaConfirmation,
 	account?: string
 ): Promise<{ secret: string; otpauthUri: string }> {
 	const res = await apiFetch(
@@ -353,7 +355,7 @@ export async function mfaSetup(
 			method: 'POST',
 			headers: JSON_HEADERS,
 			body: JSON.stringify({
-				...mfaConfirmationFields(confirmation),
+				...(confirmation ? mfaConfirmationFields(confirmation) : {}),
 				...(account ? { account } : {})
 			})
 		},
@@ -368,19 +370,20 @@ export async function mfaSetup(
 
 /** Verifies the first TOTP code for the signed-in user and enables MFA.
  * Returns the account's single-use backup codes — the server mints them at
- * enrollment and they are shown exactly once. The route requires a recent
- * confirmation in addition to the new enrollment `code`: the backend accepts
- * `password` or `mfa_code`, and the unprefixed `code` field is reserved for
- * the new enrollment code. A missing or wrong confirmation answers 403.
- * `redirectOnFailure: false`: post-login call on the auth pages — the page
- * owns its flow, the generic bounce must not fire (see `getMfaState`). */
-export async function verifyMfa(code: string, confirmation: MfaConfirmation): Promise<string[]> {
+ * enrollment and they are shown exactly once. The route requires a plain
+ * browser session; a recent confirmation (`password` or `mfa_code`) is
+ * required only for a session past the fresh window, so the post-login
+ * enrollment prompt omits it. The unprefixed `code` field is reserved for
+ * the new enrollment code. `redirectOnFailure: false`: post-login call on
+ * the auth pages — the page owns its flow, the generic bounce must not fire
+ * (see `getMfaState`). */
+export async function verifyMfa(code: string, confirmation?: MfaConfirmation): Promise<string[]> {
 	const res = await apiFetch(
 		'/Api/iam/mfa/totp/verify',
 		{
 			method: 'POST',
 			headers: JSON_HEADERS,
-			body: JSON.stringify({ code, ...mfaConfirmationFields(confirmation) })
+			body: JSON.stringify({ code, ...(confirmation ? mfaConfirmationFields(confirmation) : {}) })
 		},
 		{ redirectOnFailure: false }
 	);

@@ -5,11 +5,13 @@
 	MfaConfirmScreen — full-screen recent-confirmation prompt for MFA setup.
 
 	The MFA management routes require a recent confirmation (current password or
-	current MFA code) alongside the browser session. The `preferred`-mode
-	enrollment prompt runs for an account that is not enrolled yet, so the
-	current password is the only valid confirmation. The caller keeps the
-	entered password and sends the same confirmation with both the setup and
-	the verify request.
+	current MFA code) alongside the browser session, but a session minted
+	within `MFA_FRESH_SESSION_WINDOW_S` is itself a recent authentication. The
+	`preferred`-mode enrollment prompt right after a login therefore skips this
+	screen; it stays as the fallback for a session past the fresh window. The
+	account is not enrolled yet, so the current password is the only valid
+	confirmation. The caller keeps the entered password and sends the same
+	confirmation with both the setup and the verify request.
 -->
 <script lang="ts">
 	import * as m from '$lib/paraglide/messages';

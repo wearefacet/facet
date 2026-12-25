@@ -25,8 +25,20 @@ end
 private def mfa_security_session_token(
   account_id : String,
   role : String = "iam.Roles.admin",
+  *,
+  fresh : Bool = false,
 ) : String
   sid, _ = Facet::IAM::RedisSession.create(account_id: account_id, active_role: role)
+  # Backdate the session past `MFA_FRESH_SESSION_WINDOW_S` by default, so the
+  # recent-confirmation requirement applies — the default subject of this
+  # spec. `fresh: true` keeps the session minted now, which the routes accept
+  # as the recent authentication.
+  unless fresh
+    with_redis do |r|
+      r.hset("session:#{sid}", "created_at",
+        (Time.utc - (Facet::IAM::Routes::MFA_FRESH_SESSION_WINDOW_S + 60).seconds).to_rfc3339)
+    end
+  end
   payload, _ = Facet::IAM::JWT.build_access_payload(account_id, sid, role)
   Facet::IAM::JWT.sign(payload, Facet::IAM::TokenEmitter.signing_key, Facet::IAM::TokenEmitter.kid)
 end
@@ -333,6 +345,41 @@ describe "MFA management security", tags: ["db", "redis"] do
         {"mfa_code" => Facet::IAM::TOTP.generate(secret)})
       assert_http_status(confirmed, 200)
       Facet::IAM::LoginThrottle.get_mfa_confirm_attempts(account_id).should eq(0)
+    end
+  end
+
+  it "accepts a freshly minted session as the recent confirmation on setup and verify" do
+    with_db do |db|
+      account_id = create_test_account(db, email: "mfa-fresh@example.com", password: "pw-pw-pw")
+      headers = bearer_headers(mfa_security_session_token(account_id, fresh: true))
+
+      # No confirmation — the fresh session authorizes the enrollment.
+      setup = mfa_security_post("/Api/iam/mfa/totp/setup", headers,
+        {"account" => "mfa-fresh@example.com"})
+      assert_http_status(setup, 200)
+      secret = JSON.parse(setup.body)["secret"].as_s
+      code = Facet::IAM::TOTP.generate(secret)
+
+      verify = mfa_security_post("/Api/iam/mfa/totp/verify", headers, {"code" => code})
+      assert_http_status(verify, 200)
+      mfa_enabled?(db, account_id).should be_true
+      JSON.parse(verify.body)["backup_codes"].as_a.size.should eq(Facet::IAM::BackupCodes::COUNT)
+    end
+  end
+
+  it "still requires a confirmation to disable MFA from a fresh session" do
+    with_db do |db|
+      account_id = create_test_account(db, email: "mfa-fresh-disable@example.com",
+        password: "pw-pw-pw", mfa_enabled: true)
+      doc_ref = "iam.Account.#{account_id}"
+      secret = Facet::IAM::TOTP.generate_secret
+      Facet::Secrets.set(db, doc_ref, "mfa", secret,
+        mode: "sealed", set_by: "system", meta: {"mfa_type" => "totp"})
+      headers = bearer_headers(mfa_security_session_token(account_id, fresh: true))
+
+      disable = mfa_security_post("/Api/iam/mfa/disable", headers, {"account_id" => account_id})
+      assert_http_status(disable, 403)
+      mfa_enabled?(db, account_id).should be_true
     end
   end
 
