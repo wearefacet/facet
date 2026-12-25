@@ -68,6 +68,14 @@ module Facet
           )
         end
 
+        # The probe sends the key in an `Authorization` header. Require HTTPS
+        # so the key never crosses the wire in cleartext; a plain-HTTP
+        # endpoint is allowed only for a loopback host (local development),
+        # where the traffic never leaves the machine.
+        if endpoint_error = validate_endpoint(config.api_endpoint)
+          return endpoint_error
+        end
+
         status, body = begin
           probe.call(config.api_endpoint, key, config.model)
         rescue ex : Exception
@@ -85,6 +93,29 @@ module Facet
         end
 
         Result.new(model: config.model, endpoint: config.api_endpoint, reply: extract_reply(body))
+      end
+
+      # Refuses a cleartext endpoint that would expose the assistant API key.
+      # HTTPS is required; `http` is allowed only for a loopback host.
+      private def self.validate_endpoint(endpoint : String) : Facet::ServiceError?
+        uri = URI.parse(endpoint)
+        return nil if uri.scheme == "https"
+        return nil if uri.scheme == "http" && loopback_host?(uri.host)
+
+        Facet::ServiceError.new(
+          422,
+          "assistant.api_endpoint must use https — a cleartext endpoint would expose the assistant API key",
+          [ValidationError.new(field: "assistant.api_endpoint", message: "must use https",
+            code: "insecure_endpoint")],
+        )
+      end
+
+      # True for a loopback host — the only place a cleartext endpoint is
+      # allowed, because the traffic never leaves the machine.
+      private def self.loopback_host?(host : String?) : Bool
+        return false if host.nil?
+        return true if host == "localhost" || host == "::1" || host == "[::1]"
+        host.starts_with?("127.")
       end
 
       # One non-streaming chat completion against the OpenAI-compatible

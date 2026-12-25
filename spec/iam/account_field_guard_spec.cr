@@ -10,9 +10,10 @@ require "../../src/doctype"
 
 # `IAM::AccountFieldGuard` — the `iam.Account` security-control field guard.
 #
-# `mfa_enabled`, `service_account`, and `federated_identities` are owned by
-# the dedicated credential routes (MFA setup/verify/disable) and the OIDC
-# flow. Non-system document writes must refuse them (422), while `status`
+# `mfa_enabled`, `service_account`, `federated_identities`, and
+# `must_change_pw` are owned by the dedicated credential routes (MFA
+# setup/verify/disable) and the OIDC / invite / change-password flows.
+# Non-system document writes must refuse them (422), while `status`
 # and `roles` remain editable by privileged callers through the normal
 # authority ceiling.
 describe "IAM::AccountFieldGuard", tags: "db" do
@@ -46,6 +47,7 @@ describe "IAM::AccountFieldGuard", tags: "db" do
         %({"mfa_enabled": true}),
         %({"service_account": true}),
         %({"federated_identities": []}),
+        %({"must_change_pw": true}),
         %({"mfa_enabled": null}),
       ].each do |patch|
         result = Facet::Document::Update.call(db, "iam", "Account", target_id, patch, auth)

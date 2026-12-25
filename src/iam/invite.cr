@@ -6,6 +6,8 @@ require "json"
 require "../database"
 require "../error"
 require "../secrets/store"
+require "../document/row_access"
+require "../rbac/role_authority"
 require "../emails/invite_email"
 require "./account_patch"
 require "./credential_revocation"
@@ -55,10 +57,18 @@ module Facet
       # Rejected (422) for a missing account, a service account, and
       # `disabled` / `suspended` accounts — a password the recipient cannot
       # use is misleading.
+      #
+      # `auth_context` gates the target-account authority ceiling. The check
+      # runs inside the credential transaction under the target row lock, so a
+      # concurrent role change cannot let a lower-level operator reset a
+      # credential on an account promoted above their level between the check
+      # and the write. The default `system` context skips the ceiling (the CLI
+      # bootstrap).
       def self.generate_temporary_password(
         db : DB::Connection,
         account_id : String,
         set_by : String = "system",
+        auth_context : RBAC::AuthContext = RBAC::AuthContext.system,
       ) : Generated | Facet::ServiceError
         account = Helpers.find_account_by_id(db, account_id)
         return Facet::ServiceError.new(422, "Account not found") if account.nil?
@@ -68,7 +78,15 @@ module Facet
         password = generate_password
         doc_ref = "iam.Account.#{account_id}"
 
-        Database.with_transaction(db, ignore_if_set: true) do |txn|
+        outcome = Database.with_transaction(db, ignore_if_set: true) do |txn|
+          # Lock the target row first so the authority read and the credential
+          # write see one consistent state.
+          locked = Document::RowAccess.lock_chain(txn, "iam", "Account", account_id)
+          next locked if locked.is_a?(Facet::ServiceError)
+          if denial = RBAC::RoleAuthority.target_account_ceiling_denial(txn, account_id, auth_context)
+            next denial
+          end
+
           Secrets.set(txn, doc_ref, "password", password, mode: "hash", set_by: set_by)
           AccountPatch.call(txn, account_id, {"must_change_pw" => JSON::Any.new(true)})
           # Convergence rule: a password write clears any pending invite
@@ -78,7 +96,9 @@ module Facet
           # API-key revocation joins the password transaction so it commits
           # with the new password and cannot be skipped by a Redis failure.
           CredentialRevocation.revoke_api_keys(txn, account_id)
+          nil
         end
+        return outcome if outcome.is_a?(Facet::ServiceError)
 
         # The temporary password replaces the account's credential: delete
         # every session minted under the old one.

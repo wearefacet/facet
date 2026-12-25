@@ -17,6 +17,15 @@ module Facet
 
       # Prefix for all managed index names.
       PREFIX = "idx_env_"
+
+      # Maximum length of the human-readable domain slug embedded in a
+      # generated name. The slug is bounded so the SHA-256 suffix always fits
+      # inside `MAX_IDENTIFIER_LENGTH`: an unbounded slug pushes the digest out
+      # of the name entirely, letting a crafted long domain reproduce another
+      # domain's index name (and, on a later field drop, delete that domain's
+      # index). A slug at or below this bound is embedded verbatim, so names
+      # for existing short domains are unchanged.
+      MAX_SLUG_LENGTH = 40
       # Index types that share the per-field extended statistics object.
       STATISTICS_INDEX_TYPES = ["btree", "unique_btree"] of String
 
@@ -51,7 +60,8 @@ module Facet
         # `new-crm` vs `new.crm`) because the hash input retains the original
         # domain string verbatim.
         domain_slug = domain.downcase.gsub(/[^a-z0-9_]/, '_')
-        base = "#{PREFIX}#{domain_slug}_#{hex_hash}"
+        slug = domain_slug[0, MAX_SLUG_LENGTH]
+        base = "#{PREFIX}#{slug}_#{hex_hash}"
         base.byte_slice(0, MAX_IDENTIFIER_LENGTH)
       end
 
@@ -289,7 +299,8 @@ module Facet
         hash_input = "#{domain}\0#{doc_type}\0#{field_name}\0statistics"
         hex_hash = Digest::SHA256.hexdigest(hash_input)
         domain_slug = domain.downcase.gsub(/[^a-z0-9_]/, '_')
-        base = "#{PREFIX}st_#{domain_slug}_#{hex_hash}"
+        slug = domain_slug[0, MAX_SLUG_LENGTH]
+        base = "#{PREFIX}st_#{slug}_#{hex_hash}"
         base.byte_slice(0, MAX_IDENTIFIER_LENGTH)
       end
 

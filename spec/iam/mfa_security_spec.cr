@@ -335,4 +335,33 @@ describe "MFA management security", tags: ["db", "redis"] do
       Facet::IAM::LoginThrottle.get_mfa_confirm_attempts(account_id).should eq(0)
     end
   end
+
+  it "refuses disabling MFA on an account above the caller's role ceiling" do
+    with_db do |db|
+      # A lower-level operator role that holds `mfa_disable`.
+      create_test_role(db, "mfa_operator", [
+        oauth_perm("read", "*.*"),
+        oauth_perm("mfa_disable", "iam.Account"),
+      ], 30)
+
+      # A higher-level target (admin, level 100) with a live enrollment.
+      target_id = create_test_account(db, email: "mfa-ceiling-target@example.com",
+        password: "pw-pw-pw", mfa_enabled: true,
+        roles: ["iam.Roles.admin"], default_role: "iam.Roles.admin")
+      doc_ref = "iam.Account.#{target_id}"
+      secret = Facet::IAM::TOTP.generate_secret
+      Facet::Secrets.set(db, doc_ref, "mfa", secret,
+        mode: "sealed", set_by: "system", meta: {"mfa_type" => "totp"})
+
+      operator_id = create_test_account(db, email: "mfa-ceiling-operator@example.com",
+        password: "pw-pw-pw",
+        roles: ["iam.Roles.mfa_operator"], default_role: "iam.Roles.mfa_operator")
+      headers = bearer_headers(mfa_security_session_token(operator_id, "iam.Roles.mfa_operator"))
+
+      disable = mfa_security_post("/Api/iam/mfa/disable", headers,
+        {"account_id" => target_id, "password" => "pw-pw-pw"})
+      assert_http_status(disable, 403)
+      mfa_enabled?(db, target_id).should be_true
+    end
+  end
 end
