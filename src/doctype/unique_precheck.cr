@@ -78,6 +78,7 @@ module Facet
         doc_type : String,
         field_name : String,
       ) : Array({String, Int64})?
+        Util::Identifier.validate!(field_name, "Doctype::UniquePrecheck field")
         rows = db.query_all(
           <<-SQL,
             SELECT content->>'#{field_name}' AS value, COUNT(*) AS n

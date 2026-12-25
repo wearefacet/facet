@@ -205,6 +205,7 @@ module Facet
           all_params : Array(::DB::Any),
           field : String,
         ) : {JSON::Any, Int64}
+          Util::Identifier.validate!(field, "Document::List aggregate field")
           fn = aggregate_sql_fn(aggregate)
           inner = if aggregate == "sum"
                     "COALESCE(#{fn}(jsonb_as_numeric(content->'#{field}')), 0)"
@@ -263,6 +264,7 @@ module Facet
           all_params : Array(::DB::Any),
           field : String,
         ) : {JSON::Any, Int64}
+          Util::Identifier.validate!(field, "Document::List aggregate field")
           fn = aggregate_sql_fn(aggregate)
           bag = {} of String => JSON::Any
           count = 0_i64

@@ -881,6 +881,7 @@ module Facet
       ) : String?
         type = field_def.type
         return nil if type.nil?
+        Util::Identifier.validate!(col, "Document::List sort column")
 
         case type.type_name
         when "integer", "duration"

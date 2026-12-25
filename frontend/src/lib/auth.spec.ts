@@ -114,6 +114,28 @@ describe('MFA management confirmations', () => {
 		expect(fetchMock).toHaveBeenCalledTimes(1);
 	});
 
+	it('mfaSetup omits the confirmation when the fresh session authorizes it', async () => {
+		const fetchMock = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+			expect(JSON.parse(String(init?.body))).toEqual({ account: 'ada@example.tld' });
+			return jsonResponse({ secret: 'S', otpauth_uri: 'otpauth://totp/x' });
+		});
+		vi.stubGlobal('fetch', fetchMock);
+
+		await mfaSetup(undefined, 'ada@example.tld');
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+	});
+
+	it('verifyMfa omits the confirmation when the fresh session authorizes it', async () => {
+		const fetchMock = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+			expect(JSON.parse(String(init?.body))).toEqual({ code: '654321' });
+			return jsonResponse({ ok: true, mfa_enabled: true, backup_codes: ['a1b2-c3d4'] });
+		});
+		vi.stubGlobal('fetch', fetchMock);
+
+		await expect(verifyMfa('654321')).resolves.toEqual(['a1b2-c3d4']);
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+	});
+
 	it('surfaces a 403 confirmation refusal', async () => {
 		vi.stubGlobal(
 			'fetch',

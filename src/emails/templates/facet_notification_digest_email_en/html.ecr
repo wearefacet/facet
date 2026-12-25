@@ -11,9 +11,9 @@
 <% end %>
 
 <% if more_count > 0 %>
-<p style="margin: 16px 0 0;"><a href="<%= @home_url %>" style="color: #b8860b; font-weight: 600;">and <%= more_count %> more in Facet</a></p>
+<p style="margin: 16px 0 0;"><a href="<%= HTML.escape(@home_url) %>" style="color: #b8860b; font-weight: 600;">and <%= more_count %> more in Facet</a></p>
 <% end %>
 
-<p style="color: #6b7280; font-size: 13px; margin: 24px 0 0;">Change how often you receive these emails in <a href="<%= @settings_url %>" style="color: #6b7280;">your notification settings</a>.</p>
+<p style="color: #6b7280; font-size: 13px; margin: 24px 0 0;">Change how often you receive these emails in <a href="<%= HTML.escape(@settings_url) %>" style="color: #6b7280;">your notification settings</a>.</p>
 
 <p style="color: #6b7280; font-size: 13px; margin: 16px 0 0;">— Facet</p>

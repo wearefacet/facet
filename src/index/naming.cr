@@ -156,7 +156,10 @@ module Facet
       # Returns the partial index WHERE clause scoped to a domain and doctype,
       # excluding deleted documents.
       def self.where_clause(domain : String, doc_type : String) : String
-        "domain = '#{domain}' AND doc_type = '#{doc_type}' AND deleted_at IS NULL"
+        # A partial-index predicate cannot use bind parameters, so the values
+        # go into a string literal. Escape the quote as defense-in-depth: the
+        # authoring regexes already reject it.
+        "domain = '#{domain.gsub("'", "''")}' AND doc_type = '#{doc_type.gsub("'", "''")}' AND deleted_at IS NULL"
       end
 
       # Returns the CREATE INDEX SQL for a given descriptor.

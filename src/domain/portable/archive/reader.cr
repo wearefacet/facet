@@ -102,12 +102,40 @@ module Facet
           Dir.mkdir_p(scratch)
           begin
             run_tar(["-xzf", File.expand_path(path)], scratch, "tar extract")
+            verify_extraction_contained(scratch)
 
             root = find_bundle_root(scratch)
             read_directory(root, scratch_root: scratch)
           rescue ex
             FileUtils.rm_r(scratch) if Dir.exists?(scratch)
             raise ex
+          end
+        end
+
+        # Defense-in-depth after the system tar extraction. `TarPreflight`
+        # already rejects unsafe entry names and link targets, and GNU tar
+        # refuses `..` and absolute names on its own. Crystal's gzip reader
+        # concatenates every member (like GNU tar), so the preflight and the
+        # extraction read the same byte stream. This re-checks that every
+        # extracted path still resolves inside `scratch`, so a tar format the
+        # two parsers read differently cannot land a file outside the root.
+        private def self.verify_extraction_contained(scratch : String) : Nil
+          root = File.realpath(scratch)
+          verify_dir_contained(scratch, root)
+        end
+
+        private def self.verify_dir_contained(dir : String, root : String) : Nil
+          Dir.each_child(dir) do |child|
+            path = File.join(dir, child)
+            resolved = begin
+              File.realpath(path)
+            rescue File::Error
+              File.expand_path(path)
+            end
+            unless resolved == root || resolved.starts_with?("#{root}/")
+              raise Error.new("Tar entry escapes the extraction root: #{path}")
+            end
+            verify_dir_contained(path, root) if Dir.exists?(path) && !File.symlink?(path)
           end
         end
 
