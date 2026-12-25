@@ -631,11 +631,12 @@ module Facet
       private def self.handle_create_key(env) : Nil
         body = guard(env) || return
         account_id = require_key_creation_account(env) || return
+        caller_role = caller_stored_role_id(env) || return
         parsed = Facet::HTTP::Helpers.parse_json_object(env, body) || return
 
         params = validate_key_params(env, parsed) || return
 
-        result = create_key_result(account_id, params[:role], params[:name], params[:expires_at])
+        result = create_key_result(account_id, params[:role], params[:name], params[:expires_at], caller_role)
         Event::Publisher.flush
 
         case result
@@ -690,9 +691,9 @@ module Facet
       # a role reference that is not qualified, a role the account does not
       # hold, a role that does not exist, or a role whose connectivity
       # excludes the `api` channel.
-      private def self.create_key_result(account_id : String, role : String, name : String, expires_at : String?) : Facet::IAM::ApiKey::Created | Facet::ServiceError
+      private def self.create_key_result(account_id : String, role : String, name : String, expires_at : String?, restrict_to_role : String? = nil) : Facet::IAM::ApiKey::Created | Facet::ServiceError
         Database.with_db do |db|
-          Facet::IAM::ApiKey.issue(db, account_id, role, name, expires_at, source: "http")
+          Facet::IAM::ApiKey.issue(db, account_id, role, name, expires_at, source: "http", restrict_to_role: restrict_to_role)
         end
       end
 
@@ -782,10 +783,13 @@ module Facet
         return unless Facet::HTTP::Helpers.require_csrf(env, api_key_bypass: true)
 
         ac = authorize(env, "provision_credentials", "iam.Account") || return
-        Facet::HTTP::Helpers.require_account(env) || return
+        Facet::HTTP::Helpers.require_browser_session_account(env) || return
         account_id = Facet::HTTP::Helpers.require_path_param(env, "id") || return
 
         result = Database.with_db do |db|
+          if denial = Facet::RBAC::RoleAuthority.target_account_ceiling_denial(db, account_id, ac)
+            next denial
+          end
           Facet::IAM::Invite.generate_temporary_password(db, account_id, set_by: ac.account_id)
         end
         Event::Publisher.flush
@@ -807,10 +811,13 @@ module Facet
         return unless Facet::HTTP::Helpers.require_csrf(env, api_key_bypass: true)
 
         ac = authorize(env, "provision_credentials", "iam.Account") || return
-        Facet::HTTP::Helpers.require_account(env) || return
+        Facet::HTTP::Helpers.require_browser_session_account(env) || return
         account_id = Facet::HTTP::Helpers.require_path_param(env, "id") || return
 
         result = Database.with_db do |db|
+          if denial = Facet::RBAC::RoleAuthority.target_account_ceiling_denial(db, account_id, ac)
+            next denial
+          end
           Facet::IAM::Invite.send_invite(db, account_id, set_by: ac.account_id)
         end
         Event::Publisher.flush
@@ -829,8 +836,8 @@ module Facet
       # entry per `id` query parameter. Gate chain mirrors `mfa_disable`
       # (minus the CSRF check — a GET carries no state change).
       private def self.handle_credential_states(env) : Nil
-        authorize(env, "provision_credentials", "iam.Account") || return
-        Facet::HTTP::Helpers.require_account(env) || return
+        ac = authorize(env, "provision_credentials", "iam.Account") || return
+        Facet::HTTP::Helpers.require_browser_session_account(env) || return
 
         # Accepts repeated `id` parameters and comma-joined values. The
         # grammar matches the list `select` parameter.
@@ -840,6 +847,21 @@ module Facet
           .reject(&.empty?)
         if account_ids.empty?
           return Facet::HTTP::Helpers.error_response(env, 422, "Missing 'id' query parameter")
+        end
+
+        denial = Database.with_db(:read_only) do |db|
+          found : Facet::ServiceError? = nil
+          account_ids.each do |account_id|
+            if d = Facet::RBAC::RoleAuthority.target_account_ceiling_denial(db, account_id, ac)
+              found = d
+              break
+            end
+          end
+          found
+        end
+        if denial
+          Facet::HTTP::Helpers.write_service_error(env, denial)
+          return
         end
 
         states = Database.with_db(:read_only) do |db|
@@ -881,6 +903,7 @@ module Facet
       # save's pre-step, so it never shows content the caller could not
       # write.
       private def self.handle_role_template_impact(env) : Nil
+        Facet::HTTP::Helpers.require_browser_session_account(env) || return
         context = authorize(env, "update", "iam.RoleTemplate") || return
         name = env.params.url["name"]?
         return Facet::HTTP::Helpers.error_response(env, 422, "Missing template name") if name.nil? || name.empty?
@@ -1103,6 +1126,17 @@ module Facet
             Facet::HTTP::Helpers.error_response(env, 401, "Change token is invalid or expired")
             return nil
           end
+
+          # A disabled account cannot complete the bootstrap: the token may
+          # have been issued before the account was disabled. Answer the same
+          # non-disclosing 401 as an invalid token so a probe learns nothing.
+          status = Database.with_db(:read_only) do |db|
+            Facet::IAM::Helpers.find_account_by_id(db, account_id).try(&.[:status])
+          end
+          if status == "disabled"
+            Facet::HTTP::Helpers.error_response(env, 401, "Change token is invalid or expired")
+            return nil
+          end
           return account_id
         end
 
@@ -1129,12 +1163,15 @@ module Facet
               {"must_change_pw" => JSON::Any.new(false)})
             # Bootstrap completion: a change through the one-shot
             # `change_token` path is the invited account's first
-            # credential. The flip is idempotent — a no-op patch is a
-            # success. The authenticated (session) path is not a login
-            # and does not flip.
+            # credential. Only a `pending` account flips to `active` — a
+            # `disabled` or `suspended` status is never lifted here. The
+            # authenticated (session) path is not a login and does not flip.
             if token
-              Facet::IAM::AccountPatch.call(txn, account_id,
-                {"status" => JSON::Any.new("active")})
+              current = Facet::IAM::Helpers.find_account_by_id(txn, account_id)
+              if current && current[:status] == "pending"
+                Facet::IAM::AccountPatch.call(txn, account_id,
+                  {"status" => JSON::Any.new("active")})
+              end
             end
             Facet::IAM::Helpers.write_login_event(txn, account_id, "password_change")
             # API-key revocation joins the password transaction so it
@@ -1286,7 +1323,7 @@ module Facet
       # signed in"). No refresh tokens are returned — only session ids +
       # metadata. AuthHandler-protected: 401 if no session.
       private def self.handle_list_sessions(env) : Nil
-        account_id = Facet::HTTP::Helpers.require_account(env) || return
+        account_id = Facet::HTTP::Helpers.require_browser_session_account(env) || return
 
         sessions = Facet::IAM::RedisSession.list_account_sessions(account_id)
         results = sessions.compact_map do |sid|
@@ -1316,7 +1353,7 @@ module Facet
       private def self.handle_revoke_session(env) : Nil
         return unless Facet::HTTP::Helpers.require_csrf(env, api_key_bypass: true)
 
-        caller_id = Facet::HTTP::Helpers.require_account(env) || return
+        caller_id = Facet::HTTP::Helpers.require_browser_session_account(env) || return
         target_id = Facet::HTTP::Helpers.require_path_param(env, "session_id") || return
 
         session = Facet::IAM::RedisSession.load(target_id)
@@ -1358,7 +1395,7 @@ module Facet
       private def self.handle_revoke_all_sessions(env) : Nil
         return unless Facet::HTTP::Helpers.require_csrf(env, api_key_bypass: true)
 
-        caller_id = Facet::HTTP::Helpers.require_account(env) || return
+        caller_id = Facet::HTTP::Helpers.require_browser_session_account(env) || return
         current_sid = extract_session_id(env)
 
         revoked = [] of String
@@ -1387,7 +1424,7 @@ module Facet
       private def self.handle_revoke_app_sessions(env) : Nil
         return unless Facet::HTTP::Helpers.require_csrf(env, api_key_bypass: true)
 
-        caller_id = Facet::HTTP::Helpers.require_account(env) || return
+        caller_id = Facet::HTTP::Helpers.require_browser_session_account(env) || return
         app_id = Facet::HTTP::Helpers.require_path_param(env, "app_id") || return
 
         session_ids = Facet::IAM::RedisSession.list_account_app_sessions(caller_id, app_id)
@@ -1513,6 +1550,20 @@ module Facet
 
         return nil unless require_live_password_session(env, account_id)
         account_id
+      end
+
+      # The caller's elected role as the qualified `iam.Roles.<name>` id —
+      # the form `api_keys.role_id` and the account `roles` array use. A
+      # synthetic marker role has no stored id and is refused.
+      private def self.caller_stored_role_id(env) : String?
+        context = Fiber.current.auth_context
+        principal = context.try(&.principal)
+        stored = principal.is_a?(Facet::RBAC::Principal::Real) ? principal.active_role.stored_role_id : nil
+        if stored.nil?
+          Facet::HTTP::Helpers.error_response(env, 403, "Forbidden")
+          return nil
+        end
+        stored
       end
 
       # Checks that the browser access token maps to a live Redis session

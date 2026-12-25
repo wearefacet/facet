@@ -295,6 +295,7 @@ module Facet
           session_id: session_id,
           role: session.active_role,
           aud: session.audience,
+          cnf_jkt: cnf_jkt,
         )
 
         Log.info do

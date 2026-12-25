@@ -316,13 +316,22 @@ describe "OAuth — refresh + revocation flow (Phase 5)", tags: ["db", "redis"] 
       email: "per-app-rev@example.com", password: "per-app-rev-password")
     phase5_setup_crm_contact
 
-    # List our sessions to find the app session id.
-    sessions_resp = call_api(HTTP::Request.new("GET", "/Api/iam/sessions",
+    # Session management is a browser-session surface: the app token is
+    # refused (403) on both the listing and the per-app revocation.
+    denied_list = call_api(HTTP::Request.new("GET", "/Api/iam/sessions",
       headers: bearer_headers(ctx[:access_token])))
+    assert_http_status(denied_list, 403)
+    denied_revoke = call_api(HTTP::Request.new("DELETE",
+      "/Api/iam/apps/#{ctx[:app_id]}/sessions",
+      headers: with_xrw(bearer_headers(ctx[:access_token]))))
+    assert_http_status(denied_revoke, 403)
+
+    # A browser session revokes the user's app session for the app.
+    browser_token = login_token("per-app-rev@example.com", "per-app-rev-password")
+    sessions_resp = call_api(HTTP::Request.new("GET", "/Api/iam/sessions",
+      headers: bearer_headers(browser_token)))
     assert_http_status(sessions_resp, 200)
-    # The session listing would need a browser-session token; here we exercise
-    # the app token against the per-app revocation endpoint directly.
-    headers = with_xrw(bearer_headers(ctx[:access_token]))
+    headers = with_xrw(bearer_headers(browser_token))
     revoke_resp = call_api(HTTP::Request.new("DELETE",
       "/Api/iam/apps/#{ctx[:app_id]}/sessions", headers: headers))
     assert_http_status(revoke_resp, 200)

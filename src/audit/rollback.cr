@@ -12,6 +12,7 @@ require "../document/row_access"
 require "../event"
 require "../rbac"
 require "../app/field_guard"
+require "../iam/account_field_guard"
 require "../error"
 require "./restore"
 require "./replay"
@@ -351,6 +352,15 @@ module Facet
             return owner_error
           end
           if field_error = App::FieldGuard.validate_change(current, state.content, auth_context)
+            return field_error
+          end
+        end
+
+        # The same guard on the `iam.Account` security-control fields: a
+        # rollback must not flip `mfa_enabled`, `service_account`, or
+        # `federated_identities` outside the dedicated credential routes.
+        if {domain, doc_type} == {"iam", "Account"}
+          if field_error = IAM::AccountFieldGuard.validate_change(current, state.content, auth_context)
             return field_error
           end
         end

@@ -352,6 +352,41 @@ describe "OAuth MCP branch", tags: ["db", "redis"] do
     end
   end
 
+  it "binds MCP issuance and refresh tokens to the DPoP key (cnf.jkt)" do
+    with_db do |db|
+      create_test_role(db, "editor", [oauth_perm("read", "*.*")])
+      account_id = create_test_account(db, roles: ["iam.Roles.editor"], default_role: "iam.Roles.editor")
+      client_id = create_test_mcp_client(db)
+      params = mcp_params(client_id)
+      issued_code = Facet::OAuth::Authorize.issue_mcp_code(db, account_id, params, "iam.Roles.editor")
+
+      htu = "https://localhost:3000/OAuth/token"
+      pair = dpop_key_pair
+      proof = sign_dpop_proof(pair, htm: "POST", htu: htu)
+      issued = Facet::OAuth::Token.call(
+        db,
+        grant_type: "authorization_code",
+        code: issued_code.code,
+        redirect_uri: params.redirect_uri,
+        code_verifier: "mcp_verifier",
+        client_id: client_id,
+        dpop_proof: proof,
+        htu: htu,
+      )
+      issued.token_type.should eq("DPoP")
+      decoded = Facet::IAM::JWT.decode(issued.access_token, Facet::IAM::TokenEmitter.keys)
+      decoded.payload["cnf"].as_h["jkt"].as_s.should eq(pair.jkt)
+
+      backdate_refresh_issued_at(issued.refresh_token)
+      refresh_proof = sign_dpop_proof(pair, htm: "POST", htu: htu)
+      refreshed = Facet::OAuth::Refresh.call_mcp(db, issued.refresh_token,
+        client_id: client_id, dpop_proof: refresh_proof, htu: htu)
+      refreshed.token_type.should eq("DPoP")
+      refreshed_decoded = Facet::IAM::JWT.decode(refreshed.access_token, Facet::IAM::TokenEmitter.keys)
+      refreshed_decoded.payload["cnf"].as_h["jkt"].as_s.should eq(pair.jkt)
+    end
+  end
+
   it "rejects a browser refresh token on the MCP path and keeps the session" do
     with_db do |db|
       create_test_role(db, "editor", [oauth_perm("read", "*.*")])

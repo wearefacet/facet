@@ -2,6 +2,7 @@
 # Copyright (c) 2026 Amplitude Solutions Ltd
 
 require "digest/sha256"
+require "../util/identifier"
 
 module Facet
   module Index
@@ -93,6 +94,7 @@ module Facet
       # ameba:disable Metrics/CyclomaticComplexity
       def self.access_expression(field_name : String, index_type : String) : String
         parts = field_name.split('.')
+        parts.each { |part| Util::Identifier.validate!(part, "Index::Naming field path") }
 
         case index_type
         when "btree", "unique_btree", "gin_trgm"

@@ -199,6 +199,7 @@ module Facet
         name : String,
         expires_at : String? = nil,
         source : String = "http",
+        restrict_to_role : String? = nil,
       ) : Created | Facet::ServiceError
         # Shape first: a bare name is a syntax problem, whatever the caller holds.
         unless role.starts_with?("iam.Roles.")
@@ -224,6 +225,17 @@ module Facet
         unless api_ok
           return Facet::ServiceError.new(422,
             "The role's connectivity excludes the 'api' channel — enable it on the role first")
+        end
+
+        # Self-service bounding: an HTTP caller may only mint a key pinned to
+        # its own elected role. A leaked low-role key must not mint a key
+        # for another role the account also holds. The CLI path passes nil
+        # (shell access already controls the database).
+        if restricted = restrict_to_role
+          if role != restricted
+            return Facet::ServiceError.new(403,
+              "A self-service API key must be bound to the caller's active role ('#{restricted}')")
+          end
         end
 
         created = generate(db, account_id, role, name, expires_at)

@@ -456,8 +456,10 @@ module Facet
     # Burns one bcrypt comparison against a memoized dummy hash so a
     # missing slot costs the same as a wrong password (invariant 4). The
     # hash is created once per cost value; every call after that is a
-    # verify — the same operation a real comparison performs.
-    private def self.burn_dummy_verify(candidate : String) : Nil
+    # verify — the same operation a real comparison performs. Public so
+    # callers with no slot to look up (unknown-email login) can equalize
+    # timing the same way.
+    def self.burn_dummy_verify(candidate : String) : Nil
       Codec.verify_hash(candidate, dummy_hash)
     end
 

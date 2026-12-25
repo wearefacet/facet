@@ -75,10 +75,12 @@ The Lua lifecycle hooks (`script.lua`) enforce the authoring rules:
   `secret` (422). The binding is immutable after create — ownership is
   locked at create time and cannot change hands.
 - `create` and `update` validate the `headers` object: keys starting with
-  `X-Facet-` (case-insensitive), keys outside the HTTP field-name grammar
-  (RFC 7230 token), and non-string values are rejected with 422. This is
-  the authoring-time ban behind the dispatcher's runtime header merge
-  (below), so a spoofing key never reaches the delivery path.
+  `X-Facet-` (case-insensitive), a `Host` key (any case), keys outside the
+  HTTP field-name grammar (RFC 7230 token), and non-string values are
+  rejected with 422. This is the authoring-time ban behind the
+  dispatcher's runtime header merge (below), so a spoofing key never
+  reaches the delivery path. The dispatcher always derives `Host` from
+  the target URL.
 - `create` and `update` validate the `events` list (B-152): the value must
   be an array of strings, and every name must sit in the closed event
   vocabulary the `util.webhook_event_names` binding returns — the mutation

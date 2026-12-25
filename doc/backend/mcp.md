@@ -49,8 +49,8 @@ The shared tool catalogue these routes serve lives in `src/agent_tools.cr` +
 
 | Route | Method | Auth | Purpose |
 | --- | --- | --- | --- |
-| `/Api/_mcp/:role_slug` | POST | Bearer (aud-pinned) | JSON-RPC over Streamable HTTP — `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call` |
-| `/Api/_mcp/endpoints` | GET | Browser session / app token / API key (cookie or Bearer) | Directory of the caller's held-role MCP URLs (Settings page) |
+| `/Api/_mcp/:role_slug` | POST | Bearer or DPoP (aud-pinned) | JSON-RPC over Streamable HTTP — `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`. A `cnf`-bound token requires the `DPoP` scheme and a fresh proof; an unbound token stays bearer |
+| `/Api/_mcp/endpoints` | GET | Browser session only (cookie or Bearer session) | Directory of the caller's held-role MCP URLs (Settings page) |
 | `/.well-known/oauth-protected-resource` | GET | none | RFC 9728 PRM document, parameterized by the `resource` query string |
 
 Unauthenticated calls to the MCP endpoint receive `401` with
@@ -81,8 +81,12 @@ disagree.
 `AuthHandler` skips the `/Api/_mcp/` prefix (the resource server verifies
 MCP tokens itself on POST), so the route builds its context through
 `AuthHandler.auth_context_from_request` — cookie or Bearer session
-machinery. MCP tokens carry `aud` and are rejected by the REST `aud`
-rule, so a role-pinned token cannot enumerate the account's other roles.
+machinery. The directory is a settings/operator surface: only a plain
+browser session may enumerate the account's held roles. App tokens,
+app-owned and self-service API keys, MCP principals, preview capabilities,
+and the system bypass are refused (`403`/`401`). MCP tokens carry `aud`
+and are rejected by the REST `aud` rule, so a role-pinned token cannot
+enumerate the account's other roles.
 
 The URLs come from `MCP.resource_identifier` — the exact string dispatch
 compares the token `aud` against. Clients must render them verbatim and
@@ -96,10 +100,16 @@ Every request runs this chain before any tool dispatch:
 1. Token decodes and verifies (ES256, alg-pinned).
 2. `aud` equals `https://<host>/Api/_mcp/<role_slug>` exactly.
 3. URL `:role_slug` equals the token's `role` claim.
-4. The `iam.Account` row exists, is `active`, and still holds the pinned
+4. When the token carries `cnf.jkt`, the request must use the `DPoP`
+   authorization scheme and carry a fresh `DPoP` proof for this request
+   (`htm`, reconstructed `htu`, and `ath` matching the presented token)
+   whose key thumbprint equals `cnf.jkt`. An unbound token stays a plain
+   bearer, but presenting an unbound token under the `DPoP` scheme fails
+   closed. Any failure answers `401` with the PRM challenge.
+5. The `iam.Account` row exists, is `active`, and still holds the pinned
    role; the role projection exists and its connectivity includes `mcp`.
    A missing account row or status fails closed.
-5. `AuthContext.mcp` is built (the pinned role rides as `acting_role`);
+6. `AuthContext.mcp` is built (the pinned role rides as `acting_role`);
    `system?` asserted false.
 
 Dispatch wraps execution in a per-`sid` semaphore
@@ -153,7 +163,9 @@ parameter. When `resource` names a per-role MCP identifier:
   resource `audience`, the issuing `client_id`, and a pinned role; `app`
   stays empty). At redemption it revalidates that the account is active,
   still holds the elected role, and the role's connectivity includes `mcp`;
-  each failure answers `invalid_grant`.
+  each failure answers `invalid_grant`. When issuance carried a verified
+  DPoP proof, `cnf.jkt` is embedded in the access token and preserved on
+  every refresh.
 - Refresh dispatches on the explicit session kind: MCP sessions
   (`Refresh.call_mcp`) require the bound `client_id`, revalidate the stored
   audience against the pinned role, and revalidate account-active + role-held

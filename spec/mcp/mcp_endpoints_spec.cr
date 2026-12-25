@@ -9,6 +9,7 @@ require "../../src/iam/token_emitter"
 require "../../src/http/server"
 require "../../src/mcp"
 require "../support/http_helper"
+require "../support/http_helpers"
 require "../support/oauth_helper"
 require "../support/doctype_helper"
 
@@ -82,6 +83,35 @@ describe "GET /Api/_mcp/endpoints", tags: "db" do
       resp = endpoints_request(token)
 
       resp.status_code.should eq(401)
+    end
+  end
+
+  it "refuses an app token with 403 (browser session only)" do
+    with_db do |db|
+      seed_app_doctypes(db)
+      seed_iam_doctypes(db)
+      create_test_role(db, "editor", [oauth_perm("read", "*.*")])
+      app_id, _client_id = create_test_app(db, "endpoints-app-denied",
+        grants: [oauth_grant("crm.Contact", [oauth_action("read", required: true)])])
+      account_id = create_test_account(db, roles: ["iam.Roles.editor"], default_role: "iam.Roles.editor")
+
+      token = sign_app_token(account_id, "iam.Roles.editor", app_id)
+      resp = endpoints_request(token)
+
+      resp.status_code.should eq(403)
+    end
+  end
+
+  it "refuses an API key with 403 (browser session only)" do
+    with_db do |db|
+      seed_iam_doctypes(db)
+      create_test_role(db, "editor", [oauth_perm("read", "*.*")])
+      account_id = create_test_account(db, roles: ["iam.Roles.editor"], default_role: "iam.Roles.editor")
+
+      key = Facet::IAM::ApiKey.generate(db, account_id, "iam.Roles.editor", "endpoints-key")
+      resp = endpoints_request(key.key)
+
+      resp.status_code.should eq(403)
     end
   end
 

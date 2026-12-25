@@ -26,6 +26,9 @@ local function validate_headers(ctx, headers)
     if type(key) ~= "string" or key:lower():match("^x%-facet%-") then
       ctx.error("headers keys must not start with X-Facet-: Facet sets those headers at delivery time")
     end
+    if type(key) == "string" and key:lower() == "host" then
+      ctx.error("headers must not set Host: the dispatcher derives it from the target URL")
+    end
     if not key:match(TOKEN_PATTERN) then
       ctx.error("headers keys must match the HTTP field-name grammar (RFC 7230 token)")
     end

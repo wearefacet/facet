@@ -263,8 +263,8 @@ module Facet
       # response body closes with the request block on every path.
       private def self.http_get(url : String, max_bytes : Int64) : String
         uri = URI.parse(url)
-        unless uri.scheme == "https" || uri.scheme == "http"
-          raise Error.new(502, "The registry URL must be http(s)")
+        unless allowed_transport?(uri)
+          raise Error.new(502, "The registry URL must use https (plain http is allowed only for loopback hosts)")
         end
         client = ::HTTP::Client.new(uri)
         begin
@@ -290,8 +290,8 @@ module Facet
       # removes it on every failure.
       private def self.spool_http_get(url : String, path : String, max_bytes : Int64) : String
         uri = URI.parse(url)
-        unless uri.scheme == "https" || uri.scheme == "http"
-          raise Error.new(502, "The registry URL must be http(s)")
+        unless allowed_transport?(uri)
+          raise Error.new(502, "The registry URL must use https (plain http is allowed only for loopback hosts)")
         end
         client = ::HTTP::Client.new(uri)
         digest = OpenSSL::Digest.new("SHA256")
@@ -324,6 +324,18 @@ module Facet
         raise ex
       rescue ex : Socket::Error | IO::TimeoutError | OpenSSL::SSL::Error
         raise Error.new(502, "The registry is unreachable: #{ex.class}")
+      end
+
+      # Registry transport policy: HTTPS is always allowed. Plain HTTP is
+      # allowed only for loopback hosts (`127.0.0.1`, `::1`, `localhost`,
+      # `*.localhost`), so local specs and the dev mock registry work
+      # without leaving production catalogue/README/archive traffic cleartext.
+      private def self.allowed_transport?(uri : URI) : Bool
+        return true if uri.scheme == "https"
+        return false unless uri.scheme == "http"
+        host = uri.host.to_s.downcase
+        host == "localhost" || host == "127.0.0.1" || host == "::1" ||
+          host == "[::1]" || host.ends_with?(".localhost")
       end
 
       private def self.size_cap_error(path : String, max_bytes : Int64) : Error

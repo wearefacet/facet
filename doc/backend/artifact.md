@@ -269,7 +269,7 @@ Any flow that puts an existing artifact id into a new document appends an `artif
 | `POST /A/upload/:uid?exp=…&sig=…` | signature only | One-time signed upload capability (agent surfaces). See *Signed upload capability* below. |
 | `GET /A/:gid?exp=…&sig=…` | signature only | Stream bytes (artifact origin) |
 
-Signed grants, the serve route, and byte streaming are implemented in `src/artifact/grants.cr`, `src/artifact/routes.cr`, and `src/artifact/serve.cr` (`Artifact::Serve.stream_artifact` writes the bytes, with range support); the signature format, expiry, two-key rotation, and response hardening are documented in [`doc/backend/http-layer.md`](http-layer.md) → Artifact route.
+Signed grants, the serve route, and byte streaming are implemented in `src/artifact/grants.cr`, `src/artifact/routes.cr`, and `src/artifact/serve.cr` (`Artifact::Serve.stream_artifact` writes the bytes, with range support); the signature format, expiry, two-key rotation, and response hardening are documented in [`doc/backend/http-layer.md`](http-layer.md) → Artifact route. The served `Content-Disposition` replaces control characters (CR/LF included), quotes, and backslashes in the filename with `_`, and adds an RFC 5987 `filename*=UTF-8''…` parameter when the name is not ASCII.
 
 ### Download gateway (`GET /Api/core/artifacts/:id/download`)
 

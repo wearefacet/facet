@@ -119,6 +119,11 @@ module Facet
       # `Autoescape::DISABLED` constant directly. Do not use the Bool setter.
       private def self.build_env : Crinja
         e = Crinja.new
+        # Templates are always built `from_string`; a hash loader keeps the
+        # default `FileSystemLoader` (cwd) off the environment so a future
+        # validation gap in the `include`/`extends`/`import` tag guards can
+        # never read files from the working directory.
+        e.loader = Crinja::Loader::HashLoader.new({} of String => String)
         e.config.autoescape = Crinja::Config::Autoescape::DISABLED
         e
       end

@@ -102,9 +102,9 @@ def multipart_with_file(name : String, filename : String, bytes : Bytes) : Strin
   end
 end
 
-def upload_routes_fixture(db, doctype, doc_id, bytes : Bytes = tiny_png_bytes)
+def upload_routes_fixture(db, doctype, doc_id, bytes : Bytes = tiny_png_bytes, filename : String = "asset.png")
   result = Facet::Artifact::Uploader.upload(
-    db, IO::Memory.new(bytes), "asset.png",
+    db, IO::Memory.new(bytes), filename,
     Facet::RBAC::AuthContext.system,
     DOMAIN_ROUTES, doctype, doc_id, "file", nil,
   )
@@ -503,6 +503,35 @@ describe "Artifact HTTP routes", tags: "db" do
         assert_http_status(response, 206)
         response.headers["Content-Range"].should eq("bytes 0-3/#{tiny_png_bytes.size}")
         response.body.bytesize.should eq(4)
+      end
+    end
+
+    it "sanitizes control characters in the served filename" do
+      with_db do |db|
+        doctype, doc_id = setup_routes_doctype(db)
+        art_id, _owner_id = upload_routes_fixture(db, doctype, doc_id, filename: "evil\r\nX-Injected: 1.png")
+        auth = routes_auth(db, "alice", "alice_role", doctype)
+        _grant_id, url = mint_url(db, auth, art_id)
+
+        response = call_api(HTTP::Request.new("GET", URI.parse(url).request_target))
+        assert_http_status(response, 200)
+        disposition = response.headers["Content-Disposition"]
+        disposition.should contain("evil__X-Injected: 1.png")
+        disposition.should_not contain("\r")
+        disposition.should_not contain("\n")
+      end
+    end
+
+    it "adds the RFC 5987 filename* parameter for a non-ASCII filename" do
+      with_db do |db|
+        doctype, doc_id = setup_routes_doctype(db)
+        art_id, _owner_id = upload_routes_fixture(db, doctype, doc_id, filename: "caf\u00E9.png")
+        auth = routes_auth(db, "alice", "alice_role", doctype)
+        _grant_id, url = mint_url(db, auth, art_id)
+
+        response = call_api(HTTP::Request.new("GET", URI.parse(url).request_target))
+        assert_http_status(response, 200)
+        response.headers["Content-Disposition"].should contain("filename*=UTF-8''caf%C3%A9.png")
       end
     end
 

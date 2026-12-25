@@ -76,7 +76,7 @@ module Facet
           end
 
           begin
-            verified = Dispatch.verify(token, role_slug)
+            verified = Dispatch.verify(token, role_slug, env)
           rescue ex : Dispatch::Unauthorized
             Log.warn { "MCP dispatch rejected: #{ex.message} (role=#{role_slug})" }
             next unauthorized_with_prm(env)
@@ -117,6 +117,14 @@ module Facet
           return
         end
 
+        # The directory is an operator/settings surface: only a plain
+        # browser session may enumerate the account's held roles. App-scoped
+        # tokens and keys, self-service API keys, MCP principals, preview
+        # capabilities, and the system bypass are refused.
+        if deny_non_browser_session(env, auth_context)
+          return
+        end
+
         endpoints = Database.with_db(:read_only) do |db|
           account = IAM::Helpers.find_account_by_id(db, auth_context.account_id)
           roles = account ? account[:roles] : [] of String
@@ -129,6 +137,26 @@ module Facet
         end
 
         Facet::HTTP::Helpers.write_json(env, 200, {endpoints: endpoints})
+      end
+
+      # Mirrors `HTTP::Gates.require_browser_session_account` for the MCP
+      # endpoints directory. Writes 401 for non-account principals and 403
+      # for machine credentials, then returns true.
+      private def self.deny_non_browser_session(env, auth_context : Facet::RBAC::AuthContext) : Bool
+        unless auth_context.principal.is_a?(Facet::RBAC::Principal::Real)
+          Facet::HTTP::Helpers.error_response(env, 401, "Authentication required")
+          return true
+        end
+        if auth_context.system? || auth_context.preview? || auth_context.account_id == "anonymous"
+          Facet::HTTP::Helpers.error_response(env, 401, "Authentication required")
+          return true
+        end
+        if auth_context.app_scoped? || auth_context.app_id ||
+           auth_context.api_key_id || auth_context.acting_role
+          Facet::HTTP::Helpers.error_response(env, 403, "Forbidden")
+          return true
+        end
+        false
       end
 
       # ── JSON-RPC dispatch ─────────────────────────────────────────
@@ -346,7 +374,7 @@ module Facet
       # never the session cookie (the surface performs its own bearer
       # verification; the shared extractor is cookie-free here).
       private def self.bearer_token(env) : String?
-        Facet::HTTP::Helpers.extract_access_token(env, schemes: ["Bearer"], cookie: false)
+        Facet::HTTP::Helpers.extract_access_token(env, schemes: ["Bearer", "DPoP"], cookie: false)
       end
     end
   end

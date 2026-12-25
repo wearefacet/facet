@@ -154,12 +154,45 @@ module Facet
         details.empty? ? nil : denial(details)
       end
 
+      # Public target-account authority gate for operator routes that act on
+      # another account's credentials (temporary password, invite, credential
+      # states): the target account's current role ceiling must not exceed
+      # the caller level. System callers skip; a caller without a usable
+      # level fails closed. A missing target account returns nil — the
+      # service answers its own 422.
+      def self.target_account_ceiling_denial(
+        db : DB::Connection,
+        target_account_id : String,
+        auth_context : AuthContext,
+      ) : Facet::ServiceError?
+        return nil if auth_context.system?
+        principal = auth_context.principal
+        return denial(["elected role carries no usable authority level"]) unless principal.is_a?(Principal::Real)
+        caller_level = principal.active_role.level
+        return denial(["elected role carries no usable authority level"]) if caller_level.nil?
+
+        role_refs = AccountLoader.load_role_ids(db, target_account_id)
+        return nil if role_refs.nil?
+        ceiling = roles_ceiling(db, role_refs)
+        return ceiling if ceiling.is_a?(Facet::ServiceError)
+        if (c = ceiling.as(Int32)) > caller_level
+          return denial(["account's current role ceiling (#{c}) is above the caller level (#{caller_level})"])
+        end
+        nil
+      end
+
       # The highest level among an account's currently assigned roles.
       # Unresolvable role content (missing, deleted, or level-less) denies —
       # fail closed, System repairs.
       private def self.account_ceiling(db : DB::Connection, content : JSON::Any) : Int32 | Facet::ServiceError
+        roles_ceiling(db, string_array(content, "roles"))
+      end
+
+      # Highest level across one role reference list. Unresolvable role
+      # content (missing, deleted, or level-less) denies — fail closed.
+      private def self.roles_ceiling(db : DB::Connection, role_refs : Array(String)) : Int32 | Facet::ServiceError
         ceiling = 0
-        string_array(content, "roles").each do |ref|
+        role_refs.each do |ref|
           level = role_level(db, ref)
           return denial(["assigned role '#{ref}' does not exist, is deleted, or carries no usable level"]) if level.nil?
           ceiling = level if level > ceiling

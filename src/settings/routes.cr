@@ -40,7 +40,7 @@ module Facet
 
         # ── GET /Api/settings/:app/:key ──────────────────────────────
         get "/Api/settings/:app/:key" do |env|
-          account_id = Facet::HTTP::Helpers.require_account(env) || next
+          account_id = Facet::HTTP::Helpers.require_browser_session_account(env) || next
           app = env.params.url["app"]
           key = env.params.url["key"]
 
@@ -70,7 +70,7 @@ module Facet
         # header required like the PUT (a DELETE is state-changing).
         delete "/Api/settings/:app/:key" do |env|
           next unless Facet::HTTP::Helpers.require_csrf(env)
-          account_id = Facet::HTTP::Helpers.require_account(env) || next
+          account_id = Facet::HTTP::Helpers.require_browser_session_account(env) || next
           app = env.params.url["app"]
           key = env.params.url["key"]
 
@@ -91,7 +91,7 @@ module Facet
           body = Facet::HTTP::Helpers.require_body(env) || next
           next unless Facet::HTTP::Helpers.require_csrf(env)
 
-          account_id = Facet::HTTP::Helpers.require_account(env) || next
+          account_id = Facet::HTTP::Helpers.require_browser_session_account(env) || next
           app = env.params.url["app"]
           key = env.params.url["key"]
 
@@ -121,7 +121,7 @@ module Facet
       # row resolves to), so the personal settings page can render a
       # "Server default ({value})" option.
       private def self.read_scope(env, app) : Nil
-        account_id = Facet::HTTP::Helpers.require_account(env) || return
+        account_id = Facet::HTTP::Helpers.require_browser_session_account(env) || return
 
         values, defaults = Database.with_db(:read_only) do |db|
           {Service.get(db, account_id, app), Service.defaults(db, app)}

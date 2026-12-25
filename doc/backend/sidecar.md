@@ -113,7 +113,11 @@ hard gate — the frontend falls back to the basic DVT surface.
 `validate_sidecars_keys` runs on every host doctype and rejects a
 `sidecars` entry whose segment name is not a valid lower-case identifier,
 that collides with a `children` relationship of the same name, or whose
-`column` is empty.
+`column` is empty or is not a valid identifier (`Util::Identifier.valid_field?`:
+lower_case_with_underscores or camelCase). The column is interpolated into
+`content->>'<column>'` collection SQL, so a crafted value is rejected at
+definition time; `Document::CollectionVersion.sidecar_collection_version`
+validates the column again before building the SQL as a fail-closed assert.
 
 ### Cross-doctype diagnostics (`Doctype::Check`)
 

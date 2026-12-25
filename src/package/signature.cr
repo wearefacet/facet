@@ -59,17 +59,26 @@ module Facet
         sig_bytes = decode_signature(sig_base64)
         return false if sig_bytes.nil?
 
-        sig_path = File.tempname("facet-pkg-sig")
-        key_path = File.tempname("facet-pkg-key")
+        # `File.tempfile` creates the file atomically with mode 0600, so
+        # the key material is never readable by another local user.
+        sig_file = File.tempfile("facet-pkg-sig", nil)
+        sig_path = sig_file.path
         begin
-          File.write(sig_path, sig_bytes)
+          sig_file.write(sig_bytes)
+          sig_file.close
           keys.each do |pem|
-            File.write(key_path, pem)
-            return true if openssl_succeeds?(verify_openssl_args(key_path, path, sig_path))
+            key_file = File.tempfile("facet-pkg-key", nil)
+            key_path = key_file.path
+            begin
+              key_file.print(pem)
+              key_file.close
+              return true if openssl_succeeds?(verify_openssl_args(key_path, path, sig_path))
+            ensure
+              File.delete?(key_path)
+            end
           end
         ensure
           File.delete?(sig_path)
-          File.delete?(key_path)
         end
         false
       end
@@ -78,10 +87,14 @@ module Facet
       # `key_path` — the `facet package:sign` command's engine. Returns the
       # base64 signature, or raises `Error` with openssl's message.
       def self.sign(path : String, key_pem : String) : String
-        key_path = File.tempname("facet-pkg-key")
-        sig_path = File.tempname("facet-pkg-sig")
+        key_file = File.tempfile("facet-pkg-key", nil)
+        key_path = key_file.path
+        sig_file = File.tempfile("facet-pkg-sig", nil)
+        sig_path = sig_file.path
         begin
-          File.write(key_path, key_pem)
+          key_file.print(key_pem)
+          key_file.close
+          sig_file.close
           run!(["pkeyutl", "-sign", "-inkey", key_path, "-rawin", "-in", path, "-out", sig_path])
           Base64.strict_encode(File.read(sig_path))
         ensure

@@ -212,10 +212,11 @@ Routes use `Facet::IAM::Helpers.extract_account_id(env)`, which reads the
 the JWT `sub` claim. In test mode (`AuthHandler.enabled? == false`), specs
 inject a signed test JWT cookie — see `spec/settings/routes_spec.cr`.
 
-Every `/Api/settings` route resolves the caller from this JWT `sub` claim —
-the session/JWT channel only. A static `fct_` API key carries no JWT, so
-`require_account` finds no `sub` claim and answers `401` on these routes
-(`src/http/gates.cr` → `require_account`). The contrast is deliberate:
+Every `/Api/settings` route accepts a plain browser session only through
+`require_browser_session_account` (`src/http/gates.cr`). A static `fct_`
+API key, an app-owned key, an app token, an MCP principal, a preview
+capability, or the system bypass is refused: machine credentials answer
+`403` and non-account principals answer `401`. The contrast is deliberate:
 `/Api/iam/me` answers on both channels by design — a session caller and a
 key caller both get a profile (`src/iam/routes.cr`, `handle_me`).
 

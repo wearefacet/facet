@@ -190,10 +190,11 @@ module Facet
       # App-scoped principals are rejected: the channel is the account's
       # private notification feed, which sits outside the app grant — once
       # app origins can reach `/Ws` at all, that feed would stream across
-      # origins with no RBAC on the path. Service and system principals are
-      # unaffected (they carry no app grant).
+      # origins with no RBAC on the path. A preview capability is scoped to
+      # one draft domain and is rejected too. Service and system principals
+      # are unaffected (they carry no app grant and are not preview).
       def self.notifications_authorized?(auth_context : RBAC::AuthContext) : Bool
-        auth_context.app_grant.nil?
+        auth_context.app_grant.nil? && !auth_context.preview?
       end
 
       # The caller's own notifications fanout channel. No RBAC check is

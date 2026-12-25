@@ -2,6 +2,7 @@
 # Copyright (c) 2026 Amplitude Solutions Ltd
 
 require "json"
+require "http/server"
 require "../config"
 require "../database"
 require "../iam/jwt"
@@ -10,6 +11,8 @@ require "../iam/helpers"
 require "../iam/live_principal"
 require "../rbac/auth_context"
 require "../util/crypto"
+require "../http/helpers"
+require "../oauth/dpop"
 require "../agent_tools"
 
 module Facet
@@ -45,7 +48,9 @@ module Facet
         role_id : String
 
       # Runs the full verification chain for a POST to `/Api/_mcp/:role_slug`.
-      def self.verify(token : String?, role_slug : String) : Verified
+      # `env` is the request context, used to verify the DPoP proof of a
+      # `cnf`-bound token; omit it only when the token is unbound (specs).
+      def self.verify(token : String?, role_slug : String, env : ::HTTP::Server::Context? = nil) : Verified
         raise Unauthorized.new("Missing bearer token") if token.nil? || token.empty?
 
         decoded = IAM::JWT.decode(token, IAM::TokenEmitter.keys) rescue nil
@@ -66,10 +71,66 @@ module Facet
           raise Unauthorized.new("Token role does not match the mounted URL")
         end
 
+        verify_dpop_binding!(payload, token, env)
+
         verified = load_verified_principal(account_id: account_id, role_id: token_role, sid: sid)
         verified
       rescue ArgumentError
         raise Unauthorized.new("Principal construction failed")
+      end
+
+      # Verifies the DPoP proof when the token carries a `cnf.jkt` binding
+      # (RFC 7800 / RFC 9449). Mirrors `AuthHandler.verify_dpop_for_payload?`:
+      # the token must travel under the `DPoP` scheme, a proof must be
+      # present for this request (method, reconstructed `htu`, token `ath`),
+      # the proof's thumbprint must match `cnf.jkt` (constant-time), and the
+      # `jti` must be fresh. An unbound token stays a plain bearer.
+      private def self.verify_dpop_binding!(
+        payload : Hash(String, JSON::Any),
+        token : String,
+        env : ::HTTP::Server::Context?,
+      ) : Nil
+        cnf = payload["cnf"]?.try(&.as_h?)
+        bound_jkt = cnf ? cnf["jkt"]?.try(&.as_s?) : nil
+        header = env ? env.request.headers["Authorization"]? : nil
+        scheme = Facet::HTTP::Helpers.parse_authorization(header, ["Bearer", "DPoP"]).try(&.[1])
+
+        if bound_jkt.nil?
+          # An unbound token is a bearer token; presenting it under the DPoP
+          # scheme is a client-side scheme mismatch (the same rule `AuthHandler`
+          # enforces on the REST surface).
+          if scheme == "dpop"
+            raise Unauthorized.new("DPoP scheme presented an unbound token")
+          end
+          return
+        end
+
+        raise Unauthorized.new("DPoP-bound token requires a DPoP proof") unless env
+
+        unless scheme == "dpop"
+          raise Unauthorized.new("DPoP-bound token must be presented under the DPoP scheme")
+        end
+
+        proof = env.request.headers["DPoP"]?
+        raise Unauthorized.new("Missing DPoP proof") unless proof
+
+        htu = Facet::OAuth::HTU.reconstruct(env.request.path)
+        ath = Facet::OAuth::DPoP.compute_ath(token)
+        verified = begin
+          Facet::OAuth::DPoP.verify(proof, htm: env.request.method, htu: htu, ath: ath)
+        rescue ex : Facet::OAuth::DPoP::Error
+          raise Unauthorized.new("Invalid DPoP proof: #{ex.error_code}")
+        rescue
+          raise Unauthorized.new("Invalid DPoP proof")
+        end
+
+        unless Util::Crypto.constant_time_eq?(verified.jkt, bound_jkt)
+          raise Unauthorized.new("DPoP proof key does not match the token binding")
+        end
+
+        unless Facet::OAuth::ReplayCache.check_and_mark(verified.jkt, verified.jti)
+          raise Unauthorized.new("DPoP proof was already used")
+        end
       end
 
       # Loads live state and builds the principal. Split out of `verify` so

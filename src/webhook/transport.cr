@@ -115,7 +115,9 @@ module Facet
       ) : ::HTTP::Client::Response
         effective = ::HTTP::Headers.new
         headers.each { |name, values| values.each { |v| effective.add(name, v) } }
-        effective["Host"] ||= host
+        # Host always matches the target URL host (the dial address and TLS
+        # SNI already use it); a caller-supplied Host cannot override it.
+        effective["Host"] = host
         client = ::HTTP::Client.new(io)
         client.connect_timeout = timeout
         client.read_timeout = timeout

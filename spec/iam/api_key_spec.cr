@@ -449,6 +449,39 @@ describe "IAM::ApiKey — HTTP surface", tags: ["db", "redis"] do
     end
   end
 
+  it "binds HTTP key creation to the caller's active role" do
+    with_db do |db|
+      create_test_account(db, email: "bound-roles@example.com", password: "pw-pw-pw",
+        roles: ["iam.Roles.viewer", "iam.Roles.admin"], default_role: "iam.Roles.viewer")
+      token = login_token("bound-roles@example.com", "pw-pw-pw")
+      headers = bearer_headers(token)
+      headers["Content-Type"] = "application/json"
+
+      # The account holds admin, but its active role is viewer: minting an
+      # admin key is refused.
+      escalated = call_api(HTTP::Request.new("POST", "/Api/iam/keys", headers: headers,
+        body: %({"name": "escalate", "role": "iam.Roles.admin"})))
+      assert_http_status(escalated, 403)
+
+      # Minting a key for the active role still succeeds.
+      own = call_api(HTTP::Request.new("POST", "/Api/iam/keys", headers: headers,
+        body: %({"name": "own", "role": "iam.Roles.viewer"})))
+      assert_http_status(own, 201)
+      own_key = JSON.parse(own.body)["key"].as_s
+
+      # A leaked self-service viewer key cannot mint an admin key either.
+      key_headers = bearer_headers(own_key)
+      key_headers["Content-Type"] = "application/json"
+      denied = call_api(HTTP::Request.new("POST", "/Api/iam/keys", headers: key_headers,
+        body: %({"name": "escalate-2", "role": "iam.Roles.admin"})))
+      assert_http_status(denied, 403)
+
+      allowed = call_api(HTTP::Request.new("POST", "/Api/iam/keys", headers: key_headers,
+        body: %({"name": "own-2", "role": "iam.Roles.viewer"})))
+      assert_http_status(allowed, 201)
+    end
+  end
+
   it "rejects a role that is not assigned to the caller (422)" do
     with_db do |db|
       create_test_account(db, email: "keys-role@example.com", password: "pw-pw-pw",

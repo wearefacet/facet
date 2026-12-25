@@ -36,6 +36,7 @@ require "../secrets/adoption"
 require "../grants/validator"
 require "../app/grants_validator"
 require "../app/field_guard"
+require "../iam/account_field_guard"
 require "../hooks/validator"
 require "../system_settings/write_gate"
 
@@ -551,6 +552,16 @@ module Facet
         if {domain, doc_type} == {"app", "App"}
           if app_field_error = App::FieldGuard.validate(patch, auth_context)
             return app_field_error
+          end
+        end
+
+        # 2a-ter. Security-control field guard on `iam.Account`: the MFA
+        # flag, service-account flag, and federated identities are owned by
+        # the dedicated credential routes and the OIDC flow. Trusted writers
+        # run under the system context and bypass the guard.
+        if {domain, doc_type} == {"iam", "Account"}
+          if account_field_error = IAM::AccountFieldGuard.validate(patch, auth_context)
+            return account_field_error
           end
         end
 

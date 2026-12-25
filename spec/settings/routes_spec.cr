@@ -461,4 +461,26 @@ describe "Settings HTTP Integration", tags: "db" do
       JSON.parse(read_response.body)["value"].to_s.should eq("Europe/Paris")
     end
   end
+
+  describe "authentication channel" do
+    it "refuses an API key and an app token (browser session only)" do
+      api_key_headers = HTTP::Headers{"Authorization" => "Bearer fct_#{("A" * 26)}"}
+      api_key_resp = call_api(HTTP::Request.new("GET", "/Api/settings/core", headers: api_key_headers))
+      assert_http_status(api_key_resp, 403)
+
+      app_token = sign_app_token("account-1", "iam.Roles.admin", "app-1")
+      app_resp = call_api(HTTP::Request.new("GET", "/Api/settings/core",
+        headers: HTTP::Headers{"Authorization" => "Bearer #{app_token}"}))
+      assert_http_status(app_resp, 403)
+
+      write_headers = HTTP::Headers{
+        "Authorization"    => "Bearer fct_#{("A" * 26)}",
+        "Content-Type"     => "application/json",
+        "X-Requested-With" => "XMLHttpRequest",
+      }
+      write_resp = call_api(HTTP::Request.new("PUT", "/Api/settings/core/timezone",
+        headers: write_headers, body: %({"value": "Europe/Paris"})))
+      assert_http_status(write_resp, 403)
+    end
+  end
 end

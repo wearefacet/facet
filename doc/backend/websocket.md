@@ -167,9 +167,10 @@ long as the socket — a grant change applies on reconnect, matching the role
 capture contract (never leaks on revocation; accepts staleness on grant).
 
 The `/notifications` self-subscription is refused to app-scoped principals
-(error frame, socket stays open): the channel is the account's private
-notification feed, which sits outside the app grant and has no RBAC on the
-path.
+and preview capabilities (error frame, socket stays open): the channel is
+the account's private notification feed, which sits outside the app grant
+and has no RBAC on the path, and a preview capability is bound to one
+draft domain.
 
 ---
 
