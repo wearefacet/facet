@@ -471,7 +471,7 @@ describe "app.Deployment deploy route", tags: "db" do
       end
 
       app = with_db { |db| create_cli_app(db) }
-      issued = with_db { |db| Facet::App::ApiKeys.issue(db, app.id).as(Facet::App::ApiKeys::Issued) }
+      issued = with_db { |db| Facet::App::ApiKeys.issue(db, app.id, Facet::RBAC::AuthContext.system).as(Facet::App::ApiKeys::Issued) }
 
       # The context the request path resolves for this key: grant ∩ pinned
       # role, both carrying `deploy` on `app.App`.
@@ -512,7 +512,7 @@ describe "app.Deployment deploy route", tags: "db" do
       holder = with_db { |db| create_cli_app(db) }
       target = with_db { |db| create_deploy_app(db) }
       before_deployments = with_db { |db| deployment_count(db) }
-      issued = with_db { |db| Facet::App::ApiKeys.issue(db, holder.id).as(Facet::App::ApiKeys::Issued) }
+      issued = with_db { |db| Facet::App::ApiKeys.issue(db, holder.id, Facet::RBAC::AuthContext.system).as(Facet::App::ApiKeys::Issued) }
 
       verified = with_db { |db| Facet::IAM::ApiKey.verify(db, issued.key).not_nil! }
       ctx = cli_deploy_ctx(verified)
@@ -537,7 +537,7 @@ describe "app.Deployment deploy route", tags: "db" do
 
       app = with_db { |db| create_cli_app(db, with_deploy_grants: false) }
       target = with_db { |db| create_deploy_app(db) }
-      issued = with_db { |db| Facet::App::ApiKeys.issue(db, app.id).as(Facet::App::ApiKeys::Issued) }
+      issued = with_db { |db| Facet::App::ApiKeys.issue(db, app.id, Facet::RBAC::AuthContext.system).as(Facet::App::ApiKeys::Issued) }
 
       verified = with_db { |db| Facet::IAM::ApiKey.verify(db, issued.key).not_nil! }
       ctx = cli_deploy_ctx(verified)

@@ -113,7 +113,7 @@ describe "App::ApiKeys", tags: "db" do
       seed_app_key_roles(db)
       app = create_backend_app(db)
 
-      issued = Facet::App::ApiKeys.issue(db, app[:id])
+      issued = Facet::App::ApiKeys.issue(db, app[:id], Facet::RBAC::AuthContext.system)
       issued.should be_a(Facet::App::ApiKeys::Issued)
       key = issued.as(Facet::App::ApiKeys::Issued)
 
@@ -151,7 +151,7 @@ describe "App::ApiKeys", tags: "db" do
       app = create_backend_app(db)
       contact = create_crm_contact(db)
 
-      key = Facet::App::ApiKeys.issue(db, app[:id]).as(Facet::App::ApiKeys::Issued)
+      key = Facet::App::ApiKeys.issue(db, app[:id], Facet::RBAC::AuthContext.system).as(Facet::App::ApiKeys::Issued)
       verified = Facet::IAM::ApiKey.verify(db, key.key).not_nil!
       ctx = app_key_context(verified)
 
@@ -172,7 +172,7 @@ describe "App::ApiKeys", tags: "db" do
       app = create_backend_app(db)
       create_crm_contact(db)
 
-      key = Facet::App::ApiKeys.issue(db, app[:id]).as(Facet::App::ApiKeys::Issued)
+      key = Facet::App::ApiKeys.issue(db, app[:id], Facet::RBAC::AuthContext.system).as(Facet::App::ApiKeys::Issued)
       verified = Facet::IAM::ApiKey.verify(db, key.key).not_nil!
       ctx = app_key_context(verified)
 
@@ -192,8 +192,8 @@ describe "App::ApiKeys", tags: "db" do
       seed_app_key_roles(db)
       app = create_backend_app(db)
 
-      first = Facet::App::ApiKeys.issue(db, app[:id]).as(Facet::App::ApiKeys::Issued)
-      second = Facet::App::ApiKeys.issue(db, app[:id]).as(Facet::App::ApiKeys::Issued)
+      first = Facet::App::ApiKeys.issue(db, app[:id], Facet::RBAC::AuthContext.system).as(Facet::App::ApiKeys::Issued)
+      second = Facet::App::ApiKeys.issue(db, app[:id], Facet::RBAC::AuthContext.system).as(Facet::App::ApiKeys::Issued)
       second.id.should_not eq(first.id)
 
       Facet::IAM::ApiKey.verify(db, first.key).should be_nil
@@ -206,8 +206,8 @@ describe "App::ApiKeys", tags: "db" do
       seed_app_key_roles(db)
       app = create_backend_app(db)
 
-      first = Facet::App::ApiKeys.issue(db, app[:id]).as(Facet::App::ApiKeys::Issued)
-      second = Facet::App::ApiKeys.issue(db, app[:id]).as(Facet::App::ApiKeys::Issued)
+      first = Facet::App::ApiKeys.issue(db, app[:id], Facet::RBAC::AuthContext.system).as(Facet::App::ApiKeys::Issued)
+      second = Facet::App::ApiKeys.issue(db, app[:id], Facet::RBAC::AuthContext.system).as(Facet::App::ApiKeys::Issued)
       second.service_account_id.should eq(first.service_account_id)
     end
   end
@@ -217,7 +217,7 @@ describe "App::ApiKeys", tags: "db" do
       seed_app_key_roles(db)
       app = create_backend_app(db)
 
-      first = Facet::App::ApiKeys.issue(db, app[:id]).as(Facet::App::ApiKeys::Issued)
+      first = Facet::App::ApiKeys.issue(db, app[:id], Facet::RBAC::AuthContext.system).as(Facet::App::ApiKeys::Issued)
 
       # Repoint the app at another role that covers the grants — the
       # issuance gate refuses a role that misses a required grant action,
@@ -232,7 +232,7 @@ describe "App::ApiKeys", tags: "db" do
         %({"service_role_id": "#{role_id}"}), Facet::RBAC::AuthContext.system)
       upd.should be_a(Facet::Document::Update::Result)
 
-      second = Facet::App::ApiKeys.issue(db, app[:id]).as(Facet::App::ApiKeys::Issued)
+      second = Facet::App::ApiKeys.issue(db, app[:id], Facet::RBAC::AuthContext.system).as(Facet::App::ApiKeys::Issued)
       second.role_id.should eq(role_id)
       second.service_account_id.should eq(first.service_account_id)
 
@@ -246,11 +246,56 @@ describe "App::ApiKeys", tags: "db" do
       seed_app_key_roles(db)
       app = create_backend_app(db)
 
-      key = Facet::App::ApiKeys.issue(db, app[:id]).as(Facet::App::ApiKeys::Issued)
+      key = Facet::App::ApiKeys.issue(db, app[:id], Facet::RBAC::AuthContext.system).as(Facet::App::ApiKeys::Issued)
       Facet::App::ApiKeys.revoke(db, app[:id]).should be_true
       Facet::App::ApiKeys.revoke(db, app[:id]).should be_false
       Facet::IAM::ApiKey.verify(db, key.key).should be_nil
       Facet::App::ApiKeys.active_key(db, app[:id]).should be_nil
+    end
+  end
+
+  it "refuses to issue a key for a service role above the issuing caller's level" do
+    with_db do |db|
+      seed_app_key_roles(db)
+      # An admin creates a backend app pinned to admin (level 100).
+      app = create_backend_app(db)
+
+      # A lower operator (level 20, update app.App) may not mint the key.
+      operator = Facet::RBAC::AuthContext.authenticated(
+        "low-operator",
+        Facet::RBAC::ActiveRole.new(
+          role_id: "app_operator",
+          visible_tags: Set{"default"},
+          permissions: [Facet::RBAC::Permission.new(action: "update", domain: "app", path: ["App"])],
+          level: 20,
+        ),
+      )
+      result = Facet::App::ApiKeys.issue(db, app[:id], operator)
+      err = expect_service_error(result, 403)
+      err.details.not_nil!.any?(&.message.includes?("above the caller level")).should be_true
+    end
+  end
+
+  it "issues when the issuing caller is at or above the service role's level" do
+    with_db do |db|
+      seed_app_key_roles(db)
+      app = create_backend_app(db)
+
+      operator = Facet::RBAC::AuthContext.authenticated(
+        "admin-operator",
+        Facet::RBAC::ActiveRole.new(
+          role_id: "app_operator",
+          visible_tags: Set{"default"},
+          permissions: [
+            Facet::RBAC::Permission.new(action: "update", domain: "app", path: ["App"]),
+            Facet::RBAC::Permission.new(action: "read", domain: "crm", path: ["Contact"]),
+            Facet::RBAC::Permission.new(action: "create", domain: "crm", path: ["Contact"]),
+          ],
+          level: 100,
+        ),
+      )
+      issued = Facet::App::ApiKeys.issue(db, app[:id], operator)
+      issued.should be_a(Facet::App::ApiKeys::Issued)
     end
   end
 
@@ -269,7 +314,7 @@ describe "App::ApiKeys", tags: "db" do
         Facet::RBAC::AuthContext.system)
       public_id = result.as(Facet::Document::Create::Result).projection.id
 
-      err = Facet::App::ApiKeys.issue(db, public_id)
+      err = Facet::App::ApiKeys.issue(db, public_id, Facet::RBAC::AuthContext.system)
       expect_service_error(err, 422)
 
       no_role_body = %({
@@ -283,7 +328,7 @@ describe "App::ApiKeys", tags: "db" do
         Facet::RBAC::AuthContext.system)
       no_role_id = result.as(Facet::Document::Create::Result).projection.id
 
-      err = Facet::App::ApiKeys.issue(db, no_role_id)
+      err = Facet::App::ApiKeys.issue(db, no_role_id, Facet::RBAC::AuthContext.system)
       expect_service_error(err, 422)
     end
   end
@@ -312,7 +357,7 @@ describe "App::ApiKeys", tags: "db" do
         Facet::RBAC::AuthContext.system)
       app_id = result.as(Facet::Document::Create::Result).projection.id
 
-      err = Facet::App::ApiKeys.issue(db, app_id)
+      err = Facet::App::ApiKeys.issue(db, app_id, Facet::RBAC::AuthContext.system)
       denial = expect_service_error(err, 422)
       denial.message.should contain("connectivity")
     end
@@ -340,7 +385,7 @@ describe "App::ApiKeys", tags: "db" do
       app_id = create_backend_app_with_role(db, role_id, [
         %({"target": "crm.Contact", "actions": [{"name": "create", "required": true}]}),
       ])
-      key = Facet::App::ApiKeys.issue(db, app_id).as(Facet::App::ApiKeys::Issued)
+      key = Facet::App::ApiKeys.issue(db, app_id, Facet::RBAC::AuthContext.system).as(Facet::App::ApiKeys::Issued)
 
       # Drift: the role loses the required `create` line after issuance.
       upd = Facet::Document::Update.call(db, "iam", "Roles", role_id,
@@ -434,7 +479,7 @@ describe "App API-key routes", tags: ["db", "redis"] do
       seed_app_key_roles(db)
       app = create_backend_app(db)
 
-      key = Facet::App::ApiKeys.issue(db, app[:id]).as(Facet::App::ApiKeys::Issued)
+      key = Facet::App::ApiKeys.issue(db, app[:id], Facet::RBAC::AuthContext.system).as(Facet::App::ApiKeys::Issued)
       headers = with_xrw(bearer_headers(key.key))
 
       resp = call_api(HTTP::Request.new("POST", "/Api/app/#{app[:id]}/api-key", headers: headers))
@@ -462,7 +507,7 @@ describe "App API-key routes", tags: ["db", "redis"] do
         %({"target": "crm.Contact", "actions": [{"name": "read", "required": true}]}),
       ])
 
-      issued = Facet::App::ApiKeys.issue(db, app_id)
+      issued = Facet::App::ApiKeys.issue(db, app_id, Facet::RBAC::AuthContext.system)
       issued.should be_a(Facet::App::ApiKeys::Issued)
       issued.as(Facet::App::ApiKeys::Issued).role_id.should eq(role_id)
     end
@@ -484,7 +529,7 @@ describe "App API-key routes", tags: ["db", "redis"] do
         %({"target": "crm.Contact", "actions": [{"name": "read", "required": true}]}),
       ])
 
-      result = Facet::App::ApiKeys.issue(db, app_id)
+      result = Facet::App::ApiKeys.issue(db, app_id, Facet::RBAC::AuthContext.system)
       err = expect_service_error(result, 422)
       err.message.should contain("do not intersect")
       # The remedy names both qualifying line forms: the domain-wide line
@@ -512,7 +557,7 @@ describe "App API-key routes", tags: ["db", "redis"] do
         %({"target": "crm.Contact", "actions": [{"name": "read", "required": true}]}),
       ])
 
-      issued = Facet::App::ApiKeys.issue(db, app_id)
+      issued = Facet::App::ApiKeys.issue(db, app_id, Facet::RBAC::AuthContext.system)
       issued.should be_a(Facet::App::ApiKeys::Issued)
       issued.as(Facet::App::ApiKeys::Issued).role_id.should eq(role_id)
     end
@@ -537,7 +582,7 @@ describe "App API-key routes", tags: ["db", "redis"] do
         %({"target": "crm.Contact", "actions": [{"name": "write", "required": true}]}),
       ])
 
-      result = Facet::App::ApiKeys.issue(db, app_id)
+      result = Facet::App::ApiKeys.issue(db, app_id, Facet::RBAC::AuthContext.system)
       err = expect_service_error(result, 422)
       err.message.should contain("required grant actions")
       err.message.should contain("update on crm.Contact")
@@ -567,7 +612,7 @@ describe "App API-key routes", tags: ["db", "redis"] do
         %({"target": "crm.Contact", "actions": [{"name": "write", "required": false}]}),
       ])
 
-      issued = Facet::App::ApiKeys.issue(db, app_id)
+      issued = Facet::App::ApiKeys.issue(db, app_id, Facet::RBAC::AuthContext.system)
       issued.should be_a(Facet::App::ApiKeys::Issued)
       issued.as(Facet::App::ApiKeys::Issued).role_id.should eq(role_id)
     end
@@ -678,7 +723,7 @@ describe "App-key mutation attribution over HTTP", tags: ["db", "redis"] do
       seed_app_key_roles(db)
       seed_invoice_doctype(db)
       app = create_ledger_app(db)
-      key = Facet::App::ApiKeys.issue(db, app[:id]).as(Facet::App::ApiKeys::Issued)
+      key = Facet::App::ApiKeys.issue(db, app[:id], Facet::RBAC::AuthContext.system).as(Facet::App::ApiKeys::Issued)
 
       resp = call_api(HTTP::Request.new(
         "POST", "/Api/ledger/Invoice",
@@ -705,7 +750,7 @@ describe "App-key mutation attribution over HTTP", tags: ["db", "redis"] do
       seed_app_key_roles(db)
       seed_invoice_doctype(db)
       app = create_ledger_app(db)
-      key = Facet::App::ApiKeys.issue(db, app[:id]).as(Facet::App::ApiKeys::Issued)
+      key = Facet::App::ApiKeys.issue(db, app[:id], Facet::RBAC::AuthContext.system).as(Facet::App::ApiKeys::Issued)
 
       resp = call_api(HTTP::Request.new(
         "POST", "/Api/ledger/Invoice",
@@ -797,7 +842,7 @@ describe "App-key mutation attribution over HTTP", tags: ["db", "redis"] do
       seed_app_key_roles(db)
       seed_invoice_doctype(db)
       app = create_ledger_app(db)
-      key = Facet::App::ApiKeys.issue(db, app[:id]).as(Facet::App::ApiKeys::Issued)
+      key = Facet::App::ApiKeys.issue(db, app[:id], Facet::RBAC::AuthContext.system).as(Facet::App::ApiKeys::Issued)
       admin_jwt = session_token(db)
 
       resp = call_api(HTTP::Request.new(
