@@ -162,6 +162,24 @@
 	function settle(ms = 50): Promise<void> {
 		return new Promise((resolve) => setTimeout(resolve, ms));
 	}
+
+	/**
+	 * Waits until an element's rendered box matches its inline width/height,
+	 * then returns that box. The floating assistant window animates its
+	 * geometry with a 0.18s CSS transition (maximize/restore/collapse), so a
+	 * `getBoundingClientRect()` read right after a resize can still report the
+	 * pre-resize size — and a resize handle read from it lands at the wrong
+	 * place. The inline style is the target; the rendered box catches up when
+	 * the transition ends.
+	 */
+	async function settledBox(el: HTMLElement): Promise<DOMRect> {
+		await waitFor(() => {
+			const rect = el.getBoundingClientRect();
+			expect(Math.round(rect.width)).toBe(Math.round(parseFloat(el.style.width)));
+			expect(Math.round(rect.height)).toBe(Math.round(parseFloat(el.style.height)));
+		});
+		return el.getBoundingClientRect();
+	}
 </script>
 
 <Story
@@ -540,8 +558,8 @@
 		const corner = await waitFor(
 			() => winScope.getAllByRole('separator', { name: 'Resize assistant' }).at(-1)!
 		);
-		const width0 = parseFloat(win.style.width);
-		const height0 = parseFloat(win.style.height);
+		const width0 = win.getBoundingClientRect().width;
+		const height0 = win.getBoundingClientRect().height;
 
 		// Drag the corner inward (up-left): the window shrinks on both axes.
 		const cornerRect = corner.getBoundingClientRect();
@@ -552,17 +570,15 @@
 			{ target: corner, coords: { x: cx - 40, y: cy - 40 } },
 			{ target: corner, coords: { x: cx - 40, y: cy - 40 }, keys: '[/MouseLeft]' }
 		]);
-		await waitFor(() => {
-			expect(parseFloat(win.style.width)).toBeLessThan(width0);
-			expect(parseFloat(win.style.height)).toBeLessThan(height0);
-		});
+		const afterCorner = await settledBox(win);
+		expect(afterCorner.width).toBeLessThan(width0);
+		expect(afterCorner.height).toBeLessThan(height0);
 
-		// The right edge resizes width only — the height stays put.
+		// The right edge resizes width only — the height stays put. Read the
+		// handle from the settled box so the drag starts on the real edge.
 		const rightEdge = winScope
 			.getAllByRole('separator', { name: 'Resize assistant width' })
 			.at(-1)!;
-		const width1 = parseFloat(win.style.width);
-		const height1 = parseFloat(win.style.height);
 		const edgeRect = rightEdge.getBoundingClientRect();
 		const ex = edgeRect.left + edgeRect.width / 2;
 		const ey = edgeRect.top + edgeRect.height / 2;
@@ -571,10 +587,9 @@
 			{ target: rightEdge, coords: { x: ex - 40, y: ey } },
 			{ target: rightEdge, coords: { x: ex - 40, y: ey }, keys: '[/MouseLeft]' }
 		]);
-		await waitFor(() => {
-			expect(parseFloat(win.style.width)).toBeLessThan(width1);
-			expect(parseFloat(win.style.height)).toBe(height1);
-		});
+		const afterRight = await settledBox(win);
+		expect(afterRight.width).toBeLessThan(afterCorner.width);
+		expect(afterRight.height).toBe(afterCorner.height);
 	}}
 >
 	{#snippet template()}
