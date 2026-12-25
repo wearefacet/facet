@@ -226,16 +226,51 @@
 	// Single shared driver for all reads and writes on this page.
 	const driver = new DocumentDataDriver('');
 
+	let templatesSeq = 0;
+
+	// The template list degrades: its failure must not reject the shared
+	// Promise.all and lock the page out (F04-N1). A rejection resolves to
+	// `null` instead of throwing.
+	function fetchTemplates() {
+		return driver
+			.domain('iam')
+			.doctype('RoleTemplate')
+			.list({ items: 500 })
+			.catch(() => null);
+	}
+
+	function applyTemplates(templatesRes: Awaited<ReturnType<typeof fetchTemplates>>) {
+		if (templatesRes) {
+			templates = templatesRes.data;
+			templateMidByName = new Map(
+				templatesRes.data.map((item) => [String(item.data.name ?? ''), item.meta.mid])
+			);
+			templatesDegraded = false;
+		} else {
+			// Degraded: an empty template set is safe — the editor only
+			// iterates the array. The banner names the missing grant so the
+			// state is never mistaken for real data.
+			templates = [];
+			templateMidByName = new Map();
+			templatesDegraded = true;
+		}
+	}
+
+	// Reload only the templates, for the picker's open path. A sequence guard
+	// drops a stale response when a newer load starts (a page reload or a
+	// second open).
+	async function refreshTemplates() {
+		const seq = ++templatesSeq;
+		const res = await fetchTemplates();
+		if (seq !== templatesSeq) return;
+		applyTemplates(res);
+	}
+
 	async function loadAll() {
 		try {
-			// The template list degrades: its failure must not reject the shared
-			// Promise.all and lock the page out (F04-N1). The fetch runs
-			// concurrently; a rejection resolves to `null` instead of throwing.
-			const templatesAttempt = driver
-				.domain('iam')
-				.doctype('RoleTemplate')
-				.list({ items: 500 })
-				.catch(() => null);
+			// The fetch runs concurrently; a rejection resolves to `null`.
+			const templatesSeqAtLoad = ++templatesSeq;
+			const templatesAttempt = fetchTemplates();
 			const [reg, rolesRes, domainsRes, accountsRes, templatesRes] = await Promise.all([
 				DoctypeRegistry.cached(driver),
 				driver.domain('iam').doctype('Roles').list({ items: 500 }),
@@ -264,23 +299,7 @@
 			const roleItems = rolesRes.data as unknown as RoleListItem[];
 			roles = roleItems;
 
-			if (templatesRes) {
-				templates = templatesRes.data;
-				templateMidByName = new Map(
-					templatesRes.data.map((item: { data: { name?: unknown }; meta: { mid: string } }) => [
-						String(item.data.name ?? ''),
-						item.meta.mid
-					])
-				);
-				templatesDegraded = false;
-			} else {
-				// Degraded: an empty template set is safe — the editor only
-				// iterates the array. The banner names the missing grant so the
-				// state is never mistaken for real data.
-				templates = [];
-				templateMidByName = new Map();
-				templatesDegraded = true;
-			}
+			if (templatesSeqAtLoad === templatesSeq) applyTemplates(templatesRes);
 
 			const accountItems = accountsRes.data as AccountListItem[];
 			accounts = accountItems;
@@ -849,6 +868,7 @@
 							{templateMidByName}
 							{accountNames}
 							templatesUnavailable={templatesDegraded}
+							onTemplatePickerOpen={refreshTemplates}
 							hidePicker
 							bind:this={editorRef}
 							bind:selectedRoleId

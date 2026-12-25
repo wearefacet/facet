@@ -7,6 +7,7 @@
 	import Pagination from '$lib/components/primitives/navigation/Pagination.svelte';
 	import Capsule from '$lib/components/primitives/data/Capsule.svelte';
 	import FieldValue from '$lib/components/primitives/data/FieldValue.svelte';
+	import { cellKind, plainTextValue } from '$lib/components/primitives/data/cellKind.js';
 	import type { FieldDef } from '$lib/doctype/types.js';
 	import { humanize } from '$lib/doctype/types.js';
 	import {
@@ -612,6 +613,16 @@
 		return doctype.fields.find((f) => f.key === col.key) ?? null;
 	}
 
+	/** Full plain text for a clamped cell's tooltip; `undefined` for other kinds. */
+	function cellTitle(item: T, col: Column<T>): string | undefined {
+		if (col.render) return undefined;
+		const field = fieldFor(col);
+		if (cellKind(field?.type ?? null, field) !== 'text') return undefined;
+		const value = (item as Record<string, unknown>)[col.key];
+		if (value === null || value === undefined || value === '') return undefined;
+		return plainTextValue(value);
+	}
+
 	// ── Inline boolean edit ──────────────────────────────────────────────
 	// A column marked `editable` whose field is a plain `boolean` renders its
 	// cell as a toggle. Clicking applies `{ [key]: next }` straight through
@@ -764,7 +775,7 @@
 						{/if}
 
 						{#each columns as col (col.key)}
-							<td class={tdClass(col)}>
+							<td class={tdClass(col)} title={cellTitle(item, col)}>
 								{#if col.render}
 									{@render col.render(item, col)}
 								{:else}
@@ -899,7 +910,7 @@
 			{/if}
 		{/snippet}
 		{#snippet plainCell(v)}
-			<span class="cell-text">{String(v)}</span>
+			<span class="cell-text" title={String(v)}>{String(v)}</span>
 		{/snippet}
 	</FieldValue>
 {/snippet}
@@ -1161,6 +1172,17 @@
 		height: 6px;
 		border-radius: 50%;
 		flex-shrink: 0;
+	}
+
+	/* Bound plain-text cells so a long value clamps with an ellipsis instead of
+	   widening the column. The cell's `title` carries the full value. */
+	.table-wrap :global(.cell-text),
+	.table-wrap :global(.fv-text) {
+		display: block;
+		max-width: 320px;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 
 	.table-wrap .cell-bool {

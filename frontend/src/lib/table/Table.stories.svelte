@@ -155,10 +155,15 @@
 		actions: []
 	};
 
+	const LONG_INVOICE_NO =
+		'INV-2026-0488 — a long plain-text value that must clamp inside its table cell. '
+			.repeat(4)
+			.trim();
+
 	const flagDs = new MockDataSource<Invoice>('acme', 'Invoice', [
 		{
 			id: '1',
-			invoiceNo: 'INV-2026-0488',
+			invoiceNo: LONG_INVOICE_NO,
 			vendor: 'Maersk Line A/S',
 			amount: 0,
 			status: 'Draft',
@@ -577,6 +582,17 @@
 
 		// `locked` is declared read_only — no toggle, read-only mark only.
 		await expect(canvas.queryByRole('button', { name: 'Toggle Locked' })).toBeNull();
+
+		// A long plain string clamps inside its cell instead of widening the
+		// column, and keeps the full value as the tooltip.
+		const longText = canvas.getByText(LONG_INVOICE_NO);
+		const invoiceCell = longText.closest('td') as HTMLElement;
+		await expect(invoiceCell).toHaveAttribute('title', LONG_INVOICE_NO);
+		const style = getComputedStyle(longText);
+		expect(style.textOverflow).toBe('ellipsis');
+		expect(style.whiteSpace).toBe('nowrap');
+		expect(style.maxWidth).toBe('320px');
+		expect(longText.getBoundingClientRect().width).toBeLessThanOrEqual(320);
 	}}
 >
 	{#snippet template(args)}

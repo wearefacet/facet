@@ -108,6 +108,7 @@
 		assignmentsRoute = '',
 		templatesUnavailable = false,
 		onBeforeRoleSwitch,
+		onTemplatePickerOpen,
 		hidePicker = false
 	}: {
 		/** Map of `{domain}.{Doctype}` → doctype definition record. */
@@ -169,6 +170,10 @@
 		 * link beside the member count. Omit it when the host manages members
 		 * itself (the role page keeps its own member section). */
 		assignmentsRoute?: string;
+		/** Called when the template picker opens so the host can refresh the
+		 * template list. Optional — stories and hosts that pass a static list
+		 * keep the current behaviour. */
+		onTemplatePickerOpen?: () => void | Promise<void>;
 		/** True when the host could not load the `iam.RoleTemplate` list (a
 		 * missing read grant or a failed fetch). The built-from strip keeps the
 		 * ref chips — the role document itself names them — but hides the
@@ -414,6 +419,11 @@
 
 	// ── Template chips (composed mode) ────────────────────────────────────
 	let pickerOpen = $state(false);
+
+	function openTemplatePicker() {
+		pickerOpen = true;
+		void onTemplatePickerOpen?.();
+	}
 
 	function removeTemplateRef(name: string) {
 		workingRefs = workingRefs.filter((r) => r !== name);
@@ -829,7 +839,7 @@
 					</span>
 				{/each}
 				{#if !templatesUnavailable}
-					<button type="button" class="rbac-chip-add" onclick={() => (pickerOpen = true)}>
+					<button type="button" class="rbac-chip-add" onclick={openTemplatePicker}>
 						{m.rbac_add_template()}
 					</button>
 				{/if}
@@ -880,7 +890,7 @@
 		{#if loadedRole && !composed && (derivedFrom?.refs?.length ?? 0) === 0 && !templatesUnavailable}
 			<section class="rbac-strip rbac-strip-custom" aria-label={m.rbac_custom_aria()}>
 				<span class="rbac-strip-label rbac-strip-label-dark">{m.rbac_custom_strip()}</span>
-				<button type="button" class="rbac-build-link" onclick={() => (pickerOpen = true)}>
+				<button type="button" class="rbac-build-link" onclick={openTemplatePicker}>
 					{m.rbac_build_from_templates()}
 				</button>
 			</section>
