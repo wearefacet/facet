@@ -146,6 +146,11 @@ module Facet
       # ordinary browser-session tokens until the transitional rollout
       # (decision 9.5) flips the REST path to require it.
       #
+      # `cnf_jkt` (RFC 7800 / RFC 7638 JWK thumbprint, optional) sender-
+      # constrains the token: when present the payload carries `cnf.jkt`,
+      # and the consuming surface (MCP dispatch) requires a matching DPoP
+      # proof. Absence leaves the token a plain bearer.
+      #
       # Returns the payload hash and the `exp` timestamp separately so
       # callers (TokenEmitter) can include `expires_at` in the response body
       # without re-parsing the JWT.
@@ -154,9 +159,13 @@ module Facet
         session_id : String,
         role : String,
         aud : String? = nil,
+        cnf_jkt : String? = nil,
       ) : {Hash(String, JSON::Any), Int64}
         payload, exp = base_claims(account_id, session_id, role, ACCESS_TOKEN_TYP)
         payload["aud"] = JSON::Any.new(aud) if aud
+        if jkt = cnf_jkt
+          payload["cnf"] = JSON::Any.new({"jkt" => JSON::Any.new(jkt)})
+        end
         {payload, exp}
       end
 

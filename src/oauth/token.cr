@@ -444,6 +444,7 @@ module Facet
           session_id: session_id,
           role: role_id,
           aud: resource,
+          cnf_jkt: cnf_jkt,
         )
 
         issue(session_id, refresh_id, payload, cnf_jkt)

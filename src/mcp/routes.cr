@@ -76,7 +76,7 @@ module Facet
           end
 
           begin
-            verified = Dispatch.verify(token, role_slug)
+            verified = Dispatch.verify(token, role_slug, env)
           rescue ex : Dispatch::Unauthorized
             Log.warn { "MCP dispatch rejected: #{ex.message} (role=#{role_slug})" }
             next unauthorized_with_prm(env)
@@ -346,7 +346,7 @@ module Facet
       # never the session cookie (the surface performs its own bearer
       # verification; the shared extractor is cookie-free here).
       private def self.bearer_token(env) : String?
-        Facet::HTTP::Helpers.extract_access_token(env, schemes: ["Bearer"], cookie: false)
+        Facet::HTTP::Helpers.extract_access_token(env, schemes: ["Bearer", "DPoP"], cookie: false)
       end
     end
   end

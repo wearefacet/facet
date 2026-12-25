@@ -535,11 +535,11 @@ describe "OAuth::Token", tags: ["db", "redis"] do
         dpop_proof: good_proof, htu: htu)
       result.token_type.should eq("DPoP")
 
-      # The MCP access token carries `aud` = resource; the threaded
-      # thumbprint lands on the session (the MCP payload itself carries no
-      # `cnf` claim).
+      # The MCP access token carries `aud` = resource and the threaded
+      # `cnf.jkt` sender-constraint; the session stores the same thumbprint.
       decoded = Facet::IAM::JWT.decode(result.access_token, Facet::IAM::TokenEmitter.keys)
       decoded.payload["aud"].as_s.should eq(resource)
+      decoded.payload["cnf"].as_h["jkt"].as_s.should eq(pair.jkt)
       session_id = result.refresh_token.split('.', 2)[0]
       loaded = Facet::IAM::RedisSession.load(session_id).not_nil!
       loaded.dpop_jkt.should eq(pair.jkt)
