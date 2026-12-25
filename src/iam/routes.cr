@@ -1104,6 +1104,17 @@ module Facet
             Facet::HTTP::Helpers.error_response(env, 401, "Change token is invalid or expired")
             return nil
           end
+
+          # A disabled account cannot complete the bootstrap: the token may
+          # have been issued before the account was disabled. Answer the same
+          # non-disclosing 401 as an invalid token so a probe learns nothing.
+          status = Database.with_db(:read_only) do |db|
+            Facet::IAM::Helpers.find_account_by_id(db, account_id).try(&.[:status])
+          end
+          if status == "disabled"
+            Facet::HTTP::Helpers.error_response(env, 401, "Change token is invalid or expired")
+            return nil
+          end
           return account_id
         end
 
@@ -1130,12 +1141,15 @@ module Facet
               {"must_change_pw" => JSON::Any.new(false)})
             # Bootstrap completion: a change through the one-shot
             # `change_token` path is the invited account's first
-            # credential. The flip is idempotent — a no-op patch is a
-            # success. The authenticated (session) path is not a login
-            # and does not flip.
+            # credential. Only a `pending` account flips to `active` — a
+            # `disabled` or `suspended` status is never lifted here. The
+            # authenticated (session) path is not a login and does not flip.
             if token
-              Facet::IAM::AccountPatch.call(txn, account_id,
-                {"status" => JSON::Any.new("active")})
+              current = Facet::IAM::Helpers.find_account_by_id(txn, account_id)
+              if current && current[:status] == "pending"
+                Facet::IAM::AccountPatch.call(txn, account_id,
+                  {"status" => JSON::Any.new("active")})
+              end
             end
             Facet::IAM::Helpers.write_login_event(txn, account_id, "password_change")
             # API-key revocation joins the password transaction so it
