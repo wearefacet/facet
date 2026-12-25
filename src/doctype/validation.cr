@@ -8,6 +8,7 @@ require "../templating"
 require "../rbac/visible_tags"
 require "./script_validator"
 require "../util/sequence"
+require "../util/identifier"
 
 module Facet
   module Doctype
@@ -280,6 +281,8 @@ module Facet
 
           if ref.column.empty?
             errors << ValidationError.new(field: nil, message: "sidecar segment '#{segment}' must specify a non-empty column", code: "schema")
+          elsif !Util::Identifier.valid_field?(ref.column)
+            errors << ValidationError.new(field: nil, message: "sidecar segment '#{segment}' column '#{ref.column}' is not a valid identifier (use lower_case_with_underscores or camelCase)", code: "schema")
           end
         end
       end
@@ -307,6 +310,7 @@ module Facet
           end
 
           validate_field_tags(field_name, field, errors)
+          validate_nested_field_names(field_name, field, errors)
 
           # Delegate definition validation to the field's type class
           if field_type = field.type
@@ -321,6 +325,31 @@ module Facet
           # `membership` on `dictionary`, etc. Belt-and-braces parallel
           # to the per-type `allowed_capabilities` lists.
           validate_field_filters(field_name, field, errors)
+        end
+      end
+
+      # Validates every nested property name that can reach SQL DDL (the
+      # index and extended-statistics expressions interpolate dotted field
+      # paths). Top-level names are checked in `validate_field_names`; this
+      # walk covers object `properties`, array `items`, and dictionary value
+      # definitions using the same identifier rule.
+      private def self.validate_nested_field_names(path : String, field : FieldDefinition, errors : Array(ValidationError))
+        if props = field.properties
+          props.each do |sub_name, sub_field|
+            sub_path = "#{path}.#{sub_name}"
+            unless Util::Identifier.valid_field?(sub_name)
+              errors << ValidationError.new(field: sub_path, message: "is not a valid identifier (use lower_case_with_underscores or camelCase)", code: "schema")
+            end
+            validate_nested_field_names(sub_path, sub_field, errors)
+          end
+        end
+
+        if items = field.items
+          validate_nested_field_names("#{path}.items", items, errors)
+        end
+
+        if dict_value = field.dictionary_value
+          validate_nested_field_names("#{path}.values", dict_value, errors)
         end
       end
 

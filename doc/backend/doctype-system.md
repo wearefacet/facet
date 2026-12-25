@@ -664,7 +664,7 @@ The strict pipeline checks:
 
 - doctype/domain name format
 - schema_version ≥ 1
-- field names valid (lower_snake_case or camelCase)
+- field names valid (lower_snake_case or camelCase) — the same rule (`Util::Identifier.valid_field?`) applies to every nested sub-schema name under `properties`, `items`, and dictionary `values`. A bad nested name reports a `schema` validation error with its dotted path (e.g. `payload.properties.bad-name`). These names reach SQL DDL through index and statistics expressions, so validation rejects metacharacters before any DDL is built. `Index::Naming.access_expression` validates every dot-separated path part again as a fail-closed assert, and `Document::CollectionVersion.sidecar_collection_version` validates its sidecar column.
 - reserved actions rejected
 - argument type is required
 - Lua script validation via `ScriptValidator` (action exports, computed field exports)

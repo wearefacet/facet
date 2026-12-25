@@ -4,6 +4,7 @@
 require "db"
 require "../doctype/definition_store"
 require "../rbac/enforcer_support"
+require "../util/identifier"
 
 module Facet
   module Document
@@ -93,6 +94,7 @@ module Facet
         column : String,
         value : String,
       ) : Time?
+        Util::Identifier.validate!(column, "CollectionVersion sidecar column")
         max_updated_at(
           db, domain, doc_type,
           "((deleted_at IS NULL AND content->>'#{column}' = $4)\n       OR deleted_at IS NOT NULL)",
