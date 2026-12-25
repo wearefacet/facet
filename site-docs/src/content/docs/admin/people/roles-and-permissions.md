@@ -189,7 +189,7 @@ assignment flow.
 | `iam.Roles.viewer` | 20 | Read everywhere, with the same carve-outs. |
 | `iam.Roles.comment_author` | 20 | Author-scoped read, update, and delete on `core.Comment` through `$mine`. |
 | `iam.Roles.attachment_owner` | 20 | Uploader-scoped read, update, and delete on `core.Attachment` through `$mine`. |
-| `iam.Roles.anonymous` | 0 | Serves requests with no credential. Its read grants are the public API surface. Delete it, and such requests answer `401`. |
+| `iam.Roles.anonymous` | 0 | Serves requests with no credential. Its read grants are the public API surface. Only a role at level 100 can edit or delete it. Delete it, and such requests answer `401`. |
 
 The `core.SystemSettings` carve-out is the model to copy: the `editor` and
 `viewer` seeds subtract the path from their blanket lines with

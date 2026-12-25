@@ -283,6 +283,34 @@ describe "Domain::Portable::Import authorization preflight", tags: "db" do
       end
     end
 
+    it "requires a top-level caller to import the anonymous role" do
+      with_db do |db|
+        Facet::Mutation::Client.delete(db, "iam", "Roles", "iam.Roles.anonymous", actioner_id: "system:test")
+        documents = {
+          "iam.Roles" => [
+            Facet::Domain::Portable::Archive::DocumentEntry.new(
+              "iam.Roles.anonymous",
+              archive_entry(%({"name": "anonymous", "level": 0, "permissions": []})),
+            ),
+          ],
+        } of String => Array(Facet::Domain::Portable::Archive::DocumentEntry)
+
+        denied = Facet::Domain::Portable::Import.documents_authorization_error(
+          db, documents, {} of String => String,
+          ia_auth([rbac_perm("create", "iam.Roles")], 30),
+        )
+        err = expect_service_error(denied, 403)
+        err.message.should eq("Role authority refused this write")
+        err.details.not_nil!.first.message.should contain("anonymous role")
+
+        allowed = Facet::Domain::Portable::Import.documents_authorization_error(
+          db, documents, {} of String => String,
+          ia_auth([rbac_perm("create", "iam.Roles")], 100),
+        )
+        allowed.should be_nil
+      end
+    end
+
     it "skips a document row that already exists on the target" do
       with_db do |db|
         Facet::Mutation::Client.create(

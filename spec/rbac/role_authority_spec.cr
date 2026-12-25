@@ -659,4 +659,72 @@ describe "RBAC::RoleAuthority on CRUD", tags: "db" do
       expect_service_error(denial, 403)
     end
   end
+
+  it "protects the anonymous role above the top authority level" do
+    with_db do |db|
+      restore_seeded_baseline(db)
+      editor = authority_caller_ctx(30, ["create|*.*", "update|*.*", "delete|*.*", "read|*.*"])
+
+      # Update, delete, and action on the anonymous role are refused below
+      # level 100, even for safe metadata and even though the role is level 0.
+      updated = authority_update(db, "iam", "Roles", "iam.Roles.anonymous",
+        %({"description": "editor rewrite"}), editor)
+      err = expect_service_error(updated, 403)
+      err.details.not_nil!.first.message.should contain("anonymous role")
+      err.details.not_nil!.first.message.should contain("level 100")
+
+      deleted = authority_delete(db, "iam", "Roles", "iam.Roles.anonymous", editor)
+      expect_service_error(deleted, 403)
+
+      anon = Facet::IAM::RoleStore.fetch(db, "iam.Roles.anonymous").not_nil!
+      action = Facet::RBAC::RoleAuthority.authorize_transition(
+        db, "action", "iam", "Roles", anon, nil, editor,
+      )
+      expect_service_error(action, 403)
+
+      # A level-100 caller keeps the documented edit path.
+      admin = authority_caller_ctx(100, ["*|*.*"])
+      allowed = authority_update(db, "iam", "Roles", "iam.Roles.anonymous",
+        %({"description": "public role"}), admin)
+      allowed.should be_a(Facet::Document::Update::Result)
+
+      # Re-create after delete is also gated: the role is not mintable again
+      # below level 100.
+      Facet::Mutation::Client.delete(db, "iam", "Roles", "iam.Roles.anonymous", actioner_id: "system")
+      recreate = authority_create(db, "iam", "Roles",
+        %({"name": "anonymous", "level": 0, "permissions": [{"action": "read", "on": "core.Currency"}]}), editor)
+      expect_service_error(recreate, 403)
+
+      recreated_by_admin = authority_create(db, "iam", "Roles",
+        %({"name": "anonymous", "level": 0, "permissions": []}), admin)
+      recreated_by_admin.should be_a(Facet::Document::Create::Result)
+    end
+  end
+
+  it "raises the template ceiling when the anonymous role references the template" do
+    with_db do |db|
+      restore_seeded_baseline(db)
+      sys = Facet::RBAC::AuthContext.system
+
+      authority_create(db, "iam", "RoleTemplate",
+        %({"name": "public_currency", "label": "Public currency", "description": "public read template", "permissions": [{"action": "read", "on": "core.Currency"}], "visible_tags": {"*.*": ["default"]}}), sys)
+        .should be_a(Facet::Document::Create::Result)
+
+      Facet::Document::Update.call(db, "iam", "Roles", "iam.Roles.anonymous",
+        %({"template_refs": ["public_currency"]}), sys)
+        .should be_a(Facet::Document::Update::Result)
+
+      low = authority_caller_ctx(40, ["update|iam.RoleTemplate", "read|iam.Roles"])
+      denial = Facet::RBAC::RoleAuthority.impact_denial(db, "public_currency", low)
+      err = expect_service_error(denial, 403)
+      err.details.not_nil!.first.message.should contain("level 100")
+
+      template_update = authority_update(db, "iam", "RoleTemplate",
+        "iam.RoleTemplate.public_currency", %({"description": "editor rewrite"}), low)
+      expect_service_error(template_update, 403)
+
+      at_top = authority_caller_ctx(100, ["update|iam.RoleTemplate", "read|iam.Roles"])
+      Facet::RBAC::RoleAuthority.impact_denial(db, "public_currency", at_top).should be_nil
+    end
+  end
 end

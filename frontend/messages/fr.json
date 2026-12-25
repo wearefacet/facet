@@ -1131,7 +1131,7 @@
 	"configure_role_assistant_label": "Connectivité",
 	"configure_role_assistant_toggle": "Accès à l'assistant de l'espace de travail",
 	"configure_role_channels_helper": "Canaux programmatiques que ce rôle peut utiliser. Vide = rôle bureautique uniquement (application principale et applications hébergées).",
-	"configure_role_anonymous_note": "Les requêtes sans identifiant s'exécutent sous ce rôle : ses droits en lecture constituent la surface publique de l'API. Supprimer ce rôle désactive à nouveau l'accès non authentifié (401).",
+	"configure_role_anonymous_note": "Les requêtes sans identifiant s'exécutent sous ce rôle : ses droits en lecture constituent la surface publique de l'API. Seul un rôle de niveau 100 peut le modifier ou le supprimer. Supprimer ce rôle désactive à nouveau l'accès non authentifié (401).",
 	"configure_role_channel_api_label": "API",
 	"configure_role_channel_api_desc": "Appels REST avec une clé d'API",
 	"configure_role_channel_mcp_label": "MCP",

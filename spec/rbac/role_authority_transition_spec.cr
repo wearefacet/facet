@@ -123,6 +123,31 @@ describe "RBAC::RoleAuthority on actions and rollback", tags: "db" do
     end
   end
 
+  it "denies rolling the anonymous role back below the top authority level" do
+    with_db do |db|
+      restore_seeded_baseline(db)
+      sys = Facet::RBAC::AuthContext.system
+
+      Facet::Document::Update.call(db, "iam", "Roles", "iam.Roles.anonymous",
+        %({"description": "changed by system"}), sys)
+        .should be_a(Facet::Document::Update::Result)
+
+      history = Facet::Audit::List.call(db, domain: "iam", doc_type: "Roles", doc_id: "iam.Roles.anonymous", auth_context: sys)
+        .as(Facet::Audit::List::Result)
+      update = history.items.find { |m| m.action == "update" }.should_not be_nil
+
+      # Rolling the update back would restore the anonymous role to its
+      # earlier state — the current content is anonymous, so level 30 is
+      # refused before any write.
+      ctx = transition_ctx(30, ["update|*.*"])
+      result = Facet::Audit::Rollback.call(db, update.id, ctx)
+      expect_service_error(result, 403)
+
+      content = Facet::Mutation::Client.fetch_content(db, "iam", "Roles", "iam.Roles.anonymous")
+      content["description"].as_s.should eq("changed by system")
+    end
+  end
+
   # ── Named actions ───────────────────────────────────────────────────
 
   it "runs a named action on a permitted document unchanged" do

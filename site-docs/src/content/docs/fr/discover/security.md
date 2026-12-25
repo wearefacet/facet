@@ -39,7 +39,7 @@ Vous devez répondre au questionnaire de sécurité. Cette page présente les r�
 - **Un rôle à la fois.** Chaque requête s’exécute avec exactement un rôle ; les rôles ne fusionnent jamais. L’historique reste ainsi exact : il indique qui a effectué l’action et avec quel rôle. Voir [Attribuer les rôles](/fr/admin/people/assign-roles/).
 - **Personne ne peut dépasser ses propres droits.** Personne ne peut attribuer un rôle de niveau supérieur au sien, modifier un compte de niveau supérieur ou élargir un rôle au-delà de ses propres droits. Voir [Qui peut changer les rôles](/fr/admin/people/who-can-change-roles/).
 - **Les apps appliquent le refus par défaut.** Les accès d’une app correspondent à l’intersection entre les droits de l’utilisateur connecté et ceux de l’app. L’accès est refusé dès que l’un des deux l’interdit. Voir [Contrôler les accès des apps](/fr/admin/apps-access/app-grants/).
-- **Les appels non authentifiés ont très peu de droits.** Ils s’exécutent avec un seul rôle `anonymous` modifiable, qui n’accorde presque aucun droit par défaut. Supprimez ce rôle et les appels non authentifiés répondent `401`.
+- **Les appels non authentifiés ont très peu de droits.** Ils s’exécutent avec un seul rôle `anonymous` modifiable, qui n’accorde presque aucun droit par défaut ; seul un rôle de niveau 100 peut le modifier ou le supprimer. Supprimez ce rôle et les appels non authentifiés répondent `401`.
 
 ## Historique
 

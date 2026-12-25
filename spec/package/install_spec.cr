@@ -469,6 +469,28 @@ module Facet
           end
         end
 
+        it "refuses a package that mints the anonymous role for a caller below the top level" do
+          with_db do |db|
+            reseed_installed_package(db)
+            manifest = pkg_manifest("pkganon", "1.0.0", ["pkgsrc"], templates: ["sales"])
+            domains = [Facet::Package::Archive::DomainEntry.new("pkgsrc", pkg_bundle("pkgsrc"))]
+            roles = [Facet::Package::Archive::Role.new("anonymous", JSON.parse(%({
+              "label": "Anonymous role",
+              "level": 0,
+              "template_refs": ["sales"]
+            })))]
+            envelope = pkg_envelope(manifest, domains, [pkg_template_entry("sales", "pkgsrc.Widget")], roles)
+
+            plan = Install.plan(db, envelope, roles: ["anonymous"], caller: pkg_caller_at_level(30))
+            err = plan.should be_a(Facet::ServiceError)
+            err.status.should eq(403)
+            err.details.not_nil!.first.message.should contain("anonymous role")
+
+            Install.plan(db, envelope, roles: ["anonymous"], caller: pkg_caller_at_level(100))
+              .should be_a(Install::Plan)
+          end
+        end
+
         it "fails closed when the caller's elected role carries no usable level" do
           with_db do |db|
             reseed_installed_package(db)

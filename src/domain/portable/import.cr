@@ -20,6 +20,7 @@ require "../../grants/publish_tickets"
 require "../../hooks/definition"
 require "../../index"
 require "../../rbac"
+require "../../iam/roles"
 require "../../event"
 require "../../error"
 require "../../util/script_helpers"
@@ -360,16 +361,23 @@ module Facet
           checked = Set(String).new
           documents.each_doctype do |source_qualified|
             target_qualified = Portable::Rewrite.leading_segment(source_qualified, rewrite_map)
-            next if checked.includes?(target_qualified)
             domain_segment, doctype_segment = Util::QualifiedRef.split_doctype(target_qualified)
             documents.each_document(source_qualified) do |doc|
-              next if checked.includes?(target_qualified)
               target_id = Portable::Rewrite.leading_segment(doc.id, rewrite_map)
+              anonymous_row = IAM.anonymous_role_row?(target_qualified, target_id, doc.entry.content)
+              next if checked.includes?(target_qualified) && !anonymous_row
               next if document_exists?(db, target_qualified, target_id)
-              unless RBAC::WriteEnforcer.authorize_create(db, domain_segment, doctype_segment, caller)
-                return Facet::ServiceError.new(403, "Forbidden — missing create on #{target_qualified}")
+              unless checked.includes?(target_qualified)
+                unless RBAC::WriteEnforcer.authorize_create(db, domain_segment, doctype_segment, caller)
+                  return Facet::ServiceError.new(403, "Forbidden — missing create on #{target_qualified}")
+                end
+                checked << target_qualified
               end
-              checked << target_qualified
+              if anonymous_row
+                if err = RBAC::RoleAuthority.anonymous_write_denial(caller)
+                  return err
+                end
+              end
             end
           end
           nil
