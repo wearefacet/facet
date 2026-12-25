@@ -53,7 +53,7 @@ sélectionnez **Ajouter un fournisseur**. Renseignez les champs :
 | --- | --- | --- |
 | `name` | Le segment d’URL dans `/auth/oidc/{name}` | Lettres minuscules, chiffres, tirets. Immuable après création. |
 | `label` | Le texte du bouton de connexion | Par défaut, le nom. |
-| `issuer` | L’URL issuer du fournisseur | Doit être une URL `https` absolue. Le `http` simple n’est accepté que sur un hôte loopback, pour simuler un fournisseur en développement. |
+| `issuer` | L’URL issuer du fournisseur | Doit être une URL `https` absolue, sans query ni fragment. |
 | `client_id` | L’ID client OIDC chez le fournisseur | Venant de l’enregistrement client de votre fournisseur. |
 | `client_secret` | Le secret du client confidentiel | Stocké dans le magasin de secrets. Le formulaire le dépose hors bande ; les documents ne portent qu’un marqueur. Plus jamais affiché. |
 | `domains` | Liste d’autorisation de domaines de courriel | Entrées en minuscules, par exemple `example.tld`. Vide signifie connexion par lien seulement. |

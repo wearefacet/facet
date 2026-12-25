@@ -539,7 +539,7 @@ The API has no resolution flag. A plain `template_refs` write keeps one meaning 
 
 ### Dangling paths
 
-A template line can outlive its doctype (a domain uninstalled). The line stays inert. `Domain::Check` emits a `:rbac` warning `dangling_template_path` listing it.
+A template line can outlive its doctype (a domain uninstalled). The line stays inert. `Domain::Check` emits a `:rbac` warning `dangling_template_path` listing it. The check runs only when the checked domain is `iam`; it scans all live `iam.RoleTemplate` rows.
 
 ### Package lineage (`source`)
 

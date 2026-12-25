@@ -580,6 +580,12 @@ describe "App API-key routes", tags: ["db", "redis"] do
 
       resp = call_api(HTTP::Request.new("GET", "/Api/app/#{missing}/api-key", headers: headers))
       assert_http_status(resp, 404)
+      JSON.parse(resp.body)["error"].as_s.should contain("projection id")
+      JSON.parse(resp.body)["error"].as_s.should contain("slug")
+      # POST takes the ApiKeys.issue path; the 404 carries the same hint.
+      post_resp = call_api(HTTP::Request.new("POST", "/Api/app/#{missing}/api-key", headers: with_xrw(headers)))
+      assert_http_status(post_resp, 404)
+      JSON.parse(post_resp.body)["error"].as_s.should contain("projection id")
     end
   end
 end

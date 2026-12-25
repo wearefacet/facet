@@ -399,4 +399,37 @@ describe "Domain::Portable import doctype authoring gate (B-302)", tags: "db" do
       ).should eq(2)
     end
   end
+
+  it "refuses a merge import that changes a seeded doctype and accepts the unchanged seed (422)" do
+    with_db do |db|
+      restore_seeded_baseline(db)
+
+      seed_content = Facet::Doctype::Seed.canonical_definition_for("app.App")
+      seed_content.should_not be_nil
+      seed = JSON.parse(seed_content.not_nil!)
+      seed_default = seed["fields"]["no_asset"]["default"].as_bool
+
+      # A bundle that re-declares the seeded doctype with its seed content
+      # still passes — the iam fixture bundle relies on this.
+      unchanged = Facet::Domain::Portable::Import.call(
+        db, dtg_bundle("app", [seed.to_json]), merge: true)
+      unchanged.should be_a(Facet::Domain::Portable::Import::Result)
+      unchanged.as(Facet::Domain::Portable::Import::Result).doctypes_unchanged.should eq(1)
+
+      # Flipping a field default on the seeded definition is refused: the
+      # seed corpus owns the definition.
+      changed = JSON.parse(seed.to_json)
+      changed["fields"]["no_asset"].as_h["default"] = JSON::Any.new(!seed_default)
+      result = Facet::Domain::Portable::Import.call(
+        db, dtg_bundle("app", [changed.to_json]), merge: true)
+
+      err = expect_service_error(result, 422)
+      err.message.should contain("app.App")
+      err.message.should contain("seed corpus")
+      err.message.should contain("cannot be changed by import")
+
+      stored = Facet::Mutation::Client.fetch_content(db, "core", "DocType", "app.App")
+      stored["fields"]["no_asset"]["default"].as_bool.should eq(seed_default)
+    end
+  end
 end

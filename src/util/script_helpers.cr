@@ -93,18 +93,18 @@ module Facet
         false
       end
 
-      # Shape rule for the `iam.OIDCProvider` `issuer` field (B-329): an
-      # absolute https URL, or plain `http` on a loopback host — the same
-      # scheme-follows-host carve-out as the redirect-URI rule (B-154).
-      # The loopback never leaves the machine, so a dev/e2e mock IdP can
-      # register without TLS; the parse rides the shared `RedirectUri` rule,
-      # which also rejects a query or fragment in the issuer (RFC 8414).
-      # Enforced in the provider's create/update Lua hook through the
-      # `util.valid_issuer_url` binding. Kept separate from
-      # `valid_https_url?` so the webhook scheme rule (B-77) stays strict.
+      # Shape rule for the `iam.OIDCProvider` `issuer` field: an absolute
+      # https URL with a host and no query or fragment. The parse rides the
+      # shared `RedirectUri` rule, which refuses a missing host, userinfo,
+      # query, or fragment (RFC 8414). Plain `http` is refused on every host:
+      # the runtime destination gate (`OIDC::Destination.check`) requires
+      # https and a public address, so a loopback issuer cannot work. Enforced
+      # in the provider's create/update Lua hook through the
+      # `util.valid_issuer_url` binding. Kept separate from `valid_https_url?`:
+      # the issuer also refuses a query or fragment.
       def self.valid_issuer_url?(value : String) : Bool
         parsed = RedirectUri.parse(value) || return false
-        parsed.scheme == "https" || (parsed.scheme == "http" && RedirectUri.loopback_host?(parsed.host))
+        parsed.scheme == "https"
       rescue
         false
       end

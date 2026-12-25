@@ -221,12 +221,32 @@ module Facet
           end
         end
 
-        {
+        deploy_response(doc_id, content, activate, app)
+      end
+
+      # Builds the `201` deploy body. `served` is true when this deploy
+      # activates or the app already has an active deployment; otherwise the
+      # body carries a `hint` that names the activation remedy.
+      private def self.deploy_response(
+        doc_id : String,
+        content : Hash(String, JSON::Any),
+        activate : Bool,
+        app : JSON::Any,
+      )
+        active_ref = app.as_h["active_deployment"]?.try(&.as_s?)
+        served = activate || (!active_ref.nil? && !active_ref.empty?)
+        result = {
           id:        doc_id,
           revision:  content["revision"].as_i64?,
           activated: activate,
+          served:    served,
           files:     content["files"].as_a.size,
         }
+        return result if served
+
+        result.merge({
+          hint: "The app is not served until a deployment is activated. Deploy with activate=true or PATCH app.App to set active_deployment.",
+        })
       end
 
       # True when the request carries a bearer credential in the

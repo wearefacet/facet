@@ -115,7 +115,7 @@ The Lua lifecycle hooks (`script.lua`) enforce the authoring rules:
      `http://` target was the run-24 finding B-77). The rule rides the
      `util.valid_https_url` and `util.insecure_urls_allowed` bindings —
      the same Lua-hook pattern as the `iam.OIDCProvider` `issuer` rule
-     (which carves out loopback http instead of reading a config flag).
+     (which requires https unconditionally, with no config flag).
   2. **Host** (B-76): the host must resolve, and every resolved address
      must be public — the `util.safe_webhook_url` binding, backed by
      `Webhook::TargetCheck`. A host that resolves private (loopback,

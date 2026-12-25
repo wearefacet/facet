@@ -485,6 +485,8 @@ App-scoped credentials (an app token or an app-owned API key) cannot use the sel
 | `GET /Api/app/:id/api-key` | `ApiKeys.active_key` | `{active: true, id, display_prefix, role_id, created_at, last_used_at}` or `{active: false}`. Never secret material. |
 | `DELETE /Api/app/:id/api-key` | `ApiKeys.revoke` | Soft-revokes the active key. Idempotent (`{revoked: bool}`). |
 
+In all three routes, `:id` is the app's projection id (the `app.App` document id), not the slug. A slug answers `404` with the hint `App not found — use the app's projection id, not its slug`.
+
 After the connectivity gate, issuance runs two grant ∩ role gates, both answering `422` with the remedy named — the operator learns the problem at issuance, not at the first bare 401 (the request path fails closed):
 
 - **Empty intersection** — the app declares grants but no role permission line reaches any grant target, so the key would resolve no effective scope and fail closed at every request. The message names the qualifying line forms (a domain-wide line, or the concrete target repeated on the role).
@@ -562,7 +564,7 @@ One deployment document per uploaded build (seeded from `data/seeds/app.Deployme
 
 `POST /Api/app/:id/deploy` is a multipart create: the `$content` part carries the deployment JSON, one part per file named `files[<i>].file`. `Artifact::Multipart.parse` + `upload_files` spool, decide the mime (file-name extension first for deploy files, magic bytes as fallback), upload, substitute artifact ids, and write owner rows inside the create transaction — a failed file rolls the whole deploy back.
 
-The route accepts `activate: true` (query string or `$content`) and flips `active_deployment` on the app inside the same transaction: one request is one atomic deploy. Rollback = activate an older deployment (a plain `PATCH app.App`).
+The route accepts `activate: true` (query string or `$content`) and flips `active_deployment` on the app inside the same transaction: one request is one atomic deploy. Rollback = activate an older deployment (a plain `PATCH app.App`). The response is `{id, revision, activated, served, files}`. `served` is false when the deploy does not activate and the app has no active deployment; the response then carries a `hint` that names `activate=true` and the `PATCH app.App` remedy, because the app host answers 404 until a deployment is activated.
 
 One gate for every caller — "your grant ∩ role carries `deploy` on `app.App`":
 

@@ -251,6 +251,23 @@ module Facet
         !created.nil?
       end
 
+      # True when `qualified` (a `{domain}.{Doctype}` id) names a doctype
+      # definition owned by the embedded seed corpus. Import refuses any
+      # bundled definition change to a seeded doctype: the seed corpus is the
+      # source of truth for system doctype definitions.
+      def self.seeded_doctype?(qualified : String) : Bool
+        SEED_DIRS.includes?(qualified)
+      end
+
+      # The canonical definition JSON for a seeded doctype (see
+      # `canonical_definition`), or nil when `qualified` is not a seeded
+      # doctype. Import compares a bundled definition against it before it
+      # accepts an update to a seeded doctype.
+      def self.canonical_definition_for(qualified : String) : String?
+        return nil unless seeded_doctype?(qualified)
+        canonical_definition(qualified)
+      end
+
       # Seeds a single directory's definition (documents are seeded in the
       # second pass). Returns the doctype id when the definition was
       # created, nil when it already existed.

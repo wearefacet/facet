@@ -166,7 +166,7 @@ module Facet
       # answer with.
       private def self.load_issue_prelude(db : DB::Connection, app_id : String) : {Hash(String, JSON::Any), String, JSON::Any} | Facet::ServiceError
         app = load_app(db, app_id)
-        return Facet::ServiceError.new(404, "App not found") unless app
+        return Facet::ServiceError.new(404, "App not found — use the app's projection id, not its slug") unless app
 
         content = app[:content].as_h
         return Facet::ServiceError.new(422, "App is not a backend app") unless content["client_type"]?.try(&.as_s?) == "confidential"

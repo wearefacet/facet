@@ -13,6 +13,7 @@ require "../../doctype/composition"
 require "../../doctype/validation"
 require "../../doctype/script_validator"
 require "../../doctype/draft_target_check"
+require "../../doctype/seed"
 require "../../mutation/client"
 require "../../mutation/json_diff"
 require "../../grants/publish_tickets"
@@ -884,6 +885,11 @@ module Facet
             # `target_qualified`, so a disagreeing definition would land
             # the inconsistent state the REST door cannot re-save.
             validate_bundle_identity!(definition, target_qualified)
+
+            # The seed corpus owns seeded/system doctype definitions. A
+            # bundle may re-declare one only with content that matches the
+            # canonical seed definition.
+            validate_seeded_doctype_unchanged!(target_qualified, rewritten)
 
             if fresh
               # Authoring gate before the first persist (B-302) — the same
@@ -1877,6 +1883,47 @@ module Facet
           raise ImportError.new(422,
             "#{qualified}: the bundled definition declares '#{definition.qualified_name}' — " \
             "the doctype file name and the definition's domain and doctype fields must agree")
+        end
+
+        # Seed-ownership gate on bundled definitions. The embedded seed
+        # corpus is the source of truth for seeded/system doctype
+        # definitions (`Doctype::Seed.seeded_doctype?`). A bundle that
+        # re-declares a seeded doctype must match the canonical seed
+        # definition: content identical to the seed passes (the `iam`
+        # fixture bundle re-declares `iam.Account`, `iam.LoginEvent`, and
+        # `iam.Roles` unchanged), and a bundle that restores the seed over
+        # drifted live data converges. Any other bundled definition is
+        # rejected with 422. Raises `ImportError`; the caller's transaction
+        # rolls the import back.
+        private def self.validate_seeded_doctype_unchanged!(
+          qualified : String,
+          new_content : JSON::Any,
+        ) : Nil
+          canonical = Doctype::Seed.canonical_definition_for(qualified)
+          return if canonical.nil?
+          return if same_definition?(JSON.parse(canonical), new_content)
+
+          raise ImportError.new(
+            422,
+            "#{qualified}: seeded/system doctype definitions are owned by the seed corpus and cannot be changed by import",
+          )
+        end
+
+        # True when two doctype definition contents describe the same
+        # definition. Canonical JSON equality is tried first (key order
+        # ignored); when it fails, both sides are round-tripped through
+        # `DoctypeDefinition` and compared canonically, so normalizable
+        # shape noise (default booleans, field order) between the authored
+        # seed shape and a bundle is ignored. An unparseable seed (e.g.
+        # `core.Domain`) answers from the raw comparison only.
+        private def self.same_definition?(a : JSON::Any, b : JSON::Any) : Bool
+          return true if content_identical?(a, b)
+
+          a_form = JSON.parse(Doctype::DoctypeDefinition.from_json(a.to_json).to_json)
+          b_form = JSON.parse(Doctype::DoctypeDefinition.from_json(b.to_json).to_json)
+          content_identical?(a_form, b_form)
+        rescue ArgumentError
+          false
         end
 
         # Authoring gate on the import door (B-302). Runs the checks a

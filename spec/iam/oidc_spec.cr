@@ -1223,12 +1223,10 @@ describe "iam.OIDCProvider pipeline", tags: "db" do
     end
   end
 
-  it "names the *.localhost carve-out in the issuer refusal" do
+  it "states the absolute https issuer rule in the refusal" do
     with_db do |db|
       # Stage a client secret so the create passes schema validation and
       # reaches the Lua hook — the issuer gate is the refusal under test.
-      # The implementation accepts every *.localhost subdomain
-      # (Util::RedirectUri.loopback_host?), so the error text must report it.
       handle = "sh_" + Facet::Util::ScriptHelpers.ulid
       payload = Facet::Secrets::Codec.seal("pipeline-secret",
         Facet::Secrets::Staging.doc_ref(handle), "client_secret")
@@ -1240,25 +1238,28 @@ describe "iam.OIDCProvider pipeline", tags: "db" do
       result = Facet::Document::Create.call(db, "iam", "OIDCProvider", content.to_json,
         Facet::RBAC::AuthContext.system)
       error = expect_service_error(result)
-      error.details.try(&.any?(&.message.includes?("*.localhost"))).should be_true
+      error.details.try(&.any?(&.message.includes?("absolute https URL"))).should be_true
+      error.details.try(&.any?(&.message.includes?("loopback"))).should be_false
     end
   end
 
-  it "accepts a loopback http issuer and rejects a non-loopback one" do
+  it "rejects loopback http and non-loopback http issuers" do
     with_db do |db|
-      %w[http://127.0.0.1:9999 http://localhost:8080 http://mock-idp.localhost:9001].each do |issuer|
-        name = "loopback-" + issuer.gsub(/[^a-z0-9-]/, "-")
-        doc_id = seed_oidc_provider(db, name: name, issuer: issuer)
-        content = db.query_one(
-          "SELECT content FROM projections WHERE id = $1", doc_id, as: JSON::Any
-        )
-        content["issuer"].as_s.should eq(issuer)
-      end
+      %w[http://127.0.0.1:9999 http://localhost:8080 http://mock-idp.localhost:9001 http://idp.example.test].each do |issuer|
+        handle = "sh_" + Facet::Util::ScriptHelpers.ulid
+        payload = Facet::Secrets::Codec.seal("pipeline-secret",
+          Facet::Secrets::Staging.doc_ref(handle), "client_secret")
+        Facet::Secrets::Staging.insert(db, "sealed", payload, "iam", "OIDCProvider",
+          "client_secret", "system", handle: handle)
+        name = "http-" + issuer.gsub(/[^a-z0-9-]/, "-")
+        content = JSON.parse(oidc_provider_content(name: name, issuer: issuer))
+        content.as_h["client_secret"] = JSON::Any.new(handle)
 
-      remote = Facet::Document::Create.call(db, "iam", "OIDCProvider",
-        oidc_provider_content(name: "remote-http", issuer: "http://idp.example.test"),
-        Facet::RBAC::AuthContext.system)
-      remote.should be_a(Facet::ServiceError)
+        result = Facet::Document::Create.call(db, "iam", "OIDCProvider", content.to_json,
+          Facet::RBAC::AuthContext.system)
+        error = expect_service_error(result)
+        error.details.try(&.any?(&.message.includes?("absolute https URL"))).should be_true
+      end
     end
   end
 
