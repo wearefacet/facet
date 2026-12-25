@@ -104,8 +104,8 @@ module Facet
       # The receiver's response body is capped at 4 KB — a receiver can
       # return megabytes and the log only needs enough to identify the
       # failure. The same cap convention as `Webhook::Test`.
-      MAX_RESPONSE_BODY_BYTES = 4096
-      TRUNCATION_MARKER       = "… [truncated]"
+      MAX_RESPONSE_BODY_BYTES = Transport::MAX_RESPONSE_BODY_BYTES
+      TRUNCATION_MARKER       = Transport::TRUNCATION_MARKER
 
       # Media types whose body is captured as a debug snippet. Anything
       # not on the denylist is treated as text (including an absent
@@ -346,7 +346,7 @@ module Facet
       # subclass stub — no real network in tests. The body delegates to the
       # shared `Webhook::Transport`.
       protected def post(uri : URI, body : String, headers : ::HTTP::Headers) : ::HTTP::Client::Response
-        Transport.post(uri, body, headers)
+        Transport.post(uri, body, headers, MAX_RESPONSE_BODY_BYTES)
       end
 
       # The denormalized envelope identity of one job payload. Returns nil

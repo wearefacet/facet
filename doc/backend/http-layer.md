@@ -660,6 +660,8 @@ JSON routes read a request body through `Facet::HTTP::BodyLimit`. `BodyLimit.rea
 
 `BodyLimit::MAX_REQUEST_BYTES` (64 MiB) is the global ceiling for the Kemal parameter parser (`Kemal.config.max_request_body_size`). Streaming upload routes read `env.request.body` directly and enforce their own caps while the body arrives, so the global ceiling does not bound them.
 
+Outbound HTTP response bodies never go through `HTTP::Client::Response#body`: that buffers the whole body before caller-side truncation can run. The webhook transport, OIDC fetcher, and assistant probe read `response.body_io` through `BodyLimit.read_capped` / `BodyLimit.read_response` while the bytes arrive. `read_capped` returns the clipped body plus a truncation flag and consumes at most `max_bytes + 1` bytes; `read_response` raises `LimitExceeded` past `max_bytes`. The rest of an oversized response is never buffered or drained — the socket closes.
+
 ### QUERY method (RFC 10008)
 
 `QUERY` is a safe, cacheable request whose parameters ride the body. It exists so list calls stop overloading GET with a request body. The QUERY routes mirror the GET routes that already accept a JSON list body; GET keeps the body + query-string merge for backward compatibility, and QUERY is the format new clients should use. The search endpoint (`GET|QUERY /Api/:domain/search`, `GET|QUERY /Api/search`) joins the same pair with a route-specific body key (`q`) — see [`search.md`](search.md).

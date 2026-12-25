@@ -385,6 +385,12 @@ time (`duration_ms`) and a text snippet of the receiver's response body
 (`response_body` — capped at 4 KB with a truncation marker; binary media
 types are skipped). Transport errors keep `response_body` nil.
 
+`Webhook::Transport` streams the response body through
+`Facet::HTTP::BodyLimit.read_capped` and returns an in-memory response with
+the capped snippet, so a receiver that streams a huge or endless body
+cannot inflate process memory: at most 4 KB + 1 byte are read and the
+connection closes. `Webhook::Test` shares the same transport and cap.
+
 ## Call log
 
 One row per outbound HTTP attempt lives in `webhook_calls` (migration

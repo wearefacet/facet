@@ -6,6 +6,7 @@ require "http/client"
 require "http/headers"
 require "pg"
 require "../error"
+require "../http/body_limit"
 require "./views"
 
 module Facet
@@ -40,6 +41,11 @@ module Facet
       # Caps the probe's completion — enough for the one-word reply, small
       # enough that a misbehaving provider cannot drag the request out.
       PROBE_MAX_TOKENS = 16
+
+      # Cap for one provider response body. The body is streamed through
+      # `HTTP::BodyLimit.read_response` so a huge or endless answer fails the
+      # probe instead of buffering the whole body in memory.
+      MAX_RESPONSE_BYTES = 1_048_576_i64
 
       # Runs one probe. Returns the resolved model, endpoint, and the reply
       # snippet on success, or the `ServiceError` to render.
@@ -106,8 +112,19 @@ module Facet
         client = ::HTTP::Client.new(uri)
         client.connect_timeout = 5.seconds
         client.read_timeout = 30.seconds
-        response = client.post(chat_path(uri), headers: headers, body: body)
-        {response.status_code, response.body}
+        begin
+          request = ::HTTP::Request.new("POST", chat_path(uri), headers, body)
+          client.exec(request) do |response|
+            response_body = if body_io = response.body_io?
+                              Facet::HTTP::BodyLimit.read_response(body_io, MAX_RESPONSE_BYTES, "Assistant response body")
+                            else
+                              ""
+                            end
+            {response.status_code, response_body}
+          end
+        ensure
+          client.close
+        end
       end
 
       # The chat-completions path derived from the endpoint — the same

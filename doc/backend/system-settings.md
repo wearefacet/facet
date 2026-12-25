@@ -262,7 +262,11 @@ path is dirty and the operator saves first.
 chat completion through the **saved** assistant settings (`AssistantView
 build`). The probe mirrors the real turn path — same view, same key
 resolution — but skips the conversation machinery: no tools, no turn row.
-A one-word prompt with `max_tokens` capped keeps the wait short.
+A one-word prompt with `max_tokens` capped keeps the wait short. The
+provider response body is read streaming through
+`Facet::HTTP::BodyLimit.read_response` with a 1 MiB cap, so a hostile or
+misbehaving provider cannot inflate process memory; an oversized body
+answers `502`.
 
 | Status | Meaning |
 | --- | --- |

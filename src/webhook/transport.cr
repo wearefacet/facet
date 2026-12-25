@@ -6,6 +6,7 @@ require "http/headers"
 require "openssl"
 require "socket"
 require "../config"
+require "../http/body_limit"
 require "./target_check"
 
 module Facet
@@ -14,6 +15,11 @@ module Facet
     # read timeouts from the webhook config. Both the background dispatcher
     # and the test-delivery route run their POSTs through here — the runtime
     # behaviour (timeout sourcing, per-call connection) lives once.
+    #
+    # The response body is streamed through `HTTP::BodyLimit.read_capped`
+    # behind a 4 KB cap and returned as an in-memory snippet. Never call
+    # `response.body` on a live webhook response: that buffers the whole body
+    # first, and a hostile receiver can stream without end.
     #
     # Both callers keep their own `post` seam (`Dispatcher#post` as an
     # instance method, `Test.post` on the module) so the specs can stub the
@@ -33,15 +39,27 @@ module Facet
     # to; the transport then dials by name, which is the explicit
     # operator-approved internal case.
     module Transport
-      # One POST with connect + read timeouts from the config. No real
-      # network is expected in tests — the callers stub this seam.
-      def self.post(uri : URI, body : String, headers : ::HTTP::Headers) : ::HTTP::Client::Response
+      # Caps the captured response body — the receiver can return megabytes
+      # and the call log only needs enough to identify the failure.
+      MAX_RESPONSE_BODY_BYTES = 4096
+      TRUNCATION_MARKER       = "… [truncated]"
+
+      # One POST with connect + read timeouts from the config. The response
+      # body is read through a streaming cap so a huge or endless body is
+      # never buffered whole. No real network is expected in tests — the
+      # callers stub this seam.
+      def self.post(
+        uri : URI,
+        body : String,
+        headers : ::HTTP::Headers,
+        max_response_bytes : Int64 = MAX_RESPONSE_BODY_BYTES.to_i64,
+      ) : ::HTTP::Client::Response
         timeout = Facet::Config.instance.webhook.timeout_s.seconds
         decision = TargetCheck.dial_target(uri.to_s)
         if decision.is_a?(TargetCheck::PinnedTarget)
-          post_pinned(uri, decision.address, body, headers, timeout)
+          post_pinned(uri, decision.address, body, headers, timeout, max_response_bytes)
         elsif decision.is_a?(TargetCheck::UnpinnedTarget)
-          post_unpinned(uri, body, headers, timeout)
+          post_unpinned(uri, body, headers, timeout, max_response_bytes)
         else
           raise TargetCheck::TargetRejectedError.new(decision.message)
         end
@@ -64,6 +82,7 @@ module Facet
         body : String,
         headers : ::HTTP::Headers,
         timeout : Time::Span,
+        max_response_bytes : Int64,
       ) : ::HTTP::Client::Response
         port = uri.port || (uri.scheme == "https" ? 443 : 80)
         host = uri.host || ""
@@ -75,7 +94,7 @@ module Facet
           else
             io = socket
           end
-          post_on(io, uri, host, body, headers, timeout)
+          post_on(io, uri, host, body, headers, timeout, max_response_bytes)
         ensure
           socket.close
         end
@@ -92,6 +111,7 @@ module Facet
         body : String,
         headers : ::HTTP::Headers,
         timeout : Time::Span,
+        max_response_bytes : Int64,
       ) : ::HTTP::Client::Response
         effective = ::HTTP::Headers.new
         headers.each { |name, values| values.each { |v| effective.add(name, v) } }
@@ -99,7 +119,9 @@ module Facet
         client = ::HTTP::Client.new(io)
         client.connect_timeout = timeout
         client.read_timeout = timeout
-        client.post(uri.request_target, headers: effective, body: body)
+        client.exec("POST", uri.request_target, headers: effective, body: body) do |response|
+          capped_response(response, max_response_bytes)
+        end
       end
 
       # The unpinned case: the host resolves at dial time. Reached only for
@@ -111,15 +133,37 @@ module Facet
         body : String,
         headers : ::HTTP::Headers,
         timeout : Time::Span,
+        max_response_bytes : Int64,
       ) : ::HTTP::Client::Response
         client = ::HTTP::Client.new(uri)
         client.connect_timeout = timeout
         client.read_timeout = timeout
         begin
-          client.post(uri.request_target, headers: headers, body: body)
+          client.exec("POST", uri.request_target, headers: headers, body: body) do |response|
+            capped_response(response, max_response_bytes)
+          end
         ensure
           client.close
         end
+      end
+
+      # Streams the response body through a bounded read and returns an
+      # in-memory response carrying only the capped snippet. The live
+      # `body_io` is closed when the client block exits, so the rest of an
+      # oversized body is never buffered or drained.
+      private def self.capped_response(
+        response : ::HTTP::Client::Response,
+        max_bytes : Int64,
+      ) : ::HTTP::Client::Response
+        body : String? = nil
+        if body_io = response.body_io?
+          snippet = Facet::HTTP::BodyLimit.read_capped(body_io, max_bytes)
+          captured = snippet[:body]
+          captured += TRUNCATION_MARKER if snippet[:truncated]
+          body = captured
+        end
+        body = nil unless ::HTTP::Client::Response.mandatory_body?(response.status)
+        ::HTTP::Client::Response.new(response.status, body: body, headers: response.headers)
       end
     end
   end

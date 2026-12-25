@@ -7,6 +7,7 @@ require "openssl"
 require "socket"
 require "uri"
 require "../../util/bounded_cache"
+require "../../http/body_limit"
 require "../../webhook/target_check"
 
 module Facet
@@ -74,6 +75,12 @@ module Facet
       module Fetcher
         TIMEOUT = 5.seconds
 
+        # Cap for one OIDC response body (discovery, JWKS, token exchange).
+        # The body is streamed through `HTTP::BodyLimit.read_response` so an
+        # oversized or endless response is rejected while it arrives instead
+        # of being buffered whole by `HTTP::Client::Response#body`.
+        MAX_RESPONSE_BYTES = 1_048_576_i64
+
         @@impl : Proc(String, String?, ::HTTP::Headers, String?, FetchResult)? = nil
 
         # Replaces the fetch implementation. Production code never calls
@@ -135,8 +142,14 @@ module Facet
             client.read_timeout = TIMEOUT
             client.write_timeout = TIMEOUT
             request = ::HTTP::Request.new(method.upcase, uri.request_target, effective, body)
-            response = client.exec(request)
-            {status: response.status_code, body: response.body}
+            client.exec(request) do |response|
+              response_body = if body_io = response.body_io?
+                                Facet::HTTP::BodyLimit.read_response(body_io, MAX_RESPONSE_BYTES, "OIDC response body")
+                              else
+                                ""
+                              end
+              {status: response.status_code, body: response_body}
+            end
           ensure
             socket.close
           end

@@ -5,7 +5,8 @@ require "io"
 
 module Facet
   module HTTP
-    # Streaming byte limits for request bodies and multipart parts.
+    # Streaming byte limits for request bodies, multipart parts, and outbound
+    # HTTP response bodies.
     #
     # `CappedIO` wraps a source IO and raises `LimitExceeded` as soon as the
     # total bytes consumed pass the cap. The multipart parser calls `peek`,
@@ -13,6 +14,11 @@ module Facet
     # body bounds the whole multipart read — including the parser's own
     # delimiter draining. `abort!` poisons the wrapper so a later drain read
     # fails immediately instead of consuming more of the rejected body.
+    #
+    # Outbound response bodies use the same cap while streaming through
+    # `read_capped` / `read_response`: `HTTP::Client::Response#body` buffers
+    # the whole response before any caller-side truncation runs, which lets a
+    # hostile receiver inflate process memory without bound.
     module BodyLimit
       # Default cap for a JSON request body on a regular API route.
       DEFAULT_JSON_BYTES = 1024_i64 * 1024
@@ -84,6 +90,39 @@ module Facet
           probe = Bytes.new(1)
           @io.read(probe) == 0
         end
+      end
+
+      # Reads up to `max_bytes` from `io` into a String and reports whether
+      # the source had more bytes. At most `max_bytes + 1` bytes are consumed
+      # from `io`, so a huge or endless stream is never buffered past the cap.
+      def self.read_capped(io : IO, max_bytes : Int64) : NamedTuple(body: String, truncated: Bool)
+        capped = CappedIO.new(io, max_bytes + 1)
+        builder = String::Builder.new
+        buffer_size = Math.min(max_bytes + 1, 65_536_i64).clamp(1_i64, 65_536_i64).to_i32
+        buffer = Bytes.new(buffer_size)
+        truncated = false
+        loop do
+          read = capped.read(buffer)
+          break if read <= 0
+          if builder.bytesize.to_i64 + read > max_bytes
+            keep = (max_bytes - builder.bytesize.to_i64).to_i32
+            builder.write(buffer[0, keep]) if keep > 0
+            truncated = true
+            break
+          end
+          builder.write(buffer[0, read])
+        end
+        {body: builder.to_s, truncated: truncated}
+      end
+
+      # Reads a full HTTP response body into a String, raising
+      # `LimitExceeded` as soon as the body passes `max_bytes`.
+      def self.read_response(io : IO, max_bytes : Int64, label : String = "Response body") : String
+        result = read_capped(io, max_bytes)
+        if result[:truncated]
+          raise LimitExceeded.new(max_bytes, "#{label} exceeds the maximum allowed size (#{max_bytes} bytes)")
+        end
+        result[:body]
       end
 
       # Reads `io` fully into a String, raising `LimitExceeded` past
