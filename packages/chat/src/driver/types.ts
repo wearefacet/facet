@@ -25,6 +25,14 @@ export interface Conversation {
 	/** Archive stamp — `null` for a live conversation. Archiving hides the
 	 * row from the default list only; a new turn unarchives. */
 	archived_at: string | null;
+	/** Derived status: true while the conversation has a `running` turn —
+	 * the flag the rail renders as its running icon. Server-computed on the
+	 * list / get surfaces. */
+	active: boolean;
+	/** Conversation title — the auto-title (first user message) or a
+	 * user rename, lifted out of `context` by the API. `null` until the
+	 * first turn titles it. The rail renders it over the kind fallback. */
+	title: string | null;
 }
 
 /** Body of `POST /Api/assistant/conversations`. */
@@ -146,6 +154,8 @@ export interface AgentMessage {
 	name?: string;
 	/** Assistant messages may carry model reasoning content (the "thought" block). */
 	reasoning?: string;
+	/** Tool messages: agent-cr flags a failed result (raised callback, argument rejection, skipped call). */
+	is_error?: boolean;
 }
 
 /** `Agent::Usage` snapshot — mirrors the persisted jsonb shape. */
@@ -173,6 +183,10 @@ export interface Turn {
 	usage: Usage;
 	finish_reason: string | null;
 	error: string | null;
+	/** Streaming cancel token — non-null on a row opened by the stream
+	 * route. Lets a surface that missed the SSE `meta` event (page reload
+	 * mid-turn) re-arm the stop button against the running turn. */
+	turn_token: string | null;
 	created_at: string;
 }
 
@@ -188,6 +202,9 @@ export interface TurnSummary {
 	status: 'running' | 'done' | 'error' | 'cancelled' | 'capped';
 	finish_reason: string | null;
 	error: string | null;
+	/** Cancel token of the row — the running row's token lets a reloaded
+	 * surface cancel the in-flight turn. */
+	turn_token: string | null;
 	/** The latest row's messages. A `running` row's `response_messages` hold
 	 * the checkpointed partial exchange; empty when the row has none. */
 	request_messages: AgentMessage[];
@@ -205,6 +222,10 @@ export interface TurnSummary {
 export interface AssistantUsage {
 	/** Total tokens billed to the caller inside the current window. */
 	total: number;
+	/** The part of {@link total} the provider never reported on — a
+	 * character-count estimate, not a bill. `total - estimated_total` is the
+	 * reported part. Absent on older payloads — treat as `0`. */
+	estimated_total?: number;
 	/** Effective token budget, or `null` when the account is unlimited. */
 	budget: number | null;
 	/** RFC-3339 UTC start of the current rolling window. */

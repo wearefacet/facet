@@ -143,6 +143,22 @@ export class HttpAssistantDriver implements AssistantDriver {
 		return ((await res.json()) as { data: Conversation }).data;
 	}
 
+	async renameConversation(id: string, title: string | null): Promise<Conversation> {
+		const res = await this.request(
+			`${this.baseUrl}/Api/assistant/conversations/${encodeURIComponent(id)}`,
+			{
+				method: 'PATCH',
+				headers: {
+					'Content-Type': 'application/json',
+					'X-Requested-With': XMLHttpRequest_HEADER
+				},
+				body: JSON.stringify({ title })
+			}
+		);
+		await this.assertOk(res);
+		return ((await res.json()) as { data: Conversation }).data;
+	}
+
 	// ── Turn routes ──────────────────────────────────────────────
 
 	async listTurns(conversationId: string): Promise<Turn[]> {

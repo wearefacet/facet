@@ -5,11 +5,12 @@
  * Assistant window persistence for the chat package.
  *
  * The floating assistant is a collapsible window; its state persists in
- * session storage. The expanded window keeps its position session-local —
- * it resets to its default inset each session to avoid drift bugs
- * (off-screen after a monitor change, etc.). The collapsed bar persists
- * its position and width instead, so the bar reopens where the user left
- * it.
+ * session storage. The expanded window position persists in localStorage
+ * under `facet.assistant.app.win-x` / `facet.assistant.app.win-y`, so it
+ * survives a remount and a reload; the component clamps a restored position
+ * into the live viewport, so a value saved on a larger monitor can never
+ * strand the window off-screen. The collapsed bar persists its position and
+ * width (session storage), so the bar reopens where the user left it.
  *
  * Keys are package-owned (`facet.assistant.app.*`) so they can never collide
  * with the main application's own assistant (`facet.assistant.*`): both can
@@ -25,6 +26,9 @@ const STORAGE_KEY_HEIGHT = 'facet.assistant.app.height';
 const STORAGE_KEY_BAR_X = 'facet.assistant.app.bar-x';
 const STORAGE_KEY_BAR_Y = 'facet.assistant.app.bar-y';
 const STORAGE_KEY_BAR_WIDTH = 'facet.assistant.app.bar-width';
+const STORAGE_KEY_WIN_X = 'facet.assistant.app.win-x';
+const STORAGE_KEY_WIN_Y = 'facet.assistant.app.win-y';
+const STORAGE_KEY_CONV_COLLAPSED = 'facet.assistant.app.conversations-collapsed';
 
 /**
  * Reads a boolean from sessionStorage. SSR-safe (no `window` on the
@@ -101,6 +105,102 @@ function readNumberOrNull(key: string): number | null {
 }
 
 /**
+ * Reads a string from sessionStorage. SSR-safe and access-safe (returns the
+ * fallback when storage is unavailable). An empty stored value reads as
+ * the fallback — a cleared draft and an absent draft are the same state.
+ */
+function readString(key: string, fallback: string): string {
+	if (typeof window === 'undefined') return fallback;
+	try {
+		const v = window.sessionStorage.getItem(key);
+		return v === null ? fallback : v;
+	} catch {
+		return fallback;
+	}
+}
+
+/** Writes a string to sessionStorage. Access-safe; failures are dropped. */
+function writeString(key: string, value: string): void {
+	if (typeof window === 'undefined') return;
+	try {
+		window.sessionStorage.setItem(key, value);
+	} catch {
+		/* swallow */
+	}
+}
+
+/** Removes one assistant sessionStorage key. Access-safe. */
+function removeKey(key: string): void {
+	if (typeof window === 'undefined') return;
+	try {
+		window.sessionStorage.removeItem(key);
+	} catch {
+		/* storage disabled — nothing to clear */
+	}
+}
+
+/**
+ * Reads a number from localStorage. SSR-safe and access-safe; returns `null`
+ * when the key is absent or the stored value is not a finite number — the
+ * caller then keeps its computed default.
+ */
+function readLocalNumberOrNull(key: string): number | null {
+	if (typeof window === 'undefined') return null;
+	try {
+		const v = window.localStorage.getItem(key);
+		if (v === null) return null;
+		const n = Number(v);
+		return Number.isFinite(n) ? n : null;
+	} catch {
+		return null;
+	}
+}
+
+/** Writes a number to localStorage. Access-safe; failures are dropped. */
+function writeLocalNumber(key: string, value: number): void {
+	if (typeof window === 'undefined') return;
+	try {
+		window.localStorage.setItem(key, String(value));
+	} catch {
+		/* swallow */
+	}
+}
+
+/**
+ * Composer draft key prefix. The full key is
+ * `facet.assistant.app.draft.<conversationId>`; the no-conversation draft
+ * (typed before the first send creates one) uses the `new` sentinel. A draft
+ * is per conversation so switching rows never bleeds one conversation's text
+ * into another.
+ */
+const DRAFT_KEY_PREFIX = 'facet.assistant.app.draft.';
+const DRAFT_KEY_NEW = `${DRAFT_KEY_PREFIX}new`;
+
+function draftKey(conversationId: string | null): string {
+	return conversationId ? `${DRAFT_KEY_PREFIX}${conversationId}` : DRAFT_KEY_NEW;
+}
+
+/** Reads the persisted composer draft of a conversation (or of the
+ * not-yet-created conversation when `conversationId` is `null`). Empty when
+ * none was typed. */
+export function readAssistantDraft(conversationId: string | null): string {
+	return readString(draftKey(conversationId), '');
+}
+
+/** Persists the composer draft. An empty value clears the key — a sent or
+ * wiped message leaves nothing behind. */
+export function writeAssistantDraft(conversationId: string | null, value: string): void {
+	const key = draftKey(conversationId);
+	if (value) writeString(key, value);
+	else removeKey(key);
+}
+
+/** Clears the composer draft of a conversation after a successful send. */
+export function clearAssistantDraft(conversationId: string | null): void {
+	removeKey(draftKey(conversationId));
+}
+
+/**
  * Reads the persisted open state of the floating window. Defaults to
  * **open**: a host that mounts the element explicitly asked for the
  * assistant, so the window is visible until the user (or the host, through
@@ -120,6 +220,18 @@ export function readAssistantCollapsed(): boolean {
 
 export function writeAssistantCollapsed(value: boolean): void {
 	writeBool(STORAGE_KEY_COLLAPSED, value);
+}
+
+/**
+ * Whether the conversation rail inside the chat panel is hidden. Persisted so
+ * the user's chosen layout survives a reload.
+ */
+export function readAssistantConvCollapsed(): boolean {
+	return readBool(STORAGE_KEY_CONV_COLLAPSED, false);
+}
+
+export function writeAssistantConvCollapsed(value: boolean): void {
+	writeBool(STORAGE_KEY_CONV_COLLAPSED, value);
 }
 
 export function readAssistantMaximized(): boolean {
@@ -195,6 +307,25 @@ export function writeAssistantBarY(value: number): void {
 	writeNumber(STORAGE_KEY_BAR_Y, value);
 }
 
+/** Expanded-window position (px). Persists in localStorage, so the window
+ * reopens where the user left it — after a remount and after a reload. The
+ * component clamps a restored position into the live viewport before use. */
+export function readAssistantWinX(): number | null {
+	return readLocalNumberOrNull(STORAGE_KEY_WIN_X);
+}
+
+export function writeAssistantWinX(value: number): void {
+	writeLocalNumber(STORAGE_KEY_WIN_X, value);
+}
+
+export function readAssistantWinY(): number | null {
+	return readLocalNumberOrNull(STORAGE_KEY_WIN_Y);
+}
+
+export function writeAssistantWinY(value: number): void {
+	writeLocalNumber(STORAGE_KEY_WIN_Y, value);
+}
+
 /** Reads the persisted collapsed-bar width. `null` = unset — the bar then
  * inherits the floating window's width. A stored width clamps up to
  * `BAR_WIDTH_MIN`, so a corrupt value never shrinks the bar unreadable. */
@@ -209,7 +340,8 @@ export function writeAssistantBarWidth(value: number): void {
 }
 
 /** Removes every persisted assistant key. Tests call this before mounting an
- * element so a suite never inherits window state from an earlier run. */
+ * element so a suite never inherits window state from an earlier run. Draft
+ * keys carry a per-conversation suffix, so they are swept by prefix. */
 export function clearAssistantStorage(): void {
 	if (typeof window === 'undefined') return;
 	for (const key of [
@@ -221,12 +353,27 @@ export function clearAssistantStorage(): void {
 		STORAGE_KEY_HEIGHT,
 		STORAGE_KEY_BAR_X,
 		STORAGE_KEY_BAR_Y,
-		STORAGE_KEY_BAR_WIDTH
+		STORAGE_KEY_BAR_WIDTH,
+		STORAGE_KEY_CONV_COLLAPSED
 	]) {
-		try {
-			window.sessionStorage.removeItem(key);
-		} catch {
-			/* storage disabled — nothing to clear */
+		removeKey(key);
+	}
+	try {
+		const drafts: string[] = [];
+		for (let i = 0; i < window.sessionStorage.length; i++) {
+			const key = window.sessionStorage.key(i);
+			if (key?.startsWith(DRAFT_KEY_PREFIX)) drafts.push(key);
 		}
+		for (const key of drafts) window.sessionStorage.removeItem(key);
+	} catch {
+		/* storage disabled — nothing to clear */
+	}
+	// The expanded-window position lives in localStorage (it outlives the
+	// session) — sweep it separately.
+	try {
+		window.localStorage.removeItem(STORAGE_KEY_WIN_X);
+		window.localStorage.removeItem(STORAGE_KEY_WIN_Y);
+	} catch {
+		/* storage disabled — nothing to clear */
 	}
 }

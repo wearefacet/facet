@@ -18,6 +18,7 @@ function summary(status: TurnSummary['status']): TurnSummary {
 		status,
 		finish_reason: status === 'done' ? 'stop' : null,
 		error: status === 'error' ? 'boom' : status === 'cancelled' ? 'cancelled' : null,
+		turn_token: null,
 		request_messages: [],
 		response_messages: [],
 		created_at: '2026-09-24T00:00:00Z'

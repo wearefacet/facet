@@ -4,90 +4,122 @@
 <script lang="ts">
 	import { getMessagesContext } from '../message-context.js';
 	import Icon from './Icon.svelte';
+	import { describeToolCall, type ToolCallIcon } from './tool-call-display.js';
 
 	const messageContext = getMessagesContext();
 	const m = $derived(messageContext.current);
 
 	type Status = 'running' | 'ok' | 'error';
 
+	/** Per-tool icon key → the package icon set. Keys map 1:1 to `Icon` names. */
+	const ICONS = {
+		plus: 'plus',
+		pencil: 'pencil',
+		trash: 'trash',
+		search: 'search',
+		list: 'list',
+		eye: 'eye',
+		shield: 'shield',
+		book: 'book',
+		compass: 'compass',
+		link: 'link',
+		history: 'history',
+		upload: 'upload',
+		download: 'download',
+		layers: 'layers',
+		user: 'user',
+		activity: 'activity',
+		wrench: 'wrench'
+	} as const satisfies Record<ToolCallIcon, string>;
+
 	let {
 		name,
 		detail,
 		result,
-		status = 'ok'
+		status = 'ok',
+		icon = undefined
 	}: {
-		/** Tool name, e.g. "inspect_domain". */
+		/** Internal tool name, e.g. "create_document". */
 		name: string;
-		/** Human-readable summary of what the tool did, e.g. "inspected domain crm — found Customer, Contact, Deal". */
+		/** Technical argument summary — kept inside the expanded body. */
 		detail?: string;
 		/**
-		 * Full tool output (often JSON or long technical text). Rendered in a
-		 * collapsible body below the header — never inline on the right — so
-		 * long payloads scroll instead of overflowing the chat column.
+		 * Full tool output (often JSON or long technical text). Used to derive
+		 * the human sentence above and rendered in the collapsible body below.
 		 */
 		result?: string;
 		/** Status of the tool call. */
 		status?: Status;
+		/** Optional icon override. Defaults to the per-tool icon mapping. */
+		icon?: ToolCallIcon;
 	} = $props();
 
+	const display = $derived(describeToolCall({ name, result, status }, m));
+	const ToolIcon = $derived(ICONS[icon ?? display.icon] ?? 'wrench');
 	const StatusIcon = $derived(
-		status === 'running' ? 'loader' : status === 'error' ? 'alert-circle' : 'check'
+		status === 'running'
+			? 'loader'
+			: display.tone === 'danger'
+				? 'alert-circle'
+				: display.tone === 'warn'
+					? 'alert-triangle'
+					: 'check'
 	);
-	const ToolIcon = $derived(
-		name.startsWith('search') || name.startsWith('inspect') ? 'search' : 'wrench'
-	);
-
-	// A short inline label carried next to the status icon. Long results live
-	// in the body, not here, so the header row never overflows.
-	const statusLabel = $derived.by(() => {
-		if (status === 'running') return m.assistant_tool_running();
-		if (status === 'error') return m.assistant_tool_error();
-		return m.assistant_tool_ok();
-	});
 
 	const hasResult = $derived(typeof result === 'string' && result.length > 0);
+	const hasDetail = $derived(typeof detail === 'string' && detail.length > 0);
+	const hasBody = $derived(hasResult || hasDetail);
 </script>
 
-<details class="trace" data-status={status}>
+<details class="trace" data-status={status} data-tone={display.tone}>
 	<summary class="trace-head">
-		<span class="trace-icon" aria-hidden="true">
-			<Icon name={ToolIcon} size={13} />
+		<span class="trace-icon" data-tone={display.tone} aria-hidden="true">
+			<Icon name={ToolIcon} size={15} />
 		</span>
-		<span class="trace-name">{name}</span>
-		{#if detail}
-			<span class="trace-sep">—</span>
-			<span class="trace-detail">{detail}</span>
-		{/if}
+		<span class="trace-text">
+			<span class="trace-label">{display.label}</span>
+			{#if display.context}
+				<span class="trace-context">{display.context}</span>
+			{/if}
+		</span>
 		<span class="trace-spacer"></span>
-		<span class="trace-status" data-status={status}>
+		<span class="trace-status" data-tone={display.tone}>
 			<span class="trace-status-icon" class:spin={status === 'running'} aria-hidden="true">
 				<Icon name={StatusIcon} size={12} />
 			</span>
-			<span class="trace-status-label">{statusLabel}</span>
+			<span class="trace-status-label">{display.statusLabel}</span>
 		</span>
-		{#if hasResult}
+		{#if hasBody}
 			<span class="trace-chevron" aria-hidden="true">
 				<Icon name="chevron-right" size={13} strokeWidth={1.9} />
 			</span>
 		{/if}
 	</summary>
-	{#if hasResult}
+	{#if hasBody}
 		<div class="trace-body">
-			<pre class="trace-result"><code>{result}</code></pre>
+			<div class="trace-tech">
+				<span class="trace-tech-name">{name}</span>
+				{#if hasDetail}
+					<span class="trace-tech-detail">{detail}</span>
+				{/if}
+			</div>
+			{#if hasResult}
+				<pre class="trace-result"><code>{result}</code></pre>
+			{/if}
 		</div>
 	{/if}
 </details>
 
 <style>
-	/* ── ToolCallBar — matches .trace from agent-chat mockup ────────────── */
+	/* ── ToolCallBar — human summary + technical disclosure body ─────────── */
 	.trace {
 		display: block;
-		font-family: var(--facet-font-mono);
-		font-size: 11.5px;
-		color: var(--facet-text-3);
+		font-family: var(--facet-font-sans);
+		font-size: 12.5px;
+		color: var(--facet-text-2);
 		background: var(--facet-surface-2);
 		border: 1px solid var(--facet-border);
-		border-radius: var(--facet-r);
+		border-radius: var(--facet-r-lg);
 		margin-bottom: 9px;
 		overflow: hidden;
 	}
@@ -95,8 +127,8 @@
 	.trace-head {
 		display: flex;
 		align-items: center;
-		gap: 9px;
-		padding: 6px 11px;
+		gap: 11px;
+		padding: 9px 12px;
 		list-style: none;
 		cursor: pointer;
 		user-select: none;
@@ -112,28 +144,40 @@
 
 	.trace-icon {
 		display: inline-flex;
-		color: var(--facet-text-3);
-		flex-shrink: 0;
-	}
-
-	.trace-name {
+		align-items: center;
+		justify-content: center;
+		width: 30px;
+		height: 30px;
+		border-radius: var(--facet-r);
+		background: var(--facet-sunken);
 		color: var(--facet-text-2);
-		font-weight: 600;
 		flex-shrink: 0;
 	}
-
-	.trace-sep {
-		color: var(--facet-text-3);
-		opacity: 0.6;
-		flex-shrink: 0;
+	.trace-icon[data-tone='warn'] {
+		background: var(--facet-warn-weak);
+		color: var(--facet-warn);
+	}
+	.trace-icon[data-tone='danger'] {
+		background: var(--facet-danger-weak);
+		color: var(--facet-danger);
 	}
 
-	.trace-detail {
-		color: var(--facet-text-3);
+	.trace-text {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: baseline;
+		gap: 2px 6px;
 		min-width: 0;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
+	}
+
+	.trace-label {
+		color: var(--facet-text);
+		font-weight: 600;
+	}
+
+	.trace-context {
+		color: var(--facet-text-3);
+		overflow-wrap: anywhere;
 	}
 
 	.trace-spacer {
@@ -144,17 +188,21 @@
 		display: inline-flex;
 		align-items: center;
 		gap: 5px;
+		font-size: 12px;
 		font-weight: 600;
 		flex-shrink: 0;
 	}
 
-	.trace-status[data-status='ok'] {
+	.trace-status[data-tone='ok'] {
 		color: var(--facet-ok);
 	}
-	.trace-status[data-status='error'] {
+	.trace-status[data-tone='warn'] {
+		color: var(--facet-warn);
+	}
+	.trace-status[data-tone='danger'] {
 		color: var(--facet-danger);
 	}
-	.trace-status[data-status='running'] {
+	.trace-status[data-tone='running'] {
 		color: var(--facet-text-2);
 	}
 
@@ -175,15 +223,40 @@
 		transform: rotate(90deg);
 	}
 
-	/* ── Body — full tool output in a scrollable monospace block ────────── */
+	/* ── Body — technical name, arguments, and full output ───────────────── */
 	.trace-body {
 		border-top: 1px solid var(--facet-border);
 		background: var(--facet-sunken);
 	}
 
+	.trace-tech {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: baseline;
+		gap: 2px 10px;
+		padding: 8px 12px 0;
+		font-family: var(--facet-font-mono);
+		font-size: 11px;
+		line-height: 1.5;
+		color: var(--facet-text-3);
+	}
+	.trace-tech:last-child {
+		padding-bottom: 10px;
+	}
+
+	.trace-tech-name {
+		color: var(--facet-text-2);
+		font-weight: 600;
+		flex-shrink: 0;
+	}
+
+	.trace-tech-detail {
+		overflow-wrap: anywhere;
+	}
+
 	.trace-result {
 		margin: 0;
-		padding: 10px 12px;
+		padding: 8px 12px 10px;
 		overflow: auto;
 		max-height: 240px;
 		white-space: pre-wrap;

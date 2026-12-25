@@ -33,9 +33,7 @@ describe('localized UI messages', () => {
 			expect(el.shadowRoot?.querySelector('textarea')?.placeholder).toBe('Saisissez un message…');
 		});
 		expect(el.shadowRoot?.querySelector('.cl-title')?.textContent).toBe('Conversations');
-		expect(el.shadowRoot?.textContent).toContain(
-			'Sélectionnez une conversation à gauche, ou démarrez-en une nouvelle.'
-		);
+		expect(el.shadowRoot?.textContent).toContain('Que puis-je faire pour vous ?');
 		expect(el.shadowRoot?.querySelector('.send')?.getAttribute('aria-label')).toBe(
 			'Envoyer le message'
 		);
@@ -48,7 +46,7 @@ describe('localized UI messages', () => {
 			driver: createMockAssistant(),
 			messages: {
 				assistant_conversations_title: () => 'Premières conversations',
-				assistant_empty_hint: () => 'Premier état vide',
+				assistant_welcome_title: () => 'Premier état vide',
 				assistant_input_placeholder: () => 'Premier message…'
 			}
 		});
@@ -57,7 +55,7 @@ describe('localized UI messages', () => {
 			driver: createMockAssistant(),
 			messages: {
 				assistant_conversations_title: () => 'Deuxièmes conversations',
-				assistant_empty_hint: () => 'Deuxième état vide',
+				assistant_welcome_title: () => 'Deuxième état vide',
 				assistant_input_placeholder: () => 'Deuxième message…'
 			}
 		});

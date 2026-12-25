@@ -519,6 +519,73 @@
 	{/snippet}
 </Story>
 
+<Story
+	name="FloatingResizesFromEveryEdge"
+	play={async ({ canvasElement }) => {
+		resetPlay();
+		remounts++;
+		await settle();
+		const canvas = within(canvasElement);
+
+		// Open the floating window.
+		await userEvent.click(
+			await waitFor(() => canvas.getByRole('button', { name: 'Toggle assistant' }))
+		);
+		const win = await waitFor(() => canvas.getByRole('dialog', { name: 'Assistant' }));
+		const winScope = within(win);
+
+		// The floating window is freely resizable. The bottom-right corner — the
+		// fixed anchor before — now carries its own handle (the last corner in
+		// DOM order).
+		const corner = await waitFor(
+			() => winScope.getAllByRole('separator', { name: 'Resize assistant' }).at(-1)!
+		);
+		const width0 = parseFloat(win.style.width);
+		const height0 = parseFloat(win.style.height);
+
+		// Drag the corner inward (up-left): the window shrinks on both axes.
+		const cornerRect = corner.getBoundingClientRect();
+		const cx = cornerRect.left + cornerRect.width / 2;
+		const cy = cornerRect.top + cornerRect.height / 2;
+		await userEvent.pointer([
+			{ target: corner, coords: { x: cx, y: cy }, keys: '[MouseLeft>]' },
+			{ target: corner, coords: { x: cx - 40, y: cy - 40 } },
+			{ target: corner, coords: { x: cx - 40, y: cy - 40 }, keys: '[/MouseLeft]' }
+		]);
+		await waitFor(() => {
+			expect(parseFloat(win.style.width)).toBeLessThan(width0);
+			expect(parseFloat(win.style.height)).toBeLessThan(height0);
+		});
+
+		// The right edge resizes width only — the height stays put.
+		const rightEdge = winScope
+			.getAllByRole('separator', { name: 'Resize assistant width' })
+			.at(-1)!;
+		const width1 = parseFloat(win.style.width);
+		const height1 = parseFloat(win.style.height);
+		const edgeRect = rightEdge.getBoundingClientRect();
+		const ex = edgeRect.left + edgeRect.width / 2;
+		const ey = edgeRect.top + edgeRect.height / 2;
+		await userEvent.pointer([
+			{ target: rightEdge, coords: { x: ex, y: ey }, keys: '[MouseLeft>]' },
+			{ target: rightEdge, coords: { x: ex - 40, y: ey } },
+			{ target: rightEdge, coords: { x: ex - 40, y: ey }, keys: '[/MouseLeft]' }
+		]);
+		await waitFor(() => {
+			expect(parseFloat(win.style.width)).toBeLessThan(width1);
+			expect(parseFloat(win.style.height)).toBe(height1);
+		});
+	}}
+>
+	{#snippet template()}
+		<div class="frame">
+			{#key remounts}
+				<WorkspaceAssistantFixture {accountId} {driver} {documentDriver} access={true} />
+			{/key}
+		</div>
+	{/snippet}
+</Story>
+
 <Story name="Bare">
 	{#snippet template()}
 		<div class="frame frame-bare">

@@ -53,8 +53,11 @@ export type BuilderPage = 'overview' | 'doctypes' | 'check' | 'grants' | 'doctyp
 /** Parsed `preview_view` arguments (the part carries the live status). */
 export interface ViewPreviewSpec {
 	kind: 'document' | 'collection';
-	/** `kind === 'document'` — the template node tree. */
+	/** `kind === 'document'` — the inline template node tree, when sent. */
 	template?: TemplateNode;
+	/** `kind === 'document'` reference mode — the `core.DocumentView` doc id. The
+	 * card resolves the template from the data driver when `template` is absent. */
+	view_doc_id?: string;
 	/** `kind === 'collection'` — listing surface. */
 	surface?: 'table' | 'calendar';
 	/** Collection view config: table columns or a calendar config. */
@@ -88,15 +91,36 @@ export function parseViewPreview(argsJson: string | undefined): ViewPreviewSpec 
 	const spec: ViewPreviewSpec = { kind: raw['kind'] };
 	if (spec.kind === 'document') {
 		const template = raw['template'];
-		if (typeof template !== 'object' || template === null || Array.isArray(template)) return null;
-		spec.template = template as TemplateNode;
+		if (typeof template === 'object' && template !== null && !Array.isArray(template)) {
+			spec.template = template as TemplateNode;
+		} else if (template !== undefined) {
+			return null;
+		}
+		const viewDocId = raw['view_doc_id'];
+		if (typeof viewDocId === 'string' && viewDocId.length > 0) {
+			spec.view_doc_id = viewDocId;
+		} else if (viewDocId !== undefined) {
+			return null;
+		}
+		if (!spec.template && !spec.view_doc_id) return null;
 	} else {
 		const surface = raw['surface'];
 		if (surface !== 'table' && surface !== 'calendar') return null;
 		spec.surface = surface;
 		const config = raw['config'];
 		if (typeof config === 'object' && config !== null && !Array.isArray(config)) {
-			spec.config = config as ViewPreviewSpec['config'];
+			const cfg = config as Record<string, unknown>;
+			const normalized: Record<string, unknown> = { ...cfg };
+			if ('columns' in cfg) {
+				const columns = Array.isArray(cfg['columns'])
+					? normalizePreviewColumns(cfg['columns'])
+					: [];
+				// A model can repeat a column key, and the preview table keys
+				// columns by `key` (`each_key_duplicate`). Keep first occurrence.
+				if (columns.length > 0) normalized['columns'] = columns;
+				else delete normalized['columns'];
+			}
+			spec.config = normalized as ViewPreviewSpec['config'];
 		}
 	}
 	if (typeof raw['sample_data'] === 'object' && raw['sample_data'] !== null) {
@@ -106,6 +130,26 @@ export function parseViewPreview(argsJson: string | undefined): ViewPreviewSpec 
 		spec.title = raw['title'];
 	}
 	return spec;
+}
+
+/** Keeps the first well-formed column for each key. */
+function normalizePreviewColumns(
+	raw: unknown[]
+): { key: string; label?: string; width?: string }[] {
+	const seen = new Set<string>();
+	const out: { key: string; label?: string; width?: string }[] = [];
+	for (const item of raw) {
+		if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+		const rec = item as Record<string, unknown>;
+		const key = rec['key'];
+		if (typeof key !== 'string' || key.length === 0 || seen.has(key)) continue;
+		seen.add(key);
+		const col: { key: string; label?: string; width?: string } = { key };
+		if (typeof rec['label'] === 'string') col.label = rec['label'];
+		if (typeof rec['width'] === 'string') col.width = rec['width'];
+		out.push(col);
+	}
+	return out;
 }
 
 export interface GoToPageArgs {
@@ -307,7 +351,11 @@ export function parseShowDocuments(
 	const display = raw['display'] ?? 'card';
 	if (display !== 'card' && display !== 'inline') return null;
 
-	let rendered = ids as string[];
+	// The model can repeat an id, and the backend echoes the requested ids in
+	// its ack. Deduplicate before rendering: the chat list keys documents by id
+	// and a repeated key throws `each_key_duplicate`.
+	const requested = uniqueIds(ids as string[]);
+	let rendered = requested;
 	if (resultJson) {
 		try {
 			const envelope = JSON.parse(resultJson) as ToolEnvelope;
@@ -320,7 +368,7 @@ export function parseShowDocuments(
 			) {
 				const set = new Set(ack['rendered'] as string[]);
 				// Keep the argument order; drop ids the backend skipped.
-				rendered = (ids as string[]).filter((id) => set.has(id));
+				rendered = requested.filter((id) => set.has(id));
 				if (rendered.length === 0) return null;
 			}
 		} catch {
@@ -330,6 +378,18 @@ export function parseShowDocuments(
 	}
 
 	return { domain, doctype, ids: rendered, display };
+}
+
+/** Collapses repeated ids while keeping first-occurrence order. */
+function uniqueIds(ids: string[]): string[] {
+	const seen = new Set<string>();
+	const out: string[] = [];
+	for (const id of ids) {
+		if (seen.has(id)) continue;
+		seen.add(id);
+		out.push(id);
+	}
+	return out;
 }
 
 // ── Fake data generation ───────────────────────────────────────────────────

@@ -142,11 +142,16 @@ export class MockAssistantDriver implements AssistantDriver {
 	}
 
 	getConversation(id: string): Promise<Conversation | null> {
-		return Promise.resolve(this.conversations.find(id));
+		const conv = this.conversations.find(id);
+		return Promise.resolve(conv ? this.withActive(conv) : null);
 	}
 
 	listConversations(params?: ListConversationsParams): Promise<ListConversationsResult> {
-		return Promise.resolve(this.conversations.list(params));
+		const result = this.conversations.list(params);
+		return Promise.resolve({
+			data: result.data.map((c) => this.withActive(c)),
+			meta: result.meta
+		});
 	}
 
 	setConversationArchived(id: string, archived: boolean): Promise<Conversation> {
@@ -155,6 +160,14 @@ export class MockAssistantDriver implements AssistantDriver {
 			return Promise.reject(new Error(`Conversation ${id} not found`));
 		}
 		return Promise.resolve(updated);
+	}
+
+	renameConversation(id: string, title: string | null): Promise<Conversation> {
+		const updated = this.conversations.rename(id, title);
+		if (!updated) {
+			return Promise.reject(new Error(`Conversation ${id} not found`));
+		}
+		return Promise.resolve(this.withActive(updated));
 	}
 
 	// ── Turn routes ──────────────────────────────────────────────────────────
@@ -228,6 +241,18 @@ export class MockAssistantDriver implements AssistantDriver {
 	/** Direct seed: inserts a conversation row without going through `create`. */
 	seedConversation(conv: Conversation): void {
 		this.conversations.seed(conv);
+	}
+
+	/** Derives the conversation `active` flag on the way out — the mock
+	 * mirrors the backend, which computes it from the running-turn row
+	 * rather than storing it. */
+	private withActive(conv: Conversation): Conversation {
+		return {
+			...conv,
+			active: this.turns.runningTurn(conv.id) !== null,
+			// The backend api_hash lifts `context.title` into the flat field.
+			title: (conv.context['title'] as string | undefined) ?? null
+		};
 	}
 
 	/** Generates an isolated ULID — exposed for stories that need unique ids. */
