@@ -63,4 +63,42 @@ describe "IAM::Login account-enumeration hardening", tags: ["db", "redis"] do
       ).message.should contain("Service accounts")
     end
   end
+
+  it "answers the same remaining_attempts shape for unknown and known emails" do
+    with_db do |db|
+      create_test_account(db, email: "known-shape@example.com", password: "correct-pw")
+
+      unknown = Facet::IAM::Login.call(db, email: "unknown-shape@example.com",
+        password: "anything", cookie: false, ip: "203.0.113.7")
+      known = Facet::IAM::Login.call(db, email: "known-shape@example.com",
+        password: "wrong-pw", cookie: false, ip: "203.0.113.8")
+
+      unknown_err = expect_service_error(unknown, 401)
+      known_err = expect_service_error(known, 401)
+      # The presence of `remaining_attempts` must not reveal account existence.
+      unknown_err.meta.not_nil!["remaining_attempts"]?.should eq("9")
+      known_err.meta.not_nil!["remaining_attempts"]?.should eq("9")
+    end
+  end
+
+  it "throttles unknown emails by IP so a random-email flood is bounded" do
+    with_db do |db|
+      ip = "203.0.113.9"
+      # Fill the window directly so the spec does not pay the equalizer delay.
+      9.times { Facet::IAM::LoginThrottle.increment_ip_attempts(ip) }
+
+      # The tenth attempt is answered 401 (the window is now full)...
+      expect_service_error(
+        Facet::IAM::Login.call(db, email: "nobody@example.com",
+          password: "anything", cookie: false, ip: ip),
+        401,
+      )
+      # ...and the next answers the same 429 the known-account lockout returns.
+      expect_service_error(
+        Facet::IAM::Login.call(db, email: "nobody@example.com",
+          password: "anything", cookie: false, ip: ip),
+        429,
+      )
+    end
+  end
 end

@@ -9,6 +9,8 @@ require "../secrets/store"
 require "./policy"
 require "./roles"
 require "./redis_script"
+require "./login_throttle"
+require "./login_timing"
 
 module Facet
   module IAM
@@ -88,14 +90,9 @@ module Facet
 
         # 1. Normalize email and look up account
         normalized = email.strip.downcase
+
         account = Helpers.find_account_by_email(db, normalized)
-        if account.nil?
-          # Burn one dummy bcrypt comparison so an unknown email costs the
-          # same time as a wrong password — no timing oracle for account
-          # existence.
-          Secrets.burn_dummy_verify(password)
-          return Facet::ServiceError.new(401, "Invalid credentials")
-        end
+        return unknown_email_response(ip) if account.nil?
 
         account_id = account[:id]
 
@@ -111,7 +108,11 @@ module Facet
         # bcrypt comparison, so an unknown account and a wrong password
         # cost the same time.
         doc_ref = "iam.Account.#{account_id}"
+        verify_started = Time.instant
         password_version = Secrets.verify_version(db, doc_ref, "password", password)
+        # Fold the real bcrypt cost into the timing average the unknown-email
+        # path sleeps for, so the equalizer tracks the configured cost.
+        LoginTiming.record_verify(Time.instant - verify_started)
         unless password_version
           attempts = LoginThrottle.increment_pwd_attempts(account_id)
           LoginThrottle.increment_ip_attempts(ip) if ip
@@ -130,11 +131,8 @@ module Facet
         # 3-bis. Status and service-account gates run AFTER verification so
         # an unauthenticated probe cannot distinguish a disabled, suspended,
         # or service account from a wrong password.
-        if account[:status] != "active" && account[:status] != "pending"
-          return Facet::ServiceError.new(403, "Account is #{account[:status]}")
-        end
-        if account[:service_account]
-          return Facet::ServiceError.new(403, "Service accounts cannot use password login")
+        if error = account_gate_error(account)
+          return error
         end
 
         LoginThrottle.reset_pwd_attempts(account_id, ip)
@@ -157,6 +155,37 @@ module Facet
       end
 
       # ── Private ──────────────────────────────────────────────────
+
+      # Refuses a disabled, suspended, or service account after the password
+      # verifies. Runs after verification so an unauthenticated probe cannot
+      # distinguish these shapes from a wrong password.
+      private def self.account_gate_error(account : Helpers::AccountRow) : Facet::ServiceError?
+        if account[:status] != "active" && account[:status] != "pending"
+          return Facet::ServiceError.new(403, "Account is #{account[:status]}")
+        end
+        if account[:service_account]
+          return Facet::ServiceError.new(403, "Service accounts cannot use password login")
+        end
+        nil
+      end
+
+      # Handles an unknown-email login attempt: count it against the IP, sleep
+      # for the calibrated bcrypt-equivalent delay (no CPU burn, no timing
+      # oracle), and answer the same 401 shape — including
+      # `remaining_attempts` — the wrong-password path returns. Once the
+      # attempt window is full it answers the same 429 the known-account
+      # lockout returns, so neither the status nor the body reveals account
+      # existence.
+      private def self.unknown_email_response(ip : String?) : Facet::ServiceError
+        if ip && LoginThrottle.get_ip_attempts(ip) >= MAX_PWD_ATTEMPTS
+          return Facet::ServiceError.new(429, "Too many attempts. Try again later.")
+        end
+        ip_attempts = ip ? LoginThrottle.increment_ip_attempts(ip) : 0
+        LoginTiming.sleep_like_verify
+        remaining = (MAX_PWD_ATTEMPTS - ip_attempts).clamp(0, MAX_PWD_ATTEMPTS)
+        Facet::ServiceError.new(401, "Invalid credentials",
+          meta: {"remaining_attempts" => remaining.to_s})
+      end
 
       # Runs the MFA gate and, when no gate holds the login, emits tokens.
       #

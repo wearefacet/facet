@@ -15,6 +15,10 @@ module Facet
     # - `service_account` — set at provisioning under the system actor and
     #   never a runtime document edit.
     # - `federated_identities` — written only by the inbound OIDC flow.
+    # - `must_change_pw` — owned by the credential flows (invite temporary
+    #   password sets it, change-password clears it). It gates the login
+    #   bootstrap, so a delegated account editor must not flip it through a
+    #   generic document write.
     #
     # `status` and `roles` stay editable by privileged callers (account
     # suspension, RBAC role assignment) and remain governed by
@@ -25,6 +29,7 @@ module Facet
         "mfa_enabled",
         "service_account",
         "federated_identities",
+        "must_change_pw",
       }
 
       # Refuses a non-system caller whose raw create body or update patch

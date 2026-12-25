@@ -87,6 +87,14 @@ module Facet
         port = uri.port || (uri.scheme == "https" ? 443 : 80)
         host = uri.host || ""
         socket = TCPSocket.new(address.address, port, connect_timeout: timeout)
+        # The connect timeout only bounds the TCP handshake. Set the read and
+        # write timeouts on the socket itself so the TLS handshake and the
+        # response read are bounded too: `HTTP::Client#read_timeout=` set
+        # after `HTTP::Client.new(io)` does not reach an already-open socket,
+        # so a hostile receiver could otherwise stall the handshake or the
+        # body read forever and pin a job slot.
+        socket.read_timeout = timeout
+        socket.write_timeout = timeout
         begin
           if uri.scheme == "https"
             context = OpenSSL::SSL::Context::Client.new

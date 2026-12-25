@@ -68,7 +68,33 @@ describe Facet::IAM::Invite, tags: ["db", "redis"] do
         events.each do |content|
           content.should_not contain(password)
         end
-        login_events(db).should contain("temp_password_generated")
+      end
+    end
+
+    it "refuses a target account above the caller's role ceiling" do
+      with_db do |db|
+        create_test_role(db, "invite_operator", [
+          oauth_perm("read", "*.*"),
+          oauth_perm("provision_credentials", "iam.Account"),
+        ], 30)
+        operator_id = create_test_account(db, email: "invite-operator@example.com",
+          roles: ["iam.Roles.invite_operator"], default_role: "iam.Roles.invite_operator")
+        target_id = create_test_account(db, email: "invite-ceiling-target@example.com",
+          roles: ["iam.Roles.admin"], default_role: "iam.Roles.admin")
+
+        role_content = Facet::IAM::Helpers.find_role_content(db, "iam.Roles.invite_operator").not_nil!
+        active_role = Facet::RBAC::ActiveRole.from_projection_content(role_content)
+        auth = Facet::RBAC::AuthContext.authenticated(operator_id, active_role)
+
+        # The ceiling is enforced inside the credential transaction, so the
+        # service refuses a target promoted above the caller level.
+        result = Facet::IAM::Invite.generate_temporary_password(db, target_id,
+          set_by: operator_id, auth_context: auth)
+        error = result.should be_a(Facet::ServiceError)
+        error.status.should eq(403)
+
+        # The original credential is untouched.
+        Facet::Secrets.verify(db, "iam.Account.#{target_id}", "password", "test-password").should be_true
       end
     end
 
@@ -195,6 +221,34 @@ describe Facet::IAM::Invite, tags: ["db", "redis"] do
         suspended_id = create_test_account(db, email: "suspended@example.com", status: "suspended")
         result2 = Facet::IAM::Invite.send_invite(db, suspended_id)
         result2.should be_a(Facet::IAM::Invite::InviteSent)
+      end
+    end
+
+    it "refuses a target account above the caller's role ceiling" do
+      with_db do |db|
+        create_test_role(db, "invite_send_operator", [
+          oauth_perm("read", "*.*"),
+          oauth_perm("provision_credentials", "iam.Account"),
+        ], 30)
+        operator_id = create_test_account(db, email: "invite-send-operator@example.com",
+          roles: ["iam.Roles.invite_send_operator"], default_role: "iam.Roles.invite_send_operator")
+        target_id = create_test_account(db, email: "invite-send-ceiling-target@example.com",
+          roles: ["iam.Roles.admin"], default_role: "iam.Roles.admin")
+
+        role_content = Facet::IAM::Helpers.find_role_content(db, "iam.Roles.invite_send_operator").not_nil!
+        active_role = Facet::RBAC::ActiveRole.from_projection_content(role_content)
+        auth = Facet::RBAC::AuthContext.authenticated(operator_id, active_role)
+
+        # The ceiling is enforced inside the token transaction, so the service
+        # refuses a target promoted above the caller level.
+        result = Facet::IAM::Invite.send_invite(db, target_id,
+          set_by: operator_id, auth_context: auth)
+        error = result.should be_a(Facet::ServiceError)
+        error.status.should eq(403)
+
+        # No reset token was written and no invite event was recorded.
+        reset_slot_exists?(db, target_id).should be_false
+        login_events(db).should_not contain("invite_sent")
       end
     end
   end

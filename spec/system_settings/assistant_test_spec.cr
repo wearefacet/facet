@@ -224,6 +224,20 @@ describe Facet::SystemSettings::AssistantTest, tags: "db" do
     ensure
       server.close
     end
+
+    # refuses a cleartext non-loopback endpoint — the key would cross the wire
+    assistant_reset_scenario
+    with_db do |db|
+      pin_assistant_key(db, "sk-spec-key")
+      pin_assistant(db, %({"assistant": {"api_endpoint": "http://provider.example/v1"}}))
+
+      result7 = Facet::SystemSettings::AssistantTest.call(db,
+        ->(_e : String, _k : String?, _m : String) { {200, "{}"} })
+
+      error7 = result7.as(Facet::ServiceError)
+      error7.status.should eq(422)
+      error7.details.not_nil!.any? { |d| d.field == "assistant.api_endpoint" }.should be_true
+    end
   end
 end
 

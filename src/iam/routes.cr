@@ -787,10 +787,11 @@ module Facet
         account_id = Facet::HTTP::Helpers.require_path_param(env, "id") || return
 
         result = Database.with_db do |db|
-          if denial = Facet::RBAC::RoleAuthority.target_account_ceiling_denial(db, account_id, ac)
-            next denial
-          end
-          Facet::IAM::Invite.generate_temporary_password(db, account_id, set_by: ac.account_id)
+          # The target-account authority ceiling is enforced inside the
+          # credential transaction (under the target row lock) — see
+          # `Invite.generate_temporary_password`.
+          Facet::IAM::Invite.generate_temporary_password(db, account_id,
+            set_by: ac.account_id, auth_context: ac)
         end
         Event::Publisher.flush
 
@@ -815,10 +816,10 @@ module Facet
         account_id = Facet::HTTP::Helpers.require_path_param(env, "id") || return
 
         result = Database.with_db do |db|
-          if denial = Facet::RBAC::RoleAuthority.target_account_ceiling_denial(db, account_id, ac)
-            next denial
-          end
-          Facet::IAM::Invite.send_invite(db, account_id, set_by: ac.account_id)
+          # The target-account authority ceiling is enforced inside the invite
+          # transaction (under the target row lock) — see `Invite.send_invite`.
+          Facet::IAM::Invite.send_invite(db, account_id,
+            set_by: ac.account_id, auth_context: ac)
         end
         Event::Publisher.flush
 
@@ -1026,10 +1027,17 @@ module Facet
 
         # RBAC gate: authorize via mfa_disable action on iam.Account.
         # System bypass is rejected — this is a user-facing admin action.
-        authorize(env, "mfa_disable", "iam.Account") || return
+        ac = authorize(env, "mfa_disable", "iam.Account") || return
         return unless confirm_mfa_management(env, parsed, caller_id, allow_code: true)
 
         result = Database.with_db do |db|
+          # Target-account authority ceiling: a caller may not disable MFA on
+          # an account whose role ceiling sits above the caller level. Without
+          # this a lower-level custom role holding `mfa_disable` could strip
+          # the second factor from a higher-level administrator.
+          if denial = Facet::RBAC::RoleAuthority.target_account_ceiling_denial(db, target_account_id, ac)
+            next denial
+          end
           Facet::IAM::MFA.disable(db, target_account_id)
         end
         Event::Publisher.flush

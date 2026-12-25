@@ -3,6 +3,7 @@
 
 require "../spec_helper"
 require "json"
+require "digest/sha256"
 require "../../src/index"
 
 describe Facet::Index::Naming do
@@ -46,6 +47,21 @@ describe Facet::Index::Naming do
       name1 = Facet::Index::Naming.index_name("new-crm", "Deal", "amount", "btree")
       name2 = Facet::Index::Naming.index_name("new.crm", "Deal", "amount", "btree")
       name1.should_not eq(name2)
+    end
+
+    it "bounds the domain slug so a crafted long domain cannot reproduce a short domain's name" do
+      # The old scheme truncated the whole name to 63 bytes. A 55-char domain
+      # slug pushed the SHA-256 suffix out of the name entirely, so a crafted
+      # domain could reproduce a short domain's index name — and, on a later
+      # field drop, delete that domain's index. The slug is now bounded so the
+      # digest always fits.
+      short = Facet::Index::Naming.index_name("abc", "Deal", "amount", "btree")
+      digest = Digest::SHA256.hexdigest("abc\0Deal\0amount\0btree")
+      crafted = "abc_" + digest[0, 51] # 55 chars — the old truncation boundary
+      crafted.size.should eq(55)
+
+      Facet::Index::Naming.index_name(crafted, "Deal", "amount", "btree").should_not eq(short)
+      Facet::Index::Naming.index_name(crafted, "Deal", "amount", "btree").bytesize.should be <= 63
     end
   end
 
