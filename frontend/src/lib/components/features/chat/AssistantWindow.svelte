@@ -367,20 +367,32 @@
 		(e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
 	}
 
-	// ── Edge / corner resize (top / left / top-left corner) ────────────────
+	// ── Edge / corner resize (all four edges and four corners) ─────────────
 	//
-	// The window docks bottom-right, so the grippable edges are the ones not
-	// flush with the viewport: the TOP edge, the LEFT edge, and the TOP-LEFT
-	// corner. Resizing keeps the BOTTOM-RIGHT corner anchored: as the user
-	// drags a top/left handle, both `pos` (top-left) and the size move together
-	// so the opposite corner stays put. Disabled while maximized (pinned);
-	// while collapsed the bar resizes through its own width handle below.
-	// Each handle captures the pointer so the drag survives even if the
-	// cursor leaves the handle element.
-	type ResizeEdge = 'left' | 'top' | 'corner';
+	// The floating window is freely resizable from every edge and corner. Each
+	// drag moves only the grabbed edge(s); the opposite edge stays anchored, so
+	// the window grows or shrinks from the side the user pulls. The rendered
+	// geometry always stays inside the viewport and above the minimum size.
+	// Disabled while maximized (pinned); while collapsed the bar resizes through
+	// its own width handle below. Each handle captures the pointer so the drag
+	// survives even if the cursor leaves the handle element.
+	type ResizeEdge =
+		| 'left'
+		| 'right'
+		| 'top'
+		| 'bottom'
+		| 'top-left'
+		| 'top-right'
+		| 'bottom-left'
+		| 'bottom-right';
 	let resizeEdge = $state<ResizeEdge | null>(null);
-	/** Fixed bottom-right anchor captured at resize start (viewport coords). */
-	let resizeAnchor = $state({ x: 0, y: 0 });
+	/** Window rect captured at resize start (viewport coords). */
+	let resizeRect = $state({ left: 0, top: 0, right: 0, bottom: 0 });
+
+	/** Clamps `v` into `[lo, hi]`. */
+	function clamp(v: number, lo: number, hi: number): number {
+		return Math.max(lo, Math.min(hi, v));
+	}
 
 	function onResizeStart(e: PointerEvent, edge: ResizeEdge) {
 		if (maximized || collapsed) return;
@@ -389,8 +401,7 @@
 		) as HTMLElement | null;
 		if (!winEl) return;
 		const rect = winEl.getBoundingClientRect();
-		// Bottom-right corner stays fixed for the whole drag.
-		resizeAnchor = { x: rect.right, y: rect.bottom };
+		resizeRect = { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
 		resizeEdge = edge;
 		(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
 		e.stopPropagation();
@@ -398,34 +409,35 @@
 
 	function onResizeMove(e: PointerEvent) {
 		if (!resizeEdge) return;
-		// Desired new top-left = pointer position, clamped so the window never
-		// inverts (top-left must stay left of / above the anchor) and never
-		// exceeds the viewport max size.
-		let nx =
-			resizeAnchor.x - Math.max(WIN_WIDTH_MIN, Math.min(MAX_WIDTH, resizeAnchor.x - e.clientX));
-		let ny =
-			resizeAnchor.y - Math.max(WIN_HEIGHT_MIN, Math.min(MAX_HEIGHT, resizeAnchor.y - e.clientY));
-		// Left edge: clamp x; top edge: clamp y; corner: both.
-		if (resizeEdge === 'left' || resizeEdge === 'corner') {
-			// Keep within the viewport: top-left can't go negative.
-			nx = Math.max(0, nx);
+		const win = typeof window !== 'undefined' ? window : null;
+		if (!win) return;
+		let { left, top, right, bottom } = resizeRect;
+		// Which edges follow the pointer; the others stay anchored.
+		const movesLeft =
+			resizeEdge === 'left' || resizeEdge === 'top-left' || resizeEdge === 'bottom-left';
+		const movesRight =
+			resizeEdge === 'right' || resizeEdge === 'top-right' || resizeEdge === 'bottom-right';
+		const movesTop =
+			resizeEdge === 'top' || resizeEdge === 'top-left' || resizeEdge === 'top-right';
+		const movesBottom =
+			resizeEdge === 'bottom' || resizeEdge === 'bottom-left' || resizeEdge === 'bottom-right';
+		// Move each dragged edge to the pointer, clamped so the window keeps its
+		// minimum size, never exceeds the viewport max, and stays on-screen.
+		if (movesLeft) {
+			left = clamp(e.clientX, Math.max(0, right - MAX_WIDTH), right - WIN_WIDTH_MIN);
 		}
-		if (resizeEdge === 'top' || resizeEdge === 'corner') {
-			// Keep the header reachable: top can't go above the viewport origin.
-			ny = Math.max(0, ny);
+		if (movesRight) {
+			right = clamp(e.clientX, left + WIN_WIDTH_MIN, Math.min(win.innerWidth, left + MAX_WIDTH));
 		}
-		// Recompute size from the (clamped) top-left vs the fixed anchor so the
-		// bottom-right corner truly stays pinned even after clamping.
-		const nextWidth = Math.max(WIN_WIDTH_MIN, Math.min(MAX_WIDTH, resizeAnchor.x - nx));
-		const nextHeight = Math.max(WIN_HEIGHT_MIN, Math.min(MAX_HEIGHT, resizeAnchor.y - ny));
-		if (resizeEdge === 'left' || resizeEdge === 'corner') {
-			pos = { ...pos, x: nx };
-			winWidth = nextWidth;
+		if (movesTop) {
+			top = clamp(e.clientY, Math.max(0, bottom - MAX_HEIGHT), bottom - WIN_HEIGHT_MIN);
 		}
-		if (resizeEdge === 'top' || resizeEdge === 'corner') {
-			pos = { ...pos, y: ny };
-			winHeight = nextHeight;
+		if (movesBottom) {
+			bottom = clamp(e.clientY, top + WIN_HEIGHT_MIN, Math.min(win.innerHeight, top + MAX_HEIGHT));
 		}
+		pos = { x: left, y: top };
+		winWidth = right - left;
+		winHeight = bottom - top;
 	}
 
 	function onResizeEnd(e: PointerEvent) {
@@ -651,11 +663,10 @@
 		<ErrorBoundary>{@render children?.()}</ErrorBoundary>
 	</div>
 
-	<!-- Edge / corner resize handles (top / left / top-left corner). The
-     window docks bottom-right, so these are the edges not flush with the
-     viewport. Hidden while maximized or collapsed so they never intercept
-     the maximized window or the bar — the bar has its own width handle
-     below. -->
+	<!-- Edge / corner resize handles (all four edges and four corners). The
+	     floating window is freely resizable from every side. Hidden while
+	     maximized or collapsed so they never intercept the maximized window or
+	     the bar — the bar has its own width handle below. -->
 	{#if !docked && !maximized && !collapsed}
 		<div
 			class="resize-handle resize-left"
@@ -663,6 +674,16 @@
 			aria-orientation="vertical"
 			aria-label={m.assistant_resize_width_aria()}
 			onpointerdown={(e) => onResizeStart(e, 'left')}
+			onpointermove={onResizeMove}
+			onpointerup={onResizeEnd}
+			onpointercancel={onResizeEnd}
+		></div>
+		<div
+			class="resize-handle resize-right"
+			role="separator"
+			aria-orientation="vertical"
+			aria-label={m.assistant_resize_width_aria()}
+			onpointerdown={(e) => onResizeStart(e, 'right')}
 			onpointermove={onResizeMove}
 			onpointerup={onResizeEnd}
 			onpointercancel={onResizeEnd}
@@ -678,10 +699,47 @@
 			onpointercancel={onResizeEnd}
 		></div>
 		<div
-			class="resize-handle resize-corner"
+			class="resize-handle resize-bottom"
+			role="separator"
+			aria-orientation="horizontal"
+			aria-label={m.assistant_resize_height_aria()}
+			onpointerdown={(e) => onResizeStart(e, 'bottom')}
+			onpointermove={onResizeMove}
+			onpointerup={onResizeEnd}
+			onpointercancel={onResizeEnd}
+		></div>
+		<div
+			class="resize-handle resize-tl"
 			role="separator"
 			aria-label={m.assistant_resize_aria()}
-			onpointerdown={(e) => onResizeStart(e, 'corner')}
+			onpointerdown={(e) => onResizeStart(e, 'top-left')}
+			onpointermove={onResizeMove}
+			onpointerup={onResizeEnd}
+			onpointercancel={onResizeEnd}
+		></div>
+		<div
+			class="resize-handle resize-tr"
+			role="separator"
+			aria-label={m.assistant_resize_aria()}
+			onpointerdown={(e) => onResizeStart(e, 'top-right')}
+			onpointermove={onResizeMove}
+			onpointerup={onResizeEnd}
+			onpointercancel={onResizeEnd}
+		></div>
+		<div
+			class="resize-handle resize-bl"
+			role="separator"
+			aria-label={m.assistant_resize_aria()}
+			onpointerdown={(e) => onResizeStart(e, 'bottom-left')}
+			onpointermove={onResizeMove}
+			onpointerup={onResizeEnd}
+			onpointercancel={onResizeEnd}
+		></div>
+		<div
+			class="resize-handle resize-br"
+			role="separator"
+			aria-label={m.assistant_resize_aria()}
+			onpointerdown={(e) => onResizeStart(e, 'bottom-right')}
 			onpointermove={onResizeMove}
 			onpointerup={onResizeEnd}
 			onpointercancel={onResizeEnd}
@@ -918,12 +976,41 @@
 		height: 6px;
 		cursor: row-resize;
 	}
-	.resize-corner {
-		top: 0;
+	.resize-bottom {
+		bottom: 0;
 		left: 0;
+		width: 100%;
+		height: 6px;
+		cursor: row-resize;
+	}
+	/* Corner handles sit above the edges (z-index 4) so a corner drag wins at
+	   the overlap. */
+	.resize-tl,
+	.resize-tr,
+	.resize-bl,
+	.resize-br {
 		width: 14px;
 		height: 14px;
-		cursor: nwse-resize;
 		z-index: 4;
+	}
+	.resize-tl {
+		top: 0;
+		left: 0;
+		cursor: nwse-resize;
+	}
+	.resize-tr {
+		top: 0;
+		right: 0;
+		cursor: nesw-resize;
+	}
+	.resize-bl {
+		bottom: 0;
+		left: 0;
+		cursor: nesw-resize;
+	}
+	.resize-br {
+		bottom: 0;
+		right: 0;
+		cursor: nwse-resize;
 	}
 </style>
