@@ -125,10 +125,17 @@ module Facet
       # (`iam.invite_cooldown_seconds`) is refused with 429 before the
       # token rotates, so a lagging double-submit can never email twice
       # nor kill the link the recipient already holds.
+      #
+      # `auth_context` gates the target-account authority ceiling. The check
+      # runs inside the token transaction under the target row lock, so a
+      # concurrent role change cannot let a lower-level operator invite an
+      # account promoted above their level between the check and the write.
+      # The default `system` context skips the ceiling.
       def self.send_invite(
         db : DB::Connection,
         account_id : String,
         set_by : String = "system",
+        auth_context : RBAC::AuthContext = RBAC::AuthContext.system,
       ) : InviteSent | Facet::ServiceError
         account = Helpers.find_account_by_id(db, account_id)
         return Facet::ServiceError.new(422, "Account not found") if account.nil?
@@ -146,8 +153,21 @@ module Facet
 
         token = Random::Secure.hex(32)
         ttl = Policy.change_password_expiration(db)
-        Secrets.set(db, "iam.Account.#{account_id}", "reset", token,
-          mode: "token", set_by: set_by, ttl: ttl.seconds)
+
+        outcome = Database.with_transaction(db, ignore_if_set: true) do |txn|
+          # Lock the target row first so the authority read and the token
+          # write see one consistent state.
+          locked = Document::RowAccess.lock_chain(txn, "iam", "Account", account_id)
+          next locked if locked.is_a?(Facet::ServiceError)
+          if denial = RBAC::RoleAuthority.target_account_ceiling_denial(txn, account_id, auth_context)
+            next denial
+          end
+
+          Secrets.set(txn, "iam.Account.#{account_id}", "reset", token,
+            mode: "token", set_by: set_by, ttl: ttl.seconds)
+          nil
+        end
+        return outcome if outcome.is_a?(Facet::ServiceError)
 
         invite_link = "#{Facet::Config.instance.scheme_base_url}/ResetPassword?token=#{token}"
         InviteEmail.new(account[:email], account[:display_name], invite_link,

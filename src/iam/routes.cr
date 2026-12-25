@@ -816,10 +816,10 @@ module Facet
         account_id = Facet::HTTP::Helpers.require_path_param(env, "id") || return
 
         result = Database.with_db do |db|
-          if denial = Facet::RBAC::RoleAuthority.target_account_ceiling_denial(db, account_id, ac)
-            next denial
-          end
-          Facet::IAM::Invite.send_invite(db, account_id, set_by: ac.account_id)
+          # The target-account authority ceiling is enforced inside the invite
+          # transaction (under the target row lock) — see `Invite.send_invite`.
+          Facet::IAM::Invite.send_invite(db, account_id,
+            set_by: ac.account_id, auth_context: ac)
         end
         Event::Publisher.flush
 
