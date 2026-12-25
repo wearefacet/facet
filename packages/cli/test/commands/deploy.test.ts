@@ -22,7 +22,13 @@ const apiFake = {
 };
 
 vi.mock('../../src/api.js', () => ({
-	ApiError: class ApiError extends Error {},
+	ApiError: class ApiError extends Error {
+		status: number;
+		constructor(message: string, status: number) {
+			super(message);
+			this.status = status;
+		}
+	},
 	createApi: () => apiFake
 }));
 
@@ -135,6 +141,44 @@ describe('deploy', () => {
 		const text = new TextDecoder().decode(body);
 		expect(text).toContain('"activate":false');
 		expect(text).toContain('"note":"fix nav"');
+	});
+
+	it('prints a session hint when the deploy answers 403 with the stored session', async () => {
+		seedBuild();
+		apiFake.resolveAppId.mockResolvedValue('app.App.01H');
+		apiFake.readApp.mockResolvedValue({ data: {}, meta: { id: 'app.App.01H' } });
+		const { ApiError } = await import('../../src/api.js');
+		const { writeSession } = await import('../../src/auth.js');
+		apiFake.deploy.mockRejectedValue(
+			new ApiError('HTTP 403 from /Api/app/app.App.01H/deploy: Forbidden', 403)
+		);
+		const configHome = mkdtempSync(path.join(os.tmpdir(), 'facet-cli-deploy-config-'));
+		vi.stubEnv('XDG_CONFIG_HOME', configHome);
+		vi.stubEnv('FACET_TOKEN', '');
+		writeSession(INSTANCE, {
+			access_token: 'at-1',
+			refresh_token: 'rt-1',
+			client_id: '01HCLIENT',
+			account: '01J9ACCOUNT',
+			role: 'admin',
+			expires_at: new Date(Date.now() + 3_600_000).toISOString()
+		});
+		const errors: string[] = [];
+		const errorSpy = vi
+			.spyOn(console, 'error')
+			.mockImplementation((message) => errors.push(message));
+		const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+		try {
+			await expect(runDeploy(root, {})).rejects.toThrow(/Forbidden/);
+		} finally {
+			vi.unstubAllEnvs();
+			errorSpy.mockRestore();
+			logSpy.mockRestore();
+			rmSync(configHome, { recursive: true, force: true });
+		}
+
+		expect(errors.join('\n')).toContain('facet-cli apikey --set -');
 	});
 
 	it('prints the app URL with the scheme and port of the instance', async () => {

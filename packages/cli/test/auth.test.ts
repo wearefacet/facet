@@ -126,13 +126,25 @@ describe('auth storage', () => {
 });
 
 describe('currentToken', () => {
-	it('prefers FACET_TOKEN over the stored session', async () => {
+	it('prefers FACET_TOKEN over the stored API key and session', async () => {
 		writeSession(INSTANCE, session());
+		writeStoredKey(projectRoot, INSTANCE, {
+			key: 'fct_stored_key',
+			id: null,
+			display_prefix: 'fct_stored',
+			role: 'iam.Roles.editor'
+		});
 		vi.stubEnv('FACET_TOKEN', 'fct_service_key');
+		const fetchImpl = vi.fn();
 
-		const resolved = await currentToken(INSTANCE);
+		const resolved = await currentToken(
+			INSTANCE,
+			fetchImpl as unknown as typeof fetch,
+			projectRoot
+		);
 
 		expect(resolved).toEqual({ token: 'fct_service_key', source: 'env' });
+		expect(fetchImpl).not.toHaveBeenCalled();
 	});
 
 	it('works with FACET_TOKEN alone, with no stored session', async () => {
@@ -162,7 +174,7 @@ describe('currentToken', () => {
 		expect(fetchImpl).not.toHaveBeenCalled();
 	});
 
-	it('prefers a stored session over a stored API key', async () => {
+	it('prefers a stored API key over a stored session', async () => {
 		writeSession(INSTANCE, session({ access_token: 'at-fresh' }));
 		writeStoredKey(projectRoot, INSTANCE, {
 			key: 'fct_stored_key',
@@ -178,7 +190,7 @@ describe('currentToken', () => {
 			projectRoot
 		);
 
-		expect(resolved).toEqual({ token: 'at-fresh', source: 'session' });
+		expect(resolved).toEqual({ token: 'fct_stored_key', source: 'apikey' });
 		expect(fetchImpl).not.toHaveBeenCalled();
 	});
 

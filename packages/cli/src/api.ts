@@ -247,8 +247,8 @@ export interface FacetApi {
 
 /**
  * Builds the authenticated API client for one instance. Tokens come from the
- * auth module (`FACET_TOKEN`, then the stored session, then the project's
- * stored API key). A 401 on a session triggers one refresh and one retry; a
+ * auth module (`FACET_TOKEN`, then the project's stored API key, then the
+ * stored session). A 401 on a session triggers one refresh and one retry; a
  * 401 after that raises the re-login error. An env token or stored API key
  * cannot refresh, so its 401 is final.
  */

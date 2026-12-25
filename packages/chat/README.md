@@ -122,6 +122,9 @@ async function hostFetch(input, init = {}) {
 	const token = await getAppToken(); // your OAuth app token (DPoP-bound)
 	return fetch(input, {
 		...init,
+		// Facet's CORS response is non-credentialed. A cross-origin embed must
+		// omit credentials and send the host's token explicitly.
+		credentials: 'omit',
 		headers: {
 			...init.headers,
 			Authorization: `DPoP ${token}`,
@@ -137,6 +140,8 @@ FacetAssistant.open({
 	appId: 'core.app_123'
 });
 ```
+
+The driver asks for `credentials: 'include'` by default, which suits a same-origin embed: the session cookie rides along. Facet's CORS response is non-credentialed — it never sends `Access-Control-Allow-Credentials` — so a cross-origin frame must set `credentials: 'omit'` in its `hostFetch`, as above, and pass the host's token in the `Authorization` header.
 
 `X-Requested-With` must ride every state-changing call — Facet rejects POST/PATCH without it (`403`). The driver sends POST for create / stream / cancel / record and PATCH for archive; the DPoP proof must cover the request method and URL. Read Facet's OAuth documentation for the token and proof details.
 
