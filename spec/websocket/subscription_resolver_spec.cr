@@ -174,5 +174,10 @@ describe Facet::Websocket::SubscriptionResolver do
     it "refuses an app-scoped principal (the feed sits outside the grant)" do
       Facet::Websocket::SubscriptionResolver.notifications_authorized?(ws_notifications_app_ctx).should be_false
     end
+
+    it "refuses a preview principal (the capability is bound to one draft domain)" do
+      preview = Facet::RBAC::AuthContext.preview("acc-1", "_draft")
+      Facet::Websocket::SubscriptionResolver.notifications_authorized?(preview).should be_false
+    end
   end
 end

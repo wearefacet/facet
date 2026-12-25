@@ -38,12 +38,8 @@ module Facet
         env.response.headers["Content-Type"] = artifact.mime_type
 
         # Filename for Content-Disposition — quote and escape per RFC 6266.
-        filename_header = %(attachment; filename="#{escape_filename(artifact.filename)}")
-        if Facet::Artifact::Uploader.inline_mime?(artifact.mime_type)
-          env.response.headers["Content-Disposition"] = filename_header.sub("attachment", "inline")
-        else
-          env.response.headers["Content-Disposition"] = filename_header
-        end
+        inline = Facet::Artifact::Uploader.inline_mime?(artifact.mime_type)
+        env.response.headers["Content-Disposition"] = content_disposition(artifact.filename, inline: inline)
 
         # Resolve the byte window from the `Range: bytes=START-END` header
         # against the artifact row's size. A malformed or unsatisfiable
@@ -116,13 +112,44 @@ module Facet
         nil
       end
 
-      # Quotes a filename for safe inclusion in a `Content-Disposition`
-      # header. Replaces `"` and `\` with `_` — RFC 6266 has a richer
-      # escaping protocol, but the mime header surface is small and this
-      # is enough to prevent header injection from a crafted filename.
-      private def self.escape_filename(name : String) : String
-        name.gsub(/["\\]/, "_")
+      # Builds the `Content-Disposition` value per RFC 6266. The ASCII
+      # `filename` fallback replaces control characters (CR/LF included)
+      # and the quote/backslash pair so a crafted upload name can never
+      # break the header; a non-ASCII name also gets the RFC 5987
+      # `filename*` form.
+      private def self.content_disposition(name : String, *, inline : Bool) : String
+        kind = inline ? "inline" : "attachment"
+        value = %(#{kind}; filename="#{escape_filename(name)}")
+        unless name.ascii_only?
+          value += "; filename*=UTF-8''#{rfc5987_encode(name)}"
+        end
+        value
       end
+
+      # Escapes a filename for the quoted `filename` parameter. Replaces
+      # control characters and the quote/backslash pair with `_`.
+      private def self.escape_filename(name : String) : String
+        name.gsub(/[\x00-\x1f\x7f"\\]/, "_")
+      end
+
+      # RFC 5987 percent-encoding: `attr-char` passes through, everything
+      # else is `%XX` (uppercase hex).
+      private def self.rfc5987_encode(name : String) : String
+        String.build do |io|
+          name.each_byte do |byte|
+            if (byte >= 0x61_u8 && byte <= 0x7a_u8) || (byte >= 0x41_u8 && byte <= 0x5a_u8) ||
+               (byte >= 0x30_u8 && byte <= 0x39_u8) || RFC5987_ATTR_CHARS.includes?(byte)
+              io.write_byte(byte)
+            else
+              io << '%'
+              io << byte.to_s(16).upcase.rjust(2, '0')
+            end
+          end
+        end
+      end
+
+      # RFC 5987 `attr-char` punctuation (alphanumerics are handled inline).
+      RFC5987_ATTR_CHARS = "!#$&+-.^_`|~".to_slice
     end
   end
 end

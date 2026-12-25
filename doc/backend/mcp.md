@@ -49,8 +49,8 @@ The shared tool catalogue these routes serve lives in `src/agent_tools.cr` +
 
 | Route | Method | Auth | Purpose |
 | --- | --- | --- | --- |
-| `/Api/_mcp/:role_slug` | POST | Bearer (aud-pinned) | JSON-RPC over Streamable HTTP — `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call` |
-| `/Api/_mcp/endpoints` | GET | Browser session / app token / API key (cookie or Bearer) | Directory of the caller's held-role MCP URLs (Settings page) |
+| `/Api/_mcp/:role_slug` | POST | Bearer or DPoP (aud-pinned) | JSON-RPC over Streamable HTTP — `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`. A `cnf`-bound token requires the `DPoP` scheme and a fresh proof; an unbound token stays bearer |
+| `/Api/_mcp/endpoints` | GET | Browser session only (cookie or Bearer session) | Directory of the caller's held-role MCP URLs (Settings page) |
 | `/.well-known/oauth-protected-resource` | GET | none | RFC 9728 PRM document, parameterized by the `resource` query string |
 
 Unauthenticated calls to the MCP endpoint receive `401` with
@@ -81,8 +81,12 @@ disagree.
 `AuthHandler` skips the `/Api/_mcp/` prefix (the resource server verifies
 MCP tokens itself on POST), so the route builds its context through
 `AuthHandler.auth_context_from_request` — cookie or Bearer session
-machinery. MCP tokens carry `aud` and are rejected by the REST `aud`
-rule, so a role-pinned token cannot enumerate the account's other roles.
+machinery. The directory is a settings/operator surface: only a plain
+browser session may enumerate the account's held roles. App tokens,
+app-owned and self-service API keys, MCP principals, preview capabilities,
+and the system bypass are refused (`403`/`401`). MCP tokens carry `aud`
+and are rejected by the REST `aud` rule, so a role-pinned token cannot
+enumerate the account's other roles.
 
 The URLs come from `MCP.resource_identifier` — the exact string dispatch
 compares the token `aud` against. Clients must render them verbatim and

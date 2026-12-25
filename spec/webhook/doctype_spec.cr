@@ -270,6 +270,22 @@ module Facet
 
       reset_webhook_doctype_scenario!
 
+      # create rejects a Host headers key (422) — the dispatcher derives Host
+      # from the target URL, so a caller-supplied Host is a spoofing vector.
+      with_db do |db|
+        ctx = webhook_actor("wh_actor_7b", "wh_role_7b")
+        body = WEBHOOK_BASE_BODY.merge({"headers" => {"Host" => "evil.example.com"}}).to_json
+        result = Document::Create.call(
+          db, "core", "Webhook", body, ctx,
+          doc_id: "wh_headers_host",
+        )
+        err = expect_service_error(result, 422)
+        messages = err.details.try(&.map(&.message).join("; ")) || ""
+        messages.should contain("Host")
+      end
+
+      reset_webhook_doctype_scenario!
+
       # create accepts well-formed custom headers
       with_db do |db|
         ctx = webhook_actor("wh_actor_8", "wh_role_8")

@@ -494,6 +494,29 @@ describe Facet::Package::Registry do
     end
   end
 
+  describe "transport policy" do
+    it "requires https except for loopback hosts" do
+      # A non-loopback plain-http registry is refused before any request.
+      with_pkg_registry("http://registry.example.com") do
+        ex = expect_raises(Facet::Package::Registry::Error) do
+          Facet::Package::Registry.fetch_index
+        end
+        ex.status.should eq(502)
+        ex.message.not_nil!.should contain("https")
+      end
+
+      # Loopback http is allowed so local registries and specs work.
+      port = start_pkg_registry({} of String => Bytes)
+      with_pkg_registry("http://127.0.0.1:#{port}") do
+        # The request reaches the server and fails on the 404, not transport.
+        ex = expect_raises(Facet::Package::Registry::Error) do
+          Facet::Package::Registry.fetch_index
+        end
+        ex.message.not_nil!.should_not contain("must use https")
+      end
+    end
+  end
+
   describe "fetch_readme" do
     it "fetches readmes and refuses oversized, unknown or upstream-failed readmes" do
       # fetches the entry's readme server-side

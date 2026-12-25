@@ -2,6 +2,7 @@
 # Copyright (c) 2026 Amplitude Solutions Ltd
 
 require "json"
+require "./identifier"
 require "./filter_set"
 require "./sql_ops"
 require "./bind_scalar"
@@ -192,6 +193,7 @@ module Facet
         money_filters.each do |key, value|
           field, op_suffix = Util::FilterSet.parse_filter_key(key)
           next unless money_field?(definition, field)
+          Util::Identifier.validate!(field, "FilterClauses field")
 
           n = base_offset + params.size + 1
 
@@ -243,6 +245,7 @@ module Facet
           field, op_suffix = Util::FilterSet.parse_filter_key(key)
           helper = typed_field_type(definition, field)
           next if helper.nil?
+          Util::Identifier.validate!(field, "FilterClauses field")
 
           cast_suffix = helper == "jsonb_as_numeric" ? "::numeric" : "::boolean"
           lhs = "#{helper}(content->'#{field}')"
@@ -427,6 +430,7 @@ module Facet
         field, op_suffix = Util::FilterSet.parse_filter_key(key)
         range_kind = range_field_type(definition, field)
         return {nil, [] of ::DB::Any} if range_kind.nil?
+        Util::Identifier.validate!(field, "FilterClauses field")
 
         cast_type, range_ctor, bounds, ctor_fn =
           if range_kind == "tstzrange"
