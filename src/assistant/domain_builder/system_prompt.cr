@@ -29,12 +29,24 @@ module Facet
         # `$TARGET_NAME_LINE`, and `$DESCRIPTION_LINE` placeholders.
         TEMPLATE = {{ `cat #{__DIR__}/system_prompt.md`.stringify }}
 
+        # Cap on a caller-supplied advisory value (target name, description)
+        # before it lands in the prompt.
+        MAX_ADVISORY = 200
+
+        # Flattens and caps a caller-supplied advisory value. A newline or a
+        # backtick could break out of its prompt line and inject instructions;
+        # the caller already holds the domain-builder write grants, so this is
+        # hygiene, not an escalation gate.
+        def self.sanitize_advisory(value : String) : String
+          value.gsub(/[\r\n`]+/, " ").strip[0, MAX_ADVISORY]
+        end
+
         # Builds the system prompt for the given `Context`, with the
         # optional language directive and the optional custom-instructions
         # block appended at the very end (language first).
         def self.build(context : Context, custom_instructions : String? = nil, language : String? = nil) : String
-          target_line = context.target_name?.try { |t| "- Target live name: `#{t}` (advisory)." } || ""
-          description_line = context.description?.try { |d| "- Intent: #{d}" } || ""
+          target_line = context.target_name?.try { |t| "- Target live name: `#{sanitize_advisory(t)}` (advisory)." } || ""
+          description_line = context.description?.try { |d| "- Intent: #{sanitize_advisory(d)}" } || ""
 
           prompt = TEMPLATE
             .gsub("$DRAFT_DOMAIN", context.draft_domain)

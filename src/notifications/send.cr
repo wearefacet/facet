@@ -88,6 +88,12 @@ module Facet
       ) : SendResult
         validate!(account_id, kind, title, icon, actions)
 
+        # The title lands in an email header and the body in the email body.
+        # Strip the CR/LF a header cannot carry (the `crystal-email` library
+        # would reject the send) and normalize the body's line endings.
+        title = sanitize_header(title)
+        body = sanitize_body(body)
+
         id = Util::ScriptHelpers.ulid
         created_at = db.query_one(
           "INSERT INTO notifications
@@ -104,6 +110,21 @@ module Facet
         maybe_enqueue_email(db, id, account_id)
 
         SendResult.new(id, created_at)
+      end
+
+      # Strips CR and LF from a value that lands in an email header (the
+      # title). The `crystal-email` library rejects a CRLF header, so an
+      # unsanitized title would fail the send instead of injecting;
+      # stripping keeps the notification deliverable.
+      private def self.sanitize_header(value : String) : String
+        value.gsub(/[\r\n]+/, " ")
+      end
+
+      # Normalizes CR / CRLF to LF in the body, which renders with
+      # `white-space: pre-wrap` — line breaks are content, so only the CR is
+      # dropped.
+      private def self.sanitize_body(value : String) : String
+        value.gsub("\r\n", "\n").delete('\r')
       end
 
       # Enqueues the instant email job when the recipient's effective mode

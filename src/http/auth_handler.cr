@@ -144,6 +144,14 @@ module Facet
       def call(env)
         # Skip all auth checks when disabled (test mode)
         if AuthHandler.enabled?
+          # Clear any context left on this fiber by a previous request on the
+          # same keep-alive connection. A public or auth-exempt route does not
+          # set the context, so without this reset it would read the previous
+          # request's principal — a cross-user leak behind a connection-pooling
+          # proxy. Scoped to the enabled path: in test mode the context is
+          # pinned externally by the spec helpers.
+          Fiber.current.auth_context = nil
+
           method = env.request.method
           path = env.request.path
 
@@ -235,9 +243,26 @@ module Facet
       private def auth_exempt?(method : String, path : String) : Bool
         return true if method == "GET" && path.starts_with?("/.well-known/")
         return true if method == "GET" && path.starts_with?("/auth/oidc/")
-        return true if path.starts_with?("#{Facet::MCP::PATH_PREFIX}/")
+        return true if mcp_route?(method, path)
         return true if method == "POST" && path.starts_with?("/A/upload/")
         false
+      end
+
+      # The MCP surface performs its own bearer verification in
+      # `MCP::Dispatch` (including the RFC 9728 401 handshake). Only its two
+      # route shapes are exempt: `GET <prefix>/endpoints` and
+      # `POST <prefix>/<role_slug>` (one path segment). A prefix-only rule
+      # would also exempt paths the REST catch-alls match.
+      private def mcp_route?(method : String, path : String) : Bool
+        prefix = "#{Facet::MCP::PATH_PREFIX}/"
+        return false unless path.starts_with?(prefix)
+        rest = path[prefix.size..]
+        return false if rest.empty?
+        case method
+        when "GET"  then rest == "endpoints"
+        when "POST" then !rest.includes?("/")
+        else             false
+        end
       end
 
       # ── Transport-independent helpers (reusable from WS) ───────────────

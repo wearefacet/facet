@@ -436,13 +436,13 @@ module Facet
               cause_kind, cause_name, cause_event, cause_source, cause_parent, cause_trace
             )
             VALUES (
-              $1, $2, $3, $4, '#{action}', $5, $6::jsonb,
-              $7, $8, $9, $10,
-              $11, $12, $13, $14, $15, $16
+              $1, $2, $3, $4, $5, $6, $7::jsonb,
+              $8, $9, $10, $11,
+              $12, $13, $14, $15, $16, $17
             )
             RETURNING id
           SQL
-          domain, doc_type, mutation_id, doc_id, actioner_id, args,
+          domain, doc_type, mutation_id, doc_id, action, actioner_id, args,
           provenance.channel.json_value, provenance.app, provenance.api_key, provenance.acting_role,
           resolved.kind.json_value, resolved.name, resolved.event, resolved.source,
           resolved.parent, resolved.trace,

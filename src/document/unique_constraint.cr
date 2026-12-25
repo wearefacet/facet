@@ -46,6 +46,7 @@ module Facet
 
           # `exclude_sql` narrows out the target document's own row on the
           # update path; absent on create, so the query stays 3-arg.
+          Util::Identifier.validate!(field_name, "Document::UniqueConstraint field")
           args = [domain, doc_type, val_str] of ::DB::Any
           exclude_sql = ""
           if exclude_id
