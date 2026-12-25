@@ -81,7 +81,7 @@ spec:
     spec:
       containers:
         - name: facet
-          image: ghcr.io/wearefacet/facet:0.2.7
+          image: ghcr.io/wearefacet/facet:0.3.0
           args: ["server"]
           ports:
             - containerPort: 3000

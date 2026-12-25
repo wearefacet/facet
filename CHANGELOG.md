@@ -2,11 +2,26 @@
 
 Notable changes to Facet. The project is pre-1.0: a release can contain breaking changes.
 
-## Unreleased
+## 0.3.0 — beta (2026-12-25)
+
+One access order for every document write, and a security sweep across the app, OAuth, and MCP doors. Document reads, writes, and deletes now share one access order and one lock order — a class denial answers `403`, a visible tombstone answers `410`, and a write locks its ancestors root-first through hooks, recompute, and notifications. App grants must cover every document level, the app service identity is bounded by the caller's authority, and the OAuth consent and device routes accept a browser session only. The marketplace hardens its signing, transport, and archive bounds; domain export and import stream past a million rows; the CLI gains the RFC 8628 device flow and a non-interactive key path; the chat package syncs with the app's components; and `/metrics` exports the control-plane series.
+
+**Deployment notes**
+
+- **App owners must review child grants before upgrade.** Add the required action at each child doctype level, or use a domain-wide grant. A parent-only grant stops working for nested child operations. Also review clients that expected `404` on `PATCH` to a visible tombstone (`410` now) or on a missing row without a class grant (`403` now).
+- **New migrations `0018`–`0024`.** `0018_oauth_clients.sql` (dynamically registered OAuth/MCP public clients), `0019_job_artifacts.sql` (durable job-artifact provenance), `0020_notification_digest_claim_token.sql` (bounded digest-email claims), `0021_index_disposal_pending.sql` (`doctype_indexes.disposal_pending`), `0022_projection_delete_payload_marker.sql` (the delete trigger stamps `meta.payload_pruned`), and `0023`/`0024` (partial indexes for the row-lock keyset order). The container bootstrap applies them on the next start; a direct deployment runs `facet migrate`.
+- The embedded seed corpus changed: `app.App` carries a `schema_version` 2 bump with a `migrate_from_1` migration (a DNS-safe slug pattern, max 63), and the `iam.OIDCProvider`, `iam.Roles`, and `core.Webhook` seeds evolved. The next boot reconciles the definitions through the normal schema-evolution gate — no action beyond the normal rebuild and restart.
+- **New optional `app_hosting:` section** for automatic app addresses. `domains` lists origin templates whose single `*` label is replaced by the app slug at request time; empty (the default) keeps automatic addresses off. `max_entries`, `metadata_max_bytes`, and the `registry_*` caps bound the surface.
+- **New optional `portable_archive:`, `portable_export:`, and `portable_bulk:` sections** bound the portable-domain reader, export batches, and bulk-import chunks. Every key has a safe default.
+- **New optional `metrics:` section** (`active_accounts_trim_cron`) schedules the active-account window trim.
+- **The replica breaker reads byte keys.** `replica_trip_lag_ms` and `replica_recover_lag_ms` are replaced by `replica_trip_lag_bytes` and `replica_recover_lag_bytes`; the old `_lag_ms` spellings still load as deprecated aliases at 1024 bytes per millisecond — setting both a byte key and its alias fails the config load.
+- The new `/metrics` series need no migration and no config change. Pass `FACET_GIT_COMMIT` as a Docker build arg to label `facet_build_info` with the commit; without it, the label is `unknown`.
+- The CLI breaking changes are behavioural: `connect` no longer mints an API key (it prints the web UI page and the `apikey --set` command), and a prompt on a non-TTY stdin fails with exit 2 instead of a silent exit 0. Scripts that relied on the silent path must pass the flags or pipe answers.
 
 ### RBAC
 
 - **App grants must cover every document level (breaking).** A parent-only grant no longer covers child read, list, create, update, delete, or named actions. App owners must add a grant at each child level or use a domain-wide grant. App discovery omits child doctypes that the app cannot reach. Sidecar host grants and `DocType` view exceptions are unchanged.
+- **The app service identity is bounded by the caller's authority.** An `app.App` write could pin any `service_role_id` and name any grant, regardless of the caller's own authority — a caller with create + update on `app.App` could pin `iam.Roles.admin`, issue the app's API key, and act with admin reach over self-authored grants (field-mask bypass included). `RBAC::RoleAuthority.authorize_transition` now covers `app.App`: a write that lands a `service_role_id` must keep the pinned role's level at or below the caller level, and every grant line must be implied by the caller's role. A public app (no service role) carries no machine identity and stays outside the check; app-scoped callers are bound by `App::FieldGuard` and are skipped. The key-issuance path re-checks the same rule, so a caller cannot issue a key for a service identity above its own reach.
 - **Document writes use one access order.** A class denial answers `403` for both an existing and a missing row. `PATCH` on a visible tombstone answers `410`; an invisible tombstone answers `404`. Multipart update checks access before it uploads files. Writes lock ancestors root-first and hold the locks through Lua hooks, parent recompute, event enqueue, and notifications.
 - **A deleted document with empty content stays visible to its scope until the payload is pruned.** The delete trigger and every soft-delete sweep now stamp `meta.payload_pruned = false`, and the scope guard fails closed unless that marker is explicitly `false`. A tombstone whose original content was `{}` therefore still matches a content-based scope before the retention prune. A pruned tombstone, and a legacy empty tombstone written before this release (which carries no marker), stay fail-closed — the same non-disclosure as before.
 - **Repeated `template_refs` collapse on write.** The role write path deduplicates repeated template references in first-occurrence order before the merge and stores the deduplicated list, so the role editor's Built-from strip (keyed by ref) no longer throws `each_key_duplicate`.
@@ -50,7 +65,9 @@ Notable changes to Facet. The project is pre-1.0: a release can contain breaking
 - **`apikey --set` stores a key made in the web UI.** `--set <key>` (or `--set -` to read the key from stdin, out of shell history) validates the key with `GET /Api/iam/me` before storing, fills `role` from the `/me` answer and `id` / `display_prefix` from the key list by prefix match, prints `Stored API key <prefix> (role <role>).`, and never echoes the key. A stored key from `--set` may carry `id: null` when no list entry matches.
 - **`facet-cli version` prints the project version.** The build embeds the version from `shard.yml` at compile time — the same constant every portable bundle stamps as `facet_version` — and a guard spec fails the build if the constant degrades to the `unknown` fallback.
 - **The entry guard resolves symlinks on both sides.** The guard compared a resolved `argv[1]` against a raw `import.meta.url`; under Node's `--preserve-symlinks-main` the two never matched and every command exited 0 with no output. Both sides resolve now, and the new entry tests spawn the built `dist` through a symlink and a foreign `argv[1]`.
-- **`@facetapp/cli` is now 0.4.0.**
+- **`@facetapp/cli` is now 0.5.0.**
+- **`@facetapp/sdk` is now 0.4.0.**
+- **`@facetapp/chat` is now 0.2.0.**
 
 ### Backend and operations
 
@@ -85,14 +102,6 @@ Notable changes to Facet. The project is pre-1.0: a release can contain breaking
 ### Fixed
 
 - **A QA sweep closed a long tail of papercuts.** Highlights: event dispatch scopes to the reading subscriber's owning domain, so a hook fires once per source event instead of once per hook domain; a clean doctype draft round-trips its fingerprint, so it no longer reads as drift; `domain:import` prints one line on a malformed shard, not a backtrace; the JSON install path refuses the `into`/`roles` query parameters; publish warns when a `display_name`/`search` template changed and live rows exist; the RBAC editor re-baselines on the role identity; a removed `visible_tags` entry sends an explicit null; a money paste with no currency refuses; an abandoned picker search restores the stored reference; the error page keeps its restore subscription; `seed:admin` derives the account id the same shape `accounts:create` reports.
-
-**Deployment notes for the Unreleased changes**
-
-- **App owners must review child grants before upgrade.** Add the required action at each child doctype level, or use a domain-wide grant. A parent-only grant stops working for nested child operations. Also review clients that expected `404` on `PATCH` to a visible tombstone (`410` now) or on a missing row without a class grant (`403` now).
-- **New migration `0021_index_disposal_pending.sql`.** It adds `doctype_indexes.disposal_pending` (default `false`). The container bootstrap applies it on the next start; a direct deployment runs `facet migrate`.
-- No config change ships with these items. The device grant is enabled for `facet-cli` only; no other app can start it.
-- The new `/metrics` series need no migration and no config change. Pass `FACET_GIT_COMMIT` as a Docker build arg to label `facet_build_info` with the commit; without it, the label is `unknown`.
-- The CLI breaking change is behavioural: a prompt on a non-TTY stdin now fails with exit 2 instead of a silent exit 0. Scripts that relied on the silent path must pass the flags (`--yes`, `--no-key`, `--url`) or pipe answers.
 
 ## 0.2.7 — beta (2026-12-07)
 

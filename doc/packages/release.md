@@ -91,15 +91,15 @@ A version that contains a `-` (for example `0.1.0-beta.3`) is a prerelease. It p
 
 ## Current registry state
 
-Last confirmed on 2026-12-16. Re-run the confirmation commands above before relying on this table.
+Last confirmed on 2026-12-25. Re-run the confirmation commands above before relying on this table.
 
 | Package | `package.json` | On npm (`latest`) | Also published | Dist-tags |
 | ---- | ---- | ---- | ---- | ---- |
-| `@facetapp/cli` | `0.4.0` | `0.3.2` | `0.0.0-stage`, `0.0.1`, `0.1.0`, `0.2.0`, `0.2.1`, `0.3.0`, `0.3.1` | `latest` |
-| `@facetapp/sdk` | `0.3.0` | `0.2.0` | `0.0.0-stage`, `0.1.0-beta.1`, `0.1.0-beta.2`, `0.1.0` | `latest`, `beta` |
-| `@facetapp/chat` | `0.1.3` | `0.1.2` | `0.0.0-stage`, `0.1.0-beta.2`, `0.1.0`, `0.1.1` | `latest`, `beta` |
+| `@facetapp/cli` | `0.5.0` | `0.4.0` | `0.0.0-stage`, `0.0.1`, `0.1.0`, `0.2.0`, `0.2.1`, `0.3.0`, `0.3.1`, `0.3.2` | `latest` |
+| `@facetapp/sdk` | `0.4.0` | `0.3.0` | `0.0.0-stage`, `0.1.0-beta.1`, `0.1.0-beta.2`, `0.1.0`, `0.2.0` | `latest`, `beta` |
+| `@facetapp/chat` | `0.2.0` | `0.1.3` | `0.0.0-stage`, `0.1.0-beta.2`, `0.1.0`, `0.1.1`, `0.1.2` | `latest`, `beta` |
 
-Each package is ahead of the registry: `package.json` holds the next release, the published `latest` trails one version. The gap is expected — the working-tree versions wait for their `cli-v0.4.0`, `sdk-v0.3.0`, and `chat-v0.1.3` tags.
+Each package is ahead of the registry: `package.json` holds the next release, the published `latest` trails one version. The gap is expected — the working-tree versions wait for their `cli-v0.5.0`, `sdk-v0.4.0`, and `chat-v0.2.0` tags.
 
 `cli-v0.2.2` is a tag with no npm release. Do not reuse `0.2.2`; bump past it from `latest`.
 
