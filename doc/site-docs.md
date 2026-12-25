@@ -308,7 +308,7 @@ Google Tag Manager (`GTM-T2PQ3L7L`) loads on every page through the Starlight `h
 
 ## Container image
 
-`docker/docs.Dockerfile` builds the release image — a fully static build served by `nginxinc/nginx-unprivileged` on port 8080 (uid 101, non-root). The build context is the repository root, like the other release images. The server block is `docker/docs.nginx.conf` (replaces the image's `conf.d/default.conf`): immutable caching for `/_astro/` and `/diagrams/`, `must-revalidate` for everything else, gzip, the security headers, the Astro 404 page, and `text/markdown` for the `.md` twins.
+`docker/docs.Dockerfile` builds the release image — a fully static build served by `nginxinc/nginx-unprivileged` on port 8080 (uid 101, non-root). The build context is the repository root, like the other release images. The server block is `docker/docs.nginx.conf` (replaces the image's `conf.d/default.conf`): immutable caching for `/_astro/` and `/diagrams/`, `must-revalidate` for everything else, gzip, the security headers, the Astro 404 page, and `text/markdown` for the `.md` twins. The build stage also copies `frontend/messages/` — `PageTitle.astro` imports the frontend's `en.json`/`fr.json` for the localized copy-as-markdown labels (see i18n).
 
 The production origin rides in as a build arg — a placeholder default would ship a wrong sitemap and canonical URLs:
 

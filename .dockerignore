@@ -73,8 +73,9 @@ frontend/.storybook
 frontend/.vscode
 frontend/README.md
 
-# The docs image (docker/docs.Dockerfile) copies site-docs/ wholesale;
-# everything heavy or generated under it goes.
+# The docs image (docker/docs.Dockerfile) copies site-docs/ wholesale plus the
+# frontend message catalogs (frontend/messages, imported by PageTitle.astro);
+# everything heavy or generated under site-docs/ goes.
 site-docs/node_modules
 site-docs/dist
 site-docs/.astro

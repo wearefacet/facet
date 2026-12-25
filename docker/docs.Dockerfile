@@ -39,6 +39,12 @@ RUN npm install -g pnpm@10.30.3
 COPY site-docs/package.json site-docs/pnpm-lock.yaml ./
 RUN pnpm install --frozen-lockfile
 
+# The site shares the frontend's UI message catalogs: PageTitle.astro imports
+# frontend/messages/{en,fr}.json for the localized "Copy as markdown" labels
+# (doc/site-docs.md → i18n). The import is relative to the repo root, so the
+# catalogs must sit at /workspace/frontend/messages in this stage.
+COPY frontend/messages /workspace/frontend/messages
+
 # The prebuild coverage check reads inventory.yml; the diagram renderer and
 # the sitemap/robots emitters run inside `npm run build`. The build mutates
 # pages in place (D2 fences become image blocks) — all inside this layer.
