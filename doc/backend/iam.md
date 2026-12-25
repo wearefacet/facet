@@ -20,6 +20,7 @@ The IAM subsystem handles authentication (password + MFA), federated login throu
 | `src/iam/auth_state.cr` | `AuthState` — volatile operational state (`auth_state` table): atomic TOTP step guard |
 | `src/iam/backup_codes.cr` | `BackupCodes` — single-use MFA backup codes (`mfa_backup_codes` table): digest-only storage, atomic single-use consume |
 | `src/iam/account_patch.cr` | `AccountPatch` — flips account document fields with the system principal |
+| `src/iam/account_field_guard.cr` | `AccountFieldGuard` — refuses non-system document writes that touch the security-control fields on `iam.Account` (`mfa_enabled`, `service_account`, `federated_identities`) |
 | `src/iam/helpers.cr` | `Helpers` — account finders (`find_account_by_email`, `find_account_by_id`; one shared row reader behind both), role content, permission manifests (role manifest + effective manifest for app-scoped callers), link validity phrase (`link_validity_text`), JWT claim helpers, login-event writers. Both account finders read only `iam.Account` rows (tombstones excluded); a missing `status` reads as empty, never as `active`. Every claim read verifies the ES256 signature (`verified_jwt_claim`); the unverified payload decode is gone (S1). The writer stamps the subject account as the mutation actioner; a synthetic principal keeps `system` (see the `iam.LoginEvent` seed row below) |
 | `src/iam/api_key.cr` | `ApiKey` — static bearer keys (`fct_…`): token generation, SHA-256-only storage, per-request verification with pair liveness checks (`verify` by token, `verify_id` by key id for execution-time revalidation without a `last_used_at` touch), list/revoke, and account-wide revocation (`revoke_all_for_account`). Rows with `app_id` set are app-owned keys (backend apps) — see [`app-system.md`](app-system.md#backend-apps-—-service-account-+-api-key) |
 | `src/iam/live_principal.cr` | `LivePrincipal` — shared live-principal validator: checks the live active account, role assignment, role, app grant, and API key, and rebuilds an `AuthContext` for a stored `{account, role, app?, api_key?}` identity. Used by execution-time job context rebuilds, upload-capability consumption, browser-session refresh, and access-token authentication |
@@ -378,6 +379,10 @@ AccountPatch.call(db, account_id, {"mfa_enabled" => JSON::Any.new(true)}) # => U
 ```
 
 Used by `MFA.verify` / `MFA.disable` (the `mfa_enabled` flag) and by the password flows (`must_change_pw`). The patch only carries document fields — secret material goes through the `Secrets` store, never through here.
+
+### `Facet::IAM::AccountFieldGuard`
+
+`AccountFieldGuard` (`src/iam/account_field_guard.cr`) refuses non-system document writes that touch the security-control fields on `iam.Account`: `mfa_enabled`, `service_account`, and `federated_identities`. `validate` checks the raw create body and update patch keys (including an explicit JSON `null`); `validate_change` covers rollback transitions. `Document::Create`, `Document::Update`, and `Audit::Rollback` call the guard when the target is `iam.Account`, and a refusal answers `422` with code `protected_field`. `status` and `roles` remain editable and stay governed by `RoleAuthority.authorize_account`. The trusted writers — `AccountPatch` (MFA, login bootstrap, password change/reset, invite/temp-password) and the OIDC link/provision paths — write under `AuthContext.system` and bypass the guard.
 
 ### `Facet::IAM::RedisSession`
 
