@@ -214,4 +214,90 @@ describe "IAM credential-bootstrap routes", tags: ["db", "redis"] do
       assert_http_status(resp, 422)
     end
   end
+
+  it "refuses app tokens, self-service API keys, and MCP tokens on the credential routes" do
+    with_db do |db|
+      seed_app_doctypes(db)
+      # The role holds the operator action so `authorize` passes; the app
+      # grant is unrelated (can? does not apply the app ceiling), so only the
+      # browser-session gate can refuse the machine credentials.
+      role_id = create_test_role(db, "cred_operator",
+        [oauth_perm("provision_credentials", "iam.Account"), oauth_perm("read", "crm.Contact")], 30)
+      operator_id = create_test_account(db, email: "machine-operator@example.com", password: "pw-pw-pw",
+        roles: [role_id], default_role: role_id)
+      target_id = create_test_account(db, email: "machine-target@example.com",
+        roles: ["iam.Roles.viewer"], default_role: "iam.Roles.viewer")
+
+      app_id, _client_id = create_test_app(db, "cred-app-denied",
+        grants: [oauth_grant("crm.Contact", [oauth_action("read", required: true)])])
+      app_token = sign_app_token(operator_id, role_id, app_id)
+      app_headers = bearer_headers(app_token)
+      app_headers["X-Requested-With"] = "XMLHttpRequest"
+
+      assert_http_status(call_api(HTTP::Request.new("POST",
+        "/Api/iam/accounts/#{target_id}/temporary-password", headers: app_headers)), 403)
+      assert_http_status(call_api(HTTP::Request.new("POST",
+        "/Api/iam/accounts/#{target_id}/invite", headers: app_headers)), 403)
+      assert_http_status(call_api(HTTP::Request.new("GET",
+        "/Api/iam/accounts/credential-states?id=#{target_id}",
+        headers: bearer_headers(app_token))), 403)
+
+      # Self-service API key of the same operator role.
+      key = Facet::IAM::ApiKey.generate(db, operator_id, role_id, "cred-key")
+      key_headers = bearer_headers(key.key)
+      key_headers["X-Requested-With"] = "XMLHttpRequest"
+
+      assert_http_status(call_api(HTTP::Request.new("POST",
+        "/Api/iam/accounts/#{target_id}/temporary-password", headers: key_headers)), 403)
+      assert_http_status(call_api(HTTP::Request.new("POST",
+        "/Api/iam/accounts/#{target_id}/invite", headers: key_headers)), 403)
+      assert_http_status(call_api(HTTP::Request.new("GET",
+        "/Api/iam/accounts/credential-states?id=#{target_id}",
+        headers: bearer_headers(key.key))), 403)
+
+      # An aud-bearing MCP token is rejected by the REST AuthHandler (401).
+      mcp_token = sign_mcp_token(operator_id, role_id)
+      mcp_headers = bearer_headers(mcp_token)
+      mcp_headers["X-Requested-With"] = "XMLHttpRequest"
+      assert_http_status(call_api(HTTP::Request.new("POST",
+        "/Api/iam/accounts/#{target_id}/temporary-password", headers: mcp_headers)), 401)
+    end
+  end
+
+  it "bounds credential routes by the target account's role ceiling" do
+    with_db do |db|
+      low_role = create_test_role(db, "cred_low",
+        [oauth_perm("provision_credentials", "iam.Account")], 30)
+      high_role = create_test_role(db, "cred_high", [oauth_perm("read", "*.*")], 80)
+      peer_role = create_test_role(db, "cred_peer", [oauth_perm("read", "*.*")], 30)
+
+      create_test_account(db, email: "ceiling-operator@example.com", password: "pw-pw-pw",
+        roles: [low_role], default_role: low_role)
+      high_target = create_test_account(db, email: "ceiling-high@example.com",
+        roles: [high_role], default_role: high_role)
+      peer_target = create_test_account(db, email: "ceiling-peer@example.com",
+        roles: [peer_role], default_role: peer_role)
+
+      token = login_token("ceiling-operator@example.com", "pw-pw-pw")
+      headers = bearer_headers(token)
+      headers["X-Requested-With"] = "XMLHttpRequest"
+
+      # Above the caller level: refused on temporary-password, invite, and
+      # the credential-states read.
+      assert_http_status(call_api(HTTP::Request.new("POST",
+        "/Api/iam/accounts/#{high_target}/temporary-password", headers: headers)), 403)
+      assert_http_status(call_api(HTTP::Request.new("POST",
+        "/Api/iam/accounts/#{high_target}/invite", headers: headers)), 403)
+      assert_http_status(call_api(HTTP::Request.new("GET",
+        "/Api/iam/accounts/credential-states?id=#{high_target}",
+        headers: bearer_headers(token))), 403)
+
+      # At the caller level: allowed.
+      assert_http_status(call_api(HTTP::Request.new("POST",
+        "/Api/iam/accounts/#{peer_target}/temporary-password", headers: headers)), 200)
+      assert_http_status(call_api(HTTP::Request.new("GET",
+        "/Api/iam/accounts/credential-states?id=#{peer_target}",
+        headers: bearer_headers(token))), 200)
+    end
+  end
 end

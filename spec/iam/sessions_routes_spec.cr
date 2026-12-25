@@ -170,6 +170,41 @@ describe "IAM /Api/iam/sessions*", tags: ["db", "redis"] do
       Facet::IAM::RedisSession.load(b1).should_not be_nil
     end
   end
+
+  it "refuses API-key and app-token callers on the session management routes" do
+    reset_sessions_routes_scenario!
+    with_db do |db|
+      seed_app_doctypes(db)
+      role_id = create_test_role(db, "sessions_operator",
+        [oauth_perm("read", "crm.Contact")], 30)
+      account_id = create_test_account(db, email: "sessions-machine@example.com", password: "pw-pw-pw",
+        roles: [role_id], default_role: role_id)
+      app_id, _client_id = create_test_app(db, "sessions-app-denied",
+        grants: [oauth_grant("crm.Contact", [oauth_action("read", required: true)])])
+      key = Facet::IAM::ApiKey.generate(db, account_id, role_id, "sessions-key")
+      app_token = sign_app_token(account_id, role_id, app_id)
+      sid, _ = Facet::IAM::RedisSession.create(account_id: account_id, active_role: role_id)
+
+      key_headers = bearer_headers(key.key)
+      key_headers["X-Requested-With"] = "XMLHttpRequest"
+      app_headers = bearer_headers(app_token)
+      app_headers["X-Requested-With"] = "XMLHttpRequest"
+
+      assert_http_status(call_api(HTTP::Request.new("GET", "/Api/iam/sessions",
+        headers: key_headers)), 403)
+      assert_http_status(call_api(HTTP::Request.new("DELETE", "/Api/iam/sessions/#{sid}",
+        headers: key_headers)), 403)
+      assert_http_status(call_api(HTTP::Request.new("DELETE", "/Api/iam/sessions",
+        headers: key_headers)), 403)
+      assert_http_status(call_api(HTTP::Request.new("DELETE", "/Api/iam/apps/#{app_id}/sessions",
+        headers: app_headers)), 403)
+      assert_http_status(call_api(HTTP::Request.new("GET", "/Api/iam/sessions",
+        headers: app_headers)), 403)
+
+      # The session survived every refused call.
+      Facet::IAM::RedisSession.load(sid).should_not be_nil
+    end
+  end
 end
 
 # Re-establishes the group `before_each` and `around_each` cleanup contract
