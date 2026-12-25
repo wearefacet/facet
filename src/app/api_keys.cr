@@ -55,10 +55,20 @@ module Facet
       # misses a required grant action (422) — the role is part
       # of the app document, set from the wizard's permissions step or the
       # app's Settings tab.
-      def self.issue(db : DB::Connection, app_id : String) : Issued | Facet::ServiceError
+      #
+      # `caller` is the operator issuing the key. The service identity is
+      # re-checked against the caller's authority
+      # (`RBAC::RoleAuthority.authorize_app_service_identity`): a caller may
+      # not issue a key for a service identity above its own reach, even one
+      # an admin pinned earlier. System and preview callers bypass.
+      def self.issue(db : DB::Connection, app_id : String, caller : RBAC::AuthContext) : Issued | Facet::ServiceError
         prelude = load_issue_prelude(db, app_id)
         return prelude if prelude.is_a?(Facet::ServiceError)
         content, role_id, role_content = prelude
+
+        if denial = RBAC::RoleAuthority.authorize_app_service_identity(db, role_id, content["grants"]?, caller)
+          return denial
+        end
 
         if denial = grant_intersection_gate(content, role_id, role_content)
           return denial

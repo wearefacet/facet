@@ -66,6 +66,23 @@ def app_rbac_ctx(account_id : String, perms : Array({String, String})) : Facet::
   Facet::RBAC::AuthContext.authenticated(account_id, role)
 end
 
+# Builds an AuthContext carrying a single role with an explicit authority
+# level and the given permission lines. Each line is {"action", "on"} with
+# no scope.
+def app_authority_ctx(account_id : String, level : Int32, perms : Array({String, String})) : Facet::RBAC::AuthContext
+  permissions = perms.map do |action, on|
+    parts = on.split('.')
+    Facet::RBAC::Permission.new(action: action, domain: parts[0], path: parts[1..])
+  end
+  role = Facet::RBAC::ActiveRole.new(
+    role_id: "authority_role",
+    visible_tags: Set{"default"},
+    permissions: permissions,
+    level: level,
+  )
+  Facet::RBAC::AuthContext.authenticated(account_id, role)
+end
+
 def app_rbac_body
   %({
     "slug": "rbac-#{unique_suffix}",
@@ -956,6 +973,87 @@ describe "app.App assistant fields (chat package)", tags: "db" do
         Facet::RBAC::AuthContext.system,
       ))
       upd.projection.content["assistant_enabled"].as_bool.should be_false
+    end
+  end
+end
+
+describe "app.App service-identity authority gate", tags: "db" do
+  before_each do
+    with_db do |db|
+      seed_app_doctypes(db)
+      seed_iam_doctypes(db)
+      seed_test_roles(db)
+    end
+  end
+
+  it "refuses a caller pinning a service role above its level (403)" do
+    with_db do |db|
+      caller = app_authority_ctx("appmaker", 20, [{"create", "app.App"}, {"read", "iam.Roles"}])
+      body = %({
+        "slug": "escalate-#{unique_suffix}",
+        "name": "Escalate",
+        "client_type": "confidential",
+        "service_role_id": "iam.Roles.admin",
+        "grants": []
+      })
+      result = Facet::Document::Create.call(db, "app", "App", body, caller)
+      err = expect_create_error(result, 403)
+      err.message.should eq("Role authority refused this write")
+      err.details.not_nil!.any?(&.message.includes?("above the caller level")).should be_true
+    end
+  end
+
+  it "refuses a caller naming a grant beyond its authority (403)" do
+    with_db do |db|
+      # A level-20 role that can read crm.Contact but not core.SystemSettings.
+      caller = app_authority_ctx("appmaker", 20, [
+        {"create", "app.App"},
+        {"read", "iam.Roles"},
+        {"read", "crm.Contact"},
+      ])
+      body = %({
+        "slug": "grant-#{unique_suffix}",
+        "name": "Grant",
+        "client_type": "confidential",
+        "service_role_id": "iam.Roles.viewer",
+        "grants": [{"target": "core.SystemSettings", "actions": [{"name": "read", "required": true}]}]
+      })
+      result = Facet::Document::Create.call(db, "app", "App", body, caller)
+      err = expect_create_error(result, 403)
+      err.details.not_nil!.any?(&.message.includes?("not implied by the caller's role")).should be_true
+    end
+  end
+
+  it "allows a caller within its authority (service role and grants)" do
+    with_db do |db|
+      caller = app_authority_ctx("appmaker", 30, [
+        {"create", "app.App"},
+        {"read", "iam.Roles"},
+        {"read", "crm.Contact"},
+      ])
+      body = %({
+        "slug": "within-#{unique_suffix}",
+        "name": "Within",
+        "client_type": "confidential",
+        "service_role_id": "iam.Roles.viewer",
+        "grants": [{"target": "crm.Contact", "actions": [{"name": "read", "required": true}]}]
+      })
+      result = Facet::Document::Create.call(db, "app", "App", body, caller)
+      expect_create_success(result)
+    end
+  end
+
+  it "does not bound a public app's grants (no service identity)" do
+    with_db do |db|
+      caller = app_authority_ctx("appmaker", 20, [{"create", "app.App"}])
+      body = %({
+        "slug": "public-#{unique_suffix}",
+        "name": "Public",
+        "client_type": "public",
+        "grants": [{"target": "core.SystemSettings", "actions": [{"name": "read", "required": true}]}]
+      })
+      result = Facet::Document::Create.call(db, "app", "App", body, caller)
+      expect_create_success(result)
     end
   end
 end

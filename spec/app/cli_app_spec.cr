@@ -152,7 +152,7 @@ describe "facet-cli seed", tags: "db" do
       # refuses API-key issuance: a public app is not a backend app
       cli_app_reset_and_seed
       app = with_db { |db| seed_facet_cli_app(db) }
-      issued = with_db { |db| Facet::App::ApiKeys.issue(db, app.id) }
+      issued = with_db { |db| Facet::App::ApiKeys.issue(db, app.id, Facet::RBAC::AuthContext.system) }
       expect_service_error(issued, 422)
     end
   end

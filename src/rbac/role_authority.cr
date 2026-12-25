@@ -3,6 +3,7 @@
 
 require "json"
 require "./permission"
+require "./grant"
 require "./active_role"
 require "./auth_context"
 require "./account_loader"
@@ -15,7 +16,7 @@ require "../iam/roles"
 module Facet
   module RBAC
     # Caller-authority boundary for the IAM doctypes (`iam.Account`,
-    # `iam.Roles`).
+    # `iam.Roles`, `iam.RoleTemplate`) and the `app.App` service identity.
     #
     # Every caller-controlled write on those doctypes — document create,
     # update, and delete, named actions, and rollback transitions — passes
@@ -47,6 +48,16 @@ module Facet
     #   budget lock, B-372); and any unrecognized role-power field that the
     #   write adds or changes is denied until this module learns its
     #   semantics. `name` and `description` are safe metadata.
+    # - **App service identity** — an `app.App` write that lands a
+    #   `service_role_id` mints a machine identity whose reach is
+    #   `grant ∩ role`; the caller may not mint one beyond its own reach.
+    #   The pinned role's level must not exceed the caller level, and every
+    #   grant line must be implied by the caller's role. A public app (no
+    #   `service_role_id`) carries no machine identity — its grants are a
+    #   consent ceiling the authorizing user's own role bounds — so it is
+    #   outside this check. App-scoped callers are bound by
+    #   `App::FieldGuard` (they cannot write the authority-bearing fields)
+    #   and are skipped.
     #
     # Denials are `403` `ServiceError`s with structured field or
     # permission-line details. The guard runs after normalization and
@@ -85,11 +96,21 @@ module Facet
       ) : Facet::ServiceError?
         return nil if auth_context.system?
         return nil if auth_context.preview?
-        return nil unless iam_target?(domain, doc_type)
+        return nil unless authority_target?(domain, doc_type)
 
         real = auth_context.principal
         return nil unless real.is_a?(Principal::Real)
         caller = real.active_role
+
+        # The app door binds app-scoped callers through `App::FieldGuard`:
+        # they cannot write `grants` or `service_role_id` at all, so the
+        # authority check applies to operator callers only. It also applies
+        # only when the write lands a service identity — a public app carries
+        # none, so the caller level is read inside `authorize_app`.
+        if {domain, doc_type} == {"app", "App"}
+          return nil if auth_context.app_scoped?
+          return authorize_app(db, resulting, caller)
+        end
 
         caller_level = caller.level
         return denial(["elected role carries no usable authority level"]) if caller_level.nil?
@@ -105,6 +126,112 @@ module Facet
         else
           nil
         end
+      end
+
+      # ── app.App ─────────────────────────────────────────────────────────
+
+      # The app-door authority boundary. An `app.App` write that lands a
+      # `service_role_id` mints a machine identity whose reach is
+      # `grant ∩ role`; the caller must not be able to mint one beyond its
+      # own reach. A public app (no `service_role_id`) carries no machine
+      # identity, so it is outside this check — its grants are a consent
+      # ceiling the authorizing user's own role bounds at OAuth time.
+      #
+      # `resulting` is the content the write would land (`nil` on delete).
+      private def self.authorize_app(
+        db : DB::Connection,
+        resulting : JSON::Any?,
+        caller : ActiveRole,
+      ) : Facet::ServiceError?
+        return nil if resulting.nil?
+        role_ref = resulting["service_role_id"]?.try(&.as_s?)
+        return nil unless role_ref
+
+        caller_level = caller.level
+        return denial(["elected role carries no usable authority level"]) if caller_level.nil?
+
+        app_service_identity_errors(db, role_ref, resulting["grants"]?, caller, caller_level)
+      end
+
+      # Public: the app service-identity authority gate, reused by the key
+      # issuance path (`App::ApiKeys.issue`) so a key is never issued for a
+      # service identity the issuing caller could not have minted. `system`,
+      # `preview`, and app-scoped callers skip (the route gates the operator
+      # channel; an app-scoped caller's role is the pinned role itself).
+      def self.authorize_app_service_identity(
+        db : DB::Connection,
+        role_ref : String,
+        grants : JSON::Any?,
+        auth_context : AuthContext,
+      ) : Facet::ServiceError?
+        return nil if auth_context.system?
+        return nil if auth_context.preview?
+        return nil if auth_context.app_scoped?
+        principal = auth_context.principal
+        return denial(["elected role carries no usable authority level"]) unless principal.is_a?(Principal::Real)
+        caller = principal.active_role
+        caller_level = caller.level
+        return denial(["elected role carries no usable authority level"]) if caller_level.nil?
+
+        app_service_identity_errors(db, role_ref, grants, caller, caller_level)
+      end
+
+      # The shared app service-identity check: the pinned role's level must
+      # not exceed the caller level, and every grant line must be implied by
+      # the caller's role. Returns `nil` when the caller may mint the
+      # identity, else the `403` denial.
+      private def self.app_service_identity_errors(
+        db : DB::Connection,
+        role_ref : String,
+        grants : JSON::Any?,
+        caller : ActiveRole,
+        caller_level : Int32,
+      ) : Facet::ServiceError?
+        details = [] of String
+
+        level = role_level(db, role_ref)
+        if level.nil?
+          details << "service role '#{role_ref}' does not exist, is deleted, or carries no usable level"
+        elsif level > caller_level
+          details << "service role '#{role_ref}' (level #{level}) is above the caller level (#{caller_level})"
+        end
+
+        details.concat(grant_authority_errors(grants, caller))
+
+        details.empty? ? nil : denial(details)
+      end
+
+      # Every grant action must be implied by the caller's role — the service
+      # identity's reach is `grant ∩ role`, so a grant beyond the caller's own
+      # authority would widen the app key past the caller. Malformed entries
+      # and wildcard targets are skipped: `App::GrantsAuthoring` owns their
+      # refusal (the boundary runs before it).
+      private def self.grant_authority_errors(grants : JSON::Any?, caller : ActiveRole) : Array(String)
+        return [] of String if grants.nil?
+        entries = grants.as_a?
+        return [] of String unless entries
+
+        errors = [] of String
+        entries.each_with_index do |entry, index|
+          grant = parse_grant(entry)
+          next if grant.nil? || grant.wildcard_target?
+
+          grant.actions.each do |action|
+            line = Permission.new(action: action.name, domain: grant.domain, path: grant.path)
+            unless caller.permissions.any? { |held| line.implied_by?(held) }
+              errors << "grants[#{index}] action '#{action.name}' on #{grant.target} is not implied by the caller's role"
+            end
+          end
+        end
+        errors
+      end
+
+      # Parses one grant entry, or `nil` when it is malformed — the authoring
+      # gate (`App::GrantsAuthoring`) owns the shape refusal.
+      private def self.parse_grant(entry : JSON::Any) : Grant?
+        Grant.from_json(entry)
+      rescue ArgumentError
+        nil
       end
 
       # ── iam.Account ─────────────────────────────────────────────────────
@@ -594,10 +721,11 @@ module Facet
 
       # ── Shared lookups ──────────────────────────────────────────────────
 
-      private def self.iam_target?(domain : String, doc_type : String) : Bool
+      private def self.authority_target?(domain : String, doc_type : String) : Bool
         {domain, doc_type} == {"iam", "Account"} ||
           {domain, doc_type} == {"iam", "Roles"} ||
-          {domain, doc_type} == {"iam", "RoleTemplate"}
+          {domain, doc_type} == {"iam", "RoleTemplate"} ||
+          {domain, doc_type} == {"app", "App"}
       end
 
       # Resolves one role reference to its level through the shared role

@@ -51,7 +51,7 @@ module Facet
             unless RBAC::WriteEnforcer.authorize_update(db, "app", "App", app_id, context)
               next Facet::ServiceError.new(403, "Forbidden")
             end
-            ApiKeys.issue(db, app_id)
+            ApiKeys.issue(db, app_id, context)
           end
           Event::Publisher.flush
 
