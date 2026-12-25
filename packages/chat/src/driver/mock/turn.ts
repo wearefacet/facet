@@ -30,6 +30,7 @@ export class MockTurnStore {
 			status?: Turn['status'];
 			finish_reason?: string | null;
 			error?: string | null;
+			turn_token?: string | null;
 		}
 	): Turn {
 		const idx = this.nextIdx(conversationId);
@@ -43,6 +44,7 @@ export class MockTurnStore {
 			usage: fields.usage,
 			finish_reason: fields.finish_reason ?? null,
 			error: fields.error ?? null,
+			turn_token: fields.turn_token ?? null,
 			created_at: new Date().toISOString()
 		};
 		this.rows.set(row.id, row);
@@ -98,6 +100,7 @@ export class MockTurnStore {
 			status: last.status,
 			finish_reason: last.finish_reason,
 			error: last.error,
+			turn_token: last.turn_token,
 			request_messages: last.request_messages,
 			response_messages: last.response_messages,
 			created_at: last.created_at

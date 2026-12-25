@@ -115,7 +115,7 @@ describe('inline element — <facet-assistant>', () => {
 		// Rail + composer + empty hint render.
 		expect(el.shadowRoot?.querySelector('.cl')).toBeTruthy();
 		expect(el.shadowRoot?.querySelector('textarea')).toBeTruthy();
-		expect(el.shadowRoot?.textContent).toContain('Pick a conversation');
+		expect(el.shadowRoot?.textContent).toContain('What can I do for you?');
 		// The token sheet is injected into the shadow root once.
 		expect(el.shadowRoot?.querySelectorAll('style[data-facet-shadow]')).toHaveLength(1);
 		// No window chrome on the inline mount.
@@ -233,7 +233,9 @@ describe('inline element — <facet-assistant>', () => {
 			enabled_tools: [],
 			created_at: '2026-12-20T00:00:00.000Z',
 			updated_at: '2026-12-20T00:00:00.000Z',
-			archived_at: null
+			archived_at: null,
+			active: false,
+			title: null
 		};
 		const turns: Turn[] = Array.from({ length: 101 }, (_, index) => {
 			const idx = index + 1;
@@ -247,6 +249,7 @@ describe('inline element — <facet-assistant>', () => {
 				usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
 				finish_reason: 'stop',
 				error: null,
+				turn_token: null,
 				created_at: '2026-12-20T00:00:00.000Z'
 			};
 		});

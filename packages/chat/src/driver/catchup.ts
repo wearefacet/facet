@@ -20,20 +20,29 @@ import type { TurnSummary } from './types.js';
  * generation.
  */
 
-/** Tuning knobs — injected so tests can shrink the cadence. */
+/** Tuning knobs — injected so tests can shrink the cadence. Omitted keys
+ * fall back to {@link DEFAULT_CATCHUP_OPTIONS}. */
 export interface CatchupOptions {
 	/** Cadence between polls. */
-	intervalMs: number;
+	intervalMs?: number;
 	/** Total budget before the poll gives up. */
-	timeoutMs: number;
+	timeoutMs?: number;
+	/** Checked before every poll — `true` aborts the watch. For callers that
+	 * stopped caring about the turn (e.g. the user selected another
+	 * conversation); the poll then resolves with `cancelled`. */
+	stop?: () => boolean;
 	/** Called after each poll that found the turn still running. Lets the
 	 * caller render the running row's partial exchange while it generates. */
 	onTick?: (summary: TurnSummary) => void;
 }
 
-export const DEFAULT_CATCHUP_OPTIONS: CatchupOptions = {
+/** Cadence and budget the catch-up poll ships with — 3 s polls, a 3-minute
+ * budget. The concrete type keeps the fallbacks in `runCatchup` non-optional. */
+export const DEFAULT_CATCHUP_OPTIONS: Required<CatchupOptions> = {
 	intervalMs: 3000,
-	timeoutMs: 180_000
+	timeoutMs: 180_000,
+	stop: () => false,
+	onTick: () => {}
 };
 
 /** Sleep primitive — injectable for fake-timer tests. */
@@ -53,9 +62,14 @@ export type LatestTurnProvider = () => Promise<TurnSummary | null>;
  * - `no_turn` — the conversation reported no turns at all; the backend
  *   never opened the row (very early disconnect). The caller keeps its
  *   local error state.
+ * - `cancelled` — the `stop` predicate fired: the caller moved on and no
+ *   longer wants updates. No summary is carried.
  */
 export type CatchupOutcome =
-	{ outcome: 'settled'; summary: TurnSummary } | { outcome: 'timeout' } | { outcome: 'no_turn' };
+	| { outcome: 'settled'; summary: TurnSummary }
+	| { outcome: 'timeout' }
+	| { outcome: 'no_turn' }
+	| { outcome: 'cancelled' };
 
 /**
  * Polls `latestTurn` until the latest turn is terminal.
@@ -67,11 +81,19 @@ export type CatchupOutcome =
 export async function runCatchup(
 	latestTurn: LatestTurnProvider,
 	sleep: Sleep,
-	options: CatchupOptions = DEFAULT_CATCHUP_OPTIONS
+	options: CatchupOptions = {}
 ): Promise<CatchupOutcome> {
-	const deadline = Date.now() + options.timeoutMs;
+	const intervalMs = options.intervalMs ?? DEFAULT_CATCHUP_OPTIONS.intervalMs;
+	const timeoutMs = options.timeoutMs ?? DEFAULT_CATCHUP_OPTIONS.timeoutMs;
+	const deadline = Date.now() + timeoutMs;
 
 	while (true) {
+		// The stop check runs before every poll, so a cancelled watch does
+		// no further fetching.
+		if (options.stop?.()) {
+			return { outcome: 'cancelled' };
+		}
+
 		const summary = await latestTurn();
 
 		if (!summary) {
@@ -87,6 +109,6 @@ export async function runCatchup(
 			return { outcome: 'timeout' };
 		}
 
-		await sleep(options.intervalMs);
+		await sleep(intervalMs);
 	}
 }

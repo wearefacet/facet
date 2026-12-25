@@ -5,6 +5,7 @@
 	import { getMessagesContext } from '../message-context.js';
 	import Icon from './Icon.svelte';
 	import RelativeTime from './RelativeTime.svelte';
+	import { confirmWithText } from './confirm.svelte.js';
 	import type { AssistantDriver } from '../driver/AssistantDriver.js';
 	import type { Conversation, ListConversationsParams } from '../driver/types.js';
 
@@ -26,6 +27,10 @@
 	 * unarchives. The toggle is view state — it resets on reload. A new turn
 	 * unarchives server-side, so an archived conversation comes back to the
 	 * default list on its next activity.
+	 *
+	 * Status: a conversation with a running turn (`active` on the record, or
+	 * `activeId` for the conversation this panel is streaming into) renders a
+	 * pulsing running dot, so an in-flight generation is visible at a glance.
 	 */
 	let {
 		driver,
@@ -37,6 +42,12 @@
 		pageSize = 50,
 		/** Bump to force a reload from page 1 (e.g. after a turn lands). */
 		reloadKey = 0,
+		/** Id of the conversation whose turn is generating right now — shown
+		 * even before the list refetch picks up the server-side flag. */
+		activeId = undefined,
+		/** Disables the "New conversation" button — the unconfigured-assistant
+		 * posture keeps the rail browsable but creation must not fire. */
+		newDisabled = false,
 		/** Called when the user picks a conversation. */
 		onselect = (_c: Conversation) => {},
 		/** Called when the user clicks "New conversation". */
@@ -49,6 +60,8 @@
 		selectedId?: string;
 		pageSize?: number;
 		reloadKey?: number;
+		activeId?: string;
+		newDisabled?: boolean;
 		onselect?: (conversation: Conversation) => void;
 		onnew?: () => void;
 		/** Hides the conversation rail (the caller renders a thin expand edge
@@ -137,7 +150,11 @@
 		}
 	}
 
+	/** The one-line label a row shows: the title wins (the auto-title or a
+	 * user rename), the kind label is the fallback, the bare fallback last. */
 	function excerpt(conv: Conversation): string {
+		const title = typeof conv.title === 'string' ? conv.title.trim() : '';
+		if (title) return title;
 		const kind = typeof conv.context?.kind === 'string' ? conv.context.kind : '';
 		if (kind) return m.assistant_conversation_excerpt({ kind });
 		return m.assistant_conversation_fallback();
@@ -147,6 +164,10 @@
 		const kind = typeof conv.context?.kind === 'string' ? conv.context.kind : '';
 		return kind || null;
 	}
+
+	/** The running-dot marker: the server-derived `active` flag, or the
+	 * conversation the panel is streaming into right now. */
+	const isGenerating = (conv: Conversation): boolean => conv.active || conv.id === activeId;
 
 	/** Archives a live row, unarchives an archived one, then reloads so the
 	 * row moves to the other list. The open conversation stays open — archive
@@ -164,6 +185,32 @@
 			workingId = null;
 		}
 	}
+
+	/** Opens the rename dialog for a row. Confirming applies the title
+	 * (empty input clears the auto-title) and reloads the rail. */
+	async function toggleRename(conv: Conversation, e: MouseEvent) {
+		e.stopPropagation();
+		if (workingId) return;
+		const result = await confirmWithText({
+			title: m.assistant_conversations_rename_title(),
+			message: m.assistant_conversations_rename_helper(),
+			confirmLabel: m.assistant_conversations_rename_confirm(),
+			prompt: {
+				label: m.assistant_conversations_rename_label(),
+				placeholder: excerpt(conv)
+			}
+		});
+		if (!result.ok) return;
+		workingId = conv.id;
+		try {
+			await driver.renameConversation(conv.id, result.text.trim() || null);
+			await loadPage(1, true);
+		} catch (err) {
+			error = (err as Error).message;
+		} finally {
+			workingId = null;
+		}
+	}
 </script>
 
 <div class="cl">
@@ -171,7 +218,12 @@
 		<span class="cl-title">{m.assistant_conversations_title()}</span>
 		<div class="cl-head-actions">
 			{#if onnew}
-				<button class="cl-new" onclick={onnew} title={m.assistant_new_conversation()}>
+				<button
+					class="cl-new"
+					onclick={onnew}
+					disabled={newDisabled}
+					title={m.assistant_new_conversation()}
+				>
 					{m.assistant_conversations_new()}
 				</button>
 			{/if}
@@ -232,9 +284,20 @@
 							<div class="cl-row-main">
 								<div class="cl-row-top">
 									<span class="cl-excerpt">{excerpt(conv)}</span>
-									{#if kindLabel(conv)}
-										<span class="cl-kind">{kindLabel(conv)}</span>
-									{/if}
+									<div class="cl-row-side">
+										{#if isGenerating(conv)}
+											<span
+												class="cl-running"
+												title={m.assistant_conversations_running()}
+												aria-label={m.assistant_conversations_running()}
+											>
+												<span class="cl-running-dot"></span>
+											</span>
+										{/if}
+										{#if kindLabel(conv)}
+											<span class="cl-kind">{kindLabel(conv)}</span>
+										{/if}
+									</div>
 								</div>
 								<div class="cl-row-bottom">
 									<span class="cl-id" title={conv.id}>{conv.id.slice(-8)}</span>
@@ -259,6 +322,16 @@
 							{:else}
 								<Icon name="archive" size={13} strokeWidth={1.9} />
 							{/if}
+						</button>
+						<button
+							class="cl-row-action"
+							type="button"
+							disabled={workingId !== null}
+							onclick={(e) => toggleRename(conv, e)}
+							aria-label={m.assistant_conversations_rename_title()}
+							title={m.assistant_conversations_rename_title()}
+						>
+							<Icon name="pencil" size={13} strokeWidth={1.9} />
 						</button>
 					</li>
 				{/each}
@@ -319,10 +392,15 @@
 			color 0.12s ease;
 	}
 
-	.cl-new:hover {
+	.cl-new:hover:not(:disabled) {
 		background: var(--facet-accent-weak);
 		color: var(--facet-accent-ink);
 		border-color: var(--facet-accent);
+	}
+
+	.cl-new:disabled {
+		opacity: 0.5;
+		cursor: not-allowed;
 	}
 
 	.cl-head-actions {
@@ -482,6 +560,44 @@
 		background: var(--facet-accent-weak);
 		border-radius: var(--facet-r-pill);
 		padding: 2px 7px;
+	}
+
+	/* Right side of the top row: the running dot plus the kind chip. */
+	.cl-row-side {
+		flex-shrink: 0;
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+	}
+
+	/* Running dot — a conversation with a generating turn. Same pulse
+	 * language as the thread's thinking indicator. */
+	.cl-running {
+		display: inline-grid;
+		place-items: center;
+		width: 14px;
+		height: 14px;
+	}
+
+	.cl-running-dot {
+		width: 7px;
+		height: 7px;
+		border-radius: 50%;
+		background: var(--facet-accent);
+		animation: cl-running-pulse 1s steps(2, start) infinite;
+	}
+
+	@keyframes cl-running-pulse {
+		50% {
+			opacity: 0.2;
+		}
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.cl-running-dot {
+			animation: none;
+			opacity: 0.5;
+		}
 	}
 
 	.cl-row-bottom {

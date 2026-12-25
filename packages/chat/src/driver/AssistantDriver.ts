@@ -112,6 +112,13 @@ export interface AssistantDriver {
 	setConversationArchived(id: string, archived: boolean): Promise<Conversation>;
 
 	/**
+	 * Rename a conversation. Mirrors `PATCH /Api/assistant/conversations/:id`
+	 * with `{ title: string | null }` — a string renames (trimmed, capped at
+	 * 120 characters server-side), `null` clears the auto-title.
+	 */
+	renameConversation(id: string, title: string | null): Promise<Conversation>;
+
+	/**
 	 * List the complete turn history in `idx`, then `id`, order.
 	 * Mirrors `GET /:id/turns`. HTTP implementations follow every
 	 * `meta.next_cursor` page before they resolve; chat reload callers receive
