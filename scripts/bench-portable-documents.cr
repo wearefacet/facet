@@ -2,7 +2,7 @@
 # Copyright (c) 2026 Amplitude Solutions Ltd
 
 # Bench for the portable-domain bulk document path (see
-# `doc/plans/portable-domains.md`, Step 0).
+# `doc/backend/portable-domains.md`).
 #
 # Seeds a `benchsrc` domain with N `bench.Item` rows (a unique string
 # field) and N `bench.Note` rows (a `reference` field read by the

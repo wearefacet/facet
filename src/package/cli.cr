@@ -50,9 +50,8 @@ module Facet
     #
     # The build command never writes into the source directory: the
     # staged tree is a temp copy, so the authoring folder stays pristine.
-    # The build validates structure and consistency only — the plan's
-    # test-instance gate (§4.8 in `doc/plans/marketplace-v1.md`) is
-    # deferred.
+    # The build validates structure and consistency only — the
+    # test-instance gate is deferred.
     module CLI
       # Parsed `package:build` arguments.
       record BuildOptions,
