@@ -96,7 +96,9 @@ The Lua lifecycle hooks (`script.lua`) enforce the authoring rules:
   use. A role without `webhook` is refused with 422 (the message names the
   channel and the role field that grants it), so a webhook that could
   never fire is not authored at all (the enqueue gate would skip every
-  delivery with `ChannelClosed`). The gate rides the
+  delivery with `ChannelClosed`). The RBAC `create` gate runs first: a
+  role that also lacks the `create core.Webhook` permission is refused
+  with 403 before the connectivity gate runs. The gate rides the
   `util.role_has_channel` Lua binding (backed by
   `Util::ScriptHelpers.role_has_channel?`) and exempts system callers —
   seeding and migration stamp bindings after the fact. This is the

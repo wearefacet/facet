@@ -17,8 +17,10 @@
 </script>
 
 <script lang="ts">
+	import { tick } from 'svelte';
 	import { expect, within, userEvent, waitFor, fn } from 'storybook/test';
 	import * as m from '$lib/paraglide/messages';
+	import type { NewRoleTemplate } from './NewRoleDialog.svelte';
 
 	// Shared mock that rejects with a validation-shaped error — used by the
 	// "Duplicate name surfaces structured validation error" story to lock in
@@ -67,6 +69,27 @@
 			}
 		}
 	];
+
+	// Open-refresh harness: the host callback appends a template created after
+	// the page loaded, mirroring the reload an open refetch performs.
+	let refreshOpen = $state(false);
+	let refreshCalls = $state(0);
+	let refreshTemplates = $state<NewRoleTemplate[]>([...startTemplates]);
+	const onOpenRefresh = () => {
+		refreshCalls += 1;
+		if (!refreshTemplates.some((t) => t.name === 'fresh_template')) {
+			refreshTemplates = [
+				...refreshTemplates,
+				{
+					name: 'fresh_template',
+					label: 'Fresh template',
+					description: 'Created after the page loaded.',
+					rightsCount: 1,
+					content: { permissions: [{ action: 'read', on: 'crm.Deal' }] }
+				}
+			];
+		}
+	};
 </script>
 
 <!--
@@ -304,6 +327,44 @@
 				open={args.open}
 				templates={args.templates}
 				roles={args.roles}
+				oncreate={startCreate}
+			/>
+		</div>
+	{/snippet}
+</Story>
+
+<!-- Opening the dialog refetches the template list: a template created after
+		the page loaded must appear in step 2 without a reload. -->
+<Story
+	name="Open refetches the template list"
+	play={async () => {
+		refreshCalls = 0;
+		refreshTemplates = [...startTemplates];
+		// Retry-safe: force a fresh open so the effect fires again.
+		refreshOpen = false;
+		await tick();
+		refreshOpen = true;
+
+		const body = within(document.body);
+		await waitFor(() => expect(body.getByPlaceholderText('e.g. content_editor')).toBeVisible());
+
+		// Opening fires the host's refresh callback exactly once.
+		await waitFor(() => expect(refreshCalls).toBe(1));
+
+		// Step 2 lists the template created after the page loaded.
+		await userEvent.type(body.getByPlaceholderText('e.g. content_editor'), 'late_role');
+		await userEvent.type(body.getByLabelText('Level'), '10');
+		await userEvent.click(body.getByRole('button', { name: m.rbac_new_role_next() }));
+		await waitFor(() => expect(body.getByText('Fresh template')).toBeVisible());
+	}}
+>
+	{#snippet template()}
+		<div style="position: relative; width: 100%; min-height: 400px;">
+			<NewRoleDialog
+				bind:open={refreshOpen}
+				templates={refreshTemplates}
+				roles={startRoles}
+				onopen={onOpenRefresh}
 				oncreate={startCreate}
 			/>
 		</div>

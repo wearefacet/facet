@@ -222,6 +222,7 @@ Crystal-specific notes for tracepoints:
 ### Lua engine quirks
 
 - `Engine::Value` normalization: tables with consecutive 1-indexed integer keys become `Array`; all other tables become `Hash(String, Value)`. Functions are preserved as `::Lua::Function`.
+- **The Lua round-trip is lossy for nulls, so `ctx.root` is merged onto the original.** A Lua table cannot hold `nil`: pushing `["a", null, "b"]` yields a table with a hole (read back as `{"1" => "a", "3" => "b"}`), and an object's `null` value vanishes. `ScriptContext::Base#read_root` therefore captures the pure round-trip of the input before any hook runs and merges the script's actual changes onto the original document (`ScriptContext.merge_script_changes`) — a subtree the script did not touch keeps its original value, so array holes and object nulls survive a scripted create/update/action/migration. A field the script *does* write takes the round-tripped value (a Lua-native array with a hole still reads back as a hash).
 - Standard libraries (`string`, `math`, `table`, `utf8`) are loaded by default. The `os`, `io`, `debug`, `package`, and `coroutine` libraries are **not** loaded (see [Lua Engine → Sandboxing](lua-engine.md#sandboxing)).
 - Errors wrap `Lua::LuaError` as `Engine::Error < ::RuntimeError`, accessible via `.lua_error`.
 - Doctype scripts must use the **module pattern**: `local export = {}; ...; return export`. Functions are defined as `export.create(ctx)`, `export.promote(ctx, args)`, etc.

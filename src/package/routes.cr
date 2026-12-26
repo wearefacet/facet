@@ -377,10 +377,8 @@ module Facet
             return Facet::HTTP::Helpers.write_json(env, 200, upgrade_plan_body(plan))
           end
 
-          if !plan.drift.empty? && !allow_partial
-            return error(env, 409,
-              "Package surfaces were customized since the install — confirm a partial upgrade " \
-              "with allow_partial=true to keep the edits and upgrade the rest")
+          if refusal = Upgrade.drift_refusal(plan, allow_partial)
+            return error(env, refusal)
           end
 
           manifest = envelope.manifest

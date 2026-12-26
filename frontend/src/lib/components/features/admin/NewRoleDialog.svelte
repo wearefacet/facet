@@ -2,6 +2,7 @@
 <!-- Copyright (c) 2026 Amplitude Solutions Ltd -->
 
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import { Dialog } from 'bits-ui';
 	import { X, ChevronLeft } from '@lucide/svelte';
 	import Select from '$lib/components/primitives/forms/Select.svelte';
@@ -41,6 +42,7 @@
 		open = $bindable(false),
 		templates = [],
 		roles = [],
+		onopen,
 		oncreate = () => Promise.resolve(null)
 	}: {
 		open?: boolean;
@@ -48,6 +50,11 @@
 		templates?: NewRoleTemplate[];
 		/** Existing roles for the copy start (`{name, label}`). */
 		roles?: { name: string; label: string }[];
+		/**
+		 * Called when the dialog opens, so the host can refresh the template
+		 * list — a template created after page load must appear in step 2.
+		 */
+		onopen?: () => void | Promise<void>;
 		/**
 		 * Called when the user confirms with a non-empty name and a valid
 		 * level. Returns `null` on success (the dialog closes), a single
@@ -101,8 +108,17 @@
 	// programmatic `open = false` (a successful create, or Cancel) does not fire
 	// Bits UI's `onOpenChange`, so a close-time reset would miss those paths and
 	// leak the previous entry into the next open.
+	//
+	// `untrack` keys the effect on `open` alone: `reset()` reads `templates` and
+	// `onopen` refreshes that list, so a tracked read would re-run the effect
+	// (and wipe the form) on every refresh.
 	$effect(() => {
-		if (open) reset();
+		if (open) {
+			untrack(() => {
+				reset();
+				void onopen?.();
+			});
+		}
 	});
 
 	// iam.Roles.name pattern: ^[a-z][a-z0-9_]*$ — lowercase, starts with a

@@ -235,13 +235,17 @@ module Facet
       # ── Authorization ────────────────────────────────────────────────────
 
       # A drift refusal lists every customized surface unless the caller
-      # confirmed a partial upgrade.
-      private def self.drift_refusal(plan : Plan, allow_partial : Bool) : Facet::ServiceError?
+      # confirmed a partial upgrade. The message enumerates each surface
+      # (kind, id, and its `modified` / `deleted` state) so the operator
+      # can decide without a separate dry run — the HTTP route and the
+      # job answer the same refusal.
+      def self.drift_refusal(plan : Plan, allow_partial : Bool) : Facet::ServiceError?
         return nil if plan.drift.empty? || allow_partial
-        names = plan.drift.map { |d| "#{d.kind} #{d.id}" }.join(", ")
+        names = plan.drift.map { |d| "#{d.kind} #{d.id} (#{d.state})" }.join(", ")
         Facet::ServiceError.new(409,
-          "Package surfaces were customized since the install (#{names}) — " \
-          "an upgrade would overwrite them; confirm a partial upgrade to keep the edits and upgrade the rest")
+          "Package surfaces were customized since the install: #{names} — " \
+          "an upgrade would overwrite them; confirm a partial upgrade with " \
+          "allow_partial=true to keep the edits and upgrade the rest")
       end
 
       # Both caller gates in one place: the per-surface permissions and the

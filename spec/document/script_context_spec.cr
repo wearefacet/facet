@@ -705,6 +705,102 @@ module Facet::Document
       end
     end
 
+    # ── Null and array round-trip (F10-M1) ───────────────────────────
+
+    describe "null and array round-trip" do
+      it "preserves an array with interior nulls on a scripted create" do
+        # A Lua table cannot hold nil, so the raw round-trip would reshape
+        # `["a", null, "b"]` into `{"1" => "a", "3" => "b"}`. The script
+        # does not touch the field, so the original value must survive.
+        script = <<-LUA
+          local export = {}
+          function export.create(ctx)
+            ctx.root.slug = "kept"
+          end
+          return export
+        LUA
+        doc = JSON.parse(%({"title": "T", "tags": ["a", null, "b"]}))
+        ScriptContext::Create.new(script, doc) do |ctx|
+          ctx.run.should be_empty
+          root = ctx.root_document
+          root["tags"].to_json.should eq(%(["a",null,"b"]))
+          root["slug"].as_s.should eq("kept")
+        end
+      end
+
+      it "preserves object null values and nested array holes on a scripted create" do
+        script = <<-LUA
+          local export = {}
+          function export.create(ctx)
+          end
+          return export
+        LUA
+        doc = JSON.parse(%({"f_any": {"x": [1, null, "two"], "n": null}, "f_array": ["a", null, "b"]}))
+        ScriptContext::Create.new(script, doc) do |ctx|
+          ctx.run.should be_empty
+          root = ctx.root_document
+          root["f_any"]["n"].raw.should be_nil
+          root["f_any"]["x"].to_json.should eq(%([1,null,"two"]))
+          root["f_array"].to_json.should eq(%(["a",null,"b"]))
+        end
+      end
+
+      it "keeps untouched fields while applying the script's changes" do
+        script = <<-LUA
+          local export = {}
+          function export.create(ctx)
+            ctx.root.status = "draft"
+            ctx.root.obj.flag = true
+          end
+          return export
+        LUA
+        doc = JSON.parse(%({"status": "new", "tags": ["a", null, "b"], "obj": {"flag": false, "keep": null}}))
+        ScriptContext::Create.new(script, doc) do |ctx|
+          ctx.run.should be_empty
+          root = ctx.root_document
+          root["status"].as_s.should eq("draft")
+          root["tags"].to_json.should eq(%(["a",null,"b"]))
+          root["obj"]["flag"].as_bool.should be_true
+          root["obj"]["keep"].raw.should be_nil
+        end
+      end
+
+      it "still lets the script remove a field" do
+        script = <<-LUA
+          local export = {}
+          function export.create(ctx)
+            ctx.root.obsolete = nil
+          end
+          return export
+        LUA
+        doc = JSON.parse(%({"obsolete": "gone", "kept": "yes"}))
+        ScriptContext::Create.new(script, doc) do |ctx|
+          ctx.run.should be_empty
+          root = ctx.root_document
+          root.as_h.has_key?("obsolete").should be_false
+          root["kept"].as_s.should eq("yes")
+        end
+      end
+
+      it "preserves an array with interior nulls on a scripted update" do
+        script = <<-LUA
+          local export = {}
+          function export.update(ctx)
+            ctx.root.touched = true
+          end
+          return export
+        LUA
+        doc = JSON.parse(%({"tags": ["a", null, "b"], "meta": {"n": null}}))
+        ScriptContext::Update.new(script, doc) do |ctx|
+          ctx.run.should be_empty
+          root = ctx.root_document
+          root["tags"].to_json.should eq(%(["a",null,"b"]))
+          root["meta"]["n"].raw.should be_nil
+          root["touched"].as_bool.should be_true
+        end
+      end
+    end
+
     # ── Lua runtime errors ──────────────────────────────────────────
 
     describe "runtime errors" do

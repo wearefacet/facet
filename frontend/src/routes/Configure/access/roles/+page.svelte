@@ -60,16 +60,48 @@
 	// templates). Same construction as `/Configure/domains`.
 	const driver = new DocumentDataDriver('');
 
+	let templatesSeq = 0;
+
+	// The template list degrades: its failure must not reject the shared
+	// Promise.all and lock the page out (F04-N1). A rejection resolves to
+	// `null` instead of throwing.
+	function fetchTemplates() {
+		return driver
+			.domain('iam')
+			.doctype('RoleTemplate')
+			.list({ items: 500 })
+			.catch(() => null);
+	}
+
+	function applyTemplates(templatesRes: Awaited<ReturnType<typeof fetchTemplates>>) {
+		if (templatesRes) {
+			templates = templatesRes.data as unknown as TemplateListItem[];
+			templatesDegraded = false;
+		} else {
+			// Degraded: an empty template set is safe — the new-role dialog
+			// hides the composed start when the list is empty. The banner
+			// names the missing grant so the state is never mistaken for
+			// real data.
+			templates = [];
+			templatesDegraded = true;
+		}
+	}
+
+	// Reload only the templates, for the new-role dialog's open path. A
+	// sequence guard drops a stale response when a newer load starts (a page
+	// reload or a second open).
+	async function refreshTemplates() {
+		const seq = ++templatesSeq;
+		const res = await fetchTemplates();
+		if (seq !== templatesSeq) return;
+		applyTemplates(res);
+	}
+
 	async function loadAll() {
 		try {
-			// The template list degrades: its failure must not reject the shared
-			// Promise.all and lock the page out (F04-N1). The fetch runs
-			// concurrently; a rejection resolves to `null` instead of throwing.
-			const templatesAttempt = driver
-				.domain('iam')
-				.doctype('RoleTemplate')
-				.list({ items: 500 })
-				.catch(() => null);
+			// The fetch runs concurrently; a rejection resolves to `null`.
+			const templatesSeqAtLoad = ++templatesSeq;
+			const templatesAttempt = fetchTemplates();
 			const [rolesRes, accountsRes, templatesRes] = await Promise.all([
 				driver.domain('iam').doctype('Roles').list({ items: 500 }),
 				driver.domain('iam').doctype('Account').list({ items: 10000 }),
@@ -81,17 +113,7 @@
 			roleIdByName.clear();
 			for (const r of roleItems) roleIdByName.set(String(r.data.name ?? ''), r.meta.id);
 
-			if (templatesRes) {
-				templates = templatesRes.data as unknown as TemplateListItem[];
-				templatesDegraded = false;
-			} else {
-				// Degraded: an empty template set is safe — the new-role dialog
-				// hides the composed start when the list is empty. The banner
-				// names the missing grant so the state is never mistaken for
-				// real data.
-				templates = [];
-				templatesDegraded = true;
-			}
+			if (templatesSeqAtLoad === templatesSeq) applyTemplates(templatesRes);
 
 			// Member count per role: scan every account's `roles` array for the
 			// role's document id, then key the count by role `name`. Replaced in
@@ -277,6 +299,7 @@
 	<NewRoleDialog
 		bind:open={newRoleOpen}
 		oncreate={createRole}
+		onopen={refreshTemplates}
 		templates={templates.map((t) => ({
 			name: String(t.data.name ?? ''),
 			label: t.data.label?.trim() || String(t.data.name ?? ''),

@@ -54,6 +54,44 @@ module Facet
         LUA
       end
 
+      # Merges the script's changes onto the original document.
+      #
+      # `original` is the document handed to the script. `baseline` is the
+      # Lua round-trip of `original` captured before any hook ran; it carries
+      # the same losses the VM imposes (a Lua table cannot hold `nil`, so an
+      # array with an interior null becomes a string-keyed table and object
+      # null values vanish). `mutated` is the round-trip after the hook ran.
+      # A subtree where `baseline == mutated` was not touched by the script,
+      # so the original value is kept verbatim — this preserves array holes
+      # and object nulls the Lua VM cannot represent. A subtree the script
+      # changed takes the mutated value (F10-M1).
+      def self.merge_script_changes(original : JSON::Any, baseline : JSON::Any, mutated : JSON::Any) : JSON::Any
+        return original if baseline == mutated
+
+        orig_h = original.as_h?
+        base_h = baseline.as_h?
+        mut_h = mutated.as_h?
+        return mutated unless orig_h && base_h && mut_h
+
+        result = orig_h.dup
+        # Keys the script added or changed. A key present in the baseline was
+        # already in the original, so recurse to keep untouched nested values.
+        mut_h.each do |key, mut_val|
+          if base_val = base_h[key]?
+            orig_val = orig_h[key]? || JSON::Any.new(nil)
+            result[key] = merge_script_changes(orig_val, base_val, mut_val)
+          else
+            result[key] = mut_val
+          end
+        end
+        # Keys the script removed: present in the baseline, gone from the
+        # mutated round-trip.
+        base_h.each_key do |key|
+          result.delete(key) unless mut_h.has_key?(key)
+        end
+        JSON::Any.new(result)
+      end
+
       # ── Base context (shared setup) ──────────────────────────────────
 
       # Base initialisation shared by all context classes.
@@ -108,6 +146,19 @@ module Facet
         @db : DB::Connection?
         @domain : String?
         @doc_type : String?
+
+        # The document handed to `setup_ctx`, kept so `read_root` can merge
+        # the script's changes onto it instead of persisting the lossy Lua
+        # round-trip. Lua tables cannot hold `nil`, so a round-trip turns an
+        # array with an interior null into a string-keyed table and drops
+        # object null values; merging the script's actual changes onto the
+        # original preserves those values (F10-M1).
+        @original_root : JSON::Any?
+
+        # The pure Lua round-trip of `@original_root`, captured before any
+        # hook runs. A subtree where this equals the post-hook round-trip was
+        # not touched by the script, so `read_root` keeps the original.
+        @baseline_root : JSON::Any?
 
         def initialize(
           sandbox : Lua::Sandbox,
@@ -318,6 +369,7 @@ module Facet
         # run from a plain PATCH (`ctx.action ~= nil`).
         def setup_ctx(root_document : JSON::Any, actor_id : String, now : Time, doc_id : String? = nil, patch : JSON::Any? = nil, action : String? = nil) : Nil
           engine = @engine.as(Lua::Engine)
+          @original_root = root_document
           ctx = Hash(String, Lua::Engine::Value).new
           ctx["root"] = ScriptContext.json_to_lua_value(root_document)
           ctx["actor_id"] = actor_id
@@ -340,6 +392,11 @@ module Facet
               __ctx_get_children = nil
             end
           LUA
+
+          # Capture the pure round-trip of the input before any hook runs.
+          # `read_root` compares against it to tell a script change from a
+          # loss the Lua VM imposes on the round-trip (F10-M1).
+          @baseline_root = raw_read_root
         end
 
         # Runs the standard validate + hook Lua block for `hook_name`:
@@ -362,8 +419,22 @@ module Facet
           raise Error.new(ex)
         end
 
-        # Reads back `ctx.root` from the Lua state.
+        # Reads back `ctx.root` from the Lua state, merged onto the original
+        # document so the Lua round-trip's losses (array holes, object nulls)
+        # do not corrupt fields the script did not touch. See
+        # `merge_script_changes`.
         def read_root : JSON::Any
+          mutated = raw_read_root
+          original = @original_root
+          baseline = @baseline_root
+          return mutated if original.nil? || baseline.nil?
+
+          ScriptContext.merge_script_changes(original, baseline, mutated)
+        end
+
+        # Reads back `ctx.root` verbatim — the raw Lua round-trip, with the
+        # VM's losses intact.
+        private def raw_read_root : JSON::Any
           engine = @engine.as(Lua::Engine)
           ctx_val = engine.get_global("ctx")
           ctx_hash = ctx_val.as?(Hash(String, Lua::Engine::Value))

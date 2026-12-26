@@ -1308,7 +1308,10 @@ module Facet
 
             response = post_package_upgrade("spec-pkg", pkg_http_body(version: "2.0.0"))
             response.status_code.should eq(409)
-            body_json(response)["error"].as_s.should contain("customized")
+            error = body_json(response)["error"].as_s
+            error.should contain("customized")
+            # The refusal enumerates the drifted surface (kind, id, state).
+            error.should contain("document_view #{view_id} (deleted)")
             with_db { |conn| conn.query_one("SELECT COUNT(*) FROM background_jobs WHERE kind = 'package_upgrade'", as: Int64).should eq(0) }
 
             partial = post_package_upgrade("spec-pkg", pkg_http_body(version: "2.0.0"), "allow_partial=true")
