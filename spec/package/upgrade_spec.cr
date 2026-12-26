@@ -508,6 +508,8 @@ module Facet
             err = result.should be_a(Facet::ServiceError)
             err.status.should eq(409)
             err.message.should contain("customized")
+            # The refusal enumerates the drifted surface (kind, id, state).
+            err.message.should contain("document_view #{view_id} (deleted)")
 
             # Nothing moved.
             content = db.query_one(
