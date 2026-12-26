@@ -429,6 +429,31 @@ module Facet
           ],
         ),
         PathSpec.new(
+          "/Api/iam/accounts/:id/sessions", "IAM",
+          [
+            Op.new("GET", "List a target account's sessions",
+              [200, 401, 403],
+              description: "The target account's browser and app sessions (ids + metadata, no refresh tokens). Operator read — RBAC `manage_sessions` on `iam.Account`, a plain browser session, and the target-account authority ceiling. `403` — the caller lacks `manage_sessions`, or the target's role ceiling exceeds the caller's level.",
+              forbidden: "Forbidden — no `manage_sessions` grant, or the target account's role ceiling is above the caller's level.",
+            ),
+            Op.new("DELETE", "Revoke every session of a target account",
+              [200, 401, 403],
+              description: "Ends every session the target account holds (`IAM::RedisSession.delete_account_sessions`). Operator action — RBAC `manage_sessions`, a plain browser session, and the target-account ceiling. When the target is the caller's own account, the session serving the request survives. Returns `{ ok, revoked }`.",
+              forbidden: "Forbidden — no `manage_sessions` grant, or the target account's role ceiling is above the caller's level.",
+            ),
+          ],
+        ),
+        PathSpec.new(
+          "/Api/iam/accounts/:id/sessions/:session_id", "IAM",
+          [
+            Op.new("DELETE", "Revoke one session of a target account",
+              [200, 401, 403, 404],
+              description: "Ends one session of the target account. Operator action — RBAC `manage_sessions`, a plain browser session, and the target-account ceiling. Idempotent: an unknown id answers `200 { ok: true, revoked: false }`; a session belonging to another account answers a non-disclosing `404`.",
+              forbidden: "Forbidden — no `manage_sessions` grant, or the target account's role ceiling is above the caller's level.",
+            ),
+          ],
+        ),
+        PathSpec.new(
           "/Api/SystemSettings", "Platform",
           [
             Op.new("GET", "Read the effective system settings",

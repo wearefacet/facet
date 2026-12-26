@@ -56,6 +56,7 @@
 		driver,
 		rootDef,
 		rootParentDocId,
+		detailHref,
 		trigger
 	}: {
 		/**
@@ -76,6 +77,13 @@
 		 * `quickView` template load during a root open.
 		 */
 		rootParentDocId: string;
+		/**
+		 * Override the "open full page" target. When set, the header's
+		 * external-link affordance and the Enter shortcut navigate to
+		 * `detailHref(def, id)` instead of the live `/{domain}/{doctype}/{id}`
+		 * show route. The accounts listing uses it to keep the Configure shell.
+		 */
+		detailHref?: (def: DoctypeDef, id: string) => string;
 		/**
 		 * Hosted surface (table, document show view, …). Receives an `api`
 		 * object with `openReference` and `openRootDoc` to wire into click
@@ -405,6 +413,7 @@
 	 * document is shown — the loading, error, and tombstone states. */
 	const showHref = $derived.by<string | null>(() => {
 		if (!selectedId) return null;
+		if (detailHref) return detailHref(activeDef, selectedId);
 		return resolve('/[domain=notApi]/[doctype]/[id]', {
 			domain: activeDef.domain,
 			doctype: activeDef.doctype,
