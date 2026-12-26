@@ -59,7 +59,7 @@ The write rule: a rights write on a composed role detaches it. The server stores
 
 ### Composed mode
 
-The built-from strip lists one chip per template, each with a colour dot (`templateDotColor` — stable per template name; the same dots mark origin in the matrix). Chips are added through the picker drawer and removed with a confirm; a composition change saves `template_refs` alone and never detaches.
+The built-from strip lists one chip per template, each with a colour dot (`templateDotColor` — stable per template name; the same dots mark origin in the matrix). Chips are added through the picker drawer and removed with a confirm; a composition change saves `template_refs` alone and never detaches. The drawer refetches the template list when it opens (`onTemplatePickerOpen`), so a template created after page load appears without a reload.
 
 The matrix renders origin dots: every scope value and tag carries the dots of the templates that contribute it, and a tooltip names them.
 
@@ -111,7 +111,7 @@ The templates page lists the templates in a nav column (label, source, rights co
 
 ## New-role dialog
 
-`NewRoleDialog` runs in two steps. Step 1: name, level, description. Step 2 — **Start from**: **Templates** (the default when the host passes templates), **Empty**, or **Copy of** an existing role. Templates mode shows the merged preview of the picked templates. `oncreate(name, description, level, start)` receives the start payload:
+`NewRoleDialog` runs in two steps. Step 1: name, level, description. Step 2 — **Start from**: **Templates** (the default when the host passes templates), **Empty**, or **Copy of** an existing role. Templates mode shows the merged preview of the picked templates. The dialog calls `onopen` when it opens, so the host can refresh the template list — a template created after page load must appear in step 2 without a reload (the roles list page refetches there). `oncreate(name, description, level, start)` receives the start payload:
 
 | `start.mode` | Payload                              | Result                           |
 | ------------ | ------------------------------------ | -------------------------------- |
