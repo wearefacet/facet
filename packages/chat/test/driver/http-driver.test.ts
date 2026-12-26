@@ -215,7 +215,7 @@ describe('parseSseStream', () => {
 // ── HttpAssistantDriver — request shape ────────────────────────────────────
 
 describe('HttpAssistantDriver request shape', () => {
-	it('lists conversations from baseUrl with credentials included', async () => {
+	it('lists conversations from baseUrl with same-origin credentials', async () => {
 		const { fetch, calls } = stubFetch(() =>
 			jsonResponse({ data: [], meta: { count: 0, more: false } })
 		);
@@ -226,7 +226,7 @@ describe('HttpAssistantDriver request shape', () => {
 			'https://facet.example/Api/assistant/conversations?page=2&items=50'
 		);
 		expect(call(calls, 0).init.method).toBe('GET');
-		expect(call(calls, 0).init.credentials).toBe('include');
+		expect(call(calls, 0).init.credentials).toBe('same-origin');
 		expect(result).toEqual({ data: [], meta: { count: 0, more: false } });
 	});
 

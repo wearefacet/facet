@@ -38,9 +38,11 @@ const XMLHttpRequest_HEADER = 'XMLHttpRequest';
  *
  * The constructor takes the API origin plus an injectable `fetch`, so a
  * host application carries its own authentication (cookie session, DPoP
- * proof, bearer token — the driver never sees credentials). When no fetch
- * is injected, the global one runs with `credentials: 'include'`, which is
- * the in-Facet same-origin behaviour: the session cookie rides along.
+ * proof, bearer token — the driver never sees credentials). Every request
+ * defaults to `credentials: 'same-origin'` — the browser default — so a
+ * same-origin call carries the session cookie and a cross-origin embed
+ * sends none, matching Facet's non-credentialed CORS response. An injected
+ * host fetch can override it.
  *
  * Every request goes out as `${baseUrl}${path}` — `baseUrl` defaults to
  * `''` (same-origin), which is correct when a reverse proxy forwards
@@ -289,9 +291,10 @@ export class HttpAssistantDriver implements AssistantDriver {
 	}
 
 	/**
-	 * The single fetch funnel. Adds `credentials: 'include'` unless the
-	 * caller set it, so the default same-origin fetch carries the session
-	 * cookie; an injected host fetch can ignore or override it.
+	 * The single fetch funnel. Defaults to `credentials: 'same-origin'` —
+	 * the browser default — so a same-origin call carries the session cookie
+	 * and a cross-origin embed sends none (Facet's CORS response is
+	 * non-credentialed). An injected host fetch can override it.
 	 *
 	 * `fetch` rejects with a `TypeError` when the request never reaches the
 	 * server — a cross-origin block (the app's `allowed_origins` does not
@@ -301,7 +304,7 @@ export class HttpAssistantDriver implements AssistantDriver {
 	 */
 	private async request(input: string, init: RequestInit = {}): Promise<Response> {
 		try {
-			return await this.fetchImpl(input, { credentials: 'include', ...init });
+			return await this.fetchImpl(input, { credentials: 'same-origin', ...init });
 		} catch (err) {
 			if (err instanceof TypeError) throw new AssistantNetworkError(err);
 			throw err;
