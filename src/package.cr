@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: BUSL-1.1
 # Copyright (c) 2026 Amplitude Solutions Ltd
 
-# Namespace root for marketplace packages (plan:
-# `doc/plans/marketplace-v1.md`).
+# Namespace root for marketplace packages (see
+# `doc/backend/packages.md`).
 #
 # A **package** is a versioned, signed unit an administrator installs
 # into a Facet instance in one action: one or more unchanged
