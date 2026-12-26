@@ -326,6 +326,37 @@ module Facet::Document
         end
       end
 
+      it "preserves arrays with interior nulls and object nulls on a scripted create (F10-M1)" do
+        # A Lua table cannot hold nil, so the raw round-trip would reshape
+        # `["a", null, "b"]` into `{"1" => "a", "3" => "b"}` and drop
+        # object null values. The script does not touch these fields, so the
+        # original request content must survive.
+        with_temp_doctype("gen") do |db, domain, doctype|
+          script = <<-LUA
+            local export = {}
+            function export.create(ctx)
+              ctx.root.slug = "kept"
+            end
+            return export
+          LUA
+          defn_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {
+            "name": {"type": "string", "required": true},
+            "slug": {"type": "string", "read_only": true},
+            "f_any": {"type": "any"},
+            "f_array": {"type": "array", "items": {"type": "string"}}
+          }, "script": #{script.to_json}})
+          create_doctype(Facet::Doctype::DoctypeDefinition.from_json(defn_schema))
+
+          body = %({"name": "S", "f_any": {"x": [1, null, "two"], "n": null}, "f_array": ["a", null, "b"]})
+          result = Create.call(db, domain, doctype, body, Facet::RBAC::AuthContext.system)
+          proj = expect_create_success(result).projection
+          proj.content["slug"].as_s.should eq("kept")
+          proj.content["f_any"]["x"].to_json.should eq(%([1,null,"two"]))
+          proj.content["f_any"]["n"].raw.should be_nil
+          proj.content["f_array"].to_json.should eq(%(["a",null,"b"]))
+        end
+      end
+
       it "enforces read_only fields and defaults" do
         # rejects read_only fields in user input
         with_temp_doctype("gen") do |db, domain, doctype|
