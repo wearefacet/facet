@@ -17,6 +17,7 @@
 	import Can from '$lib/components/primitives/surfaces/Can.svelte';
 	import AlertBanner from '$lib/components/primitives/content/AlertBanner.svelte';
 	import AccountCredentialActions from '$lib/components/features/admin/AccountCredentialActions.svelte';
+	import AccountDetail from '$lib/components/features/admin/AccountDetail.svelte';
 	import { documentDependencyKey, subscribeDocumentRefresh } from '$lib/documentSocket.svelte.js';
 	import BacklinksPanel from '$lib/components/features/document-view/BacklinksPanel.svelte';
 	import SidecarPanel from '$lib/components/features/document-view/SidecarPanel.svelte';
@@ -332,171 +333,190 @@
 	>
 </svelte:head>
 
-<QuickViewHost driver={data.driver} rootDef={def} rootParentDocId={qualifiedName}>
-	{#snippet trigger(api)}
-		<div class="doctype-show">
-			<DoctypeHeader
-				titleText={doc.meta.display_name ?? doc.meta.id}
-				color={def.color}
-				backHref={resolve('/[domain=notApi]/[doctype]', {
-					domain: encodeURIComponent(def.domain),
-					doctype: encodeURIComponent(def.doctype)
-				})}
-				backLabel={def.doctype}
-				version={doc.meta.version}
-				{qualifiedName}
-			>
-				{#snippet actions()}
-					<Button variant="ghost" size="sm" onclick={shareDoc} title={m.doc_copy_link_title()}>
-						{#snippet iconLeft()}
-							{#if shareCopied}
-								<Check size={14} strokeWidth={2} aria-hidden="true" />
-							{:else}
-								<Share2 size={14} strokeWidth={2} aria-hidden="true" />
-							{/if}
-						{/snippet}
-						{shareCopied ? m.common_copied() : m.doc_share()}
-					</Button>
-
-					<Button variant="ghost" size="sm" onclick={printDoc} title={m.doc_print_title()}>
-						{#snippet iconLeft()}
-							<Printer size={14} strokeWidth={2} aria-hidden="true" />
-						{/snippet}
-						{m.doc_print()}
-					</Button>
-
-					<Button href={historyHref} variant="ghost" size="sm">
-						{#snippet iconLeft()}
-							<HistoryIcon size={14} strokeWidth={2} aria-hidden="true" />
-						{/snippet}
-						{m.doc_history()}
-					</Button>
-
-					<Can doctype={qualifiedName} action="update">
-						<Button href={editHref} variant="primary" size="sm">
+{#if qualifiedName === 'iam.Account'}
+	<!-- Accounts render the bespoke operator surface (Identity, Credentials,
+	     Sessions, Activity) instead of the DVT show page. The same component
+	     is hosted by the Configure account route, so one account page serves
+	     both zones. -->
+	<AccountDetail
+		driver={data.driver}
+		{def}
+		{doc}
+		backHref={resolve('/[domain=notApi]/[doctype]', {
+			domain: encodeURIComponent(def.domain),
+			doctype: encodeURIComponent(def.doctype)
+		})}
+		{editHref}
+		onchanged={() => invalidateAll()}
+	/>
+{:else}
+	<QuickViewHost driver={data.driver} rootDef={def} rootParentDocId={qualifiedName}>
+		{#snippet trigger(api)}
+			<div class="doctype-show">
+				<DoctypeHeader
+					titleText={doc.meta.display_name ?? doc.meta.id}
+					color={def.color}
+					backHref={resolve('/[domain=notApi]/[doctype]', {
+						domain: encodeURIComponent(def.domain),
+						doctype: encodeURIComponent(def.doctype)
+					})}
+					backLabel={def.doctype}
+					version={doc.meta.version}
+					{qualifiedName}
+				>
+					{#snippet actions()}
+						<Button variant="ghost" size="sm" onclick={shareDoc} title={m.doc_copy_link_title()}>
 							{#snippet iconLeft()}
-								<Pencil size={14} strokeWidth={2} aria-hidden="true" />
+								{#if shareCopied}
+									<Check size={14} strokeWidth={2} aria-hidden="true" />
+								{:else}
+									<Share2 size={14} strokeWidth={2} aria-hidden="true" />
+								{/if}
 							{/snippet}
-							{m.common_edit()}
+							{shareCopied ? m.common_copied() : m.doc_share()}
 						</Button>
-					</Can>
 
-					{#if showActionsDropdown}
-						<Button variant="ghost" size="sm" caret menu={actionMenuItems}>{m.doc_actions()}</Button
-						>
-					{/if}
-				{/snippet}
-			</DoctypeHeader>
+						<Button variant="ghost" size="sm" onclick={printDoc} title={m.doc_print_title()}>
+							{#snippet iconLeft()}
+								<Printer size={14} strokeWidth={2} aria-hidden="true" />
+							{/snippet}
+							{m.doc_print()}
+						</Button>
 
-			{#if actionError && !argsDialogOpen}
-				<AlertBanner
-					message={actionError.message}
-					details={actionError.details}
-					dismissable
-					onDismiss={() => (actionError = null)}
-				/>
-			{/if}
+						<Button href={historyHref} variant="ghost" size="sm">
+							{#snippet iconLeft()}
+								<HistoryIcon size={14} strokeWidth={2} aria-hidden="true" />
+							{/snippet}
+							{m.doc_history()}
+						</Button>
 
-			<div class="show-body" class:with-sidecars={sidecarEntries.length > 0}>
-				<div class="show-content">
-					<!-- iam.Account credential bootstrap (invite, temporary password,
+						<Can doctype={qualifiedName} action="update">
+							<Button href={editHref} variant="primary" size="sm">
+								{#snippet iconLeft()}
+									<Pencil size={14} strokeWidth={2} aria-hidden="true" />
+								{/snippet}
+								{m.common_edit()}
+							</Button>
+						</Can>
+
+						{#if showActionsDropdown}
+							<Button variant="ghost" size="sm" caret menu={actionMenuItems}
+								>{m.doc_actions()}</Button
+							>
+						{/if}
+					{/snippet}
+				</DoctypeHeader>
+
+				{#if actionError && !argsDialogOpen}
+					<AlertBanner
+						message={actionError.message}
+						details={actionError.details}
+						dismissable
+						onDismiss={() => (actionError = null)}
+					/>
+				{/if}
+
+				<div class="show-body" class:with-sidecars={sidecarEntries.length > 0}>
+					<div class="show-content">
+						<!-- iam.Account credential bootstrap (invite, temporary password,
 					     MFA reset). Promoted above the document body so a freshly
 					     created account shows its pending invite first (QB-09). The
 					     panel self-hides when the active role holds none of the
 					     relevant permissions. Known compromise: a generic route names
 					     one doctype — promote to a registry or a DVT node type if a
 					     second doctype ever needs feature panels. -->
-					{#if qualifiedName === 'iam.Account'}
-						<div class="cred-rail">
-							<AccountCredentialActions
-								docId={doc.meta.id}
-								email={typeof doc.data.email === 'string' ? doc.data.email : null}
-								status={typeof doc.data.status === 'string' ? doc.data.status : 'active'}
-								serviceAccount={doc.data.service_account === true}
-								onchanged={refreshDocument}
-							/>
-						</div>
-					{/if}
+						{#if qualifiedName === 'iam.Account'}
+							<div class="cred-rail">
+								<AccountCredentialActions
+									docId={doc.meta.id}
+									email={typeof doc.data.email === 'string' ? doc.data.email : null}
+									status={typeof doc.data.status === 'string' ? doc.data.status : 'active'}
+									serviceAccount={doc.data.service_account === true}
+									onchanged={refreshDocument}
+								/>
+							</div>
+						{/if}
 
-					{#if view.template}
-						<DocumentViewTemplate
-							template={view.template}
-							document={doc}
-							driver={data.driver}
-							{def}
-							onreferenceclick={api.openReference}
-							{historyHref}
-						/>
-					{:else}
-						<!-- Fallback (no view template): one row per stored field, dispatched
+						{#if view.template}
+							<DocumentViewTemplate
+								template={view.template}
+								document={doc}
+								driver={data.driver}
+								{def}
+								onreferenceclick={api.openReference}
+								{historyHref}
+							/>
+						{:else}
+							<!-- Fallback (no view template): one row per stored field, dispatched
 						     through the shared typed-value renderer so money, period, and
 						     dateperiod values render instead of being dropped (B-102). The
 						     driver routes reference values through Capsule so they show the
 						     target's display name, not the raw id token (B-132). The fallback
 						     text covers the text-kind values — objects and arrays render as
 						     JSON, never as `[object Object]`. -->
-						<dl class="fallback-fields">
-							{#each Object.entries(doc.data) as [key, value] (key)}
-								{@const fd = fieldDefFor(def, key)}
-								<div class="fallback-field">
-									<!-- Declared title wins; humanize covers an undeclared key,
+							<dl class="fallback-fields">
+								{#each Object.entries(doc.data) as [key, value] (key)}
+									{@const fd = fieldDefFor(def, key)}
+									<div class="fallback-field">
+										<!-- Declared title wins; humanize covers an undeclared key,
 									     the same fallback the form labels use. -->
-									<dt>{fd?.title ?? humanize(key)}</dt>
-									<dd>
-										<DvtValue
-											{value}
-											fieldType={fd?.type ?? null}
-											fieldDef={fd}
-											fallback={value == null ? '' : resolveValue(`$${key}`, doc.data)}
-											driver={data.driver}
-											onreferenceclick={api.openReference}
-										/>
-									</dd>
-								</div>
-							{/each}
-						</dl>
+										<dt>{fd?.title ?? humanize(key)}</dt>
+										<dd>
+											<DvtValue
+												{value}
+												fieldType={fd?.type ?? null}
+												fieldDef={fd}
+												fallback={value == null ? '' : resolveValue(`$${key}`, doc.data)}
+												driver={data.driver}
+												onreferenceclick={api.openReference}
+											/>
+										</dd>
+									</div>
+								{/each}
+							</dl>
 
-						{#if fallbackChildRelations.length > 0}
-							<!-- Children collections (fallback show page): read-only sections
+							{#if fallbackChildRelations.length > 0}
+								<!-- Children collections (fallback show page): read-only sections
 							     fed by the same `DvtRelation` machinery the fallback form
 							     renders its editable rows with. When a view template exists,
 							     the template owns its own relation nodes. -->
-							{#each fallbackChildRelations as rel (rel.rel)}
-								<DvtRelation template={rel.node} document={doc} driver={data.driver} {def} />
-							{/each}
+								{#each fallbackChildRelations as rel (rel.rel)}
+									<DvtRelation template={rel.node} document={doc} driver={data.driver} {def} />
+								{/each}
+							{/if}
 						{/if}
-					{/if}
 
-					<!-- Backlinks — metadata, not a relation table: the section
+						<!-- Backlinks — metadata, not a relation table: the section
 					     self-hides when no live document references this one. -->
-					<BacklinksPanel
-						driver={data.driver}
-						domain={def.domain}
-						docType={def.doctype}
-						docId={doc.meta.id}
-					/>
+						<BacklinksPanel
+							driver={data.driver}
+							domain={def.domain}
+							docType={def.doctype}
+							docId={doc.meta.id}
+						/>
+					</div>
+
+					{#if sidecarEntries.length > 0}
+						<aside class="sidecar-rail">
+							<SidecarPanel driver={data.driver} {def} {doc} onReferenceClick={api.openReference} />
+						</aside>
+					{/if}
 				</div>
-
-				{#if sidecarEntries.length > 0}
-					<aside class="sidecar-rail">
-						<SidecarPanel driver={data.driver} {def} {doc} onReferenceClick={api.openReference} />
-					</aside>
-				{/if}
 			</div>
-		</div>
 
-		<!-- Args prompt for named actions with required arguments (B-111).
+			<!-- Args prompt for named actions with required arguments (B-111).
 		     Portalled to <body>; the menu item sets the action and opens it. -->
-		<ActionArgsDialog
-			bind:open={argsDialogOpen}
-			action={argsAction}
-			driver={data.driver}
-			domain={def.domain}
-			error={actionError}
-			onsubmit={submitActionArgs}
-		/>
-	{/snippet}
-</QuickViewHost>
+			<ActionArgsDialog
+				bind:open={argsDialogOpen}
+				action={argsAction}
+				driver={data.driver}
+				domain={def.domain}
+				error={actionError}
+				onsubmit={submitActionArgs}
+			/>
+		{/snippet}
+	</QuickViewHost>
+{/if}
 
 <style>
 	.doctype-show {
