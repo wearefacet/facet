@@ -17,6 +17,9 @@
 # fallbacks. `core.Comment` carries a `quickView` only: the peek drawer
 # shows the target and author first, then the body as read-only markdown
 # prose (a plain field row would flatten the markdown source).
+# `core.DocType` carries a `quickView` only: the peek drawer shows the
+# definition identity and a field-name + type list (a plain field row would
+# stringify the `fields` dictionary as JSON).
 #
 # `core.Currency` — system data: the `ticker` is the registry key, so the
 # form surfaces `active` / `favorite` / `digits` / `grouping` as the
@@ -727,6 +730,67 @@
         children:
         - type: field
           value: $description
+      - type: record-meta
+# ── core.DocType ─────────────────────────────────────────────────────────────
+#
+# The peek drawer for a doctype definition. The identity block names the
+# doctype and its domain and states where it sits in the aggregate tree
+# (`aggregate_root` vs `member_of`). The `fields` dictionary renders through a
+# `dict` node (field name + type) — a plain `$fields` field row would
+# stringify the whole dictionary as one JSON blob. `actions`, `children`,
+# `scopes`, `script`, and `sidecars` stay on the doctype editor page.
+- id: core.DocType.quickView
+  meta: { parent_id: core.DocType }
+  content:
+    parent_doctype: core.DocType
+    kind: quickView
+    template:
+      type: col
+      children:
+      - type: hr
+      - type: section
+        label: Identity
+        children:
+        - type: field
+          label: Doctype
+          value: $doctype
+        - type: field
+          label: Domain
+          value: $domain
+        - type: field
+          label: Label
+          value: $label
+        - type: field
+          label: Plural Label
+          value: $plural_label
+        - type: if
+          field: aggregate_root
+          children:
+          - type: field
+            label: Structure
+            value: Aggregate root
+          else:
+          - type: field
+            label: Member Of
+            value: $member_of
+      - type: section
+        label: Description
+        children:
+        - type: field
+          value: $description
+      - type: section
+        label: Fields
+        children:
+        - type: dict
+          field: fields
+          children:
+          - type: row
+            layout: auto 1fr
+            children:
+            - type: field
+              value: $key
+            - type: field
+              value: $value.type
       - type: record-meta
 # ── app.App ──────────────────────────────────────────────────────────────────
 #

@@ -43,6 +43,7 @@ private SEEDED_VIEW_MATRIX = {
   "core.Webhook"      => ["form", "quickView", "view"],
   "core.DomainEditor" => ["form", "quickView", "view"],
   "core.Domain"       => ["quickView", "view"],
+  "core.DocType"      => ["quickView"],
   "app.App"           => ["quickView", "view"],
   "app.Deployment"    => ["quickView", "view"],
   "iam.OIDCProvider"  => ["quickView", "view"],
