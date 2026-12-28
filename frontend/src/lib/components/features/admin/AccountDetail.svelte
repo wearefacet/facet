@@ -231,6 +231,7 @@
 					{email}
 					status={status ?? 'active'}
 					{serviceAccount}
+					showLabel={false}
 					{onchanged}
 				/>
 			</section>
