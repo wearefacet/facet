@@ -11,6 +11,7 @@
 	import { loadDoctypeView, loadDoctypeViews } from '$lib/doctype/loadDocumentView.js';
 	import { parseDoctypeDef } from '$lib/doctype/types.js';
 	import type { DoctypeDef } from '$lib/doctype/types.js';
+	import type { TemplateNode } from '$lib/template-types';
 	import { seedEditValues } from '$lib/doctype/formSeed.js';
 
 	// Regression-test driver: real fixture data, real crm.Company view
@@ -92,6 +93,20 @@
 			} satisfies DocumentMeta
 		};
 	}
+
+	/** Conditional form template: `end_date` shows only for a fixed-term contract. */
+	const conditionalTemplate: TemplateNode = {
+		type: 'col',
+		children: [
+			{ type: 'input-text', field: 'contract_type', label: 'Contract type' },
+			{
+				type: 'if',
+				field: 'contract_type',
+				value: 'fixed-term',
+				children: [{ type: 'input-text', field: 'end_date', label: 'End date' }]
+			}
+		]
+	};
 
 	/** A minimal doctype def carrying one `longtext` field. */
 	const longtextDef: DoctypeDef = {
@@ -949,6 +964,67 @@
 				document={accountDoc}
 				driver={accountDriver}
 				def={accountDef}
+			/>
+		</div>
+	{/snippet}
+</Story>
+
+<!-- Conditional form fields react while the user types: on a new document the
+		 saved content is empty, so the condition must read the live values bag. -->
+<Story
+	name="ConditionalFieldReactsWhileTyping"
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		expect(canvas.queryByLabelText('End date')).toBeNull();
+		const contractType = canvas.getByLabelText('Contract type');
+		await userEvent.type(contractType, 'fixed-term');
+		await expect(canvas.getByLabelText('End date')).toBeVisible();
+		await userEvent.clear(contractType);
+		await userEvent.type(contractType, 'permanent');
+		await waitFor(() => expect(canvas.queryByLabelText('End date')).toBeNull());
+	}}
+	args={{
+		template: conditionalTemplate,
+		document: doc({}),
+		values: { contract_type: '', end_date: '' }
+	}}
+>
+	{#snippet template(args)}
+		<div class="dvt-story-frame">
+			<DocumentViewTemplate
+				template={args.template}
+				document={args.document}
+				values={sessionBag(args.values)}
+			/>
+		</div>
+	{/snippet}
+</Story>
+
+<!-- In edit mode the live bag overrides the saved document — including an
+		 empty string when the user clears the condition field. -->
+<Story
+	name="ConditionalFieldLiveValuesOverrideSavedDocument"
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		await expect(canvas.getByLabelText('End date')).toBeVisible();
+		const contractType = canvas.getByLabelText('Contract type');
+		await userEvent.clear(contractType);
+		await waitFor(() => expect(canvas.queryByLabelText('End date')).toBeNull());
+		await userEvent.type(contractType, 'fixed-term');
+		await expect(canvas.getByLabelText('End date')).toBeVisible();
+	}}
+	args={{
+		template: conditionalTemplate,
+		document: doc({ contract_type: 'fixed-term', end_date: '' }),
+		values: { contract_type: 'fixed-term', end_date: '' }
+	}}
+>
+	{#snippet template(args)}
+		<div class="dvt-story-frame">
+			<DocumentViewTemplate
+				template={args.template}
+				document={args.document}
+				values={sessionBag(args.values)}
 			/>
 		</div>
 	{/snippet}

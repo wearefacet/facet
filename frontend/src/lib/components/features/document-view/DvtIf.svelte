@@ -43,7 +43,18 @@
 	} = $props();
 
 	const content = $derived(getDocContent(document));
-	const fieldValue = $derived(resolveRaw(template.field, content));
+	// Form mode: the values bag is the live source of truth, so a condition
+	// reacts as the user types without waiting for a save. Fall back to the
+	// saved document for fields the bag does not carry (read-only and
+	// replicated fields are stripped from it) and in display mode where no bag
+	// is passed.
+	const fieldValue = $derived.by(() => {
+		if (values) {
+			const live = resolveRaw(template.field, values);
+			if (live !== undefined) return live;
+		}
+		return resolveRaw(template.field, content);
+	});
 
 	const condition = $derived.by(() => {
 		const val = fieldValue;
