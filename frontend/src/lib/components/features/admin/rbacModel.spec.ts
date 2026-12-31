@@ -660,6 +660,7 @@ describe('actionsFor', () => {
 			'create',
 			'update',
 			'delete',
+			'manage_sessions',
 			'mfa_disable',
 			'provision_credentials'
 		]);
@@ -674,6 +675,7 @@ describe('actionsFor', () => {
 			'create',
 			'update',
 			'delete',
+			'manage_sessions',
 			'mfa_disable',
 			'provision_credentials'
 		]);

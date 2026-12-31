@@ -1,12 +1,13 @@
 # Access accounts page
 
 An admin surface at `/Configure/access/accounts` where an operator creates accounts,
-bootstraps their first credential, and reads each account's sign-in state. Accounts are
-ordinary `iam.Account` documents, so the page renders the standard document listing
-stack; the account-specific bootstrap actions live on the account show page (see
-[`backend/iam.md`](../backend/iam.md)).
+bootstraps their first credential, reads each account's sign-in state, and manages its
+sessions. Accounts are ordinary `iam.Account` documents, so the listing renders the
+standard document stack; opening an account lands on the bespoke account detail surface
+(see below), which replaces the DVT-only show page for accounts.
 
-**Route:** `/Configure/access/accounts`
+**Route:** `/Configure/access/accounts` (listing), `/Configure/access/accounts/{id}`
+(detail)
 
 **Source files:**
 
@@ -14,16 +15,24 @@ stack; the account-specific bootstrap actions live on the account show page (see
   (60s-TTL cached registry, shared with the live doctype routes)
 - `frontend/src/routes/Configure/access/accounts/+page.svelte` — the page: header,
   Live/Deleted toggle, tab-less `ListView`
+- `frontend/src/routes/Configure/access/accounts/[id]/{+page.ts,+page.svelte}` — the
+  account detail route (loads one account, renders `AccountDetail` in the Configure shell)
 - `frontend/src/lib/components/primitives/data/ListView.svelte` — the standard listing
   host (`showTabs={false}` here), with the shared filter toolbar, sorting, pagination,
   trash mode, and the QuickView peek
+- `frontend/src/lib/components/features/admin/AccountDetail.svelte` — the bespoke account
+  detail surface (four chapters)
 - `frontend/src/lib/components/features/admin/AccountCredentialActions.svelte` — the
-  credential action panel on the show page
+  credential action panel
+- `frontend/src/lib/components/features/admin/AccountSessions.svelte` +
+  `AccountSessionsSource.ts` — the operator session list and revoke
+- `frontend/src/lib/components/features/admin/AccountActivity.svelte` +
+  `accountActivity.ts` — the `iam.LoginEvent` activity timeline
 - `frontend/src/lib/components/features/admin/TemporaryPasswordPanel.svelte` —
   reveal-once password panel, reused by the action panel
 
-The page and the action panel have co-located `.stories.svelte` whose `play` functions
-assert the behaviour.
+The page, the detail surface, the session list, and the activity timeline have co-located
+`.stories.svelte` whose `play` functions assert the behaviour.
 
 ## Listing
 
@@ -40,8 +49,51 @@ Trash mode rides the `?deleted=` URL param (same pattern as the live doctype lis
 page): Deleted lists tombstones and renders a Restore action per row.
 
 Row click opens the QuickView peek, whose header links to the edit form and to the
-full show page. There is no per-row action column — the account-specific actions are
-on the show page.
+account detail page. There is no per-row action column — the account-specific actions
+are on the detail page. The peek's "open full page" link targets
+`/Configure/access/accounts/{id}` (through the `detailHref` prop `ListView` forwards to
+`QuickViewHost`), so opening an account keeps the Configure shell instead of swapping to
+the live app zone.
+
+## Account detail surface
+
+`AccountDetail.svelte` is the bespoke operator surface over one `iam.Account`. It is
+hosted by two routes: the Configure route `/Configure/access/accounts/{id}` (inside the
+Configure shell) and the live show route `/iam/Account/{id}` (the show route renders it
+in place of the DVT when the doctype is `iam.Account`). One component serves both zones,
+so there is a single account page.
+
+The surface is chaptered (a sticky `ChapterNav` rail, the role-page pattern):
+
+| Chapter | Content |
+|---|---|
+| Identity | The scalar and reference fields (email, name, organizational unit, status, service account, MFA, must-change-password, roles, default role) rendered through `DvtValue`, plus the federated identities |
+| Credentials | `AccountCredentialActions` (invite, temporary password, MFA reset) |
+| Sessions | `AccountSessions` — the account's browser and app sessions |
+| Activity | `AccountActivity` — the account's `iam.LoginEvent` rows, newest first |
+
+The header carries the account name, email, and a **last active** stat — the maximum
+`last_used` across the account's sessions, reported up by `AccountSessions` through its
+`onsessions` callback (one session fetch, not two). The Edit button opens the standard
+`DocumentForm` with `?from=` returning to the detail page.
+
+## Sessions (detail page)
+
+`AccountSessions` lists the account's browser and app sessions through
+`GET /Api/iam/accounts/:id/sessions` and revokes one (`DELETE …/:session_id`) or all
+(`DELETE …/sessions`). Each row shows the device (via `parseSessionDevice`), the IP, the
+app id (for app sessions), the role, the creation time, and the last-used time. The bulk
+action confirms first. The backend gates every call on `manage_sessions` on `iam.Account`
+plus the target-account ceiling; the component renders the list unconditionally and fails
+honestly on `403` when the active role lacks the grant (the "UI hints, backend decides"
+doctrine).
+
+## Activity (detail page)
+
+`AccountActivity` reads the account's `iam.LoginEvent` rows through the standard
+DataSource list route filtered on `account_id` (`listAccountActivity`), newest first,
+capped at 50 rows. Each row shows the event (humanized), the free-text details, and a
+relative time. No bespoke endpoint — `iam.LoginEvent` is an ordinary append-only doctype.
 
 ## Create and edit
 
@@ -54,17 +106,17 @@ submitted), while service accounts and JIT-provisioned OIDC accounts (which carr
 `federated_identities`) keep `active`. An explicit `suspended` / `disabled` status is
 honoured.
 
-A **created `iam.Account` always lands on its show page**, even when the form carries
+A **created `iam.Account` always lands on its detail page**, even when the form carries
 `?from=` (the listing's New button sets it). A new account has an unresolved bootstrap
-— the invite lives on the show page — so returning to the listing would hide the next
+— the invite lives on the detail page — so returning to the listing would hide the next
 step (QB-09). `DocumentForm.navigateAfterSave` skips `returnHref` for an
 `iam.Account` create.
 
-## Credential actions (show page)
+## Credential actions
 
-`AccountCredentialActions` renders at the **top** of `show-content` on
-`/iam/Account/{id}`, above the document view, so a freshly created account shows its
-pending invite first. It fetches the account's credential state once on mount
+`AccountCredentialActions` renders at the **top** of the Credentials chapter on the
+account detail page, so a freshly created account shows its pending invite first. It
+fetches the account's credential state once on mount
 (`GET /Api/iam/accounts/credential-states?id=…`), derives the action labels from it,
 and renders nothing when the active role holds no relevant permission.
 
@@ -80,7 +132,7 @@ is disabled with a live countdown until `resend_available_at` passes, so a reloa
 second tab cannot email twice. The backend stays the boundary — a racing second request
 gets `429` and shows the error banner, not a duplicate email.
 
-A successful action re-reads the credential state and calls `onchanged` (the show
+A successful action re-reads the credential state and calls `onchanged` (the host
 route refreshes the document via `invalidateAll`). The temporary password is held in
 memory only between the POST response and the panel close; on close the host clears
 the value, so a regenerate always needs a fresh confirm-and-generate round.

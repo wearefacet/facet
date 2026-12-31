@@ -408,6 +408,8 @@ enroll tokens live in `PwdChangeToken` and `EnrollToken`.
 | `.list_account_sessions(account_id)` | `Array(String)` | Device enumeration |
 | `.list_account_app_sessions(account_id, app)` | `Array(String)` | Session ids the account holds for one app |
 
+The operator session-administration routes (`/Api/iam/accounts/:id/sessions`) reuse `list_account_sessions`, `load`, and `delete` to list and revoke another account's sessions. They are gated on `manage_sessions` on `iam.Account` plus the target-account ceiling (`RoleAuthority.target_account_ceiling_denial`), and mirror the self-service routes (`/Api/iam/sessions`), which act on the caller's own account. Every revoke writes a `session_revoked` LoginEvent naming the operator.
+
 Whole-set revocation (`delete_app_sessions` and `delete_account_sessions`)
 first removes members whose primary key is absent, then walks the set and
 atomically deletes each processed session and its memberships. Session listing
@@ -721,6 +723,9 @@ All routes are under `/Api/iam`. State-changing requests require the `X-Requeste
 | `GET` | `/Api/iam/sessions` | (route inline) | List the caller's own sessions (browser + app); ids + metadata, no refresh tokens; plain browser session only |
 | `DELETE` | `/Api/iam/sessions/:session_id` | (route inline) | Revoke one own session (ownership-gated; idempotent — an unknown session id answers `200 {"ok": true, "revoked": false}`, a revoked own session `200 {"ok": true, "revoked": true}`; access tokens stay valid to their TTL); plain browser session only |
 | `DELETE` | `/Api/iam/apps/:app_id/sessions` | (route inline) | Revoke every app session of the caller for one app; plain browser session only |
+| `GET` | `/Api/iam/accounts/:id/sessions` | (route inline) | Operator read — the target account's browser and app sessions (RBAC: `manage_sessions`; plain browser session only; target account ceiling applies) |
+| `DELETE` | `/Api/iam/accounts/:id/sessions/:session_id` | (route inline) | Operator action — revoke one session of the target account (RBAC: `manage_sessions`; plain browser session only; target account ceiling applies); idempotent — an unknown id answers `200 {"ok": true, "revoked": false}`, a session belonging to another account answers a non-disclosing `404` |
+| `DELETE` | `/Api/iam/accounts/:id/sessions` | (route inline) | Operator action — revoke every session of the target account (RBAC: `manage_sessions`; plain browser session only; target account ceiling applies); the caller's own current session survives when the target is the caller |
 | `GET` | `/Api/iam/oidc/providers` | `OIDC::Providers.summaries` | Public — SSO button list for the login page; see [`oidc.md`](oidc.md) |
 
 **Last-admin MFA recovery.** An admin can lose both MFA factors: the authenticator (TOTP) and the backup codes. A login then cannot complete — the login holds at the MFA gate, and the challenge accepts only a TOTP code or a backup code. Password reset does not clear MFA. `facet seed:admin` refuses an existing account. Direct database surgery is not necessary. Recover with a second admin account:

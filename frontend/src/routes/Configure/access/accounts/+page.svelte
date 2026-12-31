@@ -4,12 +4,14 @@
 <script lang="ts">
 	import { Plus } from '@lucide/svelte';
 	import { page } from '$app/state';
+	import { resolve } from '$app/paths';
 
 	import PageHeader from '$lib/components/primitives/surfaces/PageHeader.svelte';
 	import Button from '$lib/components/primitives/actions/Button.svelte';
 	import Can from '$lib/components/primitives/surfaces/Can.svelte';
 	import ListView from '$lib/components/primitives/data/ListView.svelte';
 	import { setSearchParams } from '$lib/utils/searchParams.js';
+	import type { DoctypeDef } from '$lib/doctype/types.js';
 	import * as m from '$lib/paraglide/messages';
 
 	/**
@@ -34,6 +36,12 @@
 	// The create form returns here after saving (`?from=`), so a new account
 	// lands back in Configure instead of the app-domain show page.
 	const newHref = $derived(`/iam/Account/new?from=${encodeURIComponent(page.url.pathname)}`);
+
+	// The QuickView peek's "open full page" link targets the Configure account
+	// detail, so opening an account keeps the Configure shell (the live
+	// `/iam/Account/{id}` show page would swap the menu to the app zone).
+	const detailHref = (_def: DoctypeDef, id: string) =>
+		resolve('/Configure/access/accounts/[id]', { id });
 
 	// Trash mode — a listing mode, not a saved view: the toggle rides the
 	// `?deleted=` URL param (mirroring the live doctype listing page).
@@ -76,7 +84,7 @@
 		{/snippet}
 	</PageHeader>
 
-	<ListView {driver} doctype={def} {parentDocId} showTabs={false} {includeDeleted} />
+	<ListView {driver} doctype={def} {parentDocId} showTabs={false} {includeDeleted} {detailHref} />
 </div>
 
 <style>

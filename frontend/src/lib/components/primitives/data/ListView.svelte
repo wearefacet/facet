@@ -137,7 +137,15 @@
 		 */
 		persistKey = undefined,
 		/** Right-aligned action affordances rendered beside the table toolbar's filters. */
-		toolbarActions
+		toolbarActions,
+		/**
+		 * Override the QuickView peek's "open full page" target. When set, the
+		 * peek's external-link affordance and the Enter shortcut navigate to
+		 * `detailHref(def, id)` instead of the live `/{domain}/{doctype}/{id}`
+		 * show route — e.g. the accounts listing points at the Configure account
+		 * detail so opening an account keeps the Configure shell.
+		 */
+		detailHref = undefined
 	}: {
 		/**
 		 * Driver used to (a) fetch the `core.CollectionView` children of the
@@ -180,6 +188,8 @@
 		 * filters. Forwarded to the `Table` unchanged; the snippet receives the
 		 * table's current state (columns, compacted filters, sort). */
 		toolbarActions?: import('svelte').Snippet<[ToolbarActionsArgs<Record<string, unknown>>]>;
+		/** Override the QuickView peek's full-page target (see the prop doc). */
+		detailHref?: (def: DoctypeDef, id: string) => string;
 	} = $props();
 
 	/**
@@ -1022,7 +1032,7 @@
 	}
 </script>
 
-<QuickViewHost {driver} rootDef={doctype} rootParentDocId={parentDocId}>
+<QuickViewHost {driver} rootDef={doctype} rootParentDocId={parentDocId} {detailHref}>
 	{#snippet trigger(api)}
 		<div
 			class="listview"

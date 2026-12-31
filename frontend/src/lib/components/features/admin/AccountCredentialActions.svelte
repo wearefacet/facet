@@ -69,6 +69,8 @@
 		serviceAccount = false,
 		/** Credential-state reader — inject a stub in stories. */
 		fetchStates = fetchCredentialStates,
+		/** Render the panel's own label — off when the host chapter already names it. */
+		showLabel = true,
 		/** Called after a successful action so the host can refresh the document. */
 		onchanged
 	}: {
@@ -77,6 +79,7 @@
 		status?: string;
 		serviceAccount?: boolean;
 		fetchStates?: (ids: string[]) => Promise<Map<string, CredentialState>>;
+		showLabel?: boolean;
 		onchanged?: () => void | Promise<void>;
 	} = $props();
 
@@ -274,7 +277,9 @@
 
 {#if visible}
 	<section class="cred-panel">
-		<h2 class="cred-label">{m.admin_credentials_title()}</h2>
+		{#if showLabel}
+			<h2 class="cred-label">{m.admin_credentials_title()}</h2>
+		{/if}
 
 		{#if actionError}
 			<AlertBanner message={actionError} dismissable onDismiss={() => (actionError = undefined)} />

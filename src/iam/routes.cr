@@ -62,6 +62,7 @@ module Facet
         register_mfa_routes
         register_password_routes
         register_session_admin_routes
+        register_account_session_routes
       end
 
       # ── Login / challenge / refresh / logout ────────────────────────────
@@ -1334,6 +1335,26 @@ module Facet
         end
       end
 
+      # ── Operator session administration ────────────────────────────────
+      #
+      # Admin-scoped session inventory and revocation for a target account.
+      # Distinct from the self-service routes above (`/Api/iam/sessions`),
+      # which act on the caller's own account. Gate chain mirrors the other
+      # operator account routes: CSRF on the DELETEs, `manage_sessions` on
+      # `iam.Account`, a plain browser session, and the target-account
+      # authority ceiling.
+      private def self.register_account_session_routes : Nil
+        get "/Api/iam/accounts/:id/sessions" do |env|
+          handle_list_account_sessions(env)
+        end
+        delete "/Api/iam/accounts/:id/sessions" do |env|
+          handle_revoke_account_sessions(env)
+        end
+        delete "/Api/iam/accounts/:id/sessions/:session_id" do |env|
+          handle_revoke_account_session(env)
+        end
+      end
+
       # ── GET /Api/iam/sessions ────────────────────────────────────────
       #
       # Lists the caller's own sessions (browser + app). The
@@ -1342,23 +1363,7 @@ module Facet
       # metadata. AuthHandler-protected: 401 if no session.
       private def self.handle_list_sessions(env) : Nil
         account_id = Facet::HTTP::Helpers.require_browser_session_account(env) || return
-
-        sessions = Facet::IAM::RedisSession.list_account_sessions(account_id)
-        results = sessions.compact_map do |sid|
-          s = Facet::IAM::RedisSession.load(sid)
-          next nil unless s
-          {
-            session_id: sid,
-            created_at: s.created_at,
-            last_used:  s.last_used_at,
-            user_agent: s.user_agent,
-            ip:         s.ip,
-            app:        (s.app.empty? ? nil : s.app),
-            role:       s.active_role,
-          }
-        end
-
-        Facet::HTTP::Helpers.write_json(env, 200, {sessions: results})
+        Facet::HTTP::Helpers.write_json(env, 200, {sessions: account_session_dtos(account_id)})
       end
 
       # ── DELETE /Api/iam/sessions/:session_id ──────────────────────────
@@ -1457,7 +1462,142 @@ module Facet
         Facet::HTTP::Helpers.write_json(env, 200, {ok: true, revoked: session_ids.size})
       end
 
+      # ── GET /Api/iam/accounts/:id/sessions ────────────────────────────
+      #
+      # Operator read: the target account's browser and app sessions. Same
+      # DTO as the self-service listing (ids + metadata, no refresh tokens).
+      # Gate chain mirrors `credential-states` (minus the CSRF check — a GET
+      # carries no state change).
+      private def self.handle_list_account_sessions(env) : Nil
+        ac = authorize(env, "manage_sessions", "iam.Account") || return
+        Facet::HTTP::Helpers.require_browser_session_account(env) || return
+        account_id = Facet::HTTP::Helpers.require_path_param(env, "id") || return
+
+        denial = Database.with_db(:read_only) do |db|
+          Facet::RBAC::RoleAuthority.target_account_ceiling_denial(db, account_id, ac)
+        end
+        if denial
+          Facet::HTTP::Helpers.write_service_error(env, denial)
+          return
+        end
+
+        Facet::HTTP::Helpers.write_json(env, 200, {sessions: account_session_dtos(account_id)})
+      end
+
+      # ── DELETE /Api/iam/accounts/:id/sessions/:session_id ─────────────
+      #
+      # Operator action: revoke one session of the target account. The
+      # session must belong to the named account (a foreign id answers a
+      # non-disclosing 404). Idempotent — an unknown id answers
+      # `revoked: false`. State-changing — CSRF-protected.
+      private def self.handle_revoke_account_session(env) : Nil
+        return unless Facet::HTTP::Helpers.require_csrf(env, api_key_bypass: true)
+
+        ac = authorize(env, "manage_sessions", "iam.Account") || return
+        caller_id = Facet::HTTP::Helpers.require_browser_session_account(env) || return
+        account_id = Facet::HTTP::Helpers.require_path_param(env, "id") || return
+        target_id = Facet::HTTP::Helpers.require_path_param(env, "session_id") || return
+
+        denial = Database.with_db(:read_only) do |db|
+          Facet::RBAC::RoleAuthority.target_account_ceiling_denial(db, account_id, ac)
+        end
+        if denial
+          Facet::HTTP::Helpers.write_service_error(env, denial)
+          return
+        end
+
+        session = Facet::IAM::RedisSession.load(target_id)
+        if session.nil?
+          # Idempotent: deleting a non-existent session is still a success,
+          # but the body says so — `revoked: false` keeps a stale or mistyped
+          # id visible to the caller.
+          return Facet::HTTP::Helpers.write_json(env, 200, {ok: true, revoked: false})
+        end
+
+        target_session = session.as(Facet::IAM::RedisSession::Session)
+        unless target_session.account_id == account_id
+          # Non-disclosing 404 — the session does not belong to the named
+          # account.
+          return Facet::HTTP::Helpers.error_response(env, 404, "Session not found")
+        end
+
+        Facet::IAM::RedisSession.delete(target_id)
+        Database.with_db do |db|
+          Facet::IAM::Helpers.write_login_event(db, account_id, "session_revoked",
+            "Session=#{target_id} by=#{caller_id}")
+        end
+        Event::Publisher.flush
+
+        Facet::HTTP::Helpers.write_json(env, 200, {ok: true, revoked: true})
+      end
+
+      # ── DELETE /Api/iam/accounts/:id/sessions ─────────────────────────
+      #
+      # Operator action: revoke every session of the target account. When
+      # the target is the caller's own account, the session serving this
+      # request survives (a bulk revoke must not log the caller out
+      # mid-call). Each revoked session writes its own `session_revoked`
+      # event. State-changing — CSRF-protected.
+      private def self.handle_revoke_account_sessions(env) : Nil
+        return unless Facet::HTTP::Helpers.require_csrf(env, api_key_bypass: true)
+
+        ac = authorize(env, "manage_sessions", "iam.Account") || return
+        caller_id = Facet::HTTP::Helpers.require_browser_session_account(env) || return
+        account_id = Facet::HTTP::Helpers.require_path_param(env, "id") || return
+
+        denial = Database.with_db(:read_only) do |db|
+          Facet::RBAC::RoleAuthority.target_account_ceiling_denial(db, account_id, ac)
+        end
+        if denial
+          Facet::HTTP::Helpers.write_service_error(env, denial)
+          return
+        end
+
+        current_sid = account_id == caller_id ? extract_session_id(env) : nil
+
+        revoked = [] of String
+        Facet::IAM::RedisSession.list_account_sessions(account_id).each do |sid|
+          next if sid == current_sid
+          Facet::IAM::RedisSession.delete(sid)
+          revoked << sid
+        end
+
+        Database.with_db do |db|
+          revoked.each do |sid|
+            Facet::IAM::Helpers.write_login_event(db, account_id, "session_revoked",
+              "Session=#{sid} by=#{caller_id}")
+          end
+        end
+        Event::Publisher.flush
+
+        Facet::HTTP::Helpers.write_json(env, 200, {ok: true, revoked: revoked.size})
+      end
+
       # ── Private helpers ─────────────────────────────────────────────────
+
+      # Builds the JSON-ready session DTO shared by the self-service and
+      # operator session listings. No refresh tokens — ids and metadata only.
+      private def self.session_dto(sid : String, s : Facet::IAM::RedisSession::Session)
+        {
+          session_id: sid,
+          created_at: s.created_at,
+          last_used:  s.last_used_at,
+          user_agent: s.user_agent,
+          ip:         s.ip,
+          app:        (s.app.empty? ? nil : s.app),
+          role:       s.active_role,
+        }
+      end
+
+      # Enumerates an account's sessions as DTOs, skipping ids whose primary
+      # key expired between the set read and the load.
+      private def self.account_session_dtos(account_id : String)
+        Facet::IAM::RedisSession.list_account_sessions(account_id).compact_map do |sid|
+          s = Facet::IAM::RedisSession.load(sid)
+          next nil unless s
+          session_dto(sid, s)
+        end
+      end
 
       # Shared plumbing for state-changing IAM routes: reads the request body
       # and enforces the CSRF header (with the API-key-bearer bypass). Writes

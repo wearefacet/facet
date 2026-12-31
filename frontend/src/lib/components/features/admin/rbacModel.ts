@@ -361,6 +361,9 @@ export const ROUTE_GATED_ACTIONS: Record<string, Record<string, { description?: 
 		},
 		mfa_disable: {
 			description: "Disable an account's multi-factor authentication (admin recovery)."
+		},
+		manage_sessions: {
+			description: "List and revoke an account's active sessions (browser and app)."
 		}
 	}
 };
