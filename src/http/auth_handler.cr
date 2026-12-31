@@ -82,6 +82,10 @@ module Facet
           # Bearer) and redirects to the frontend login when it is missing —
           # a bare 401 here would dead-end the browser leg of the OAuth flow.
           "/OAuth/authorize" => true,
+          # RP-Initiated Logout reads the browser session itself, ends it, and
+          # redirects to a registered return address. An already-signed-out
+          # visit is idempotent; a bare 401 would dead-end the browser leg.
+          "/OAuth/logout" => true,
           # Client metadata for first-party CLI clients. The CLI holds no
           # session before it starts the PKCE flow — this lookup is how it
           # resolves its `client_id`. Active apps only.
@@ -116,6 +120,9 @@ module Facet
           # Same as the GET: the route reads the session itself and bounces
           # to the login page when it is missing.
           "/OAuth/authorize" => true,
+          # Same as the GET: RP-Initiated Logout reads the browser session
+          # itself and is idempotent for an already-signed-out visit.
+          "/OAuth/logout" => true,
         },
       }
 

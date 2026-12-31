@@ -5,6 +5,7 @@ require "json"
 require "kemal"
 require "http"
 require "../database"
+require "../event"
 require "../http/helpers"
 require "../http/body_limit"
 require "../iam/helpers"
@@ -12,6 +13,7 @@ require "../iam/jwt"
 require "./authorize"
 require "./client_info"
 require "./device_store"
+require "./logout"
 require "./dpop"
 require "./replay_cache"
 require "./token"
@@ -174,6 +176,23 @@ module Facet
             next Facet::HTTP::Helpers.write_json(env, 401, {error: "Authentication required"})
           end
           handle_device_deny(env, account_id.as(String))
+        end
+
+        # ── GET /OAuth/logout ──────────────────────────────────────────
+        #
+        # RP-Initiated Logout for the browser OAuth flow. A browser app that
+        # signs its user out sends the browser here with its `client_id` and
+        # a registered `post_logout_redirect_uri` (an app redirect URI). The
+        # route ends the Facet browser session, clears the session cookies,
+        # and redirects back to the app. The return address is guarded: an
+        # unknown app or an unregistered URI is answered with a protocol
+        # error, never a redirect. Public: the route reads the browser session
+        # itself and an already-signed-out visit is idempotent.
+        get "/OAuth/logout" do |env|
+          handle_logout(env)
+        end
+        post "/OAuth/logout" do |env|
+          handle_logout(env)
         end
 
         # ── GET /.well-known/oauth-authorization-server ────────────────
@@ -583,8 +602,11 @@ module Facet
         end
 
         ineligible = [] of Authorize::IneligibleRole
-        roles = Database.with_db(:read_only) do |db|
-          Authorize.usable_roles_for_app(db, account_id, app, ineligible)
+        roles = [] of Authorize::UsableRole
+        account : Authorize::AccountInfo? = nil
+        Database.with_db(:read_only) do |db|
+          roles = Authorize.usable_roles_for_app(db, account_id, app, ineligible)
+          account = Authorize.account_info_for(db, account_id)
         end
         expires_at = (Time.parse_rfc3339(record.created_at) + Device::DEVICE_CODE_TTL_S.seconds).to_rfc3339
 
@@ -595,6 +617,7 @@ module Facet
           "app"              => serialize_consent_app(app),
           "roles"            => serialize_consent_roles(roles),
           "ineligible_roles" => serialize_ineligible_roles(ineligible),
+          "account"          => serialize_consent_account(account),
           "state"            => nil,
           "requested_scope"  => nil,
           "requester_ip"     => record.requester_ip,
@@ -729,7 +752,51 @@ module Facet
           dpop_proof: dpop_proof, htu: htu, ip: ip, user_agent: user_agent)
       end
 
-      # ── Helpers ────────────────────────────────────────────────────────
+      # ── GET /OAuth/logout ─────────────────────────────────────────────
+      #
+      # Validates the registered return address, ends the browser session
+      # named by the browser-session token, clears the session cookies, and
+      # redirects to the return address (or the local login page when none was
+      # given). An invalid client or unregistered return address answers the
+      # RFC 6749 error body and never redirects.
+      private def self.handle_logout(env) : Nil
+        query = env.request.query_params
+        body = env.request.method == "GET" ? query : params_body(env)
+        pick = ->(name : String) { body[name]? || query[name]? }
+        client_id = pick.call("client_id")
+        return_uri = pick.call("post_logout_redirect_uri") ||
+                     pick.call("redirect_uri") || pick.call("return_to")
+        state = pick.call("state")
+
+        target = begin
+          Database.with_db(:read_only) do |db|
+            Logout.resolve_target(db, client_id, return_uri, state)
+          end
+        rescue ex : EndpointError
+          error_response(env, ex)
+          return
+        end
+
+        if session_id = current_session_id(env)
+          Database.with_db { |db| Facet::IAM::Logout.call(db, session_id) }
+        end
+        Event::Publisher.flush
+
+        clear_session_cookies(env)
+
+        location = target.try(&.redirect_uri) || "/Login"
+        env.response.status_code = 302
+        env.response.headers["Location"] = location
+        env.response.content_type = "text/plain"
+        env.response.print("Redirecting…")
+      end
+
+      # Clears the browser-session cookies. Mirrors the `POST /Api/iam/logout`
+      # route: an expired epoch clears both cookies on the Facet origin.
+      private def self.clear_session_cookies(env) : Nil
+        env.response.cookies << ::HTTP::Cookie.new("auth_token", "", path: "/", expires: Time.utc(2000, 1, 1))
+        env.response.cookies << ::HTTP::Cookie.new("refresh_token", "", path: "/", expires: Time.utc(2000, 1, 1))
+      end
 
       # Redirects an unauthenticated authorize request to the frontend login
       # page, embedding the original authorize URL (path + full query) as the
@@ -815,13 +882,21 @@ module Facet
       # the same reason. The `typ` default mirrors `AuthHandler`: a token with
       # no `typ` is a legacy browser-session token.
       private def self.current_account_id(env) : String?
-        token = IAM::Helpers.decode_jwt_claim(env, "sub")
-        return nil if token.nil? || token.empty?
+        browser_session_payload(env).try(&.["sub"]?.try(&.as_s?))
+      end
 
-        # Token integrity: a tampered `sub` must not yield a phantom account.
-        # Decode through `IAM::JWT.decode` (signature-pinned) and read `sub`
-        # from the verified payload. `Helpers.decode_jwt_claim(env, _)`
-        # parses without signature verification — fast but not safe.
+      # The Redis session id of the verified browser-session token, if any.
+      private def self.current_session_id(env) : String?
+        browser_session_payload(env).try(&.["sid"]?.try(&.as_s?))
+      end
+
+      # Verified browser-session claims. Only a human browser-session token
+      # may consent or sign out here: the token must be signed by Facet, carry
+      # `typ: "access"` (or the legacy absent default), and carry no `aud`. An
+      # app token (`typ: "app"`) or a preview token (`typ: "preview"`) is a
+      # machine credential, and an `aud` token is an MCP resource token — both
+      # are refused.
+      private def self.browser_session_payload(env) : Hash(String, JSON::Any)?
         bearer = bearer_token(env)
         return nil unless bearer
         decoded = IAM::JWT.decode(bearer, IAM::TokenEmitter.keys) rescue nil
@@ -832,7 +907,7 @@ module Facet
         return nil unless typ == IAM::JWT::ACCESS_TOKEN_TYP
         return nil if payload["aud"]?
 
-        payload["sub"]?.try(&.as_s?)
+        payload
       end
 
       # Pulls the raw access token from cookie or Authorization header —
@@ -948,11 +1023,23 @@ module Facet
         end
       end
 
+      # The public account summary shown on the consent surfaces. `nil` when
+      # the account vanished between session verification and screen render.
+      private def self.serialize_consent_account(account : Authorize::AccountInfo?)
+        return nil unless account
+        {
+          "id"           => account.id,
+          "email"        => account.email,
+          "display_name" => account.display_name,
+        }
+      end
+
       private def self.serialize_consent(screen : Authorize::ConsentScreen)
         {
           "app"              => serialize_consent_app(screen.app),
           "roles"            => serialize_consent_roles(screen.roles),
           "ineligible_roles" => serialize_ineligible_roles(screen.ineligible_roles),
+          "account"          => serialize_consent_account(screen.account),
           "state"            => screen.params.state,
           "requested_scope"  => screen.requested_scope,
         }
@@ -975,6 +1062,7 @@ module Facet
           "roles"           => roles,
           "pinned_role"     => screen.pinned_role,
           "redirect_origin" => screen.redirect_origin,
+          "account"         => serialize_consent_account(screen.account),
           "state"           => screen.params.state,
           "requested_scope" => screen.params.scope,
         }

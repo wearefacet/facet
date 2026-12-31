@@ -55,7 +55,9 @@
 		warning,
 		onconsent,
 		oncancel,
-		onretry
+		onretry,
+		onsignout,
+		onSignOut
 	}: {
 		product?: string;
 		consent?: ConsentScreen | null;
@@ -70,12 +72,29 @@
 		onconsent?: (choice: { role_id: string }) => void;
 		oncancel?: () => void;
 		onretry?: () => void;
+		/** Ends the signed-in Facet session ("Not you? Sign out"). */
+		onsignout?: () => void;
+		/** Alias of `onsignout` for callers using camelCase. */
+		onSignOut?: () => void;
 	} = $props();
 
 	// The roles come from whichever shape is active — the app screen or the
 	// MCP screen. Exactly one of `consent` / `mcp` is set by the route.
 	const roles = $derived(mcp?.roles ?? consent?.roles ?? []);
 	const hasMultipleRoles = $derived(roles.length > 1);
+
+	// The signed-in account named on the screen so the user can verify who is
+	// about to authorize the application (shared workstations, shared
+	// browsers). The label always includes the email for unambiguous identity.
+	const signedInAccount = $derived(consent?.account ?? mcp?.account ?? null);
+	const accountLabel = $derived(
+		signedInAccount
+			? signedInAccount.display_name && signedInAccount.display_name !== signedInAccount.email
+				? `${signedInAccount.display_name} (${signedInAccount.email})`
+				: signedInAccount.email
+			: ''
+	);
+	const signOutHandler = $derived(onsignout ?? onSignOut);
 
 	// Resolve which role should be selected given the current props:
 	// prefer an explicit preselection, otherwise auto-elect the single role
@@ -190,6 +209,19 @@
 	});
 </script>
 
+{#snippet accountRow()}
+	{#if accountLabel}
+		<div class="consent-account">
+			<span class="consent-account-text">{m.apps_signed_in_as({ account: accountLabel })}</span>
+			{#if signOutHandler}
+				<button type="button" class="consent-signout" onclick={() => signOutHandler?.()}>
+					{m.apps_not_you_sign_out()}
+				</button>
+			{/if}
+		</div>
+	{/if}
+{/snippet}
+
 <AuthShell maxWidth={hasMultipleRoles ? 520 : 460} gap={18} subMaxWidth={360}>
 	{#snippet icon()}
 		<ShieldQuestion size={22} />
@@ -234,6 +266,7 @@
 		</div>
 	{:else if (consent || mcp) && roles.length === 0}
 		<!-- No eligible role branch -->
+		{@render accountRow()}
 		<div class="consent-blocked" role="alert">
 			<span class="consent-blocked-mark" aria-hidden="true">
 				<ShieldAlert size={20} />
@@ -299,6 +332,7 @@
 		{/if}
 	{:else if (consent || mcp) && roles.length > 0}
 		<!-- Consent form -->
+		{@render accountRow()}
 		{#if warning}
 			<div class="consent-warning" role="note">
 				<TriangleAlert size={14} aria-hidden="true" />
@@ -546,6 +580,47 @@
 	}
 
 	/* ── Meta block (no-role / app identity) ─────────────────────────── */
+	.consent-account {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 12px;
+		padding: 9px 12px;
+		border: 1px solid var(--border);
+		border-radius: var(--r);
+		background: var(--sunken);
+		font-size: 12.5px;
+		color: var(--text-2);
+	}
+
+	.consent-account-text {
+		min-width: 0;
+		overflow-wrap: anywhere;
+	}
+
+	.consent-signout {
+		flex-shrink: 0;
+		border: none;
+		background: transparent;
+		padding: 0;
+		font: inherit;
+		font-weight: 600;
+		color: var(--accent-ink);
+		cursor: pointer;
+		text-decoration: underline;
+		text-underline-offset: 2px;
+	}
+
+	.consent-signout:hover {
+		text-decoration-thickness: 2px;
+	}
+
+	.consent-signout:focus-visible {
+		outline: 2px solid var(--accent-ink);
+		outline-offset: 2px;
+		border-radius: 4px;
+	}
+
 	.consent-meta {
 		display: flex;
 		flex-direction: column;

@@ -73,13 +73,22 @@ module Facet
         reason : String,
         missing_actions : Array(String)
 
+      # The signed-in account shown on the consent screen so the user can
+      # verify who is about to authorize the app (shared workstations, shared
+      # browsers).
+      record AccountInfo,
+        id : String,
+        email : String,
+        display_name : String
+
       # The metadata response for the consent screen.
       record ConsentScreen,
         app : App,
         roles : Array(UsableRole),
         params : Params,
         requested_scope : String?,
-        ineligible_roles : Array(IneligibleRole) = [] of IneligibleRole
+        ineligible_roles : Array(IneligibleRole) = [] of IneligibleRole,
+        account : AccountInfo? = nil
 
       # A Facet application registration as the authorize flow sees it.
       record App,
@@ -315,6 +324,7 @@ module Facet
         app = load_app(db, params)
         ineligible = [] of IneligibleRole
         usable = usable_roles_for_app(db, account_id, app, ineligible)
+        account = account_info_for(db, account_id)
 
         ConsentScreen.new(
           app: app,
@@ -322,6 +332,23 @@ module Facet
           params: params,
           requested_scope: params.scope,
           ineligible_roles: ineligible,
+          account: account,
+        )
+      end
+
+      # Public account summary for the consent surfaces. Returns nil when the
+      # account disappeared between the session check and the screen render.
+      def self.account_info_for(db : DB::Connection, account_id : String) : AccountInfo?
+        row = IAM::Helpers.find_account_by_id(db, account_id)
+        row.try { |r| account_info(r) }
+      end
+
+      # Builds the public account summary from an account row.
+      def self.account_info(row : IAM::Helpers::AccountRow) : AccountInfo
+        AccountInfo.new(
+          id: row[:id],
+          email: row[:email],
+          display_name: row[:display_name],
         )
       end
 
@@ -593,6 +620,7 @@ module Facet
           pinned_role: role,
           redirect_origin: redirect_origin,
           params: params,
+          account: account_info(account),
         )
       end
 
@@ -693,7 +721,8 @@ module Facet
         roles : Array(UsableRole),
         pinned_role : String?,
         redirect_origin : String,
-        params : Params
+        params : Params,
+        account : AccountInfo? = nil
 
       # Resolves every held role into a `UsableRole` without any app-scope
       # intersection — the role's own permission map is authoritative (the

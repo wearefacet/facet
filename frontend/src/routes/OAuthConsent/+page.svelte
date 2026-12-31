@@ -84,6 +84,28 @@
 	function handleCancel() {
 		goto(resolve('/'));
 	}
+
+	// "Not you? Sign out": end the Facet browser session, then return to the
+	// login page carrying the pending authorize request so the next account
+	// lands on this consent screen. Uses a full-page navigation because
+	// `/Login` and `/OAuth/authorize` are separate surfaces, and the fresh load
+	// re-runs the server hook with the cleared session cookies.
+	async function handleSignOut() {
+		try {
+			await apiFetch(
+				'/Api/iam/logout',
+				{
+					method: 'POST',
+					headers: { 'X-Requested-With': 'XMLHttpRequest' }
+				},
+				{ attemptRefresh: false, redirectOnFailure: false }
+			);
+		} catch {
+			/* Best effort: navigation to /Login still drops the local view. */
+		}
+		const target = authorizeQuery ? `/OAuth/authorize?${authorizeQuery}` : '/OAuth/authorize';
+		window.location.assign(`/Login?redirectTo=${encodeURIComponent(target)}`);
+	}
 </script>
 
 <svelte:head>
@@ -105,6 +127,7 @@
 	preselectedRoleId={data.mcp?.pinned_role ?? undefined}
 	onconsent={handleConsent}
 	oncancel={handleCancel}
+	onsignout={handleSignOut}
 	onretry={() =>
 		goto(resolve(authorizeQuery ? `/OAuthConsent?${authorizeQuery}` : '/OAuthConsent'), {
 			invalidateAll: true

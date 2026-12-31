@@ -16,6 +16,11 @@ import type { ConsentError, ConsentScreen, MCPScreen, UsableRole } from './oauth
 
 /** One role, single-domain effective scope — the simple happy path. */
 export const consentAcmePortal: ConsentScreen = {
+	account: {
+		id: '01J5K8Q3M2N7P9R0S1T2U3V4W7',
+		email: 'jane.doe@acme.example',
+		display_name: 'Jane Doe'
+	},
 	app: {
 		id: '01J5K8Q3M2N7P9R0S1T2U3V4W5',
 		client_id: '01J5K8Q3M2N7P9R0S1T2U3V4W6',

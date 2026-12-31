@@ -200,6 +200,8 @@
 	"apps_mcp_desc_role": "Un client MCP souhaite accéder à votre compte en tant que {role}.",
 	"apps_mcp_desc": "Un client MCP souhaite accéder à votre compte. Choisissez ci-dessous le rôle à utiliser.",
 	"apps_consent_sub": "{name} souhaite accéder à votre compte {product}.",
+	"apps_signed_in_as": "Connecté en tant que {account}",
+	"apps_not_you_sign_out": "Pas vous\u00a0? Se déconnecter",
 	"apps_error_sub": "Vous ne pouvez pas approuver cette demande. Consultez les détails ci-dessous.",
 	"apps_verifying_sub": "Vérification de cette demande d'autorisation…",
 	"apps_footer": "Les demandes sont émises via {product}.",

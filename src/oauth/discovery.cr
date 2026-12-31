@@ -30,6 +30,10 @@ module Facet
         # spec-compliant client stops at discovery (opencode: "does not
         # support dynamic client registration"). See `OAuth::Register`.
         h["registration_endpoint"] = JSON::Any.new("#{base}/OAuth/register")
+        # RP-Initiated Logout — the browser app signs the user out of Facet
+        # by redirecting here with its client_id and a registered
+        # post_logout_redirect_uri (see `OAuth::Logout`).
+        h["end_session_endpoint"] = JSON::Any.new("#{base}/OAuth/logout")
         h["response_types_supported"] = JSON::Any.new([JSON::Any.new("code")] of JSON::Any)
         h["grant_types_supported"] = JSON::Any.new([
           JSON::Any.new("authorization_code"),

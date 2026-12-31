@@ -69,9 +69,18 @@ export interface IneligibleRole {
 	missing_actions: string[];
 }
 
+/** The signed-in account shown on the consent screen. */
+export interface ConsentAccount {
+	id: string;
+	email: string;
+	display_name: string;
+}
+
 /** `GET /OAuth/authorize` — 200 consent payload. */
 export interface ConsentScreen {
 	app: ConsentApp;
+	/** The signed-in account — lets the user verify and switch account. */
+	account?: ConsentAccount | null;
 	/** Empty array means the user has no eligible role for this app. */
 	roles: UsableRole[];
 	/** The caller's own roles that were rejected, with the reason. */
@@ -93,6 +102,8 @@ export interface MCPScreen {
 	mcp: true;
 	/** The RFC 8707 resource identifier the token will be minted for. */
 	resource: string;
+	/** The signed-in account — lets the user verify and switch account. */
+	account?: ConsentAccount | null;
 	/** Every role the user holds, each with its live effective scope. */
 	roles: UsableRole[];
 	/** When the request pins a role (the `:role_slug` from the MCP URL), its id. */
@@ -115,6 +126,8 @@ export interface MCPScreen {
  */
 export interface DeviceLookup {
 	app: ConsentApp;
+	/** The signed-in account — lets the user verify and switch account. */
+	account?: ConsentAccount | null;
 	roles: UsableRole[];
 	/** The caller's own roles that were rejected, with the reason. */
 	ineligible_roles: IneligibleRole[];
