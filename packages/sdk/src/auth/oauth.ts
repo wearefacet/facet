@@ -30,10 +30,25 @@ export interface OAuthBrowserOptions {
 	flow?: FlowStore;
 	/** Replacement fetch; tests inject one. */
 	fetchImpl?: typeof fetch;
-	/** Replacement navigation for `signIn`. Default: a top-level `location.assign`. */
+	/** Replacement navigation for `signIn` and `signOut`. Default: a top-level `location.assign`. */
 	navigate?: (url: string) => void;
 	/** Replacement wait for the `slow_down` back-off; tests inject one. */
 	waitMs?: (ms: number) => Promise<void>;
+	/**
+	 * The registered return address used by `signOut()`. It must match one of
+	 * the app's registered redirect URIs. Default: `redirectUri`.
+	 */
+	postLogoutRedirectUri?: string;
+}
+
+/** Options for `signOut()`. */
+export interface SignOutOptions {
+	/** Overrides the registered return address for this call. */
+	postLogoutRedirectUri?: string;
+	/** Alias of `postLogoutRedirectUri`. */
+	returnTo?: string;
+	/** Opaque value echoed on the return address as `state`. */
+	state?: string;
 }
 
 /** The browser OAuth helper: a `TokenProvider` plus the sign-in flow. */
@@ -42,6 +57,13 @@ export interface OAuthProvider extends TokenProvider {
 	signIn(): Promise<void>;
 	/** Consumes the redirect back from the consent screen. */
 	handleCallback(url: string | URL): Promise<void>;
+	/**
+	 * Ends the app session, clears the stored tokens, and redirects the
+	 * browser to the Facet sign-out endpoint so the Facet browser session
+	 * also ends. The endpoint returns the browser to the registered return
+	 * address (or `postLogoutRedirectUri` passed here).
+	 */
+	signOut(options?: SignOutOptions | string): Promise<void>;
 }
 
 interface TokenEndpointResult {
@@ -232,6 +254,50 @@ export function oauthBrowser(options: OAuthBrowserOptions): OAuthProvider {
 		navigate(url.toString());
 	};
 
+	/** Revokes the app session best-effort. The redirect still clears the
+	 * Facet browser session even when this call fails. */
+	const endAppSession = async (access: string): Promise<void> => {
+		try {
+			await fetchImpl(new URL('/Api/iam/logout', base()), {
+				method: 'POST',
+				headers: {
+					authorization: `Bearer ${access}`,
+					'X-Requested-With': 'XMLHttpRequest'
+				}
+			});
+		} catch {
+			// Best effort — the redirect is the supported browser-sign-out path.
+		}
+	};
+
+	const signOut = async (signOutOptions?: SignOutOptions | string): Promise<void> => {
+		const opts: SignOutOptions =
+			typeof signOutOptions === 'string'
+				? { postLogoutRedirectUri: signOutOptions }
+				: (signOutOptions ?? {});
+		const currentAccess = accessToken ?? storage.read()?.accessToken ?? null;
+		accessToken = null;
+		refreshToken = null;
+		storage.clear();
+		flowStore.clear();
+		if (currentAccess !== null) {
+			await endAppSession(currentAccess);
+		}
+		const cid = await resolveClientId();
+		const returnTo =
+			opts.postLogoutRedirectUri ??
+			opts.returnTo ??
+			options.postLogoutRedirectUri ??
+			options.redirectUri;
+		const url = new URL('/OAuth/logout', base());
+		url.searchParams.set('client_id', cid);
+		url.searchParams.set('post_logout_redirect_uri', returnTo);
+		if (opts.state !== undefined && opts.state !== '') {
+			url.searchParams.set('state', opts.state);
+		}
+		navigate(url.toString());
+	};
+
 	const handleCallback = async (url: string | URL): Promise<void> => {
 		let parsed: URL;
 		try {
@@ -281,7 +347,8 @@ export function oauthBrowser(options: OAuthBrowserOptions): OAuthProvider {
 		getToken,
 		refreshOn401: () => ensureFreshToken(),
 		signIn,
-		handleCallback
+		handleCallback,
+		signOut
 	};
 }
 
@@ -323,7 +390,9 @@ const defaultWaitMs = (ms: number): Promise<void> =>
 
 function defaultNavigate(url: string): void {
 	if (typeof window === 'undefined') {
-		throw new UsageError('signIn() needs a browser. Pass navigate for a non-browser runtime.');
+		throw new UsageError(
+			'signIn() and signOut() need a browser. Pass navigate for a non-browser runtime.'
+		);
 	}
 	window.location.assign(url);
 }

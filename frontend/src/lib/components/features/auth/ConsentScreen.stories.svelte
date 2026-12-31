@@ -45,6 +45,25 @@
 	{/snippet}
 </Story>
 
+<Story
+	name="AccountSignOut"
+	args={{ onsignout: fn() }}
+	play={async ({ canvasElement, args }) => {
+		const canvas = within(canvasElement);
+		// The signed-in account is named so the user can verify who is consenting.
+		await expect(canvas.getByText(/Signed in as/)).toBeVisible();
+		await expect(canvas.getByText(/jane\.doe@acme\.example/)).toBeVisible();
+		// "Not you? Sign out" ends the Facet browser session.
+		const signOut = canvas.getByRole('button', { name: m.apps_not_you_sign_out() });
+		await userEvent.click(signOut);
+		await expect(args.onsignout).toHaveBeenCalled();
+	}}
+>
+	{#snippet template(args)}
+		<ConsentScreen consent={consentAcmePortal} onsignout={args.onsignout} />
+	{/snippet}
+</Story>
+
 <Story name="MultipleRoles" args={{ preselectedRoleId: multipleRolesDefaultPick }}>
 	{#snippet template(args)}
 		<ConsentScreen

@@ -351,6 +351,68 @@ describe('refresh on 401', () => {
 	});
 });
 
+describe('signOut', () => {
+	it('revokes the app session, clears stored tokens, and redirects to the Facet sign-out endpoint', async () => {
+		const paths: string[] = [];
+		const fetchImpl = vi.fn(async (url: URL | string, init?: RequestInit) => {
+			const u = typeof url === 'string' ? new URL(url) : url;
+			paths.push(u.pathname);
+			if (u.pathname === '/Api/iam/logout') {
+				expect((init?.headers as Record<string, string>)['authorization']).toBe('Bearer at_1');
+				return jsonResponse(200, { ok: true });
+			}
+			return jsonResponse(200, { slug: 'my-app', client_id: 'cid_1', client_type: 'public' });
+		});
+		const navigated: string[] = [];
+		const tokens = memoryTokenStorage();
+		tokens.write({ accessToken: 'at_1', refreshToken: 'rt_1' });
+		const { provider, flow } = makeProvider(fetchImpl, {
+			tokens,
+			navigate: (url) => {
+				navigated.push(url);
+			}
+		});
+		flow.write({ state: 'st_1', verifier: 'ver_1' });
+
+		await provider.signOut({ state: 'bye' });
+
+		expect(paths).toContain('/Api/iam/logout');
+		expect(tokens.read()).toBeNull();
+		expect(flow.read()).toBeNull();
+		expect(await provider.getToken()).toBeNull();
+		expect(navigated).toHaveLength(1);
+		const url = new URL(navigated[0] ?? '');
+		expect(url.origin + url.pathname).toBe(`${BASE}/OAuth/logout`);
+		expect(url.searchParams.get('client_id')).toBe('cid_1');
+		expect(url.searchParams.get('post_logout_redirect_uri')).toBe(REDIRECT);
+		expect(url.searchParams.get('state')).toBe('bye');
+	});
+
+	it('honours a per-call or constructor post-logout return address', async () => {
+		const fetchImpl = vi.fn(async () => jsonResponse(200, { slug: 'my-app', client_id: 'cid_1' }));
+		const navigated: string[] = [];
+		const { provider } = makeProvider(fetchImpl, {
+			postLogoutRedirectUri: 'https://app.example.com/signed-out',
+			navigate: (url) => {
+				navigated.push(url);
+			}
+		});
+
+		await provider.signOut();
+		expect(new URL(navigated[0] ?? '').searchParams.get('post_logout_redirect_uri')).toBe(
+			'https://app.example.com/signed-out'
+		);
+
+		await provider.signOut({ postLogoutRedirectUri: 'https://app.example.com/other' });
+		expect(new URL(navigated[1] ?? '').searchParams.get('post_logout_redirect_uri')).toBe(
+			'https://app.example.com/other'
+		);
+		// No stored access token: no app-session revocation call is made; the
+		// client id resolves once and is cached for the second call.
+		expect(fetchImpl).toHaveBeenCalledTimes(1);
+	});
+});
+
 describe('getToken', () => {
 	// The lazy restore path refreshes, and the refresh resolves the bound
 	// client id first — the mock must answer the client-info lookup.

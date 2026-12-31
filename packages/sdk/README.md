@@ -39,9 +39,14 @@ await auth.signIn(); // navigates to the consent screen; the consent screen elec
 // On the redirect route:
 await auth.handleCallback(location.href);
 
+// Signing out:
+await auth.signOut(); // clears the app tokens and the Facet browser session
+
 // The provider attaches the access token and refreshes once on a 401.
 // The refresh token rides localStorage; the access token stays in memory.
 ```
+
+`signOut()` clears the stored tokens, revokes the app session, and redirects the browser to `/OAuth/logout`, which ends the Facet browser session and returns to the registered `redirectUri` (or `postLogoutRedirectUri` set on the factory or passed to `signOut()`). The return address must match one of the app's registered redirect URIs.
 
 A failed refresh raises `AuthError` with a re-login hint. Concurrent 401s share one refresh call; a `429 slow_down` answer waits the server floor and retries once.
 
