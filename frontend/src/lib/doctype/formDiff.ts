@@ -261,6 +261,54 @@ function isBlankForCreate(coerced: unknown): boolean {
 }
 
 /**
+ * Collect the field keys a form template renders as inputs.
+ *
+ * Walk the template tree recursively. Any node whose `type` starts with
+ * `input` and whose `field` is a string adds its `field` key. Every other
+ * node is a container and is walked through its object and array values.
+ */
+export function templateInputFields(template: unknown): Set<string> {
+	const keys = new Set<string>();
+	const walk = (node: unknown): void => {
+		if (Array.isArray(node)) {
+			for (const item of node) walk(item);
+			return;
+		}
+		if (!node || typeof node !== 'object') return;
+		const record = node as Record<string, unknown>;
+		if (
+			typeof record.type === 'string' &&
+			record.type.startsWith('input') &&
+			typeof record.field === 'string'
+		) {
+			keys.add(record.field);
+		}
+		for (const value of Object.values(record)) walk(value);
+	};
+	walk(template);
+	return keys;
+}
+
+/**
+ * Keep only the values whose key is in `allowedKeys`.
+ *
+ * The create bag seeds every editable field of the definition. The form must
+ * send only the fields it renders: a protected field the form does not show
+ * (e.g. `iam.Account.mfa_enabled`) must stay out of the create payload.
+ */
+export function filterFormValues(
+	values: Record<string, unknown>,
+	allowedKeys: ReadonlySet<string> | Iterable<string>
+): Record<string, unknown> {
+	const allowed = allowedKeys instanceof Set ? allowedKeys : new Set(allowedKeys);
+	const out: Record<string, unknown> = {};
+	for (const [key, value] of Object.entries(values)) {
+		if (allowed.has(key)) out[key] = value;
+	}
+	return out;
+}
+
+/**
  * Build the create body for a new document from the form values bag.
  *
  * Unlike {@link buildFormPatch}, blank values are **omitted** (not sent as

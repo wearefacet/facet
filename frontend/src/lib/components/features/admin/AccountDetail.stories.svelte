@@ -10,6 +10,8 @@
 	import type { DocumentResponse } from '$lib/datasource/types.js';
 	import type { AccountSession } from '../settings/SessionsSource.js';
 	import type { ActivityEvent } from './accountActivity.js';
+	import type { ApiKeyRecord, CreateApiKeyInput } from '$lib/iam/apiKeys.js';
+	import type { CreatedAccountApiKey } from '$lib/iam/accountApiKeys.js';
 
 	const { Story } = defineMeta({
 		title: 'Components/Features/Admin/AccountDetail',
@@ -96,14 +98,65 @@
 		{ id: 'e1', event: 'login', details: 'MFA challenge passed', createdAt: iso(2 * HOUR) }
 	];
 
+	const serviceAccountDoc: DocumentResponse<Record<string, unknown>> = {
+		data: {
+			email: 'billing-sync@service.local',
+			name: 'billing-sync',
+			status: 'active',
+			organizational_unit: '/engineering/',
+			service_account: true,
+			mfa_enabled: false,
+			must_change_pw: false,
+			roles: ['iam.Roles.editor'],
+			default_role: 'iam.Roles.editor',
+			federated_identities: []
+		},
+		meta: {
+			id: '01JSVCACCOUNT0000000000000A',
+			mid: 'm2',
+			domain: 'iam',
+			doc_type: 'Account',
+			version: 1,
+			schema_version: 1,
+			display_name: 'billing-sync',
+			created_at: iso(10 * DAY),
+			updated_at: iso(2 * HOUR)
+		}
+	};
+
+	const serviceAccountKeys: ApiKeyRecord[] = [
+		{
+			id: 'key-deploy',
+			name: 'Deploy key',
+			display_prefix: 'fct_de9pl0',
+			role_id: 'iam.Roles.editor',
+			created_at: iso(5 * DAY),
+			expires_at: null,
+			last_used_at: iso(3 * HOUR),
+			revoked_at: null
+		}
+	];
+
 	const driver = new MockDataDriver();
-	void driver.domain('iam').doctype('Roles', [{ id: 'iam.Roles.admin', name: 'admin' }]);
+	void driver.domain('iam').doctype('Roles', [
+		{ id: 'iam.Roles.admin', name: 'admin' },
+		{ id: 'iam.Roles.viewer', name: 'viewer' },
+		{ id: 'iam.Roles.editor', name: 'editor' }
+	]);
 
 	const sources = {
 		listSessions: async (_accountId: string) => sessions,
 		revokeSession: async (_accountId: string, _id: string) => {},
 		revokeAllSessions: async (_accountId: string) => 0,
-		listEvents: async (_driver: DataDriver, _accountId: string) => events
+		listEvents: async (_driver: DataDriver, _accountId: string) => events,
+		listAccountKeys: async (_accountId: string) => serviceAccountKeys,
+		createAccountKey: async (
+			_accountId: string,
+			_input: CreateApiKeyInput
+		): Promise<CreatedAccountApiKey> => {
+			throw new Error('not expected in this story');
+		},
+		revokeAccountKey: async (_accountId: string, _keyId: string) => true
 	};
 </script>
 
@@ -138,6 +191,47 @@
 				revokeSession={args.revokeSession}
 				revokeAllSessions={args.revokeAllSessions}
 				listEvents={args.listEvents}
+				listAccountKeys={args.listAccountKeys}
+				createAccountKey={args.createAccountKey}
+				revokeAccountKey={args.revokeAccountKey}
+			/>
+		</div>
+	{/snippet}
+</Story>
+
+<Story
+	name="ServiceAccountShowsApiKeysPanel"
+	args={{ ...sources }}
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		await waitFor(() =>
+			expect(canvas.getByRole('heading', { name: 'Account: billing-sync' })).toBeVisible()
+		);
+		await expect(canvas.getByRole('heading', { name: 'Credentials' })).toBeVisible();
+		await expect(canvas.getByText('API keys for this machine identity.')).toBeVisible();
+		await waitFor(() => expect(canvas.getByText('Deploy key')).toBeVisible());
+		await expect(canvas.getByText('fct_de9pl0…')).toBeVisible();
+		// Service accounts never get invite or password actions.
+		await expect(canvas.queryByRole('button', { name: /Send invite|Resend invite/i })).toBeNull();
+		await expect(
+			canvas.queryByRole('button', { name: /Generate password|Regenerate password/i })
+		).toBeNull();
+	}}
+>
+	{#snippet template(args)}
+		<div style="background: var(--ground); min-height: 600px;">
+			<AccountDetail
+				{driver}
+				{def}
+				doc={serviceAccountDoc}
+				backHref="/Configure/access/accounts"
+				listSessions={args.listSessions}
+				revokeSession={args.revokeSession}
+				revokeAllSessions={args.revokeAllSessions}
+				listEvents={args.listEvents}
+				listAccountKeys={args.listAccountKeys}
+				createAccountKey={args.createAccountKey}
+				revokeAccountKey={args.revokeAccountKey}
 			/>
 		</div>
 	{/snippet}

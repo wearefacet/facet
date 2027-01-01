@@ -49,6 +49,9 @@ module Facet
       SPEC_PATH       = "/Api/openapi.json"
       OPENAPI_VERSION = "3.0.3"
 
+      # IAM paths in the v1 scope that carry no namespace prefix.
+      IN_SCOPE_IAM_EXACT_PATHS = Set{"/Api/iam/me", "/Api/iam/service-accounts"}
+
       # One HTTP operation on one path template. `method` is the Kemal method
       # (upcase; QUERY twins live in `PathSpec#query`, not here). `forbidden`
       # overrides the default 403 response text when the route has write-plane
@@ -261,6 +264,39 @@ module Facet
               [200, 401, 403, 422],
               description: "Operator action: emails a single-use invite link; a second invite replaces the pending one. `422` for unknown or service accounts.",
               body: "Empty body.",
+            ),
+          ],
+        ),
+        PathSpec.new(
+          "/Api/iam/service-accounts", "IAM",
+          [
+            Op.new("POST", "Create a standalone service account",
+              [201, 401, 403, 422],
+              description: "Operator action: creates an `iam.Account` with `service_account: true`, `status: active`, and the given roles. The account cannot sign in; an operator manages its API keys from the account page. The email is generated as `svc.<slug>@service.facet.invalid` and can never receive mail. `403` — the caller lacks `create` on `iam.Account`, is not a plain browser session, or assigns a role above its level. `422` — missing or blank name, missing or invalid roles, or an unknown role.",
+              body: "`{ \"name\": \"…\", \"roles\": [\"iam.Roles.…\"] }` — a display name and one or more unique qualified role references.",
+            ),
+          ],
+        ),
+        PathSpec.new(
+          "/Api/iam/accounts/:id/keys", "IAM",
+          [
+            Op.new("GET", "List a service account's API keys",
+              [200, 401, 403, 404, 422],
+              description: "Operator read: lists the keys of a service account, newest first. Never exposes the secret — only the display prefix identifies a key. `403` — the caller lacks `read` on `iam.Account`, is not a plain browser session, or the target account's role ceiling exceeds the caller level. `404` — unknown account. `422` — the target account is not a service account (human accounts manage their own keys on their API keys page).",
+            ),
+            Op.new("POST", "Issue an API key for a service account",
+              [201, 401, 403, 404, 422],
+              description: "Operator action: issues a key pinned to one role of the service account. No auto-revoke — a service account may hold several active keys. When `role` is omitted the account's `default_role` is used, or its only role. `403` — the caller lacks `provision_credentials` on `iam.Account`, is not a plain browser session, the target account's ceiling exceeds the caller level, or the pinned role's permissions are not implied by the caller's active role. `404` — unknown account. `422` — the target is not an active service account, the target is the service account of a live app (use `POST /Api/app/:id/api-key`), the role is not assigned or lacks the `api` connectivity channel, or the name or expiry is invalid. Returns `{id, key, display_prefix, expires_at, role_id}`; `key` is the raw token, shown once.",
+              body: "`{ \"name\": \"…\", \"role\": \"iam.Roles.…\", \"expires_at\": \"…\" }` — `name` required; `role` optional; `expires_at` optional UTC RFC-3339 in the future.",
+            ),
+          ],
+        ),
+        PathSpec.new(
+          "/Api/iam/accounts/:id/keys/:key_id", "IAM",
+          [
+            Op.new("DELETE", "Revoke one API key of a service account",
+              [200, 401, 403, 404, 422],
+              description: "Operator action: soft-revokes one key of a service account and returns `{revoked: bool}`. Idempotent: a repeated delete answers `revoked: false`. `403` — the caller lacks `provision_credentials` on `iam.Account`, is not a plain browser session, or the target account's ceiling exceeds the caller level. `404` — unknown account, or a key id that does not belong to the account. `422` — the target account is not a service account.",
             ),
           ],
         ),
@@ -633,9 +669,9 @@ module Facet
         return true if path.starts_with?("/Api/iam/accounts")
         return true if path.starts_with?("/Api/iam/apps")
         return true if path.starts_with?("/Api/iam/RoleTemplate")
+        return true if IN_SCOPE_IAM_EXACT_PATHS.includes?(path)
         return true if path.starts_with?("/Api/secrets")
         return true if path.starts_with?("/Api/Artifacts")
-        return true if path == "/Api/iam/me"
         return true if path == "/Api/Indexes"
         return true if path == "/Api/SystemSettings"
         return true if path == "/Api/SystemSettings/mail/test"

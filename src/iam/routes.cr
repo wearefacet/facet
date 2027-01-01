@@ -19,6 +19,7 @@ require "../util/client_ip"
 require "../util/time_helper"
 require "./policy"
 require "./credential_revocation"
+require "./service_accounts"
 require "./oidc/providers"
 
 module Facet
@@ -49,6 +50,11 @@ module Facet
       # again. Matches the enroll-token TTL (`EnrollToken::ENROLL_TTL`).
       MFA_FRESH_SESSION_WINDOW_S = 300
 
+      # The refusal for a service account on the self-service key routes:
+      # a leaked key must not mint new keys, and there is no password-change
+      # flow to bulk-revoke a service account's keys.
+      SERVICE_ACCOUNT_SELF_SERVICE_REFUSAL = "Service accounts cannot manage their own API keys — an operator manages them from the account page"
+
       # Registers all IAM routes on the Kemal router. Grouped by concern —
       # one private method per group, each holding only the route
       # declarations. Each route block calls one `handle_*` method that
@@ -58,6 +64,7 @@ module Facet
         register_profile_routes
         register_api_key_routes
         register_account_admin_routes
+        register_service_account_routes
         register_role_template_routes
         register_mfa_routes
         register_password_routes
@@ -640,6 +647,7 @@ module Facet
       private def self.handle_create_key(env) : Nil
         body = guard(env) || return
         account_id = require_key_creation_account(env) || return
+        return if refuse_service_account_self_service(env, account_id)
         caller_role = caller_stored_role_id(env) || return
         parsed = Facet::HTTP::Helpers.parse_json_object(env, body) || return
 
@@ -667,32 +675,46 @@ module Facet
       # `ApiKey.name_error` / `ApiKey.expiry_error` so the CLI surface
       # (`keys:create`) refuses exactly the same values.
       private def self.validate_key_params(env, parsed : Hash(String, JSON::Any)) : NamedTuple(name: String, role: String, expires_at: String?)?
-        name = require_field(env, parsed, "name") || return nil
+        name = validate_key_name(env, parsed) || return nil
         role = require_field(env, parsed, "role") || return nil
+        expiry = validate_optional_expiry(env, parsed)
+        return nil unless expiry[:valid]
 
+        {name: name, role: role, expires_at: expiry[:value]}
+      end
+
+      # Validates the required `name` of a key create body. Writes the 422
+      # error and returns `nil` on failure.
+      private def self.validate_key_name(env, parsed : Hash(String, JSON::Any)) : String?
+        name = require_field(env, parsed, "name") || return nil
         if message = Facet::IAM::ApiKey.name_error(name)
           Facet::HTTP::Helpers.error_response(env, 422, message)
           return nil
         end
+        name
+      end
 
-        # Optional expiry — normalized to UTC RFC-3339 per the project time
-        # rule. Past dates are rejected.
-        expires_at = nil
-        if raw_expires = parsed["expires_at"]?.try(&.as_s?)
-          normalized = Facet::Util::TimeHelper.to_utc_rfc3339(raw_expires)
-          if normalized.nil?
-            Facet::HTTP::Helpers.error_response(env, 422,
-              "'expires_at' is not a valid ISO-8601 datetime")
-            return nil
-          end
-          if message = Facet::IAM::ApiKey.expiry_error(normalized)
-            Facet::HTTP::Helpers.error_response(env, 422, message)
-            return nil
-          end
-          expires_at = normalized
+      # Validates the optional `expires_at` of a key create body: normalized
+      # to UTC RFC-3339 and checked as a future datetime. Writes the 422 error
+      # and returns `valid: false` on failure.
+      private def self.validate_optional_expiry(
+        env,
+        parsed : Hash(String, JSON::Any),
+      ) : NamedTuple(valid: Bool, value: String?)
+        raw_expires = parsed["expires_at"]?.try(&.as_s?)
+        return {valid: true, value: nil} if raw_expires.nil?
+
+        normalized = Facet::Util::TimeHelper.to_utc_rfc3339(raw_expires)
+        if normalized.nil?
+          Facet::HTTP::Helpers.error_response(env, 422,
+            "'expires_at' is not a valid ISO-8601 datetime")
+          return {valid: false, value: nil}
         end
-
-        {name: name, role: role, expires_at: expires_at}
+        if message = Facet::IAM::ApiKey.expiry_error(normalized)
+          Facet::HTTP::Helpers.error_response(env, 422, message)
+          return {valid: false, value: nil}
+        end
+        {valid: true, value: normalized}
       end
 
       # Creates the key through the shared service (`ApiKey.issue`), which
@@ -712,6 +734,7 @@ module Facet
       # display prefix identifies a key.
       private def self.handle_list_keys(env) : Nil
         account_id = require_account_id(env) || return
+        return if refuse_service_account_self_service(env, account_id)
 
         keys = Database.with_db(:read_only) do |db|
           Facet::IAM::ApiKey.list(db, account_id)
@@ -741,6 +764,7 @@ module Facet
         return unless Facet::HTTP::Helpers.require_csrf(env, api_key_bypass: true)
 
         account_id = require_account_id(env) || return
+        return if refuse_service_account_self_service(env, account_id)
         key_id = Facet::HTTP::Helpers.require_path_param(env, "key_id") || return
 
         result = Database.with_db do |db|
@@ -765,6 +789,218 @@ module Facet
         end
 
         Facet::HTTP::Helpers.write_json(env, 200, {ok: true})
+      end
+
+      # ── Service accounts and their operator-managed keys ──────────────
+
+      private def self.register_service_account_routes : Nil
+        post "/Api/iam/service-accounts" do |env|
+          handle_create_service_account(env)
+        end
+        get "/Api/iam/accounts/:id/keys" do |env|
+          handle_list_account_keys(env)
+        end
+        post "/Api/iam/accounts/:id/keys" do |env|
+          handle_create_account_key(env)
+        end
+        delete "/Api/iam/accounts/:id/keys/:key_id" do |env|
+          handle_delete_account_key(env)
+        end
+      end
+
+      # ── POST /Api/iam/service-accounts ───────────────────────────────
+      #
+      # Operator action: create a standalone service account. The caller
+      # assigns qualified role references; the account authority check
+      # refuses any role above the caller level. Gate chain mirrors
+      # `handle_invite`.
+      private def self.handle_create_service_account(env) : Nil
+        return unless Facet::HTTP::Helpers.require_csrf(env, api_key_bypass: true)
+
+        ac = authorize(env, "create", "iam.Account") || return
+        Facet::HTTP::Helpers.require_browser_session_account(env) || return
+        body = Facet::HTTP::Helpers.require_body(env) || return
+        parsed = Facet::HTTP::Helpers.parse_json_object(env, body) || return
+
+        name = parsed["name"]?.try(&.as_s?)
+        if name.nil? || name.strip.empty?
+          return Facet::HTTP::Helpers.error_response(env, 422, "Missing or blank 'name' field")
+        end
+
+        roles = parse_service_account_roles(env, parsed) || return
+
+        result = Database.with_db do |db|
+          Facet::IAM::ServiceAccounts.create(db, name.strip, roles, ac)
+        end
+        Event::Publisher.flush
+
+        if result.is_a?(Facet::ServiceError)
+          Facet::HTTP::Helpers.write_service_error(env, result)
+          return
+        end
+
+        Facet::HTTP::Helpers.write_json(env, 201, {
+          id:           result.id,
+          email:        result.email,
+          name:         result.name,
+          roles:        result.roles,
+          default_role: result.default_role,
+        })
+      end
+
+      # Parses the `roles` array of the service-account create body: a
+      # non-empty array of unique non-empty strings.
+      private def self.parse_service_account_roles(
+        env,
+        parsed : Hash(String, JSON::Any),
+      ) : Array(String)?
+        raw = parsed["roles"]?
+        if raw.nil?
+          Facet::HTTP::Helpers.error_response(env, 422, "Missing 'roles' field")
+          return nil
+        end
+        entries = raw.as_a?
+        if entries.nil?
+          Facet::HTTP::Helpers.error_response(env, 422, "'roles' must be an array of role references")
+          return nil
+        end
+        if entries.empty?
+          Facet::HTTP::Helpers.error_response(env, 422, "'roles' must not be empty")
+          return nil
+        end
+        roles = [] of String
+        entries.each do |entry|
+          ref = entry.as_s?
+          if ref.nil? || ref.strip.empty?
+            Facet::HTTP::Helpers.error_response(env, 422, "'roles' entries must be non-empty strings")
+            return nil
+          end
+          roles << ref
+        end
+        if roles.uniq.size != roles.size
+          Facet::HTTP::Helpers.error_response(env, 422, "'roles' must not contain duplicate entries")
+          return nil
+        end
+        roles
+      end
+
+      # ── GET /Api/iam/accounts/:id/keys ────────────────────────────────
+      #
+      # Operator read: list one service account's keys. Never exposes the
+      # secret — only the display prefix identifies a key. A human account
+      # answers 422 (self-service only); a target above the caller ceiling
+      # answers 403.
+      private def self.handle_list_account_keys(env) : Nil
+        ac = authorize(env, "read", "iam.Account") || return
+        Facet::HTTP::Helpers.require_browser_session_account(env) || return
+        account_id = Facet::HTTP::Helpers.require_path_param(env, "id") || return
+
+        result = Database.with_db(:read_only) do |db|
+          target = Facet::IAM::ServiceAccounts.validate_key_target(db, account_id, ac)
+          if target.is_a?(Facet::ServiceError)
+            target
+          else
+            Facet::IAM::ApiKey.list(db, account_id)
+          end
+        end
+
+        if result.is_a?(Facet::ServiceError)
+          Facet::HTTP::Helpers.write_service_error(env, result)
+          return
+        end
+
+        Facet::HTTP::Helpers.write_json(env, 200, result.map do |row|
+          {
+            id:             row.id,
+            name:           row.name,
+            display_prefix: row.display_prefix,
+            role_id:        row.role_id,
+            created_at:     row.created_at.to_rfc3339,
+            expires_at:     row.expires_at.try(&.to_rfc3339),
+            last_used_at:   row.last_used_at.try(&.to_rfc3339),
+            revoked_at:     row.revoked_at.try(&.to_rfc3339),
+          }
+        end)
+      end
+
+      # ── POST /Api/iam/accounts/:id/keys ───────────────────────────────
+      #
+      # Operator action: issue an API key for a service account. No
+      # auto-revoke: a standalone service account may hold several active
+      # keys. The raw key is returned exactly once.
+      private def self.handle_create_account_key(env) : Nil
+        return unless Facet::HTTP::Helpers.require_csrf(env, api_key_bypass: true)
+
+        ac = authorize(env, "provision_credentials", "iam.Account") || return
+        Facet::HTTP::Helpers.require_browser_session_account(env) || return
+        account_id = Facet::HTTP::Helpers.require_path_param(env, "id") || return
+        body = Facet::HTTP::Helpers.require_body(env) || return
+        parsed = Facet::HTTP::Helpers.parse_json_object(env, body) || return
+
+        name = validate_key_name(env, parsed) || return
+        expiry = validate_optional_expiry(env, parsed)
+        return unless expiry[:valid]
+        expires_at = expiry[:value]
+
+        role_ref = parsed["role"]?.try(&.as_s?).try(&.strip)
+        role_ref = nil if role_ref.try(&.empty?)
+
+        result = Database.with_db do |db|
+          Facet::IAM::ServiceAccounts.issue_key_for_account(
+            db, account_id, name, role_ref, expires_at, ac)
+        end
+        Event::Publisher.flush
+
+        if result.is_a?(Facet::ServiceError)
+          Facet::HTTP::Helpers.write_service_error(env, result)
+          return
+        end
+
+        Facet::HTTP::Helpers.write_json(env, 201, {
+          id:             result.id,
+          key:            result.key,
+          display_prefix: result.display_prefix,
+          expires_at:     result.expires_at,
+          role_id:        result.role_id,
+        })
+      end
+
+      # ── DELETE /Api/iam/accounts/:id/keys/:key_id ─────────────────────
+      #
+      # Operator action: revoke one key of a service account. Idempotent:
+      # a repeated delete answers `revoked: false`. Ownership-gated: a key
+      # of another account or an unknown key is a non-disclosing 404.
+      private def self.handle_delete_account_key(env) : Nil
+        return unless Facet::HTTP::Helpers.require_csrf(env, api_key_bypass: true)
+
+        ac = authorize(env, "provision_credentials", "iam.Account") || return
+        Facet::HTTP::Helpers.require_browser_session_account(env) || return
+        account_id = Facet::HTTP::Helpers.require_path_param(env, "id") || return
+        key_id = Facet::HTTP::Helpers.require_path_param(env, "key_id") || return
+
+        result = Database.with_db do |db|
+          target = Facet::IAM::ServiceAccounts.validate_key_target(db, account_id, ac)
+          if target.is_a?(Facet::ServiceError)
+            target
+          elsif row = Facet::IAM::ApiKey.find_owned(db, account_id, key_id)
+            revoked_now = Facet::IAM::ApiKey.revoke(db, account_id, key_id)
+            if revoked_now
+              Facet::IAM::Helpers.write_login_event(db, account_id, "api_key_revoked",
+                "Name=#{row.name} Key=#{row.id} By=#{ac.account_id}")
+            end
+            {revoked: revoked_now}
+          else
+            Facet::ServiceError.new(404, "Not found")
+          end
+        end
+        Event::Publisher.flush
+
+        if result.is_a?(Facet::ServiceError)
+          Facet::HTTP::Helpers.write_service_error(env, result)
+          return
+        end
+
+        Facet::HTTP::Helpers.write_json(env, 200, {revoked: result[:revoked]})
       end
 
       # ── Operator account administration ────────────────────────────────
@@ -1597,6 +1833,18 @@ module Facet
           next nil unless s
           session_dto(sid, s)
         end
+      end
+
+      # Refuses a service-account caller on the self-service key routes.
+      # Writes the 403 refusal and returns true when the caller's account is
+      # a service account.
+      private def self.refuse_service_account_self_service(env, account_id : String) : Bool
+        service = Database.with_db(:read_only) do |db|
+          Facet::IAM::Helpers.find_account_by_id(db, account_id).try(&.[:service_account]) == true
+        end
+        return false unless service
+        Facet::HTTP::Helpers.error_response(env, 403, SERVICE_ACCOUNT_SELF_SERVICE_REFUSAL)
+        true
       end
 
       # Shared plumbing for state-changing IAM routes: reads the request body

@@ -6,18 +6,18 @@ The machine-readable API surface: `GET /Api/openapi.json` serves an OpenAPI 3.0.
 
 ## What v1 covers — and what it does not
 
-The document is a **declarative slice**: paths, methods, summaries, and status codes are hand-maintained in `OpenAPI::DECLARATIONS` (`src/http/openapi.cr`); request and response **shapes stay in `doc/backend/*.md`** — the OpenAPI descriptions point at them rather than carrying full JSON Schemas. Coverage: **33 path templates carrying 37 standard operations**, plus **7 `x-query` twins** (the RFC 10008 QUERY method has no OpenAPI 3.0 operation key — see [below](#the-gate)), for **44 operation objects** in total. The counts are read from `doc/api/openapi.json` (the generated artifact), which is the source of truth; this prose restates them.
+The document is a **declarative slice**: paths, methods, summaries, and status codes are hand-maintained in `OpenAPI::DECLARATIONS` (`src/http/openapi.cr`); request and response **shapes stay in `doc/backend/*.md`** — the OpenAPI descriptions point at them rather than carrying full JSON Schemas. Coverage: **36 path templates carrying 41 standard operations**, plus **7 `x-query` twins** (the RFC 10008 QUERY method has no OpenAPI 3.0 operation key — see [below](#the-gate)), for **48 operation objects** in total. The counts are read from `doc/api/openapi.json` (the generated artifact), which is the source of truth; this prose restates them.
 
 | Family | Paths |
 | --- | --- |
 | Documents | `GET|POST /Api/{domain}/{doctype}` (+ QUERY twin), `GET|PATCH|DELETE /Api/{domain}/{doctype}/{id}` |
 | Audit | history (`GET` + QUERY twin, parent and child), rollback (parent, child, global), restore, global list (`GET` + QUERY twin) |
-| IAM | `GET /Api/iam/me`, `GET /Api/iam/apps`, `GET /Api/iam/apps/{slug}/discovery`, `GET /Api/iam/accounts/credential-states`, `POST /Api/iam/accounts/{id}/temporary-password`, `POST /Api/iam/accounts/{id}/invite`, `GET|DELETE /Api/iam/accounts/{id}/sessions`, `DELETE /Api/iam/accounts/{id}/sessions/{session_id}` |
+| IAM | `GET /Api/iam/me`, `GET /Api/iam/apps`, `GET /Api/iam/apps/{slug}/discovery`, `POST /Api/iam/service-accounts`, `GET /Api/iam/accounts/credential-states`, `POST /Api/iam/accounts/{id}/temporary-password`, `POST /Api/iam/accounts/{id}/invite`, `GET|POST /Api/iam/accounts/{id}/keys`, `DELETE /Api/iam/accounts/{id}/keys/{key_id}`, `GET|DELETE /Api/iam/accounts/{id}/sessions`, `DELETE /Api/iam/accounts/{id}/sessions/{session_id}` |
 | Secrets | `POST /Api/secrets/stage` |
 | Import/Export | `POST /Api/{domain}/{doctype}/export`, `POST /Api/{domain}/{doctype}/export_view`, `POST /Api/{domain}/{doctype}/import`, `GET /Api/{domain}/{doctype}/import_export/{job_id}`, `GET /Api/{domain}/{doctype}/import_export/{job_id}/download` |
 | Platform | `GET|QUERY /Api/Indexes`, `GET|QUERY /Api/Artifacts`, `DELETE /Api/Artifacts/{id}`, `GET /Api/Artifacts/{id}/grants`, `GET /Api/Artifacts/{id}/references`, `GET /Api/SystemSettings`, `POST /Api/SystemSettings/mail/test` |
 
-Roles are `iam.Roles` documents — they ride the document CRUD routes; there are no dedicated role-management paths, and the spec says so in `info.description`. Nested-children routes (the REST catch-all), actions, search, settings, notifications, webhooks, app sessions and API keys, and the portable-domain import/export are **out of scope**. Three surfaces stay out by decision, stated in the module header and in `info.description`:
+Roles are `iam.Roles` documents — they ride the document CRUD routes; there are no dedicated role-management paths, and the spec says so in `info.description`. Nested-children routes (the REST catch-all), actions, search, settings, notifications, webhooks, app sessions and app-owned API keys, the self-service API key surface (`/Api/iam/keys`), and the portable-domain import/export are **out of scope**. Three surfaces stay out by decision, stated in the module header and in `info.description`:
 
 - **MCP** (`/Api/_mcp/...`) is not an API surface — it is the agent data plane (see [`mcp.md`](mcp.md)).
 - **OAuth** (`/OAuth/...`) is outside the declarative slice.

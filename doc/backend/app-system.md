@@ -473,6 +473,8 @@ There is no parallel key subsystem: no new table, no new token format, no second
 
 App-scoped credentials (an app token or an app-owned API key) cannot use the self-service `/Api/iam/keys` routes and answer `403` there. A self-service key row has no `app_id`, so it would receive the full role instead of the caller's app-grant intersection and escape the app grant. Key management stays a plain-account surface (browser session or self-service key).
 
+**Standalone service accounts.** An operator also creates service accounts that belong to no app — `POST /Api/iam/service-accounts` (see [`iam.md`](iam.md) → `Facet::IAM::ServiceAccounts`). The operator key routes under `/Api/iam/accounts/:id/keys` refuse an app-linked service account with `422`: an app's service account gets its key only through `POST /Api/app/:id/api-key`. The app rules are unchanged: the app service account holds exactly one role (`service_role_id`, pinned in `roles` and `default_role`) and the app holds one active key at a time.
+
 ### Provisioning (`App::ServiceAccounts`)
 
 `ServiceAccounts.ensure(db, app_id, slug, display_name, role_id)` is idempotent: it returns the linked `service_account_id` when live, otherwise it provisions the account (email `svc.<slug>@apps.facet.invalid` — `.invalid` can never receive mail, which is the point) and writes the `service_account_id` back-link on the app document, all in the caller's transaction. Created with the system principal, the same precedent as OIDC JIT provisioning — the operator's authorization happened at the route, and no role grants `iam.Account` creation on behalf of an app.

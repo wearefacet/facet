@@ -2,7 +2,8 @@
 <!-- Copyright (c) 2026 Amplitude Solutions Ltd -->
 
 <script lang="ts">
-	import { Plus } from '@lucide/svelte';
+	import { Plus, KeyRound } from '@lucide/svelte';
+	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
 
@@ -10,6 +11,7 @@
 	import Button from '$lib/components/primitives/actions/Button.svelte';
 	import Can from '$lib/components/primitives/surfaces/Can.svelte';
 	import ListView from '$lib/components/primitives/data/ListView.svelte';
+	import NewServiceAccountDialog from '$lib/components/features/admin/NewServiceAccountDialog.svelte';
 	import { setSearchParams } from '$lib/utils/searchParams.js';
 	import type { DoctypeDef } from '$lib/doctype/types.js';
 	import * as m from '$lib/paraglide/messages';
@@ -50,6 +52,12 @@
 	function setTrashMode(on: boolean): void {
 		setSearchParams({ deleted: on ? 'true' : null });
 	}
+
+	let serviceAccountOpen = $state(false);
+
+	function handleServiceAccountCreated(id: string): void {
+		void goto(resolve('/Configure/access/accounts/[id]', { id }));
+	}
 </script>
 
 <svelte:head>
@@ -80,12 +88,20 @@
 					{/snippet}
 					{m.configure_accounts_new_button()}
 				</Button>
+				<Button variant="secondary" size="sm" onclick={() => (serviceAccountOpen = true)}>
+					{#snippet iconLeft()}
+						<KeyRound size={14} strokeWidth={2} aria-hidden="true" />
+					{/snippet}
+					{m.configure_accounts_new_service_account_button()}
+				</Button>
 			</Can>
 		{/snippet}
 	</PageHeader>
 
 	<ListView {driver} doctype={def} {parentDocId} showTabs={false} {includeDeleted} {detailHref} />
 </div>
+
+<NewServiceAccountDialog bind:open={serviceAccountOpen} oncreated={handleServiceAccountCreated} />
 
 <style>
 	.page {

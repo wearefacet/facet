@@ -227,6 +227,53 @@ describe "IAM::ApiKey" do
         Facet::IAM::ApiKey.verify(db, created.key).should_not be_nil
       end
     end
+
+    it "gates service accounts and account status, and records the operator on the audit event" do
+      # Self-service and CLI surfaces refuse a service account by default.
+      with_db do |db|
+        seed_login_event_doctype(db)
+        service_id = create_service_account(db, "svc-issue@example.com")
+
+        result = Facet::IAM::ApiKey.issue(db, service_id, "iam.Roles.admin", "nope")
+        error = expect_service_error(result, 422)
+        error.message.should contain("operator-managed")
+
+        count = db.query_one("SELECT count(*) FROM api_keys WHERE account_id = $1", service_id, as: Int64)
+        count.should eq(0)
+      end
+
+      reset_spec_state
+
+      # A non-active account answers 422 before any role check.
+      with_db do |db|
+        seed_login_event_doctype(db)
+        account_id = create_test_account(db, email: "inactive-issue@example.com", status: "suspended")
+
+        result = Facet::IAM::ApiKey.issue(db, account_id, "iam.Roles.admin", "paused")
+        error = expect_service_error(result, 422)
+        error.message.should eq("Account is suspended")
+      end
+
+      reset_spec_state
+
+      # The operator flag allows an active service account and stamps By=.
+      with_db do |db|
+        seed_login_event_doctype(db)
+        service_id = create_service_account(db, "svc-allowed@example.com")
+
+        result = Facet::IAM::ApiKey.issue(db, service_id, "iam.Roles.admin", "op-key",
+          allow_service_account: true, issued_by: "operator-123")
+        created = result.as(Facet::IAM::ApiKey::Created)
+        created.key.starts_with?(PREFIX).should be_true
+
+        detail = db.query_one(
+          "SELECT content->>'details' FROM projections WHERE domain = 'iam' AND doc_type = 'LoginEvent' " \
+          "AND content->>'event' = 'api_key_created' AND deleted_at IS NULL ORDER BY id DESC LIMIT 1",
+          as: String?)
+        detail.to_s.should contain("Source=http")
+        detail.to_s.should contain("By=operator-123")
+      end
+    end
   end
 
   describe "service-account login gate", tags: ["db", "redis"] do

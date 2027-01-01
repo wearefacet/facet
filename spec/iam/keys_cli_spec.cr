@@ -267,5 +267,22 @@ describe Facet::IAM::KeysCLI, tags: "db" do
         code.should eq(1)
       end
     end
+
+    it "refuses a service account and names the operator key route" do
+      with_db do |db|
+        service_id = create_service_account(db, "svc-cli@example.com")
+
+        code = 0
+        output = capture_stdout do
+          code = Facet::IAM::KeysCLI.create_key(["svc-cli@example.com", "--role", "admin"])
+        end
+        code.should eq(1)
+        output.should contain("operator-managed")
+        output.should contain("POST /Api/iam/accounts/:id/keys")
+
+        count = db.query_one("SELECT count(*) FROM api_keys WHERE account_id = $1", service_id, as: Int64)
+        count.should eq(0)
+      end
+    end
   end
 end

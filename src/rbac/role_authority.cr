@@ -10,6 +10,7 @@ require "./account_loader"
 require "./error"
 require "../error"
 require "../validation_error"
+require "../iam/helpers"
 require "../iam/role_store"
 require "../iam/roles"
 
@@ -174,6 +175,60 @@ module Facet
         return denial(["elected role carries no usable authority level"]) if caller_level.nil?
 
         app_service_identity_errors(db, role_ref, grants, caller, caller_level)
+      end
+
+      # Public: the pinned-role authority gate for operator key issuance
+      # (`IAM::ServiceAccounts.issue_key`). The caller may pin a service
+      # account key to a role only when the pinned role sits at or below the
+      # caller level and every permission line of the pinned role is implied
+      # by the caller's active role. `system` and `preview` contexts skip
+      # (the route refuses them anyway). Returns `nil` when the caller may
+      # pin the role, else the `403` denial.
+      def self.authorize_pinned_role(
+        db : DB::Connection,
+        role_ref : String,
+        auth_context : AuthContext,
+      ) : Facet::ServiceError?
+        return nil if auth_context.system?
+        return nil if auth_context.preview?
+
+        principal = auth_context.principal
+        return denial(["elected role carries no usable authority level"]) unless principal.is_a?(Principal::Real)
+        caller = principal.active_role
+        caller_level = caller.level
+        return denial(["elected role carries no usable authority level"]) if caller_level.nil?
+
+        unless role_ref.starts_with?("iam.Roles.")
+          return denial(["pinned role '#{role_ref}' is not a qualified role reference (iam.Roles.{name})"])
+        end
+
+        role_content = IAM::Helpers.find_role_content(db, role_ref)
+        if role_content.nil?
+          return denial(["pinned role '#{role_ref}' does not exist, is deleted, or carries no usable level"])
+        end
+
+        pinned = begin
+          ActiveRole.from_projection_content(role_content)
+        rescue ex : ArgumentError
+          return denial(["pinned role '#{role_ref}' is not a usable role document (#{ex.message})"])
+        end
+
+        details = [] of String
+        level = pinned.level
+        if level.nil?
+          details << "pinned role '#{role_ref}' does not exist, is deleted, or carries no usable level"
+        elsif level > caller_level
+          details << "pinned role '#{role_ref}' (level #{level}) is above the caller level (#{caller_level})"
+        end
+
+        pinned.permissions.each_with_index do |line, index|
+          next if caller.permissions.any? { |held| line.implied_by?(held) }
+          details << "pinned role '#{role_ref}' permissions[#{index}] " \
+                     "(#{line.action} on #{line.domain}.#{line.path.join(".")}) " \
+                     "is not implied by the caller's role"
+        end
+
+        details.empty? ? nil : denial(details)
       end
 
       # The shared app service-identity check: the pinned role's level must
