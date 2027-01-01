@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026 Amplitude Solutions Ltd -->
 
 <script lang="ts">
-	import type { Snippet } from 'svelte';
+	import { untrack, type Snippet } from 'svelte';
 	import * as m from '$lib/paraglide/messages';
 	import { monthName } from '$lib/i18n/localeNames.js';
 
@@ -28,7 +28,7 @@
 	// effect never re-enters because of its own state mutation.
 	$effect(() => {
 		const y = anchor.y;
-		if (viewYear !== y) viewYear = y;
+		if (untrack(() => viewYear) !== y) viewYear = y;
 	});
 
 	function stepYear(delta: number) {
