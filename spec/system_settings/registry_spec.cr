@@ -31,6 +31,7 @@ describe Facet::SystemSettings do
         "iam.mfa.enforcement",
         "iam.mfa.type",
         "iam.oidc.provision_roles",
+        "iam.service_accounts.email_domain",
         "localization.default_language",
         "localization.default_timezone",
         "mail.adapter",
@@ -122,6 +123,8 @@ describe Facet::SystemSettings do
         .try(&.as_i64).should eq(config.iam.change_password_expiration.to_i64)
       spec["iam.oidc.provision_roles"].fallback.call(config)
         .try(&.as_a.map(&.as_s)).should eq(config.iam.oidc.provision_roles)
+      spec["iam.service_accounts.email_domain"].fallback.call(config)
+        .try(&.as_s).should eq(config.iam.service_accounts.email_domain)
     end
 
     it "translates the file's totp.enabled boolean into the iam.mfa.type grammar" do

@@ -326,6 +326,31 @@ describe Facet::SystemSettings::WriteGate do
     end
   end
 
+  describe "iam.service_accounts.email_domain", tags: "db" do
+    it "accepts valid hostnames and refuses malformed domains" do
+      errors_for(%({"iam": {"service_accounts": {"email_domain": null}}})).should be_empty
+      errors_for(%({"iam": {"service_accounts": {"email_domain": "service-acct.facet"}}})).should be_empty
+      errors_for(%({"iam": {"service_accounts": {"email_domain": "mail.example.test"}}})).should be_empty
+
+      invalid = [
+        "",
+        "localhost",
+        "@facet.test",
+        "bad domain.test",
+        "Service-Acct.Facet",
+        "-leading.test",
+        "trailing-.test",
+        "bad_label.test",
+        "a..test",
+      ]
+      invalid.each do |value|
+        reset_spec_state
+        errors = errors_for({"iam" => {"service_accounts" => {"email_domain" => value}}}.to_json)
+        field_messages(errors, "iam.service_accounts.email_domain").should_not be_empty
+      end
+    end
+  end
+
   describe "production dev-adapter gate", tags: "db" do
     it "gates dev adapter in production with the config file escape hatch" do
       previous = ENV["APP_ENV"]?

@@ -114,7 +114,8 @@
 		'localization.default_language',
 		'iam.mfa.type',
 		'iam.mfa.enforcement',
-		'iam.auth.mode'
+		'iam.auth.mode',
+		'iam.service_accounts.email_domain'
 	] as const;
 
 	const NUMBER_PATHS = [
@@ -762,6 +763,12 @@
 			label: m.system_settings_credential_link_ttl(),
 			kind: 'number',
 			helper: m.system_settings_credential_link_ttl_helper()
+		},
+		{
+			path: 'iam.service_accounts.email_domain',
+			label: m.system_settings_service_account_email_domain(),
+			kind: 'string',
+			helper: m.system_settings_service_account_email_domain_helper()
 		}
 	];
 

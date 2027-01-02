@@ -272,8 +272,8 @@ module Facet
           [
             Op.new("POST", "Create a standalone service account",
               [201, 401, 403, 422],
-              description: "Operator action: creates an `iam.Account` with `service_account: true`, `status: active`, and the given roles. The account cannot sign in; an operator manages its API keys from the account page. The email is generated as `svc.<slug>@service.facet.invalid` and can never receive mail. `403` — the caller lacks `create` on `iam.Account`, is not a plain browser session, or assigns a role above its level. `422` — missing or blank name, missing or invalid roles, or an unknown role.",
-              body: "`{ \"name\": \"…\", \"roles\": [\"iam.Roles.…\"] }` — a display name and one or more unique qualified role references.",
+              description: "Operator action: creates an `iam.Account` with `service_account: true`, `status: active`, and the given roles. The account cannot sign in; an operator manages its API keys from the account page. `id` is a lowercase slug and the email is generated as `<id>@<domain>`, where `<domain>` is the `iam.service_accounts.email_domain` system setting (default `service-acct.facet`). The `app-` prefix is reserved for app-owned service accounts. `organizational_unit` is an optional folder-like path (default `/`); the account create hook normalizes its boundaries. `403` — the caller lacks `create` on `iam.Account`, is not a plain browser session, or assigns a role above its level. `422` — missing or blank id, invalid id, missing or blank name, missing or invalid roles, an unknown role, a non-string organizational_unit, or an email already used by another account.",
+              body: "`{ \"id\": \"test-service\", \"name\": \"…\", \"roles\": [\"iam.Roles.…\"], \"organizational_unit\": \"/engineering/\" }` — a lowercase service-account id, a display name, one or more unique qualified role references, and an optional folder-like path (default `/`).",
             ),
           ],
         ),

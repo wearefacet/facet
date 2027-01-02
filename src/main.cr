@@ -470,7 +470,11 @@ module Facet
 
       unless seed_report.empty?
         Log.info do
-          "Seed reconcile: created #{seed_report.created.join(", ")} — updated #{seed_report.updated.join(", ")}"
+          "Seed reconcile: created #{seed_report.created.join(", ")} — updated #{seed_report.updated.join(", ")} — " \
+          "documents created #{seed_report.documents_created.join(", ")} — " \
+          "documents updated #{seed_report.documents_updated.join(", ")} — " \
+          "documents kept #{seed_report.documents_kept.join(", ")} — " \
+          "documents failed #{seed_report.documents_failed.join(", ")}"
         end
       end
 

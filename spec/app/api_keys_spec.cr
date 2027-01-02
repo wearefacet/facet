@@ -126,7 +126,7 @@ describe "App::ApiKeys", tags: "db" do
       svc = svc.not_nil!
       svc[:service_account].should be_true
       svc[:status].should eq("active")
-      svc[:email].should eq(Facet::App::ServiceAccounts.email_for(app[:slug]))
+      svc[:email].should eq("app-#{app[:slug]}@service-acct.facet")
 
       # The app links back to the account (references normalize to the
       # qualified form on persistence).

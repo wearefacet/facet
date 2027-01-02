@@ -226,9 +226,7 @@ module Facet
         conn = db.checkout
         begin
           report = Doctype::Seed.seed_full(conn)
-          report.created.each { |id| puts "  SEED    #{id}" }
-          report.updated.each { |id| puts "  UPDATE  #{id}" }
-          puts "  All core doctypes already present" if report.empty?
+          print_seed_report(report)
 
           # Hydrate the currency registry from the just-seeded
           # `core.Currency` rows so seed and fixture money values validate
@@ -295,9 +293,7 @@ module Facet
         conn = db.checkout
         begin
           report = Doctype::Seed.seed_full(conn)
-          report.created.each { |id| puts "  SEED    #{id}" }
-          report.updated.each { |id| puts "  UPDATE  #{id}" }
-          puts "  All core doctypes already present" if report.empty?
+          print_seed_report(report)
 
           # Hydrate the currency registry from the seeded `core.Currency`
           # rows so seed and fixture money values validate against live
@@ -329,6 +325,18 @@ module Facet
       end
 
       Database.close
+    end
+
+    # Prints one seed reconcile report — definitions then documents — and
+    # the empty-corpus line. Shared by `db_reset` and `seed_core`.
+    private def self.print_seed_report(report : Doctype::Seed::Report) : Nil
+      report.created.each { |id| puts "  SEED    #{id}" }
+      report.updated.each { |id| puts "  UPDATE  #{id}" }
+      report.documents_created.each { |id| puts "  SEED    #{id}" }
+      report.documents_updated.each { |id| puts "  UPDATE  #{id}" }
+      report.documents_kept.each { |id| puts "  KEPT    #{id}" }
+      report.documents_failed.each { |id| puts "  FAILED  #{id}" }
+      puts "  All core doctypes already present" if report.empty?
     end
 
     # ── Revert (DOWN) ───────────────────────────────────────────────────

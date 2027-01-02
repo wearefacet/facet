@@ -4,7 +4,7 @@ description: Upgrade Facet to a new release, undo one safely, and stop the backe
 type: how-to
 audience: [operator]
 features: [PLT-15, PLT-11]
-verified_at: eee55a2
+verified_at: 340bce9
 sidebar:
   order: 4
 ---
@@ -62,7 +62,17 @@ render config (when absent) → migrate → seed:core → server
 ```
 
 Every step is idempotent. The migrate step retries three times, then the boot
-stops. After the boot, check readiness:
+stops.
+
+The `seed:core` step reconciles the shipped seed corpus with the database. A
+release that changes a shipped `core.DocumentView` template replaces the
+stored copy, even when someone edited it locally. To keep your changes across
+upgrades, create your own view instead of editing a shipped one. Views that
+you create are never touched. If a replacement fails, the boot logs a warning
+and tries the replacement again at the next boot; the server still starts. A
+failed creation of a missing seed document stops the boot.
+
+After the boot, check readiness:
 
 ```sh
 curl -sf https://facet.example.tld/Healthcheck

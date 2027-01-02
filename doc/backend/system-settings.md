@@ -6,8 +6,8 @@ them in the UI, the change reaches every process without a restart, and the
 the file value stays as the fallback. The named drivers are the AI assistant
 connection, the outbound mail connector, the artifact serving knobs (link
 TTLs and the prune window), the data retention windows (edit history and
-deleted content), and the credential-link TTL (password reset, invite,
-first credential).
+deleted content), the credential-link TTL (password reset, invite, first
+credential), and the service-account email domain.
 
 **Files covered:** `src/system_settings.cr`, `src/system_settings/spec.cr`
 (the registry), `src/system_settings/service.cr` (the process cache + read
@@ -21,7 +21,10 @@ probe), `src/emails/test_email.cr` (the probe message),
 `src/event/subscriber/system_settings_cache.cr`, `data/seeds/core.SystemSettings/`
 (definition, singleton script, null document), `src/document/update.cr`
 (the doctype-keyed gate branch), `src/emails/base_email.cr` (the mail
-consumer), `src/assistant/stream/session.cr` (the assistant consumer).
+consumer), `src/assistant/stream/session.cr` (the assistant consumer),
+`src/iam/policy.cr` (the uncached `service_account_email_domain` reader),
+`src/iam/service_accounts.cr` and `src/app/service_accounts.cr` (the
+service-account email consumers).
 
 Related: [`config.md`](config.md) (the file side), [`settings.md`](settings.md)
 (per-account preferences — a different concern), [`secrets.md`](secrets.md)
@@ -72,7 +75,7 @@ credential slots bind to `core.SystemSettings.settings`.
 A knob is one dot-separated path, and the path is its identity everywhere —
 in the config file, in the settings document, in the registry, in the read
 API, and in the fallback resolution. No underscore-to-dot conversion exists.
-Registered paths (31):
+Registered paths (32):
 
 | Group | Paths |
 | --- | --- |
@@ -81,7 +84,7 @@ Registered paths (31):
 | Artifacts | `artifact.grant_ttl_seconds`, `artifact.grant_ttl_media_seconds`, `artifact.grant_prune_days`, `artifact.prune_after_days`, `artifact.storage.type` (read-only) |
 | Retention | `mutations.retention_days`, `tombstone.content_retention_days` |
 | Localization | `localization.default_timezone`, `localization.default_language` |
-| IAM policy | `iam.mfa.type` (`none` \| `totp`), `iam.mfa.enforcement` (`preferred` \| `always`), `iam.auth.mode` (`hybrid` \| `oidc_only`), `iam.oidc.provision_roles` (array of `iam.Roles` references), `iam.change_password_expiration` (seconds) |
+| IAM policy | `iam.mfa.type` (`none` \| `totp`), `iam.mfa.enforcement` (`preferred` \| `always`), `iam.auth.mode` (`hybrid` \| `oidc_only`), `iam.oidc.provision_roles` (array of `iam.Roles` references), `iam.change_password_expiration` (seconds), `iam.service_accounts.email_domain` (hostname) |
 
 `iam.oidc.provision_roles` is the instance-wide JIT-provisioning baseline:
 the roles every OIDC-provisioned account receives when its provider
@@ -92,6 +95,16 @@ against the live `iam.Roles` rows and refuses duplicates; an empty list
 means no baseline, so only providers with their own `default_role` can
 provision. The registry's `StringList` kind serves this path; the read
 side is `IAM::Policy.provision_roles` (uncached — an auth decision).
+
+`iam.service_accounts.email_domain` is the domain every service-account
+email uses: a standalone service account receives `<id>@<domain>` and an
+app-owned service account receives `app-<slug>@<domain>`. The default is
+`service-acct.facet`. The write gate requires a lowercase hostname with at
+least one dot (at most 253 characters); the read side is
+`IAM::Policy.service_account_email_domain` (uncached — a provisioning
+decision). A change applies to the next provisioning; existing account
+emails stay as they are. The config file carries the same key as the
+fallback (`iam.service_accounts.email_domain`, validated at boot).
 
 **The retention contract:** a window of `0` means **keep forever** — the
 compaction pass, the tombstone content prune, the artifact prune, and the
@@ -179,7 +192,8 @@ then follows the file. Secret reads go to the store each time (`reveal` is
 one AES-GCM open); the cache carries only the fact that a slot is pinned.
 
 **The security gates skip the cache.** `IAM::Policy` (`mfa_type`,
-`mfa_enforcement`, `auth_mode`, `change_password_expiration`) reads through
+`mfa_enforcement`, `auth_mode`, `change_password_expiration`,
+`service_account_email_domain`) reads through
 the uncached readers — `uncached_string_at` for the policy strings,
 `uncached_int_at` for the token TTL — the document row directly, same
 tier chain (document → file → default), one primary-key read per call. The fanout is the fast path for everything
@@ -228,7 +242,7 @@ save time, never at send time):
 | --- | --- | --- |
 | Shape | the doctype definition | field kinds, the `mail.adapter` enum (`dev` \| `smtp`), secret placement; there is deliberately no `artifact.storage.type` field |
 | Singleton | the Lua lifecycle script | create refuses non-system principals, delete refuses unconditionally |
-| Semantics | `SystemSettings::WriteGate`, called from the doctype-keyed branch in `Document::Update` (the `validate_rbac_definitions?` precedent) | per-path kinds and bounds (`temperature` 0.0–2.0, `max_tokens` > 0, `max_history` ≥ 0, `port` 1–65535, the grant TTLs ≥ 1 second, the credential-token TTL ≥ 1 second, and the retention windows ≥ 0 — `0` means keep forever); `mail.adapter: smtp` requires a non-null `mail.smtp.host` in the merged state; `mail.adapter: dev` under `APP_ENV=production` is refused **with escape-hatch parity** — allowed when the file sets `mail.allow_dev_adapter_in_production: true`, exactly like `validate_mail_adapter` at load; any value on `artifact.storage.type` is refused (deployment material — see the key grammar). The hatch stays file-only — deployment material, not a runtime knob. **Localization:** `localization.default_timezone` must be a loadable IANA name; `localization.default_language` must be in `Settings::Keys::ALLOWED_LANGUAGES`. **IAM policy:** `iam.mfa.type` must be `none` or `totp`; `iam.mfa.enforcement` must be `preferred` or `always`; `iam.auth.mode` must be `hybrid` or `oidc_only`, and `oidc_only` is refused while no enabled `iam.OIDCProvider` document exists (a save-time query over `projections` — `validate` and its caller both carry a `db` parameter) so an operator cannot lock every login path out in one save |
+| Semantics | `SystemSettings::WriteGate`, called from the doctype-keyed branch in `Document::Update` (the `validate_rbac_definitions?` precedent) | per-path kinds and bounds (`temperature` 0.0–2.0, `max_tokens` > 0, `max_history` ≥ 0, `port` 1–65535, the grant TTLs ≥ 1 second, the credential-token TTL ≥ 1 second, and the retention windows ≥ 0 — `0` means keep forever); `mail.adapter: smtp` requires a non-null `mail.smtp.host` in the merged state; `mail.adapter: dev` under `APP_ENV=production` is refused **with escape-hatch parity** — allowed when the file sets `mail.allow_dev_adapter_in_production: true`, exactly like `validate_mail_adapter` at load; any value on `artifact.storage.type` is refused (deployment material — see the key grammar). The hatch stays file-only — deployment material, not a runtime knob. **Localization:** `localization.default_timezone` must be a loadable IANA name; `localization.default_language` must be in `Settings::Keys::ALLOWED_LANGUAGES`. **IAM policy:** `iam.mfa.type` must be `none` or `totp`; `iam.mfa.enforcement` must be `preferred` or `always`; `iam.auth.mode` must be `hybrid` or `oidc_only`, and `oidc_only` is refused while no enabled `iam.OIDCProvider` document exists (a save-time query over `projections` — `validate` and its caller both carry a `db` parameter) so an operator cannot lock every login path out in one save; `iam.service_accounts.email_domain` must be a lowercase hostname with at least one dot (at most 253 characters) |
 
 ---
 

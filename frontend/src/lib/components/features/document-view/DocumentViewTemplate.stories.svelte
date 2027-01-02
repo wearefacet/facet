@@ -65,6 +65,18 @@
 	} as DocumentResponse<Record<string, unknown>>;
 	const accountValues = seedEditValues(accountDef, accountDoc.data);
 
+	// A service-account variant of the same account document — the quickView
+	// kind capsule must read `Service account` instead of `Person`.
+	const serviceAccountDoc = {
+		...accountDoc,
+		data: {
+			...accountDoc.data,
+			email: 'ci-runner@service-acct.facet',
+			name: 'CI Runner',
+			service_account: true
+		}
+	} as DocumentResponse<Record<string, unknown>>;
+
 	const { Story } = defineMeta({
 		title: 'Components/Features/DocumentView/DocumentViewTemplate',
 		component: DocumentViewTemplate,
@@ -960,6 +972,7 @@
 		await expect(canvas.getByText('Identity')).toBeVisible();
 		await expect(canvas.getByText('Roles')).toBeVisible();
 		await expect(canvas.getByText('ada@examplecompany.tld')).toBeVisible();
+		await expect(canvas.getByText('Person')).toBeVisible();
 	}}
 >
 	{#snippet template()}
@@ -967,6 +980,27 @@
 			<DocumentViewTemplate
 				template={accountViews.quickView!}
 				document={accountDoc}
+				driver={accountDriver}
+				def={accountDef}
+			/>
+		</div>
+	{/snippet}
+</Story>
+
+<Story
+	name="SeededServiceAccountQuickViewShowsKind"
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		await expect(canvas.getByText('Service account')).toBeVisible();
+		await expect(canvas.queryByText('Person')).toBeNull();
+		await expect(canvas.getByText('ci-runner@service-acct.facet')).toBeVisible();
+	}}
+>
+	{#snippet template()}
+		<div class="dvt-story-frame">
+			<DocumentViewTemplate
+				template={accountViews.quickView!}
+				document={serviceAccountDoc}
 				driver={accountDriver}
 				def={accountDef}
 			/>

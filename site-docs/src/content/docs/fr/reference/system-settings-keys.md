@@ -45,6 +45,7 @@ Les clés secrètes n’apparaissent jamais dans une réponse de l’API de lect
 | `iam.mfa.enforcement` | string | "preferred" | `preferred` demande l’enrôlement sans jamais bloquer ; `always` bloque toute connexion d’un compte non enrôlé à l’étape d’enrôlement. |
 | `iam.mfa.type` | string | "totp" | `totp` active la MFA TOTP ; `none` la désactive — aucune demande de vérification, aucun blocage à l’étape d’enrôlement. |
 | `iam.oidc.provision_roles` | stringlist | [] | Rôles attribués à chaque compte provisionné en JIT dont le fournisseur ne définit pas `default_role` — par exemple un rôle `employee`. |
+| `iam.service_accounts.email_domain` | string | "service-acct.facet" | Domaine ajouté à chaque adresse de compte de service : `<id>@<domaine>` pour un compte autonome et `app-<slug>@<domaine>` pour un compte détenu par une application. Nom d’hôte en minuscules avec au moins un point ; la valeur par défaut est `service-acct.facet`. |
 | `localization.default_language` | string | "en" | Code de langue appliqué aux comptes qui n’ont pas leur propre langue. |
 | `localization.default_timezone` | string | "auto" | Nom de fuseau horaire IANA (par exemple `Europe/Paris`) appliqué aux comptes sans fuseau horaire défini, ou `auto` pour utiliser le fuseau horaire du navigateur — la valeur par défaut intégrée. |
 | `mail.adapter` | string | "dev" | `dev` écrit les courriels dans `stdout` ; `smtp` les distribue via le sous-objet `smtp`. |

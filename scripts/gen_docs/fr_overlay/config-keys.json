@@ -130,6 +130,7 @@
   "purpose_iam_mfa_totp_issuer": "Nom de l’émetteur dans l’URI `otpauth`.",
   "purpose_iam_mfa_totp_window": "Nombre de pas de temps TOTP acceptés autour du pas actuel.",
   "purpose_iam_oidc_provision_roles": "Rôles reçus par chaque compte provisionné OIDC quand son fournisseur ne définit pas `default_role` ; les entrées sont des références `iam.Roles`.",
+  "purpose_iam_service_accounts_email_domain": "Domaine ajouté aux adresses de comptes de service : `<id>@<domain>` pour un compte autonome, `app-<slug>@<domain>` pour un compte détenu par une application ; nom d’hôte en minuscules avec au moins un point.",
   "purpose_import_export_export_batch_rows": "Nombre maximal de lignes dans un lot d’export de documents.",
   "purpose_import_export_export_batch_bytes": "Budget en octets d’un lot d’export de documents.",
   "purpose_import_export_export_max_row_bytes": "Taille maximale en octets d’une ligne de document exportée.",

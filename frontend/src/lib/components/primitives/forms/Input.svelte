@@ -17,6 +17,7 @@
 		readonly = false,
 		required = false,
 		id,
+		maxlength,
 		autocomplete,
 		iconLeft,
 		iconRight,
@@ -40,6 +41,8 @@
 		required?: boolean;
 		/** Explicit input id. When omitted, the id is derived from `label`. */
 		id?: string;
+		/** Maximum number of characters the control accepts. */
+		maxlength?: number;
 		/** HTML `autocomplete` token (e.g. "username", "current-password", "one-time-code"). */
 		autocomplete?: import('svelte/elements').HTMLInputAttributes['autocomplete'];
 		/** Icon rendered inside the input field on the left side. */
@@ -119,6 +122,7 @@
 					{disabled}
 					{readonly}
 					{required}
+					{maxlength}
 					{autocomplete}
 					{inputmode}
 					bind:value

@@ -4,7 +4,7 @@
 // Thin client for the operator-managed service-account endpoints.
 //
 // Backend: `src/iam/routes.cr` —
-//   POST   /Api/iam/service-accounts            create a service account
+//   POST   /Api/iam/service-accounts            create a service account ({id, name, roles, organizational_unit?})
 //   GET    /Api/iam/accounts/:id/keys           list the account's keys (no secret)
 //   POST   /Api/iam/accounts/:id/keys           create a key for the account
 //   DELETE /Api/iam/accounts/:id/keys/:key_id   soft-revoke (idempotent)
@@ -18,9 +18,13 @@ import type { ApiKeyRecord, CreateApiKeyInput } from '$lib/iam/apiKeys.js';
 import * as m from '$lib/paraglide/messages';
 
 export interface CreateServiceAccountInput {
+	/** Lowercase slug. The account email is `<id>@<configured domain>`. */
+	id: string;
 	name: string;
 	/** Qualified `iam.Roles.{name}` ids. */
 	roles: string[];
+	/** Optional folder-like path. The server defaults to `/` and normalizes the boundaries. */
+	organizational_unit?: string;
 }
 
 export interface CreatedServiceAccount {
@@ -29,6 +33,7 @@ export interface CreatedServiceAccount {
 	name: string;
 	roles: string[];
 	default_role: string;
+	organizational_unit: string;
 }
 
 export interface CreatedAccountApiKey {

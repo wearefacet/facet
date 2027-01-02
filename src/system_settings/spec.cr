@@ -246,6 +246,14 @@ module Facet
         path: "iam.oidc.provision_roles", kind: Kind::StringList, secret: false,
         fallback: ->(c : Facet::Config) : JSON::Any? { sl(c.iam.oidc.provision_roles) },
       ),
+      # The domain appended to every service-account local part. Consumers:
+      # `IAM::ServiceAccounts` and `App::ServiceAccounts`, through the
+      # uncached `IAM::Policy.service_account_email_domain` reader. The file
+      # struct carries the default, so the fallback always yields a value.
+      "iam.service_accounts.email_domain" => Spec.new(
+        path: "iam.service_accounts.email_domain", kind: Kind::String, secret: false,
+        fallback: ->(c : Facet::Config) : JSON::Any? { s(c.iam.service_accounts.email_domain) },
+      ),
     } of String => Spec
   end
 end

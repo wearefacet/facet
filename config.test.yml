@@ -62,6 +62,8 @@ iam:
   redis_index_reconcile_cron: "0 * * * *"
   # Short TTL for tests so expiry paths are quick to exercise.
   change_password_expiration: 3600
+  service_accounts:
+    email_domain: service-acct.facet
   # Disable the invite cooldown in the suite by default; the cooldown spec
   # re-enables it through `Facet::Config` so other invite specs can send
   # twice in a row.

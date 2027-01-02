@@ -6,7 +6,9 @@ require "../database"
 require "../error"
 require "../document/create"
 require "../document/update"
+require "../config"
 require "../iam/helpers"
+require "../iam/policy"
 require "../util/script_helpers"
 require "../util/time_helper"
 
@@ -29,16 +31,13 @@ module Facet
     # authorization happened at the route, and no role grants `iam.Account`
     # creation on behalf of an app.
     module ServiceAccounts
-      # Placeholder email domain for machine identities. `.invalid` is a
-      # reserved TLD: the address can never receive mail, which is the point
-      # — a service account has no inbox (see the plan's open question 2).
-      SERVICE_EMAIL_DOMAIN = "apps.facet.invalid"
-
-      # The service-account email for an app slug. The slug pattern
-      # (`^[a-z0-9][a-z0-9-]*$`) guarantees the address satisfies the
-      # `iam.Account` email shape.
-      def self.email_for(slug : String) : String
-        "svc.#{slug}@#{SERVICE_EMAIL_DOMAIN}"
+      # The service-account email for an app slug. The `app-` prefix
+      # segregates app-owned accounts from standalone service accounts, whose
+      # ids cannot use that prefix. The app slug pattern
+      # (`^[a-z0-9][a-z0-9-]*$`) keeps the address inside the `iam.Account`
+      # email shape.
+      def self.email_for(slug : String, domain : String = Facet::Config.instance.iam.service_accounts.email_domain) : String
+        "app-#{slug}@#{domain}"
       end
 
       # Returns the app's service-account id, provisioning one when the link
@@ -66,11 +65,12 @@ module Facet
 
         # No live link (first issuance, or the account was deleted) —
         # provision a fresh account and re-point the app at it.
+        domain = IAM::Policy.service_account_email_domain(db)
         result = Document::Create.call(
           db,
           "iam",
           "Account",
-          account_content(slug, display_name, role_id),
+          account_content(slug, display_name, role_id, domain),
           RBAC::AuthContext.system,
           doc_id: Util::ScriptHelpers.ulid,
         )
@@ -114,9 +114,9 @@ module Facet
         )
       end
 
-      private def self.account_content(slug : String, display_name : String, role_id : String) : String
+      private def self.account_content(slug : String, display_name : String, role_id : String, domain : String) : String
         {
-          "email"               => email_for(slug),
+          "email"               => email_for(slug, domain),
           "name"                => display_name,
           "status"              => "active",
           "roles"               => [role_id],

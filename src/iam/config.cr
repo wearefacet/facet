@@ -5,6 +5,20 @@ require "yaml"
 
 module Facet
   module IAM
+    # The service-account email domain grammar shared by the config loader,
+    # the SystemSettings write gate, and the provisioning paths. The domain is
+    # a lowercase hostname with at least one dot, so the resulting email
+    # satisfies the `iam.Account.email` pattern.
+    module ServiceAccountEmailDomain
+      DEFAULT    = "service-acct.facet"
+      MAX_LENGTH = 253
+      PATTERN    = /\A[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+\z/
+
+      def self.valid?(value : String) : Bool
+        value.size <= MAX_LENGTH && PATTERN.matches?(value)
+      end
+    end
+
     # Runtime configuration for the IAM subsystem.
     #
     # Delegates to `Facet::Config.instance.iam` for all settings.
@@ -45,6 +59,11 @@ module Facet
         Facet::Config.instance.iam.secure_cookies
       end
 
+      # Service-account naming rules.
+      def self.service_accounts : Facet::Config::ServiceAccountsConfig
+        Facet::Config.instance.iam.service_accounts
+      end
+
       # Whether auth cookies are set with the Secure flag (HTTPS only).false
 
       # Reloads the config (useful in tests after calling Config.reset!).
@@ -73,6 +92,7 @@ module Facet
       mfa : MFAConfig = MFAConfig.new,
       auth : AuthConfig = AuthConfig.new,
       oidc : OidcConfig = OidcConfig.new,
+      service_accounts : ServiceAccountsConfig = ServiceAccountsConfig.new,
       change_password_expiration : Int32 = 86400,
       invite_cooldown_seconds : Int32 = 300,
       password_reset_cooldown_seconds : Int32 = 300,
@@ -143,6 +163,11 @@ module Facet
     record OidcConfig,
       provision_roles : Array(String) = [] of String
 
+    # Service-account naming rules (`iam.service_accounts`). `email_domain`
+    # is the domain appended to every service-account local part.
+    record ServiceAccountsConfig,
+      email_domain : String = IAM::ServiceAccountEmailDomain::DEFAULT
+
     private def self.load_iam(raw : YAML::Any) : IAMConfig
       iam_raw = raw["iam"]?
 
@@ -159,6 +184,7 @@ module Facet
         mfa: load_mfa(iam_raw),
         auth: load_auth(iam_raw),
         oidc: load_oidc(iam_raw),
+        service_accounts: load_service_accounts(iam_raw),
         change_password_expiration: iam_raw["change_password_expiration"]?.try(&.as_i) || 86400,
         invite_cooldown_seconds: iam_raw["invite_cooldown_seconds"]?.try(&.as_i) || 300,
         password_reset_cooldown_seconds: iam_raw["password_reset_cooldown_seconds"]?.try(&.as_i) || 300,
@@ -204,6 +230,23 @@ module Facet
       end
 
       OidcConfig.new(provision_roles: entries)
+    end
+
+    # Parses the service-account section of the iam config. The email domain
+    # is validated at load time — a malformed domain fails closed at boot like
+    # the auth mode, so no service account can receive an invalid address.
+    private def self.load_service_accounts(iam_raw : YAML::Any) : ServiceAccountsConfig
+      account_raw = iam_raw["service_accounts"]?
+      return ServiceAccountsConfig.new if account_raw.nil? || account_raw.raw.nil?
+
+      domain = account_raw["email_domain"]?.try(&.as_s) || IAM::ServiceAccountEmailDomain::DEFAULT
+      unless IAM::ServiceAccountEmailDomain.valid?(domain)
+        raise ArgumentError.new(
+          "iam.service_accounts.email_domain must be a lowercase hostname with at least one dot (got '#{domain}')"
+        )
+      end
+
+      ServiceAccountsConfig.new(email_domain: domain)
     end
 
     # Parses the JWT section of the iam config.

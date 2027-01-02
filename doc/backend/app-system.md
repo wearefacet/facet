@@ -477,7 +477,7 @@ App-scoped credentials (an app token or an app-owned API key) cannot use the sel
 
 ### Provisioning (`App::ServiceAccounts`)
 
-`ServiceAccounts.ensure(db, app_id, slug, display_name, role_id)` is idempotent: it returns the linked `service_account_id` when live, otherwise it provisions the account (email `svc.<slug>@apps.facet.invalid` — `.invalid` can never receive mail, which is the point) and writes the `service_account_id` back-link on the app document, all in the caller's transaction. Created with the system principal, the same precedent as OIDC JIT provisioning — the operator's authorization happened at the route, and no role grants `iam.Account` creation on behalf of an app.
+`ServiceAccounts.ensure(db, app_id, slug, display_name, role_id)` is idempotent: it returns the linked `service_account_id` when live, otherwise it provisions the account (email `app-<slug>@<domain>` — for example `app-brw-stock-sync@service-acct.facet` — where `<domain>` is the `iam.service_accounts.email_domain` system setting, default `service-acct.facet`, read through `IAM::Policy.service_account_email_domain`) and writes the `service_account_id` back-link on the app document, all in the caller's transaction. The `app-` local-part prefix is reserved for app-owned accounts: a standalone service account id cannot start with it. Created with the system principal, the same precedent as OIDC JIT provisioning — the operator's authorization happened at the route, and no role grants `iam.Account` creation on behalf of an app.
 
 ### Key lifecycle (`App::ApiKeys`)
 

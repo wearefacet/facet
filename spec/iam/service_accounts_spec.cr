@@ -58,9 +58,9 @@ end
 
 # Creates a service account through the operator route and returns the parsed
 # 201 body.
-private def sa_spec_create_account(token : String, name : String, roles : Array(String)) : JSON::Any
+private def sa_spec_create_account(token : String, id : String, name : String, roles : Array(String)) : JSON::Any
   resp = sa_spec_post("/Api/iam/service-accounts", token,
-    {"name" => name, "roles" => roles}.to_json)
+    {"id" => id, "name" => name, "roles" => roles}.to_json)
   assert_http_status(resp, 201)
   JSON.parse(resp.body)
 end
@@ -88,18 +88,19 @@ describe "IAM service accounts and operator-managed keys", tags: ["db", "redis"]
       op = sa_spec_operator(db)
 
       resp = sa_spec_post("/Api/iam/service-accounts", op.token,
-        %({"name": "CI Runner", "roles": ["iam.Roles.editor"]}))
+        %({"id": "ci-runner", "name": "CI Runner", "roles": ["iam.Roles.editor"]}))
       assert_http_status(resp, 201)
       body = JSON.parse(resp.body)
 
       id = body["id"].as_s
       id.should match(/^[0-9A-HJKMNP-TV-Z]{26}$/)
       email = body["email"].as_s
-      email.should eq("svc.ci-runner@service.facet.invalid")
-      email.should match(/^svc\.[a-z0-9-]+@service\.facet\.invalid$/)
+      email.should eq("ci-runner@service-acct.facet")
+      email.should match(/^[a-z0-9-]+@service-acct\.facet$/)
       body["name"].as_s.should eq("CI Runner")
       body["roles"].as_a.map(&.as_s).should eq(["iam.Roles.editor"])
       body["default_role"].as_s.should eq("iam.Roles.editor")
+      body["organizational_unit"].as_s.should eq("/")
 
       content = db.query_one("SELECT content FROM projections WHERE id = $1", id, as: JSON::Any).as_h
       content["service_account"].as_bool.should be_true
@@ -119,25 +120,54 @@ describe "IAM service accounts and operator-managed keys", tags: ["db", "redis"]
     end
   end
 
-  it "appends a random suffix when the derived service-account email is taken" do
+  it "refuses a duplicate id with 422 and creates nothing extra" do
     with_db do |db|
       op = sa_spec_operator(db)
 
-      first = sa_spec_create_account(op.token, "CI Runner", ["iam.Roles.editor"])
-      second = sa_spec_create_account(op.token, "CI Runner", ["iam.Roles.editor"])
+      first = sa_spec_create_account(op.token, "ci-runner", "CI Runner", ["iam.Roles.editor"])
+      first["email"].as_s.should eq("ci-runner@service-acct.facet")
 
-      first["id"].as_s.should_not eq(second["id"].as_s)
-      first["email"].as_s.should eq("svc.ci-runner@service.facet.invalid")
-      second["email"].as_s.should match(/^svc\.ci-runner-[a-z0-9]{4}@service\.facet\.invalid$/)
+      resp = sa_spec_post("/Api/iam/service-accounts", op.token,
+        {"id" => "ci-runner", "name" => "Other Name", "roles" => ["iam.Roles.editor"]}.to_json)
+      assert_http_status(resp, 422)
+      JSON.parse(resp.body)["error"].as_s.should contain("already used by another account")
+      sa_spec_service_account_count(db).should eq(1)
     end
   end
 
-  it "derives a fallback slug for a name without ASCII letters or digits" do
+  it "accepts an optional organizational_unit and normalizes its boundaries" do
     with_db do |db|
       op = sa_spec_operator(db)
 
-      sa = sa_spec_create_account(op.token, "___", ["iam.Roles.editor"])
-      sa["email"].as_s.should eq("svc.service-account@service.facet.invalid")
+      resp = sa_spec_post("/Api/iam/service-accounts", op.token,
+        %q({"id": "ou-runner", "name": "OU Runner", "roles": ["iam.Roles.editor"], "organizational_unit": "engineering/team"}))
+      assert_http_status(resp, 201)
+      body = JSON.parse(resp.body)
+      body["organizational_unit"].as_s.should eq("/engineering/team/")
+
+      content = db.query_one("SELECT content FROM projections WHERE id = $1", body["id"].as_s, as: JSON::Any)
+      content["organizational_unit"].as_s.should eq("/engineering/team/")
+
+      blank = sa_spec_post("/Api/iam/service-accounts", op.token,
+        %q({"id": "ou-root", "name": "OU Root", "roles": ["iam.Roles.editor"], "organizational_unit": "   "}))
+      assert_http_status(blank, 201)
+      JSON.parse(blank.body)["organizational_unit"].as_s.should eq("/")
+
+      null_ou = sa_spec_post("/Api/iam/service-accounts", op.token,
+        %q({"id": "ou-null", "name": "OU Null", "roles": ["iam.Roles.editor"], "organizational_unit": null}))
+      assert_http_status(null_ou, 201)
+      JSON.parse(null_ou.body)["organizational_unit"].as_s.should eq("/")
+    end
+  end
+
+  it "uses the pinned iam.service_accounts.email_domain setting" do
+    with_db do |db|
+      ensure_settings_doc(db)
+      pin_settings(db, %({"iam": {"service_accounts": {"email_domain": "custom.test"}}}))
+      op = sa_spec_operator(db)
+
+      sa = sa_spec_create_account(op.token, "test-service", "Custom Domain", ["iam.Roles.editor"])
+      sa["email"].as_s.should eq("test-service@custom.test")
     end
   end
 
@@ -146,15 +176,25 @@ describe "IAM service accounts and operator-managed keys", tags: ["db", "redis"]
       op = sa_spec_operator(db)
 
       scenarios = [
-        { %q({"roles": ["iam.Roles.editor"]}), "name" },
-        { %q({"name": "   ", "roles": ["iam.Roles.editor"]}), "name" },
-        { %q({"name": "No Roles"}), "roles" },
-        { %q({"name": "Empty Roles", "roles": []}), "roles" },
-        { %q({"name": "Not Strings", "roles": [123]}), "roles" },
-        { %q({"name": "Dupes", "roles": ["iam.Roles.editor", "iam.Roles.editor"]}), "duplicate" },
-        { %q({"name": "Unknown", "roles": ["iam.Roles.nope"]}), "does not exist" },
-        { %q({"name": "Malformed", "roles": ["editor"]}), "fully-qualified role reference" },
-        { %q({"name": "Bad JSON", "roles": }), "Invalid JSON" },
+        { %q({"name": "No Id", "roles": ["iam.Roles.editor"]}), "id" },
+        { %q({"id": "   ", "name": "Blank Id", "roles": ["iam.Roles.editor"]}), "id" },
+        { %q({"id": "Upper", "name": "Upper Id", "roles": ["iam.Roles.editor"]}), "id" },
+        { %q({"id": "has space", "name": "Space Id", "roles": ["iam.Roles.editor"]}), "id" },
+        { %q({"id": "has@at", "name": "At Id", "roles": ["iam.Roles.editor"]}), "id" },
+        { %q({"id": "-leading", "name": "Leading Hyphen", "roles": ["iam.Roles.editor"]}), "id" },
+        { %q({"id": "trailing-", "name": "Trailing Hyphen", "roles": ["iam.Roles.editor"]}), "id" },
+        { %q({"id": "under_score", "name": "Underscore", "roles": ["iam.Roles.editor"]}), "id" },
+        { %q({"id": "app-reserved", "name": "Reserved", "roles": ["iam.Roles.editor"]}), "reserved" },
+        { %q({"id": "no-name", "roles": ["iam.Roles.editor"]}), "name" },
+        { %q({"id": "blank-name", "name": "   ", "roles": ["iam.Roles.editor"]}), "name" },
+        { %q({"id": "no-roles", "name": "No Roles"}), "roles" },
+        { %q({"id": "empty-roles", "name": "Empty Roles", "roles": []}), "roles" },
+        { %q({"id": "not-strings", "name": "Not Strings", "roles": [123]}), "roles" },
+        { %q({"id": "dupes", "name": "Dupes", "roles": ["iam.Roles.editor", "iam.Roles.editor"]}), "duplicate" },
+        { %q({"id": "unknown", "name": "Unknown", "roles": ["iam.Roles.nope"]}), "does not exist" },
+        { %q({"id": "malformed", "name": "Malformed", "roles": ["editor"]}), "fully-qualified role reference" },
+        { %q({"id": "bad-ou", "name": "Bad OU", "roles": ["iam.Roles.editor"], "organizational_unit": 42}), "'organizational_unit' must be a string" },
+        { %q({"id": "bad-json", "name": "Bad JSON", "roles": }), "Invalid JSON" },
       ]
       scenarios.each do |body, needle|
         resp = sa_spec_post("/Api/iam/service-accounts", op.token, body)
@@ -172,7 +212,7 @@ describe "IAM service accounts and operator-managed keys", tags: ["db", "redis"]
         roles: ["iam.Roles.editor"], default_role: "iam.Roles.editor")
 
       resp = sa_spec_post("/Api/iam/service-accounts", editor.token,
-        %({"name": "Overreaching", "roles": ["iam.Roles.admin"]}))
+        %({"id": "overreaching", "name": "Overreaching", "roles": ["iam.Roles.admin"]}))
       assert_http_status(resp, 403)
 
       sa_spec_service_account_count(db).should eq(0)
@@ -185,7 +225,7 @@ describe "IAM service accounts and operator-managed keys", tags: ["db", "redis"]
         roles: ["iam.Roles.viewer"], default_role: "iam.Roles.viewer")
 
       resp = sa_spec_post("/Api/iam/service-accounts", viewer.token,
-        %({"name": "Viewer Made", "roles": ["iam.Roles.viewer"]}))
+        %({"id": "viewer-made", "name": "Viewer Made", "roles": ["iam.Roles.viewer"]}))
       assert_http_status(resp, 403)
 
       sa_spec_service_account_count(db).should eq(0)
@@ -198,7 +238,7 @@ describe "IAM service accounts and operator-managed keys", tags: ["db", "redis"]
       key = Facet::IAM::ApiKey.generate(db, op.id, "iam.Roles.admin", "operator-key")
 
       key_resp = sa_spec_post("/Api/iam/service-accounts", key.key,
-        %({"name": "Key Caller", "roles": ["iam.Roles.editor"]}))
+        %({"id": "key-caller", "name": "Key Caller", "roles": ["iam.Roles.editor"]}))
       assert_http_status(key_resp, 403)
 
       seed_app_doctypes(db)
@@ -210,7 +250,7 @@ describe "IAM service accounts and operator-managed keys", tags: ["db", "redis"]
       app_token = sign_app_token(app_account, role_id, app_id)
 
       app_resp = sa_spec_post("/Api/iam/service-accounts", app_token,
-        %({"name": "App Made", "roles": ["iam.Roles.editor"]}))
+        %({"id": "app-made", "name": "App Made", "roles": ["iam.Roles.editor"]}))
       assert_http_status(app_resp, 403)
 
       sa_spec_service_account_count(db).should eq(0)
@@ -226,7 +266,7 @@ describe "IAM service accounts and operator-managed keys", tags: ["db", "redis"]
         "Content-Type" => "application/json",
       }
       resp = call_api_raw(HTTP::Request.new("POST", "/Api/iam/service-accounts",
-        headers: headers, body: %({"name": "Csrf Made", "roles": ["iam.Roles.editor"]})))
+        headers: headers, body: %({"id": "csrf-made", "name": "Csrf Made", "roles": ["iam.Roles.editor"]})))
       assert_http_status(resp, 403)
       JSON.parse(resp.body)["error"].as_s.should contain("CSRF")
 
@@ -239,7 +279,7 @@ describe "IAM service accounts and operator-managed keys", tags: ["db", "redis"]
   it "issues a key, verifies it, allows several active keys, and records By= on the audit event" do
     with_db do |db|
       op = sa_spec_operator(db)
-      sa = sa_spec_create_account(op.token, "Deploy Bot", ["iam.Roles.editor"])
+      sa = sa_spec_create_account(op.token, "deploy-bot", "Deploy Bot", ["iam.Roles.editor"])
       sa_id = sa["id"].as_s
 
       first = sa_spec_post("/Api/iam/accounts/#{sa_id}/keys", op.token, %({"name": "ci"}))
@@ -279,7 +319,7 @@ describe "IAM service accounts and operator-managed keys", tags: ["db", "redis"]
   it "defaults the role to default_role, then the only role, and accepts an explicit role" do
     with_db do |db|
       op = sa_spec_operator(db)
-      sa = sa_spec_create_account(op.token, "Two Roles", ["iam.Roles.viewer", "iam.Roles.editor"])
+      sa = sa_spec_create_account(op.token, "two-roles", "Two Roles", ["iam.Roles.viewer", "iam.Roles.editor"])
       sa_id = sa["id"].as_s
 
       default_resp = sa_spec_post("/Api/iam/accounts/#{sa_id}/keys", op.token, %({"name": "default"}))
@@ -308,7 +348,7 @@ describe "IAM service accounts and operator-managed keys", tags: ["db", "redis"]
   it "refuses a malformed role, an unassigned role, and a role without api connectivity (422)" do
     with_db do |db|
       op = sa_spec_operator(db)
-      sa = sa_spec_create_account(op.token, "Role Checks", ["iam.Roles.editor"])
+      sa = sa_spec_create_account(op.token, "role-checks", "Role Checks", ["iam.Roles.editor"])
       sa_id = sa["id"].as_s
 
       malformed = sa_spec_post("/Api/iam/accounts/#{sa_id}/keys", op.token,
@@ -337,7 +377,7 @@ describe "IAM service accounts and operator-managed keys", tags: ["db", "redis"]
   it "refuses a non-active service account (422)" do
     with_db do |db|
       op = sa_spec_operator(db)
-      sa = sa_spec_create_account(op.token, "Paused Bot", ["iam.Roles.editor"])
+      sa = sa_spec_create_account(op.token, "paused-bot", "Paused Bot", ["iam.Roles.editor"])
       sa_id = sa["id"].as_s
       db.exec("UPDATE projections SET content = jsonb_set(content, '{status}', '\"suspended\"'::jsonb) WHERE id = $1", sa_id)
 
@@ -352,8 +392,8 @@ describe "IAM service accounts and operator-managed keys", tags: ["db", "redis"]
       seed_app_doctypes(db)
       op = sa_spec_operator(db)
 
-      qualified_sa = sa_spec_create_account(op.token, "App Bot One", ["iam.Roles.editor"])
-      bare_sa = sa_spec_create_account(op.token, "App Bot Two", ["iam.Roles.editor"])
+      qualified_sa = sa_spec_create_account(op.token, "bot-one", "App Bot One", ["iam.Roles.editor"])
+      bare_sa = sa_spec_create_account(op.token, "bot-two", "App Bot Two", ["iam.Roles.editor"])
 
       Facet::Mutation::Client.create(db, "app", "App",
         doc_id: "app-linked-1",
@@ -385,7 +425,7 @@ describe "IAM service accounts and operator-managed keys", tags: ["db", "redis"]
   it "enforces the pinned-role authority gate (403)" do
     with_db do |db|
       admin = sa_spec_operator(db)
-      sa = sa_spec_create_account(admin.token, "Authority Bot",
+      sa = sa_spec_create_account(admin.token, "authority-bot", "Authority Bot",
         ["iam.Roles.viewer", "iam.Roles.editor"])
       sa_id = sa["id"].as_s
 
@@ -413,7 +453,7 @@ describe "IAM service accounts and operator-managed keys", tags: ["db", "redis"]
   it "refuses a target account above the caller ceiling on list, issue, and revoke (403)" do
     with_db do |db|
       admin = sa_spec_operator(db)
-      sa = sa_spec_create_account(admin.token, "High Bot", ["iam.Roles.admin"])
+      sa = sa_spec_create_account(admin.token, "high-bot", "High Bot", ["iam.Roles.admin"])
       sa_id = sa["id"].as_s
 
       op_role = create_test_role(db, "sa_low_operator", [
@@ -435,7 +475,7 @@ describe "IAM service accounts and operator-managed keys", tags: ["db", "redis"]
   it "refuses API-key callers on the operator key routes (403)" do
     with_db do |db|
       op = sa_spec_operator(db)
-      sa = sa_spec_create_account(op.token, "No Key Caller", ["iam.Roles.editor"])
+      sa = sa_spec_create_account(op.token, "no-key-caller", "No Key Caller", ["iam.Roles.editor"])
       sa_id = sa["id"].as_s
       key = Facet::IAM::ApiKey.generate(db, op.id, "iam.Roles.admin", "human-op-key")
 
@@ -452,7 +492,7 @@ describe "IAM service accounts and operator-managed keys", tags: ["db", "redis"]
   it "lists key metadata without secrets" do
     with_db do |db|
       op = sa_spec_operator(db)
-      sa = sa_spec_create_account(op.token, "Lister", ["iam.Roles.editor"])
+      sa = sa_spec_create_account(op.token, "lister", "Lister", ["iam.Roles.editor"])
       sa_id = sa["id"].as_s
 
       issued = sa_spec_post("/Api/iam/accounts/#{sa_id}/keys", op.token, %({"name": "deploy"}))
@@ -512,9 +552,9 @@ describe "IAM service accounts and operator-managed keys", tags: ["db", "redis"]
   it "revokes a key idempotently, is ownership-gated, and records By= on the audit event" do
     with_db do |db|
       op = sa_spec_operator(db)
-      sa = sa_spec_create_account(op.token, "Revoke Bot", ["iam.Roles.editor"])
+      sa = sa_spec_create_account(op.token, "revoke-bot", "Revoke Bot", ["iam.Roles.editor"])
       sa_id = sa["id"].as_s
-      other = sa_spec_create_account(op.token, "Other Bot", ["iam.Roles.editor"])
+      other = sa_spec_create_account(op.token, "other-bot", "Other Bot", ["iam.Roles.editor"])
       other_id = other["id"].as_s
 
       issued = sa_spec_post("/Api/iam/accounts/#{sa_id}/keys", op.token, %({"name": "deploy"}))
@@ -555,7 +595,7 @@ describe "IAM service accounts and operator-managed keys", tags: ["db", "redis"]
   it "refuses service-account callers on the self-service /Api/iam/keys routes (403)" do
     with_db do |db|
       op = sa_spec_operator(db)
-      sa = sa_spec_create_account(op.token, "Self Service Bot", ["iam.Roles.editor"])
+      sa = sa_spec_create_account(op.token, "self-service-bot", "Self Service Bot", ["iam.Roles.editor"])
       sa_id = sa["id"].as_s
 
       issued = sa_spec_post("/Api/iam/accounts/#{sa_id}/keys", op.token, %({"name": "bot"}))

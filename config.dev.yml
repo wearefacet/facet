@@ -211,6 +211,12 @@ iam:
   password_reset_cooldown_seconds: 300
   # Set to false for plain-HTTP localhost dev. True in production (HTTPS only).
   secure_cookies: false
+  # Service-account naming. The domain is appended to every service-account
+  # local part: standalone ids as `<id>@domain`, app accounts as
+  # `app-<slug>@domain`. The SystemSettings document can pin the same value at
+  # runtime — the file is the fallback tier.
+  service_accounts:
+    email_domain: service-acct.facet
 
 # Instance defaults for accounts that have not picked their own values.
 # Both keys are hot: the SystemSettings document can pin them at runtime;

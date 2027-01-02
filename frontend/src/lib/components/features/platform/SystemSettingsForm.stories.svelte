@@ -54,7 +54,8 @@
 				'artifact.grant_prune_days': 7,
 				'artifact.prune_after_days': 30,
 				'mutations.retention_days': 180,
-				'tombstone.content_retention_days': 30
+				'tombstone.content_retention_days': 30,
+				'iam.service_accounts.email_domain': 'service-acct.facet'
 			},
 			pinned: ['assistant.model', 'mail.smtp.host']
 		};
@@ -168,6 +169,29 @@
 		const patch = saveMock(args).mock.calls[0][0] as Record<string, unknown>;
 		// The patch carries only the edited field, nested like the config file.
 		await expect(patch).toEqual({ assistant: { model: 'gpt-4o-mini' } });
+	}}
+	args={{
+		data: baseData(),
+		saving: false,
+		onSave: fn(async (_patch: Record<string, unknown>) => {}),
+		onStageSecret: fn(async (_path: string, _value: string) => 'sh_unused')
+	}}
+/>
+
+<Story
+	name="ServiceAccountEmailDomainPatchesNestedPath"
+	play={async ({ canvasElement, args }) => {
+		const canvas = within(canvasElement);
+		const domain = canvas.getByLabelText('Service account email domain');
+		await userEvent.clear(domain);
+		await userEvent.type(domain, 'custom.example.test');
+		await userEvent.click(canvas.getByRole('button', { name: 'Save' }));
+
+		await waitFor(() => expect(saveMock(args).mock.calls.length).toBe(1));
+		const patch = saveMock(args).mock.calls[0][0] as Record<string, unknown>;
+		await expect(patch).toEqual({
+			iam: { service_accounts: { email_domain: 'custom.example.test' } }
+		});
 	}}
 	args={{
 		data: baseData(),

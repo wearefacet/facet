@@ -397,6 +397,26 @@ module Facet
         end
 
         validate_provision_roles(merged, db, errors)
+        validate_service_account_email_domain(merged, errors)
+      end
+
+      # `iam.service_accounts.email_domain` — the same hostname grammar the
+      # config loader enforces at boot: lowercase labels with inner hyphens,
+      # at least one dot, and at most 253 characters.
+      private def self.validate_service_account_email_domain(
+        merged : JSON::Any,
+        errors : Array(ValidationError),
+      ) : Nil
+        domain = str_at(merged, "iam.service_accounts.email_domain")
+        return if domain.nil?
+        return if Facet::IAM::ServiceAccountEmailDomain.valid?(domain)
+
+        errors << ValidationError.new(
+          field: "iam.service_accounts.email_domain",
+          message: "must be a lowercase hostname with at least one dot (for example 'service-acct.facet')",
+          code: "invalid_format",
+          params: {"value" => domain},
+        )
       end
 
       # `iam.oidc.provision_roles` — every entry must name a live

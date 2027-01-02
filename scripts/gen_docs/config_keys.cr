@@ -119,6 +119,7 @@ ROWS = [
   Row.new("iam", "secure_cookies", "boolean", "true", "Set the Secure flag on auth cookies; disable only for plain-HTTP dev."),
   Row.new("iam", "redis_index_reconcile_cron", "string", "\"0 * * * *\"", "Schedule of the IAM Redis index reconciliation task."),
   Row.new("iam.oidc", "provision_roles", "string[]", "[]", "Roles every OIDC-provisioned account receives when its provider sets no default_role; entries are iam.Roles references."),
+  Row.new("iam.service_accounts", "email_domain", "string", "\"service-acct.facet\"", "Domain appended to service-account emails: <id>@<domain> for standalone accounts and app-<slug>@<domain> for app-owned accounts; lowercase hostname with at least one dot."),
   # ── mail ────────────────────────────────────────────────────────────────
   Row.new("mail", "adapter", "string", "\"dev\"", "Delivery adapter: dev prints to stdout, smtp delivers through the smtp sub-object; production refuses dev."),
   Row.new("mail", "from_address", "string", "\"no-reply@facet.local\"", "Sender address for outbound email."),

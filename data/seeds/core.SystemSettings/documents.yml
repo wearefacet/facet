@@ -46,4 +46,6 @@
         mode: null
       oidc:
         provision_roles: null
+      service_accounts:
+        email_domain: null
       change_password_expiration: null
