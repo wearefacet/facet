@@ -953,7 +953,7 @@ module Facet
           script_errors = [] of ValidationError
           create_ctx = nil
           begin
-            ScriptContext::Create.new(definition.script.as(String), document, actioner_id, db: db, domain: domain, doc_type: doc_type, cause: cause, provenance: provenance, auth_context: auth_context, rbac_doctype_path: authorize_path) do |ctx|
+            ScriptContext::Create.new(definition.script.as(String), document, actioner_id, db: db, domain: domain, doc_type: doc_type, cause: cause, provenance: provenance, auth_context: auth_context, rbac_doctype_path: authorize_path, definition: definition) do |ctx|
               create_ctx = ctx
               script_errors = ctx.run
               final_document = ctx.root_document

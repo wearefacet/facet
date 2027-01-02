@@ -45,9 +45,10 @@ module Facet
           provenance : Mutation::Provenance? = nil,
           auth_context : RBAC::AuthContext? = nil,
           rbac_doctype_path : Array(String)? = nil,
+          definition : Doctype::DoctypeDefinition? = nil,
           & : Action -> _
         )
-          super(Lua::Sandbox.new, script, db, domain, doc_type, cause: cause, provenance: provenance, actor_id: actor_id, auth_context: auth_context, rbac_action: action_name, rbac_doctype_path: rbac_doctype_path)
+          super(Lua::Sandbox.new, script, db, domain, doc_type, cause: cause, provenance: provenance, actor_id: actor_id, auth_context: auth_context, rbac_action: action_name, rbac_doctype_path: rbac_doctype_path, definition: definition)
           @original_document = document
           @root_document = document
           @action_name = action_name

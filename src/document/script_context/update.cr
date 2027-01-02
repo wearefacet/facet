@@ -44,9 +44,10 @@ module Facet
           auth_context : RBAC::AuthContext? = nil,
           patch : JSON::Any? = nil,
           rbac_doctype_path : Array(String)? = nil,
+          definition : Doctype::DoctypeDefinition? = nil,
           & : Update -> _
         )
-          super(Lua::Sandbox.new, script, db, domain, doc_type, cause: cause, provenance: provenance, actor_id: actor_id, auth_context: auth_context, rbac_action: "update", rbac_doctype_path: rbac_doctype_path)
+          super(Lua::Sandbox.new, script, db, domain, doc_type, cause: cause, provenance: provenance, actor_id: actor_id, auth_context: auth_context, rbac_action: "update", rbac_doctype_path: rbac_doctype_path, definition: definition)
           @root_document = merged
           setup_ctx(merged, actor_id, now, doc_id, patch: patch)
           yield self

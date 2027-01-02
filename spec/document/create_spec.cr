@@ -357,6 +357,27 @@ module Facet::Document
         end
       end
 
+      it "stores an empty Lua table on an array field as an empty array (issue 51)" do
+        with_temp_doctype("gen") do |db, domain, doctype|
+          script = <<-LUA
+            local export = {}
+            function export.create(ctx)
+              ctx.root.lines = {}
+            end
+            return export
+          LUA
+          defn_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {
+            "name": {"type": "string", "required": true},
+            "lines": {"type": "array", "read_only": true, "items": {"type": "object"}}
+          }, "script": #{script.to_json}})
+          create_doctype(Facet::Doctype::DoctypeDefinition.from_json(defn_schema))
+
+          result = Create.call(db, domain, doctype, %({"name": "S"}), Facet::RBAC::AuthContext.system)
+          proj = expect_create_success(result).projection
+          proj.content["lines"].to_json.should eq("[]")
+        end
+      end
+
       it "enforces read_only fields and defaults" do
         # rejects read_only fields in user input
         with_temp_doctype("gen") do |db, domain, doctype|

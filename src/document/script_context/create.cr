@@ -32,9 +32,10 @@ module Facet
           provenance : Mutation::Provenance? = nil,
           auth_context : RBAC::AuthContext? = nil,
           rbac_doctype_path : Array(String)? = nil,
+          definition : Doctype::DoctypeDefinition? = nil,
           & : Create -> _
         )
-          super(Lua::Sandbox.new, script, db, domain, doc_type, cause: cause, provenance: provenance, actor_id: actor_id, auth_context: auth_context, rbac_action: "create", rbac_doctype_path: rbac_doctype_path)
+          super(Lua::Sandbox.new, script, db, domain, doc_type, cause: cause, provenance: provenance, actor_id: actor_id, auth_context: auth_context, rbac_action: "create", rbac_doctype_path: rbac_doctype_path, definition: definition)
           @root_document = document
           setup_ctx(document, actor_id, now)
           yield self
