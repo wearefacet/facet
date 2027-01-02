@@ -822,20 +822,11 @@ module Facet
         body = Facet::HTTP::Helpers.require_body(env) || return
         parsed = Facet::HTTP::Helpers.parse_json_object(env, body) || return
 
-        id = parsed["id"]?.try(&.as_s?)
-        if id.nil? || id.strip.empty?
-          return Facet::HTTP::Helpers.error_response(env, 422, "Missing or blank 'id' field")
-        end
-
-        name = parsed["name"]?.try(&.as_s?)
-        if name.nil? || name.strip.empty?
-          return Facet::HTTP::Helpers.error_response(env, 422, "Missing or blank 'name' field")
-        end
-
-        roles = parse_service_account_roles(env, parsed) || return
+        fields = parse_service_account_create_body(env, parsed) || return
 
         result = Database.with_db do |db|
-          Facet::IAM::ServiceAccounts.create(db, id.strip, name.strip, roles, ac)
+          Facet::IAM::ServiceAccounts.create(db, fields[:id], fields[:name], fields[:roles], ac,
+            organizational_unit: fields[:organizational_unit])
         end
         Event::Publisher.flush
 
@@ -845,12 +836,59 @@ module Facet
         end
 
         Facet::HTTP::Helpers.write_json(env, 201, {
-          id:           result.id,
-          email:        result.email,
-          name:         result.name,
-          roles:        result.roles,
-          default_role: result.default_role,
+          id:                  result.id,
+          email:               result.email,
+          name:                result.name,
+          roles:               result.roles,
+          default_role:        result.default_role,
+          organizational_unit: result.organizational_unit,
         })
+      end
+
+      # Parses the service-account create body: required `id` / `name`, the
+      # `roles` array, and the optional `organizational_unit`. Answers 422 on
+      # the first invalid field and returns nil.
+      private def self.parse_service_account_create_body(
+        env,
+        parsed : Hash(String, JSON::Any),
+      ) : NamedTuple(id: String, name: String, roles: Array(String), organizational_unit: String?)?
+        id = parsed["id"]?.try(&.as_s?)
+        if id.nil? || id.strip.empty?
+          Facet::HTTP::Helpers.error_response(env, 422, "Missing or blank 'id' field")
+          return nil
+        end
+
+        name = parsed["name"]?.try(&.as_s?)
+        if name.nil? || name.strip.empty?
+          Facet::HTTP::Helpers.error_response(env, 422, "Missing or blank 'name' field")
+          return nil
+        end
+
+        roles = parse_service_account_roles(env, parsed)
+        return nil if roles.nil?
+
+        ou = parse_optional_organizational_unit(env, parsed)
+        return nil unless ou[:valid]
+
+        {id: id.strip, name: name.strip, roles: roles, organizational_unit: ou[:value]}
+      end
+
+      # Parses the optional `organizational_unit` of the service-account
+      # create body: nil when absent, null, or blank, else the trimmed path.
+      private def self.parse_optional_organizational_unit(
+        env,
+        parsed : Hash(String, JSON::Any),
+      ) : NamedTuple(valid: Bool, value: String?)
+        raw = parsed["organizational_unit"]?
+        return {valid: true, value: nil} if raw.nil? || raw.raw.nil?
+
+        ou = raw.as_s?
+        if ou.nil?
+          Facet::HTTP::Helpers.error_response(env, 422, "'organizational_unit' must be a string")
+          return {valid: false, value: nil}
+        end
+        trimmed = ou.strip
+        {valid: true, value: trimmed.empty? ? nil : trimmed}
       end
 
       # Parses the `roles` array of the service-account create body: a

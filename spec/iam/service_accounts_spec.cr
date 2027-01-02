@@ -100,6 +100,7 @@ describe "IAM service accounts and operator-managed keys", tags: ["db", "redis"]
       body["name"].as_s.should eq("CI Runner")
       body["roles"].as_a.map(&.as_s).should eq(["iam.Roles.editor"])
       body["default_role"].as_s.should eq("iam.Roles.editor")
+      body["organizational_unit"].as_s.should eq("/")
 
       content = db.query_one("SELECT content FROM projections WHERE id = $1", id, as: JSON::Any).as_h
       content["service_account"].as_bool.should be_true
@@ -131,6 +132,31 @@ describe "IAM service accounts and operator-managed keys", tags: ["db", "redis"]
       assert_http_status(resp, 422)
       JSON.parse(resp.body)["error"].as_s.should contain("already used by another account")
       sa_spec_service_account_count(db).should eq(1)
+    end
+  end
+
+  it "accepts an optional organizational_unit and normalizes its boundaries" do
+    with_db do |db|
+      op = sa_spec_operator(db)
+
+      resp = sa_spec_post("/Api/iam/service-accounts", op.token,
+        %q({"id": "ou-runner", "name": "OU Runner", "roles": ["iam.Roles.editor"], "organizational_unit": "engineering/team"}))
+      assert_http_status(resp, 201)
+      body = JSON.parse(resp.body)
+      body["organizational_unit"].as_s.should eq("/engineering/team/")
+
+      content = db.query_one("SELECT content FROM projections WHERE id = $1", body["id"].as_s, as: JSON::Any)
+      content["organizational_unit"].as_s.should eq("/engineering/team/")
+
+      blank = sa_spec_post("/Api/iam/service-accounts", op.token,
+        %q({"id": "ou-root", "name": "OU Root", "roles": ["iam.Roles.editor"], "organizational_unit": "   "}))
+      assert_http_status(blank, 201)
+      JSON.parse(blank.body)["organizational_unit"].as_s.should eq("/")
+
+      null_ou = sa_spec_post("/Api/iam/service-accounts", op.token,
+        %q({"id": "ou-null", "name": "OU Null", "roles": ["iam.Roles.editor"], "organizational_unit": null}))
+      assert_http_status(null_ou, 201)
+      JSON.parse(null_ou.body)["organizational_unit"].as_s.should eq("/")
     end
   end
 
@@ -167,6 +193,7 @@ describe "IAM service accounts and operator-managed keys", tags: ["db", "redis"]
         { %q({"id": "dupes", "name": "Dupes", "roles": ["iam.Roles.editor", "iam.Roles.editor"]}), "duplicate" },
         { %q({"id": "unknown", "name": "Unknown", "roles": ["iam.Roles.nope"]}), "does not exist" },
         { %q({"id": "malformed", "name": "Malformed", "roles": ["editor"]}), "fully-qualified role reference" },
+        { %q({"id": "bad-ou", "name": "Bad OU", "roles": ["iam.Roles.editor"], "organizational_unit": 42}), "'organizational_unit' must be a string" },
         { %q({"id": "bad-json", "name": "Bad JSON", "roles": }), "Invalid JSON" },
       ]
       scenarios.each do |body, needle|

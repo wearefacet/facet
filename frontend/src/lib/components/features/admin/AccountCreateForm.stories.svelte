@@ -31,7 +31,8 @@
 			email: `${input.id}@service-acct.facet`,
 			name: input.name,
 			roles: input.roles,
-			default_role: input.roles[0] ?? ''
+			default_role: input.roles[0] ?? '',
+			organizational_unit: input.organizational_unit ?? '/'
 		})
 	);
 	const createdMock = fn(async (_id: string) => {});
@@ -76,6 +77,7 @@
 		await expect(canvas.getByRole('radio', { name: 'Service account' })).toBeChecked();
 		await expect(canvas.getByPlaceholderText('test-service')).toBeVisible();
 		await expect(canvas.getByLabelText('Display Name')).toBeVisible();
+		await expect(canvas.getByLabelText('Organizational Unit')).toBeVisible();
 		await expect(canvas.getByRole('checkbox', { name: 'Editor' })).toBeVisible();
 		await expect(canvas.getByText(/The account email is generated as test-service@/)).toBeVisible();
 		await expect(canvas.getByRole('button', { name: 'Create service account' })).toBeDisabled();
@@ -137,6 +139,7 @@
 
 		await userEvent.type(canvas.getByLabelText('ID'), 'billing-sync');
 		await userEvent.type(canvas.getByLabelText('Display Name'), 'Billing Sync');
+		await userEvent.type(canvas.getByLabelText('Organizational Unit'), '/engineering/');
 		await userEvent.click(canvas.getByRole('checkbox', { name: 'Editor' }));
 		await userEvent.click(canvas.getByRole('button', { name: 'Create service account' }));
 
@@ -144,11 +147,45 @@
 			expect(createServiceMock).toHaveBeenCalledWith({
 				id: 'billing-sync',
 				name: 'Billing Sync',
-				roles: ['iam.Roles.editor']
+				roles: ['iam.Roles.editor'],
+				organizational_unit: '/engineering/'
 			});
 		});
 		await waitFor(() => {
 			expect(createdMock).toHaveBeenCalledWith('iam.Account.01JSVCACCOUNT00000000000A');
+		});
+	}}
+>
+	{#snippet template()}
+		<AccountCreateForm
+			createPerson={createPersonMock}
+			createServiceAccount={createServiceMock}
+			roles={ROLE_IDS}
+			oncreated={createdMock}
+			oncancel={cancelMock}
+		/>
+	{/snippet}
+</Story>
+
+<Story
+	name="ServiceSubmitOmitsBlankOrganizationalUnit"
+	play={async ({ canvasElement }) => {
+		createServiceMock.mockClear();
+		createdMock.mockClear();
+		const canvas = within(canvasElement);
+		await userEvent.click(canvas.getByRole('radio', { name: 'Service account' }));
+
+		await userEvent.type(canvas.getByLabelText('ID'), 'root-runner');
+		await userEvent.type(canvas.getByLabelText('Display Name'), 'Root Runner');
+		await userEvent.click(canvas.getByRole('checkbox', { name: 'Editor' }));
+		await userEvent.click(canvas.getByRole('button', { name: 'Create service account' }));
+
+		await waitFor(() => {
+			expect(createServiceMock).toHaveBeenCalledWith({
+				id: 'root-runner',
+				name: 'Root Runner',
+				roles: ['iam.Roles.editor']
+			});
 		});
 	}}
 >

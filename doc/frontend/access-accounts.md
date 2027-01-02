@@ -80,7 +80,7 @@ cards, **Person** and **Service account** — and switches the field set with th
 | Kind | Fields | Submit |
 |---|---|---|
 | Person | Email (required), Display Name (required), Organizational Unit (optional folder-like path) | **Create account** — creates the `iam.Account` document through the standard collection, sending only `email`, `name`, and — when filled — `organizational_unit`. It never sends the protected fields; the seeded create hook stores a new person account as `pending` |
-| Service account | ID (required lowercase slug: letters, digits, and inner hyphens; up to 40 characters; must not start with `app-`), Display Name (required), Roles checkboxes (at least one) | **Create service account** — calls `POST /Api/iam/service-accounts` with `{id, name, roles}` |
+| Service account | ID (required lowercase slug: letters, digits, and inner hyphens; up to 40 characters; must not start with `app-`), Display Name (required), Organizational Unit (optional folder-like path), Roles checkboxes (at least one) | **Create service account** — calls `POST /Api/iam/service-accounts` with `{id, name, roles}` and — when filled — `organizational_unit` |
 
 The roles list loads from the readable `iam.Roles` documents
 (`GET /Api/iam/Roles?items=500`). The service branch shows a generated-email preview:

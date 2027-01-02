@@ -219,11 +219,16 @@
 				const id = await createPerson(input);
 				await oncreated?.(id);
 			} else {
-				const created = await createServiceAccount({
+				const input: CreateServiceAccountInput = {
 					id: serviceIdTrimmed,
 					name: nameTrimmed,
 					roles: [...selectedRoles]
-				});
+				};
+				const organizationalUnitTrimmed = organizationalUnit.trim();
+				if (organizationalUnitTrimmed) {
+					input.organizational_unit = organizationalUnitTrimmed;
+				}
+				const created = await createServiceAccount(input);
 				await oncreated?.(created.id);
 			}
 		} catch (e) {
@@ -337,14 +342,15 @@
 			onblur={() => (nameTouched = true)}
 		/>
 
+		<Input
+			label={m.account_create_organizational_unit()}
+			placeholder={m.account_create_organizational_unit_placeholder()}
+			helper={m.account_create_organizational_unit_helper()}
+			bind:value={organizationalUnit}
+			autocomplete="off"
+		/>
+
 		{#if kind === 'person'}
-			<Input
-				label={m.account_create_organizational_unit()}
-				placeholder={m.account_create_organizational_unit_placeholder()}
-				helper={m.account_create_organizational_unit_helper()}
-				bind:value={organizationalUnit}
-				autocomplete="off"
-			/>
 			<p class="kind-note">{m.account_create_person_pending_note()}</p>
 		{:else}
 			<fieldset class="roles-field">

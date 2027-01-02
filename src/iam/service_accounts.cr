@@ -47,7 +47,8 @@ module Facet
         email : String,
         name : String,
         roles : Array(String),
-        default_role : String
+        default_role : String,
+        organizational_unit : String
 
       # A freshly issued operator-managed key. `key` is the raw token — shown
       # exactly once.
@@ -73,6 +74,8 @@ module Facet
         name : String,
         roles : Array(String),
         auth_context : RBAC::AuthContext,
+        *,
+        organizational_unit : String? = nil,
       ) : Created | Facet::ServiceError
         id = id.strip
         name = name.strip
@@ -85,6 +88,9 @@ module Facet
           return error
         end
 
+        ou = organizational_unit.try(&.strip)
+        ou = "/" if ou.nil? || ou.empty?
+
         email = email_for(id, IAM::Policy.service_account_email_domain(db))
         if email_taken?(db, email)
           return Facet::ServiceError.new(422,
@@ -92,7 +98,7 @@ module Facet
         end
 
         default_role = roles.first
-        content = account_content(email, name, roles, default_role)
+        content = account_content(email, name, roles, default_role, ou)
 
         if denial = RBAC::RoleAuthority.authorize_transition(
              db, "create", "iam", "Account", nil, JSON.parse(content), auth_context,
@@ -110,12 +116,14 @@ module Facet
         in Facet::ServiceError
           result
         in Document::Create::Result
+          stored_ou = result.projection.content["organizational_unit"]?.try(&.as_s?) || ou
           Created.new(
             id: result.projection.id,
             email: email,
             name: name,
             roles: roles,
             default_role: default_role,
+            organizational_unit: stored_ou,
           )
         end
       end
@@ -245,6 +253,7 @@ module Facet
         name : String,
         roles : Array(String),
         default_role : String,
+        organizational_unit : String,
       ) : String
         {
           "email"               => email,
@@ -253,7 +262,7 @@ module Facet
           "roles"               => roles,
           "default_role"        => default_role,
           "service_account"     => true,
-          "organizational_unit" => "/",
+          "organizational_unit" => organizational_unit,
         }.to_json
       end
 
