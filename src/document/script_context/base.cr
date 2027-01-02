@@ -7,6 +7,7 @@ require "../../util/script_helpers"
 require "../../error"
 require "../lua_document_helpers"
 require "../lua_notification_helpers"
+require "../normalize"
 
 module Facet
   module Document
@@ -146,6 +147,7 @@ module Facet
         @db : DB::Connection?
         @domain : String?
         @doc_type : String?
+        @definition : Doctype::DoctypeDefinition?
 
         # The document handed to `setup_ctx`, kept so `read_root` can merge
         # the script's changes onto it instead of persisting the lossy Lua
@@ -172,6 +174,7 @@ module Facet
           auth_context : RBAC::AuthContext? = nil,
           rbac_action : String? = nil,
           rbac_doctype_path : Array(String)? = nil,
+          definition : Doctype::DoctypeDefinition? = nil,
         )
           @engine = sandbox.engine
           @auth_context = auth_context
@@ -180,6 +183,7 @@ module Facet
           @db = db
           @domain = domain
           @doc_type = doc_type
+          @definition = definition
           register_script_helpers!(sandbox, db, domain, doc_type, cause, provenance, actor_id)
           wrapped = ScriptContext.wrap_script(script)
           sandbox.engine.run(wrapped)
@@ -427,9 +431,16 @@ module Facet
           mutated = raw_read_root
           original = @original_root
           baseline = @baseline_root
-          return mutated if original.nil? || baseline.nil?
-
-          ScriptContext.merge_script_changes(original, baseline, mutated)
+          merged = if original.nil? || baseline.nil?
+                     mutated
+                   else
+                     ScriptContext.merge_script_changes(original, baseline, mutated)
+                   end
+          if definition = @definition
+            Document::Normalize.coerce_lua_empty_arrays(merged, definition)
+          else
+            merged
+          end
         end
 
         # Reads back `ctx.root` verbatim — the raw Lua round-trip, with the

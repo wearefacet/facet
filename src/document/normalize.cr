@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: BUSL-1.1
 # Copyright (c) 2026 Amplitude Solutions Ltd
 
+require "../doctype/doctype_definition"
+
 module Facet
   module Document
     # Helper for normalizing document values based on their field type.
@@ -36,6 +38,137 @@ module Facet
           end
         end
         mutated ? JSON::Any.new(new_h) : document
+      end
+
+      # Resolves the Lua empty-table ambiguity against the doctype schema.
+      #
+      # Lua has one table type, so a script that writes `{}` to a field
+      # cannot say whether it meant an empty object or an empty array. The
+      # JSON bridge therefore produces `{}` for every empty table. When the
+      # field's declared type expects an array — `array`, or a `collection:
+      # true` reference — this pass rewrites that `{}` to `[]`. It recurses
+      # through object properties, array items, and dictionary values; a
+      # field of any other type keeps its `{}`.
+      def self.coerce_lua_empty_arrays(
+        document : JSON::Any,
+        definition : Doctype::DoctypeDefinition,
+      ) : JSON::Any
+        coerce_script_fields(document, definition.fields)
+      end
+
+      # Applies `coerce_lua_empty_arrays` to one field value.
+      def self.coerce_lua_empty_array_value(
+        value : JSON::Any,
+        field : Doctype::FieldDefinition,
+      ) : JSON::Any
+        field_type = field.type
+        return value if field_type.nil?
+
+        case field_type.type_name
+        when "array"      then coerce_array_field(value, field)
+        when "object"     then coerce_object_field(value, field)
+        when "dictionary" then coerce_dictionary_field(value, field)
+        when "reference"  then coerce_reference_field(value, field)
+        else                   value
+        end
+      end
+
+      private def self.empty_object?(value : JSON::Any) : Bool
+        value.as_h?.try(&.empty?) == true
+      end
+
+      private def self.coerce_array_field(
+        value : JSON::Any,
+        field : Doctype::FieldDefinition,
+      ) : JSON::Any
+        return JSON::Any.new([] of JSON::Any) if empty_object?(value)
+        items = field.items
+        return value if items.nil? || items.type.nil?
+        coerce_array_items(value, items)
+      end
+
+      private def self.coerce_object_field(
+        value : JSON::Any,
+        field : Doctype::FieldDefinition,
+      ) : JSON::Any
+        props = field.properties
+        return value if props.nil?
+        coerce_script_fields(value, props)
+      end
+
+      private def self.coerce_dictionary_field(
+        value : JSON::Any,
+        field : Doctype::FieldDefinition,
+      ) : JSON::Any
+        dict_defn = field.dictionary_value
+        return value if dict_defn.nil? || dict_defn.type.nil?
+        coerce_dictionary_values(value, dict_defn)
+      end
+
+      private def self.coerce_reference_field(
+        value : JSON::Any,
+        field : Doctype::FieldDefinition,
+      ) : JSON::Any
+        if field.collection && empty_object?(value)
+          JSON::Any.new([] of JSON::Any)
+        else
+          value
+        end
+      end
+
+      private def self.coerce_script_fields(
+        document : JSON::Any,
+        fields : Hash(String, Doctype::FieldDefinition),
+      ) : JSON::Any
+        doc_hash = document.as_h?
+        return document if doc_hash.nil?
+
+        mutated = false
+        new_h = {} of String => JSON::Any
+        doc_hash.each do |key, value|
+          if field = fields[key]?
+            coerced = coerce_lua_empty_array_value(value, field)
+            mutated = true if coerced != value
+            new_h[key] = coerced
+          else
+            new_h[key] = value
+          end
+        end
+        mutated ? JSON::Any.new(new_h) : document
+      end
+
+      private def self.coerce_array_items(
+        value : JSON::Any,
+        items : Doctype::FieldDefinition,
+      ) : JSON::Any
+        arr = value.as_a?
+        return value if arr.nil?
+
+        mutated = false
+        new_arr = [] of JSON::Any
+        arr.each do |item|
+          coerced = coerce_lua_empty_array_value(item, items)
+          mutated = true if coerced != item
+          new_arr << coerced
+        end
+        mutated ? JSON::Any.new(new_arr) : value
+      end
+
+      private def self.coerce_dictionary_values(
+        value : JSON::Any,
+        dict_defn : Doctype::FieldDefinition,
+      ) : JSON::Any
+        obj = value.as_h?
+        return value if obj.nil?
+
+        mutated = false
+        new_h = {} of String => JSON::Any
+        obj.each do |key, val|
+          coerced = coerce_lua_empty_array_value(val, dict_defn)
+          mutated = true if coerced != val
+          new_h[key] = coerced
+        end
+        mutated ? JSON::Any.new(new_h) : value
       end
 
       # Normalizes the arguments of a doctype action call. Walks the action

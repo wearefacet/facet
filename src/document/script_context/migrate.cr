@@ -32,9 +32,10 @@ module Facet
           document : JSON::Any,
           actor_id : String = "system:migration",
           now : Time = Time.utc,
+          definition : Doctype::DoctypeDefinition? = nil,
           & : Migrate -> _
         )
-          super(Lua::Sandbox.new, script)
+          super(Lua::Sandbox.new, script, definition: definition)
           @root_document = document
           @func_name = func_name
           setup_ctx(document, actor_id, now)

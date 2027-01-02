@@ -138,7 +138,7 @@ module Facet
         action_ctx = nil
 
         begin
-          ScriptContext::Action.new(script, action_name, proj.content, args, actioner_id, db: txn, domain: domain, doc_type: doc_type, doc_id: doc_id, cause: child_cause, provenance: prov, auth_context: auth_context) do |ctx|
+          ScriptContext::Action.new(script, action_name, proj.content, args, actioner_id, db: txn, domain: domain, doc_type: doc_type, doc_id: doc_id, cause: child_cause, provenance: prov, auth_context: auth_context, definition: defn) do |ctx|
             action_ctx = ctx
             action_errors = ctx.run
             if action_errors.empty?

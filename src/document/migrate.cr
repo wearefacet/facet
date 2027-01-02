@@ -93,7 +93,7 @@ module Facet
             # joined details would duplicate it on the marker.
             errors = [] of ValidationError
             begin
-              ScriptContext::Migrate.new(script, func_name, current_content, "system:migration") do |ctx|
+              ScriptContext::Migrate.new(script, func_name, current_content, "system:migration", definition: definition) do |ctx|
                 migration_errors = ctx.run
                 if migration_errors.empty?
                   current_content = ctx.root_document

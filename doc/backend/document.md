@@ -873,3 +873,5 @@ See [Lua Engine → Available globals](lua-engine.md#available-globals) for the 
 ### Value conversion
 
 The `script_context/json_bridge.cr` file holds the bridge helpers (`json_to_lua_value`, `lua_value_to_json`, `lua_table_to_json`, `emit_lua_table`, …). They convert Crystal JSON values to Lua tables and back.
+
+An empty Lua table converts back to `{}` because Lua has one table type. `ScriptContext::Base#read_root` resolves that ambiguity against the doctype definition (`Document::Normalize.coerce_lua_empty_arrays`): a `{}` written by a script to an `array` field or a `collection: true` reference becomes `[]`, recursing through object properties, array items, and dictionary values. A field of any other type keeps its `{}`.

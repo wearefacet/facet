@@ -1030,7 +1030,7 @@ module Facet
         script_errors = [] of ValidationError
         update_ctx = nil
         begin
-          ScriptContext::Update.new(script, merged, actioner_id, db: db, domain: domain, doc_type: doc_type, doc_id: doc_id, cause: cause, provenance: provenance, auth_context: auth_context, patch: patch, rbac_doctype_path: authorize_path) do |ctx|
+          ScriptContext::Update.new(script, merged, actioner_id, db: db, domain: domain, doc_type: doc_type, doc_id: doc_id, cause: cause, provenance: provenance, auth_context: auth_context, patch: patch, rbac_doctype_path: authorize_path, definition: defn) do |ctx|
             update_ctx = ctx
             script_errors = ctx.run
             merged = ctx.root_document

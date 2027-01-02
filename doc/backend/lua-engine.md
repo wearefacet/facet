@@ -410,6 +410,8 @@ end
 
 **The round-trip is lossy for nulls.** A Lua table cannot hold `nil`, so a Crystal `Array` with an interior null is pushed as a table with a hole and reads back as a `Hash` (`["a", null, "b"]` → `{"1" => "a", "3" => "b"}`), and an object's `null` value is dropped. `ScriptContext::Base#read_root` compensates: it captures the pure round-trip of the input before any hook runs and merges the script's actual changes onto the original document (`ScriptContext.merge_script_changes`), so a field the script did not touch keeps its original value — array holes and object nulls survive a scripted create/update/action/migration. A field the script *does* write takes the round-tripped value.
 
+**An empty table is coerced by field type.** Lua has one table type, so an empty table converts back to `{}` by default. `read_root` resolves the ambiguity against the doctype definition (`Document::Normalize.coerce_lua_empty_arrays`): an empty table on an `array` field or a `collection: true` reference becomes `[]`, recursing through object properties, array items, and dictionary values. Any other field keeps `{}`.
+
 ## Error handling
 
 - `Engine::Error < ::RuntimeError` wraps any `Lua::LuaError` (syntax errors, runtime errors, memory errors). The original exception is accessible via `.lua_error`.

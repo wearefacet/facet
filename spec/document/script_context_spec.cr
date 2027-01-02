@@ -801,6 +801,114 @@ module Facet::Document
       end
     end
 
+    # ── Empty-table array coercion (issue 51) ────────────────────────
+
+    describe "empty-table array coercion" do
+      definition = Facet::Doctype::DoctypeDefinition.from_json(%({
+        "doctype": "Probe", "domain": "gen", "fields": {
+          "name": {"type": "string"},
+          "tags": {"type": "array", "items": {"type": "string"}},
+          "lines": {"type": "array", "items": {"type": "object", "properties": {
+            "tags": {"type": "array", "items": {"type": "string"}}
+          }}},
+          "meta": {"type": "object", "properties": {
+            "tags": {"type": "array", "items": {"type": "string"}}
+          }},
+          "by_key": {"type": "dictionary", "values": {"type": "array", "items": {"type": "string"}}},
+          "refs": {"type": "reference", "doctype": "gen.Other", "collection": true}
+        }
+      }))
+
+      it "coerces an empty Lua table to [] on array-shaped fields" do
+        script = <<-LUA
+          local export = {}
+          function export.create(ctx)
+            ctx.root.tags = {}
+            ctx.root.lines = {}
+            ctx.root.meta = { tags = {} }
+            ctx.root.by_key = { a = {} }
+            ctx.root.refs = {}
+          end
+          return export
+        LUA
+        doc = JSON.parse(%({"name": "N"}))
+        ScriptContext::Create.new(script, doc, definition: definition) do |ctx|
+          ctx.run.should be_empty
+          root = ctx.root_document
+          root["tags"].to_json.should eq("[]")
+          root["lines"].to_json.should eq("[]")
+          root["meta"]["tags"].to_json.should eq("[]")
+          root["by_key"]["a"].to_json.should eq("[]")
+          root["refs"].to_json.should eq("[]")
+          root["name"].as_s.should eq("N")
+        end
+      end
+
+      it "keeps an empty Lua table as an object on other fields and without a definition" do
+        script = <<-LUA
+          local export = {}
+          function export.create(ctx)
+            ctx.root.meta = {}
+          end
+          return export
+        LUA
+        doc = JSON.parse(%({"name": "N"}))
+        ScriptContext::Create.new(script, doc, definition: definition) do |ctx|
+          ctx.run.should be_empty
+          ctx.root_document["meta"].as_h?.should_not be_nil
+          ctx.root_document["meta"].to_json.should eq("{}")
+        end
+        ScriptContext::Create.new(script, doc) do |ctx|
+          ctx.run.should be_empty
+          ctx.root_document["meta"].to_json.should eq("{}")
+        end
+      end
+
+      it "coerces nested empty tables inside array items and object properties" do
+        script = <<-LUA
+          local export = {}
+          function export.create(ctx)
+            ctx.root.lines = { { tags = {} } }
+            ctx.root.meta = { tags = {} }
+          end
+          return export
+        LUA
+        doc = JSON.parse(%({"name": "N"}))
+        ScriptContext::Create.new(script, doc, definition: definition) do |ctx|
+          ctx.run.should be_empty
+          root = ctx.root_document
+          root["lines"][0]["tags"].to_json.should eq("[]")
+          root["meta"]["tags"].to_json.should eq("[]")
+        end
+      end
+
+      it "coerces on update and action hooks as well" do
+        update_script = <<-LUA
+          local export = {}
+          function export.update(ctx)
+            ctx.root.lines = {}
+          end
+          return export
+        LUA
+        doc = JSON.parse(%({"name": "N"}))
+        ScriptContext::Update.new(update_script, doc, definition: definition) do |ctx|
+          ctx.run.should be_empty
+          ctx.root_document["lines"].to_json.should eq("[]")
+        end
+        action_script = <<-LUA
+          local export = {}
+          function export.run(ctx, args)
+            ctx.root.lines = {}
+          end
+          return export
+        LUA
+        ScriptContext::Action.new(action_script, "run", doc, JSON.parse(%({})), definition: definition) do |ctx|
+          ctx.run.should be_empty
+          ctx.root_document["lines"].to_json.should eq("[]")
+        end
+      end
+    end
+
     # ── Lua runtime errors ──────────────────────────────────────────
 
     describe "runtime errors" do
