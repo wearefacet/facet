@@ -260,6 +260,35 @@
 	// Widget and then reads it back, so it must not share state.
 	const createdWidgetDriver = createMockDriver();
 
+	// Dedicated driver for the create-payload filter story — its play creates a
+	// Widget and reads it back, so it must not share state.
+	const createPayloadDriver = createMockDriver();
+
+	/**
+	 * Account-shaped definition for the create-payload filter: protected boolean
+	 * fields with `default: false` (the backend field guard refuses them in a
+	 * form write) plus one unrendered field with a non-blank default.
+	 */
+	const protectedCreateDef: DoctypeDef = {
+		doctype: 'Widget',
+		domain: 'crm',
+		fields: [
+			{ key: 'label', type: 'string', required: true, title: 'Label' },
+			{ key: 'note', type: 'string', default: 'draft', title: 'Note' },
+			{ key: 'mfa_enabled', type: 'boolean', default: false, title: 'MFA Enabled' },
+			{ key: 'must_change_pw', type: 'boolean', default: false, title: 'Must Change Password' },
+			{ key: 'service_account', type: 'boolean', default: false, title: 'Service Account' }
+		],
+		children: [],
+		actions: []
+	};
+
+	/** Template rendering one text input: the protected flags have no input. */
+	const protectedCreateTemplate: TemplateNode = {
+		type: 'col',
+		children: [{ type: 'input-text', field: 'label', label: 'Label', required: true }]
+	};
+
 	/**
 	 * Minimal fallback form (one required text field) for the unsaved-changes
 	 * signals: the dirty marker, the hint line, and the guarded Back/Cancel.
@@ -1354,5 +1383,39 @@ to count that `false` against the absent persisted key. Merely opening an
 >
 	{#snippet template()}
 		<div style="max-width: 720px; padding: 24px;"></div>
+	{/snippet}
+</Story>
+
+<!-- The create payload carries only the fields the form renders. The create
+	bag seeds every editable field, including protected booleans the backend
+	field guard refuses (422) and unrendered defaults. -->
+<Story
+	name="CreatePayloadOmitsUnrenderedFields"
+	play={async ({ canvasElement }) => {
+		await sleep(50);
+		const canvas = within(canvasElement);
+		await userEvent.type(canvas.getByRole('textbox', { name: 'Label' }), 'Created');
+		await userEvent.click(canvas.getByRole('button', { name: m.common_create() }));
+		await waitFor(async () => {
+			const after = await createPayloadDriver.domain('crm').doctype('Widget').list({ items: 500 });
+			const created = after.data.find((d) => d.data.label === 'Created');
+			expect(created).toBeTruthy();
+			const data = created?.data ?? {};
+			expect('mfa_enabled' in data).toBe(false);
+			expect('must_change_pw' in data).toBe(false);
+			expect('service_account' in data).toBe(false);
+			expect('note' in data).toBe(false);
+		});
+	}}
+>
+	{#snippet template()}
+		<div style="max-width: 720px; padding: 24px;">
+			<DocumentForm
+				mode="create"
+				def={protectedCreateDef}
+				view={{ kind: 'form', template: protectedCreateTemplate }}
+				driver={createPayloadDriver}
+			/>
+		</div>
 	{/snippet}
 </Story>

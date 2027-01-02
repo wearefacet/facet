@@ -192,6 +192,11 @@ module Facet
       # access to the backend container already controls the database, so
       # this command needs no extra guard — the checks and the audit trail
       # are the control.
+      #
+      # Service accounts are operator-managed: `allow_service_account` stays
+      # false on the self-service and CLI surfaces, so only the operator key
+      # route (`IAM::ServiceAccounts.issue_key`) can issue a service-account
+      # key. `issued_by` names the operator on the audit event (`By=<id>`).
       def self.issue(
         db : DB::Connection,
         account_id : String,
@@ -200,6 +205,8 @@ module Facet
         expires_at : String? = nil,
         source : String = "http",
         restrict_to_role : String? = nil,
+        allow_service_account : Bool = false,
+        issued_by : String? = nil,
       ) : Created | Facet::ServiceError
         # Shape first: a bare name is a syntax problem, whatever the caller holds.
         unless role.starts_with?("iam.Roles.")
@@ -208,9 +215,8 @@ module Facet
         end
 
         account = Helpers.find_account_by_id(db, account_id)
-        unless account && account[:roles].includes?(role)
-          return Facet::ServiceError.new(422,
-            "Role '#{role}' is not assigned to this account — assign it first, then create the key")
+        if error = account_issue_gate(account, role, allow_service_account)
+          return error
         end
 
         role_content = Helpers.find_role_content(db, role)
@@ -239,9 +245,35 @@ module Facet
         end
 
         created = generate(db, account_id, role, name, expires_at)
-        Helpers.write_login_event(db, account_id, "api_key_created",
-          "Name=#{name} Role=#{role} Prefix=#{created.display_prefix} Source=#{source}")
+        details = "Name=#{name} Role=#{role} Prefix=#{created.display_prefix} Source=#{source}"
+        details += " By=#{issued_by}" if issued_by
+        Helpers.write_login_event(db, account_id, "api_key_created", details)
         created
+      end
+
+      # ── Issue gates ────────────────────────────────────────────────────
+
+      # The account-level gates of `issue`: an existing account must be
+      # active, a service account needs the operator flag, and the pinned
+      # role must be assigned. A missing account answers the same message as
+      # an unassigned role.
+      private def self.account_issue_gate(
+        account : Helpers::AccountRow?,
+        role : String,
+        allow_service_account : Bool,
+      ) : Facet::ServiceError?
+        unassigned = Facet::ServiceError.new(422,
+          "Role '#{role}' is not assigned to this account — assign it first, then create the key")
+        return unassigned if account.nil?
+        unless account[:status] == "active"
+          return Facet::ServiceError.new(422, "Account is #{account[:status]}")
+        end
+        if account[:service_account] && !allow_service_account
+          return Facet::ServiceError.new(422,
+            "Service accounts are operator-managed — an operator issues their keys from the account page")
+        end
+        return unassigned unless account[:roles].includes?(role)
+        nil
       end
 
       # ── Verify ─────────────────────────────────────────────────────────

@@ -728,3 +728,55 @@ describe "RBAC::RoleAuthority on CRUD", tags: "db" do
     end
   end
 end
+
+describe "RBAC::RoleAuthority.authorize_pinned_role", tags: "db" do
+  it "allows a pinned role at or below the caller level whose lines the caller holds" do
+    with_db do |db|
+      restore_seeded_baseline(db)
+      ctx = authority_caller_ctx(30, ["*|*.*"])
+      Facet::RBAC::RoleAuthority.authorize_pinned_role(db, "iam.Roles.viewer", ctx).should be_nil
+    end
+  end
+
+  it "denies a pinned role above the caller level" do
+    with_db do |db|
+      restore_seeded_baseline(db)
+      ctx = authority_caller_ctx(30, ["*|*.*"])
+      denial = Facet::RBAC::RoleAuthority.authorize_pinned_role(db, "iam.Roles.admin", ctx)
+      err = expect_service_error(denial, 403)
+      detail = err.details.not_nil!.first.message
+      detail.should contain("pinned role 'iam.Roles.admin'")
+      detail.should contain("level 100")
+      detail.should contain("above the caller level")
+    end
+  end
+
+  it "denies a pinned role with a permission line the caller does not hold" do
+    with_db do |db|
+      restore_seeded_baseline(db)
+      ctx = authority_caller_ctx(50, ["read|*.*"])
+      denial = Facet::RBAC::RoleAuthority.authorize_pinned_role(db, "iam.Roles.editor", ctx)
+      err = expect_service_error(denial, 403)
+      err.details.not_nil!.any?(&.message.includes?("is not implied by the caller's role")).should be_true
+    end
+  end
+
+  it "denies a missing role and a malformed reference, and skips system and preview" do
+    with_db do |db|
+      restore_seeded_baseline(db)
+      ctx = authority_caller_ctx(50, ["*|*.*"])
+
+      missing = Facet::RBAC::RoleAuthority.authorize_pinned_role(db, "iam.Roles.nope", ctx)
+      expect_service_error(missing, 403)
+
+      malformed = Facet::RBAC::RoleAuthority.authorize_pinned_role(db, "viewer", ctx)
+      expect_service_error(malformed, 403)
+
+      system = Facet::RBAC::AuthContext.system
+      Facet::RBAC::RoleAuthority.authorize_pinned_role(db, "iam.Roles.admin", system).should be_nil
+
+      preview = Facet::RBAC::AuthContext.preview("acct-1", "_draft")
+      Facet::RBAC::RoleAuthority.authorize_pinned_role(db, "iam.Roles.admin", preview).should be_nil
+    end
+  end
+end

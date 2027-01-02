@@ -18,6 +18,7 @@
 	import RelativeTime from '$lib/components/primitives/data/RelativeTime.svelte';
 	import DvtValue from '$lib/components/features/document-view/DvtValue.svelte';
 	import AccountCredentialActions from './AccountCredentialActions.svelte';
+	import AccountApiKeys from './AccountApiKeys.svelte';
 	import AccountSessions from './AccountSessions.svelte';
 	import AccountActivity from './AccountActivity.svelte';
 	import {
@@ -26,6 +27,11 @@
 		revokeAccountSessions
 	} from './AccountSessionsSource.js';
 	import { listAccountActivity } from './accountActivity.js';
+	import {
+		listAccountApiKeys,
+		createAccountApiKey,
+		revokeAccountApiKey
+	} from '$lib/iam/accountApiKeys.js';
 	import { fieldDefFor } from '$lib/template-resolve';
 	import type { DataDriver } from '$lib/datasource/driver.js';
 	import type { DocumentResponse } from '$lib/datasource/types.js';
@@ -63,7 +69,11 @@
 		revokeSession = revokeAccountSession,
 		revokeAllSessions = revokeAccountSessions,
 		/** Injectable activity reader — stories and tests pass a stub here. */
-		listEvents = listAccountActivity
+		listEvents = listAccountActivity,
+		/** Injectable service-account key source — stories and tests pass mocks here. */
+		listAccountKeys = listAccountApiKeys,
+		createAccountKey = createAccountApiKey,
+		revokeAccountKey = revokeAccountApiKey
 	}: {
 		driver: DataDriver;
 		def: DoctypeDef;
@@ -75,6 +85,9 @@
 		revokeSession?: typeof revokeAccountSession;
 		revokeAllSessions?: typeof revokeAccountSessions;
 		listEvents?: typeof listAccountActivity;
+		listAccountKeys?: typeof listAccountApiKeys;
+		createAccountKey?: typeof createAccountApiKey;
+		revokeAccountKey?: typeof revokeAccountApiKey;
 	} = $props();
 
 	const accountId = $derived(doc.meta.id);
@@ -84,6 +97,14 @@
 	);
 	const status = $derived(typeof doc.data.status === 'string' ? doc.data.status : null);
 	const serviceAccount = $derived(doc.data.service_account === true);
+	const accountRoles = $derived(
+		Array.isArray(doc.data.roles)
+			? doc.data.roles.filter((r): r is string => typeof r === 'string')
+			: []
+	);
+	const accountDefaultRole = $derived(
+		typeof doc.data.default_role === 'string' ? doc.data.default_role : undefined
+	);
 
 	const resolvedEditHref = $derived(
 		editHref ?? `/iam/Account/${encodeURIComponent(accountId)}/edit`
@@ -224,16 +245,32 @@
 						<KeyRound size={14} stroke-width={1.9} aria-hidden="true" />
 						{m.admin_credentials_title()}
 					</h2>
-					<p class="group-note">{m.account_detail_credentials_subtitle()}</p>
+					<p class="group-note">
+						{serviceAccount
+							? m.account_detail_service_credentials_subtitle()
+							: m.account_detail_credentials_subtitle()}
+					</p>
 				</div>
-				<AccountCredentialActions
-					docId={accountId}
-					{email}
-					status={status ?? 'active'}
-					{serviceAccount}
-					showLabel={false}
-					{onchanged}
-				/>
+				{#if serviceAccount}
+					<AccountApiKeys
+						{accountId}
+						roles={accountRoles}
+						defaultRole={accountDefaultRole}
+						{onchanged}
+						listKeys={listAccountKeys}
+						createKey={createAccountKey}
+						revokeKey={revokeAccountKey}
+					/>
+				{:else}
+					<AccountCredentialActions
+						docId={accountId}
+						{email}
+						status={status ?? 'active'}
+						{serviceAccount}
+						showLabel={false}
+						{onchanged}
+					/>
+				{/if}
 			</section>
 
 			<section id="account-chapter-sessions" class="group" aria-labelledby="sessions-heading">

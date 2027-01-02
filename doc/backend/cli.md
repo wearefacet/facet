@@ -162,6 +162,8 @@ Issues a **user-owned API key** for an existing account and prints the raw token
 
 The email is the only positional argument — extra positionals are refused with a usage error, the same rule `accounts:create` applies.
 
+**Service accounts are refused.** A service account is operator-managed. The command prints `Error: service accounts are operator-managed — an operator issues their keys from the account page.`, then `Use POST /Api/iam/accounts/:id/keys to issue a key for this service account.`, and exits `1`. An operator issues a service-account key from the account page or through `POST /Api/iam/accounts/:id/keys` (see [`iam.md`](iam.md) → `Facet::IAM::ServiceAccounts`). This refusal closes the old escape: the CLI passes `restrict_to_role: nil`, so it could mint a key for any role the account held.
+
 Output: the raw key on line 1, then the account email, the key id, the role, the display prefix, the expiry, and the once-only warning. `--json` prints one object `{id, key, display_prefix, role, expires_at}` on stdout and nothing else, so a script can parse the whole stream — this is what `facet-cli dev:install` and `facet-cli dev:key` consume. The audit trail records `api_key_created` with `Source=cli`, so the log tells a shell-minted key from an HTTP self-service one.
 
 Allowed in production on purpose: a person who can run commands in the backend container already controls the database. The guard is not access control — it is the same service checks the HTTP route applies, plus the audit event. Bypasses RBAC (system-tier).

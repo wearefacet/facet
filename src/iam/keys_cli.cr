@@ -76,6 +76,12 @@ module Facet
             return 1
           end
 
+          if account[:service_account]
+            puts "Error: service accounts are operator-managed — an operator issues their keys from the account page."
+            puts "Use POST /Api/iam/accounts/:id/keys to issue a key for this service account."
+            return 1
+          end
+
           role_id = resolve_role(db, options.role)
           if role_id.nil?
             puts "Error: role not found: #{options.role}"
@@ -230,11 +236,13 @@ module Facet
       # ── Resolution ─────────────────────────────────────────────────────
 
       # Resolves an email to the live, active account. A pending or
-      # disabled account must not receive keys.
-      private def self.resolve_account(db : DB::Connection, email : String) : NamedTuple(id: String, email: String)?
+      # disabled account must not receive keys. The row carries the
+      # `service_account` flag so the command can refuse service accounts
+      # before calling `ApiKey.issue`.
+      private def self.resolve_account(db : DB::Connection, email : String) : NamedTuple(id: String, email: String, service_account: Bool)?
         db.query_one?(
           <<-SQL,
-            SELECT id, content->>'email'
+            SELECT id, content->>'email', COALESCE(content->>'service_account' = 'true', false)
             FROM projections
             WHERE domain = 'iam' AND doc_type = 'Account'
               AND deleted_at IS NULL
@@ -243,7 +251,7 @@ module Facet
           SQL
           email
         ) do |rs|
-          {id: rs.read(String), email: rs.read(String?) || email}
+          {id: rs.read(String), email: rs.read(String?) || email, service_account: rs.read(Bool)}
         end
       end
 

@@ -2,7 +2,14 @@
 // Copyright (c) 2026 Amplitude Solutions Ltd
 
 import { describe, it, expect } from 'vitest';
-import { buildFormPatch, buildFormCreate, coerceFormValue, coerceBag } from './formDiff.js';
+import {
+	buildFormPatch,
+	buildFormCreate,
+	coerceFormValue,
+	coerceBag,
+	filterFormValues,
+	templateInputFields
+} from './formDiff.js';
 import { seedCreateValues } from './formSeed.js';
 import type { DoctypeDef } from './types.js';
 
@@ -498,5 +505,140 @@ describe('coerceBag', () => {
 		expect('client_id' in baseline).toBe(false);
 		expect('dept_name' in baseline).toBe(false);
 		expect(baseline.subject).toBe('x');
+	});
+});
+
+// The create form seeds every editable field of the definition, including
+// protected fields the backend refuses in a form write (422). The payload
+// must carry only the fields the form renders.
+describe('create payload field filter', () => {
+	// Account-shaped definition: protected boolean flags with `default: false`
+	// plus fields the form renders.
+	const accountDef: DoctypeDef = {
+		doctype: 'Account',
+		domain: 'iam',
+		fields: [
+			{ key: 'email', type: 'string', required: true },
+			{ key: 'name', type: 'string', required: true },
+			{
+				key: 'status',
+				type: 'enum',
+				values: [{ key: 'pending' }, { key: 'active' }],
+				default: 'active'
+			},
+			{ key: 'organizational_unit', type: 'string', default: '/' },
+			{ key: 'default_role', type: 'reference', doctype: 'iam.Roles' },
+			{ key: 'mfa_enabled', type: 'boolean', default: false },
+			{ key: 'must_change_pw', type: 'boolean', default: false },
+			{ key: 'service_account', type: 'boolean', default: false },
+			{ key: 'computed', type: 'data', compute: 'compute_computed' },
+			{ key: 'revision', type: 'integer', read_only: true },
+			{ key: 'dept_name', type: 'string', replicate: { via: 'department', field: 'name' } }
+		],
+		children: [],
+		actions: []
+	};
+
+	// Template mirroring the seeded `iam.Account.form`: scalar inputs plus
+	// `default_role`, no input for the protected flags, no input for `roles`.
+	const accountTemplate = {
+		type: 'col',
+		children: [
+			{
+				type: 'section',
+				label: 'Identity',
+				children: [
+					{
+						type: 'row',
+						children: [
+							{ type: 'input-text', field: 'email', label: 'Email', required: true },
+							{ type: 'input', field: 'name' }
+						]
+					},
+					{ type: 'input', field: 'status' },
+					{ type: 'input', field: 'organizational_unit' }
+				]
+			},
+			{
+				type: 'section',
+				label: 'Roles',
+				children: [{ type: 'input', field: 'default_role' }]
+			}
+		]
+	};
+
+	it('keeps only the template input fields in the create payload', () => {
+		const values = seedCreateValues(accountDef);
+		// The seed bag carries the protected flags before filtering.
+		expect(values.mfa_enabled).toBe(false);
+		expect(values.must_change_pw).toBe(false);
+		expect(values.service_account).toBe(false);
+
+		const keys = templateInputFields(accountTemplate);
+		expect([...keys].sort()).toEqual([
+			'default_role',
+			'email',
+			'name',
+			'organizational_unit',
+			'status'
+		]);
+
+		const body = buildFormCreate(filterFormValues(values, keys), accountDef);
+		expect(body).toEqual({
+			status: 'active',
+			organizational_unit: '/'
+		});
+		expect('mfa_enabled' in body).toBe(false);
+		expect('must_change_pw' in body).toBe(false);
+		expect('service_account' in body).toBe(false);
+	});
+
+	it('collects input fields from nested template nodes and skips display nodes', () => {
+		const template = {
+			type: 'grid',
+			children: [
+				{
+					type: 'col',
+					children: [
+						{ type: 'field', label: 'Name', value: '$name' },
+						{
+							type: 'row',
+							children: [
+								{ type: 'input-date', field: 'start_date' },
+								{ type: 'input-select', field: 'status' },
+								{ type: 'input-toggle', field: 'active' }
+							]
+						}
+					]
+				}
+			]
+		};
+		expect([...templateInputFields(template)].sort()).toEqual(['active', 'start_date', 'status']);
+	});
+
+	it('restricts the fallback form to its visible editable fields', () => {
+		const values = seedCreateValues(accountDef);
+		// The fallback list drops `data`, `read_only` and replicated fields.
+		const fallbackKeys = accountDef.fields
+			.filter((f) => f.type !== 'data' && !f.read_only && !f.replicate)
+			.map((f) => f.key);
+		const body = buildFormCreate(filterFormValues(values, fallbackKeys), accountDef);
+		expect('computed' in body).toBe(false);
+		expect('revision' in body).toBe(false);
+		expect('dept_name' in body).toBe(false);
+		// The fallback form renders the editable booleans, so their seeded
+		// `false` stays in the payload; the blank text fields are omitted.
+		expect(body).toEqual({
+			status: 'active',
+			organizational_unit: '/',
+			mfa_enabled: false,
+			must_change_pw: false,
+			service_account: false
+		});
+	});
+
+	it('returns an empty object when no allowed key is in the bag', () => {
+		expect(filterFormValues({ a: 1, b: 2 }, ['c'])).toEqual({});
+		expect(filterFormValues({ a: 1, b: 2 }, new Set(['b']))).toEqual({ b: 2 });
 	});
 });

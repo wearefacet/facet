@@ -869,18 +869,23 @@
 <!-- ── Seeded iam.Account views ─────────────────────────────────────── -->
 
 <!-- The seeded `form` template, rendered against a mock account with a
-	 form values bag (input nodes active). Asserts the sections render, the
-	 status select offers the four declared options, and `default_role`
-	 renders a reference picker locked to iam.Roles. -->
+	 form values bag (input nodes active). Asserts the two sections render,
+	 the protected credential flags stay out of the form, the status select
+	 offers the four declared options, and `default_role` renders a reference
+	 picker locked to iam.Roles. -->
 <Story
 	name="SeededAccountForm"
 	play={async ({ canvasElement }) => {
 		const canvas = within(canvasElement);
-		// The three sections render (headings — the picker's type label and
+		// The two sections render (headings — the picker's type label and
 		// field labels share the plain text).
 		await expect(canvas.getByRole('heading', { name: 'Identity' })).toBeVisible();
 		await expect(canvas.getByRole('heading', { name: 'Roles' })).toBeVisible();
-		await expect(canvas.getByRole('heading', { name: 'Security' })).toBeVisible();
+		// The protected credential flags have no input node — the backend field
+		// guard refuses them in a form write.
+		expect(canvas.queryByRole('heading', { name: 'Security' })).toBeNull();
+		expect(canvas.queryByLabelText('Must Change Password')).toBeNull();
+		expect(canvas.queryByLabelText('Service Account')).toBeNull();
 		// The status select offers the four declared options.
 		const statusInput = canvas.getByLabelText('Status');
 		await userEvent.click(statusInput);

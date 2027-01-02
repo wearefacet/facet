@@ -26,7 +26,13 @@
 	import DoctypeHeader from '$lib/components/primitives/content/DoctypeHeader.svelte';
 	import ReferencePicker from '$lib/components/primitives/forms/ReferencePicker.svelte';
 	import ReferenceListEditor from '$lib/components/primitives/forms/ReferenceListEditor.svelte';
-	import { buildFormCreate, buildFormPatch, coerceBag } from '$lib/doctype/formDiff.js';
+	import {
+		buildFormCreate,
+		buildFormPatch,
+		coerceBag,
+		filterFormValues,
+		templateInputFields
+	} from '$lib/doctype/formDiff.js';
 	import { ensureAbsoluteUrl, urlAdornment, urlFieldError } from '$lib/doctype/urlValue.js';
 	import { seedCreateValues, seedEditValues } from '$lib/doctype/formSeed.js';
 	import { groupFieldErrors } from '$lib/doctype/fieldErrors.js';
@@ -678,7 +684,15 @@
 			let savedId: string | null = null;
 			let saved: DocumentResponse<Record<string, unknown>> | null = null;
 			if (mode === 'create') {
-				const patch = buildFormCreate(values, def);
+				// Send only the fields the form renders. The create bag seeds every
+				// editable field of the definition, and the backend field guard
+				// refuses protected fields (e.g. `iam.Account.mfa_enabled`) in a
+				// form write with a 422. A template form keeps its input fields; a
+				// fallback form keeps its visible editable fields.
+				const renderedKeys = view.template
+					? templateInputFields(view.template)
+					: fallbackFields.map((f) => f.key);
+				const patch = buildFormCreate(filterFormValues(values, renderedKeys), def);
 				// Strip the `__relation_drafts__` bag — it is a synthetic key the form
 				// uses to stage editable-relation drafts, not a real content field.
 				delete patch[DRAFTS_KEY];
@@ -736,7 +750,10 @@
 			if (saved) {
 				const stored = coerceBag(saved.data, def);
 				createdDoc = { ...saved, data: stored };
-				persisted = stored;
+				// The create payload carries only the rendered fields, while the bag
+				// keeps every seeded field. Carry the seed defaults under the stored
+				// content: an unsent default must not read as an edit.
+				persisted = { ...coerceBag(seedCreateValues(def), def), ...stored };
 				persistedIdentity = `${saved.meta.id}:${saved.meta.version}`;
 			}
 

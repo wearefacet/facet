@@ -148,8 +148,10 @@
 # `roles` (array of references) has no input node and stays on the
 # assignments page; `mfa_enabled` stays on the credential actions panel
 # (a form toggle would invite a raw boolean write that bypasses the
-# "Reset MFA" route). The create hook's pending-status rule is stated in
-# the status helper.
+# "Reset MFA" route). The protected credential flags (`mfa_enabled`,
+# `must_change_pw`, `service_account`) have no input: the backend field
+# guard refuses them in a form write. The create hook's pending-status
+# rule is stated in the status helper.
 - id: iam.Account.form
   meta: { parent_id: iam.Account }
   content:
@@ -188,16 +190,6 @@
         - type: input
           field: default_role
           helper: "Used when no role is requested at login. Falls back to the first assigned role."
-      - type: section
-        label: Security
-        children:
-        - type: row
-          layout: repeat(3, minmax(160px, 1fr))
-          children:
-          - type: input
-            field: must_change_pw
-          - type: input
-            field: service_account
 - id: iam.Account.view
   meta: { parent_id: iam.Account }
   content:
