@@ -136,6 +136,7 @@ Les chargeurs lisent les clés ci-dessous :
 | iam.mfa.totp | `issuer` | string | "Facet" | Nom de l’émetteur dans l’URI `otpauth`. |
 | iam.mfa.totp | `window` | integer | 1 | Nombre de pas de temps TOTP acceptés autour du pas actuel. |
 | iam.oidc | `provision_roles` | string[] | [] | Rôles reçus par chaque compte provisionné OIDC quand son fournisseur ne définit pas `default_role` ; les entrées sont des références `iam.Roles`. |
+| iam.service_accounts | `email_domain` | string | "service-acct.facet" | Domaine ajouté aux adresses de comptes de service : `<id>@<domain>` pour un compte autonome, `app-<slug>@<domain>` pour un compte détenu par une application ; nom d’hôte en minuscules avec au moins un point. |
 | import_export | `export_batch_bytes` | integer | 8388608 | Budget en octets d’un lot d’export de documents. |
 | import_export | `export_batch_rows` | integer | 500 | Nombre maximal de lignes dans un lot d’export de documents. |
 | import_export | `export_max_row_bytes` | integer | 8388608 | Taille maximale en octets d’une ligne de document exportée. |

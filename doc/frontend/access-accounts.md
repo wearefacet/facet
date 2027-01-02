@@ -1,21 +1,27 @@
 # Access accounts page
 
-An admin surface at `/Configure/access/accounts` where an operator creates accounts,
-creates standalone service accounts, bootstraps their first credential, reads each account's
-sign-in state, and manages its sessions. Accounts are ordinary `iam.Account` documents, so
-the listing renders the standard document stack; opening an account lands on the bespoke
-account detail surface (see below), which replaces the DVT-only show page for accounts.
+An admin surface at `/Configure/access/accounts` where an operator creates person
+accounts and standalone service accounts, bootstraps their first credential, reads each
+account's sign-in state, and manages its sessions. Accounts are ordinary `iam.Account`
+documents, so the listing renders the standard document stack; opening an account lands
+on the bespoke account detail surface (see below), which replaces the DVT-only show page
+for accounts.
 
-**Route:** `/Configure/access/accounts` (listing), `/Configure/access/accounts/{id}`
-(detail)
+**Route:** `/Configure/access/accounts` (listing),
+`/Configure/access/accounts/new` (custom create page),
+`/Configure/access/accounts/{id}` (detail)
 
 **Source files:**
 
 - `frontend/src/routes/Configure/access/accounts/+page.ts` — doctype resolution load
   (60s-TTL cached registry, shared with the live doctype routes)
 - `frontend/src/routes/Configure/access/accounts/+page.svelte` — the page: header
-  (**New account** and **New service account** buttons), Live/Deleted toggle, tab-less
-  `ListView`, and the `NewServiceAccountDialog`
+  (**New account** button linking to the create page, gated on `create` on
+  `iam.Account`), Live/Deleted toggle, and the tab-less `ListView`
+- `frontend/src/routes/Configure/access/accounts/new/{+page.ts,+page.svelte}` — the
+  custom create route; creates a person account through the `iam.Account` collection
+  and a service account through `POST /Api/iam/service-accounts`, then opens the new
+  account's Configure detail page
 - `frontend/src/routes/Configure/access/accounts/[id]/{+page.ts,+page.svelte}` — the
   account detail route (loads one account, renders `AccountDetail` in the Configure shell)
 - `frontend/src/lib/components/primitives/data/ListView.svelte` — the standard listing
@@ -28,8 +34,9 @@ account detail surface (see below), which replaces the DVT-only show page for ac
 - `frontend/src/lib/components/features/admin/AccountApiKeys.svelte` + `frontend/src/lib/iam/accountApiKeys.ts`
   — the service-account key panel and its client (list, create, revoke; uses the shared
   `NewApiKeyDialog` and `ApiKeyRevealDialog` from `frontend/src/lib/components/features/settings/`)
-- `frontend/src/lib/components/features/admin/NewServiceAccountDialog.svelte` — the
-  **New service account** dialog (name + role checkboxes)
+- `frontend/src/lib/components/features/admin/AccountCreateForm.svelte` — the custom
+  account create form (Person / Service account kind selector, field sets, validation,
+  roles picker, generated-email helper)
 - `frontend/src/lib/components/features/admin/AccountSessions.svelte` +
   `AccountSessionsSource.ts` — the operator session list and revoke
 - `frontend/src/lib/components/features/admin/AccountActivity.svelte` +
@@ -37,9 +44,9 @@ account detail surface (see below), which replaces the DVT-only show page for ac
 - `frontend/src/lib/components/features/admin/TemporaryPasswordPanel.svelte` —
   reveal-once password panel, reused by the action panel
 
-The page, the detail surface, the key panel, the new-service-account dialog, the session
-list, and the activity timeline have co-located `.stories.svelte` whose `play` functions
-assert the behaviour.
+The page, the detail surface, the key panel, the account create form, the session list,
+and the activity timeline have co-located `.stories.svelte` whose `play` functions assert
+the behaviour.
 
 ## Listing
 
@@ -56,26 +63,38 @@ Trash mode rides the `?deleted=` URL param (same pattern as the live doctype lis
 page): Deleted lists tombstones and renders a Restore action per row.
 
 Row click opens the QuickView peek, whose header links to the edit form and to the
-account detail page. There is no per-row action column — the account-specific actions
-are on the detail page. The peek's "open full page" link targets
-`/Configure/access/accounts/{id}` (through the `detailHref` prop `ListView` forwards to
-`QuickViewHost`), so opening an account keeps the Configure shell instead of swapping to
-the live app zone.
+account detail page. The peek's first row shows the status capsule and an account-kind
+capsule: `Service account` when `service_account` is `true`, `Person` otherwise. There
+is no per-row action column — the account-specific actions are on the detail page. The
+peek's "open full page" link targets `/Configure/access/accounts/{id}` (through the
+`detailHref` prop `ListView` forwards to `QuickViewHost`), so opening an account keeps
+the Configure shell instead of swapping to the live app zone.
 
-### New service account
+### Create account page
 
-The header carries a **New service account** button beside **New account**, gated on
-`create` on `iam.Account`. It opens `NewServiceAccountDialog`: a **Name** field (up to
-100 characters) and a **Roles** checkbox list loaded from the readable `iam.Roles`
-documents (`GET /Api/iam/Roles?items=500`). At least one role is required; the submit
-button reads **Create service account**.
+The header carries one **New account** button, gated on `create` on `iam.Account`. It
+links to the custom create page `/Configure/access/accounts/new`, which mounts
+`AccountCreateForm`. The form starts with an **Account type** selector — two radio
+cards, **Person** and **Service account** — and switches the field set with the kind.
 
-The dialog calls `POST /Api/iam/service-accounts` with `{name, roles}`. The backend
-checks the caller's authority over every selected role (`403` when a role sits above the
-caller level) and creates the account as an `iam.Account` with `service_account: true`.
-On success the dialog closes and the page navigates to
-`/Configure/access/accounts/{id}` of the new account, where the key panel is ready. A
-failure shows inside the dialog (`Could not create the service account`).
+| Kind | Fields | Submit |
+|---|---|---|
+| Person | Email (required), Display Name (required), Organizational Unit (optional folder-like path) | **Create account** — creates the `iam.Account` document through the standard collection, sending only `email`, `name`, and — when filled — `organizational_unit`. It never sends the protected fields; the seeded create hook stores a new person account as `pending` |
+| Service account | ID (required lowercase slug: letters, digits, and inner hyphens; up to 40 characters; must not start with `app-`), Display Name (required), Roles checkboxes (at least one) | **Create service account** — calls `POST /Api/iam/service-accounts` with `{id, name, roles}` |
+
+The roles list loads from the readable `iam.Roles` documents
+(`GET /Api/iam/Roles?items=500`). The service branch shows a generated-email preview:
+the account email is `<id>@<service-account domain>`, where the domain comes from the
+`iam.service_accounts.email_domain` system setting (default `service-acct.facet`). The
+client mirrors the backend rules (email shape, slug pattern, length, reserved `app-`
+prefix) and shows field errors inline after a blur or a submit attempt. The backend
+still validates every rule; a role above the caller level answers `403`, and a duplicate
+email or a malformed body answers `422`.
+
+On success both branches navigate to `/Configure/access/accounts/{id}` of the new
+account — for a service account, the key panel is ready there. Cancelling returns to the
+listing. A failure shows in an `AlertBanner` at the top of the form with the backend
+message and details.
 
 ## Account detail surface
 
@@ -144,10 +163,14 @@ relative time. No bespoke endpoint — `iam.LoginEvent` is an ordinary append-on
 
 ## Create and edit
 
-The New button navigates to `/iam/Account/new`; Edit goes to
-`/iam/Account/{id}/edit`. Both are the standard `DocumentForm` routes driven by the
-doctype's `kind: form` template (fallback form when none exists). The backend create
-hook in `data/seeds/iam.Account/script.lua` enforces the plan §4.6 status rule
+The accounts listing's **New account** button navigates to the custom create page
+`/Configure/access/accounts/new` (see **Create account page** above); it does not use
+the standard `DocumentForm` create route. Edit goes to `/iam/Account/{id}/edit`, which
+is the standard `DocumentForm` route driven by the doctype's `kind: form` template
+(fallback form when none exists). The generic `/[domain]/[doctype]/new` route still
+exists for every doctype — including `iam.Account` — and follows the standard
+`DocumentForm` create path described below. The backend create hook in
+`data/seeds/iam.Account/script.lua` enforces the plan §4.6 status rule
 server-side: a freshly created human account starts `pending` (even when `active` is
 submitted), while service accounts and JIT-provisioned OIDC accounts (which carry
 `federated_identities`) keep `active`. An explicit `suspended` / `disabled` status is
@@ -157,7 +180,10 @@ The seeded `iam.Account.form` template renders input nodes for `email`, `name`,
 `status`, `organizational_unit`, and `default_role` only. `roles` stays on the
 assignments page, and the protected flags `mfa_enabled`, `must_change_pw`, and
 `service_account` have no input node: `IAM::AccountFieldGuard` refuses them in a form
-write.
+write. Existing databases receive the same template through the boot seed
+reconcile: shipped `core.DocumentView` templates are source of truth, so a seed
+change replaces the stored copy. See [`doc/backend/doctype-system.md`](../backend/doctype-system.md)
+→ Seeding.
 
 On create, `DocumentForm` sends only the fields the rendered form shows.
 `templateInputFields(view.template)` collects the field keys of the template's `input*`

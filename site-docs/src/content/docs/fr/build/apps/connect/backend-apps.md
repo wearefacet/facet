@@ -150,8 +150,11 @@ aucune route ne la renvoie ensuite.
 
 Le compte de service apparaît à la première émission. Facet le provisionne
 comme un `iam.Account` avec `service_account: true` et l’e-mail
-`svc.brw-stock-sync@apps.facet.invalid`. Il porte exactement le rôle
-épinglé et ne peut pas se connecter avec un e-mail et un mot de passe.
+`app-brw-stock-sync@service-acct.facet` — le préfixe `app-` suivi du slug
+de l’application, sur le domaine configuré pour les comptes de service
+(`iam.service_accounts.email_domain`, par défaut `service-acct.facet`). Il
+porte exactement le rôle épinglé et ne peut pas se connecter avec un
+e-mail et un mot de passe.
 
 | Route | Verbe | Comportement |
 | --- | --- | --- |
@@ -223,7 +226,7 @@ ses canaux :
 {
   "account": {
     "display_name": "Brightwater stock sync",
-    "email": "svc.brw-stock-sync@apps.facet.invalid"
+    "email": "app-brw-stock-sync@service-acct.facet"
   },
   "active_role": "iam.Roles.stock_sync",
   "expires_at": null,

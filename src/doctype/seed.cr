@@ -10,6 +10,8 @@ require "../index"
 require "../rbac"
 require "../document/create"
 require "../document/projection_gucs"
+require "../document/update"
+require "../util/canonical_json"
 require "./yaml_helper"
 require "./definition_store"
 require "./derived_operators"
@@ -40,7 +42,11 @@ module Facet
     #   administrator edit of a system definition is reverted to the seed
     #   on the next boot;
     # - missing seed documents are created through the real document
-    #   pipeline. Existing seed documents are never rewritten — users may
+    #   pipeline. A live seed document of a directory in
+    #   `replace_seed_documents` is reconciled against the corpus (see
+    #   `reconcile_opted_in_document`): a release that changes a seed entry
+    #   replaces the stored row, a restart without a seed change keeps it.
+    #   Every other existing seed document is never rewritten — users may
     #   have edited them.
     #
     # ### Seed directory format
@@ -112,14 +118,30 @@ module Facet
       # suite's per-example cost.
       class_property document_exclusions : Array(String) = [] of String
 
-      # Outcome of one `seed` run — the qualified doctype ids touched by
-      # the definition pass, split by what happened to them.
+      # Seed directories whose live seed documents the reconcile keeps in
+      # step with the embedded corpus (see `reconcile_opted_in_document`).
+      # The seed is the source of truth for those rows: a release that
+      # changes a seed entry replaces the stored copy even when it was
+      # edited locally. Every other seed directory stays create-only — its
+      # rows belong to the operator once created (roles, currencies, the
+      # settings singleton). Settable so a spec can toggle the opt-in.
+      class_property replace_seed_documents : Array(String) = ["core.DocumentView"]
+
+      # Outcome of one `seed` run — the qualified doctype ids touched by the
+      # definition pass and the `{domain}.{Doctype}#{doc_id}` ids touched by
+      # the documents pass, split by what happened to them.
       record Report,
         created : Array(String),
-        updated : Array(String) do
+        updated : Array(String),
+        documents_created : Array(String) = [] of String,
+        documents_updated : Array(String) = [] of String,
+        documents_kept : Array(String) = [] of String,
+        documents_failed : Array(String) = [] of String do
         # True when the database already matched the seed corpus.
         def empty? : Bool
-          created.empty? && updated.empty?
+          created.empty? && updated.empty? &&
+            documents_created.empty? && documents_updated.empty? &&
+            documents_kept.empty? && documents_failed.empty?
         end
       end
 
@@ -177,8 +199,7 @@ module Facet
       private def self.reconcile(db : DB::Connection) : Report
         dirs = SEED_DIRS.sort_by { |dir| {DEFINITION_SEED_HOIST.includes?(dir) ? 0 : 1, dir} }
 
-        created = [] of String
-        updated = [] of String
+        report = Report.new([] of String, [] of String)
 
         # Pass one: definitions — create the missing ones, update the ones
         # that drifted from their seed file.
@@ -188,9 +209,9 @@ module Facet
 
           doctype_id = "#{domain}.#{doctype}"
           if doctype_exists?(db, doctype_id)
-            apply_definition_update(db, dir, doctype_id).try { |id| updated << id }
+            apply_definition_update(db, dir, doctype_id).try { |id| report.updated << id }
           else
-            seed_definition(db, dir, domain, doctype).try { |id| created << id }
+            seed_definition(db, dir, domain, doctype).try { |id| report.created << id }
           end
         end
 
@@ -198,9 +219,9 @@ module Facet
         # file — not only the ones pass one just created, so new seed
         # documents reach existing databases too. Per-document idempotency
         # (`seed_dir_documents`) keeps this safe on a seeded database.
-        seed_document_directories(db, dirs)
+        seed_document_directories(db, dirs, report)
 
-        Report.new(created, updated)
+        report
       end
 
       # Takes the session advisory lock, polling until granted or timed
@@ -235,7 +256,8 @@ module Facet
 
       # Seeds one doctype definition directory when its `core.DocType`
       # document is missing, then seeds any missing documents from its
-      # `documents.yml`. Existing documents are never rewritten. Idempotent.
+      # `documents.yml`. Existing documents follow the directory rule
+      # (create-only, or reconciled for an opted-in directory). Idempotent.
       # Unlike `seed`, it touches no other doctype's seed documents; a
       # definition child may register its parent definition first. Returns
       # true only when the definition was created.
@@ -559,6 +581,7 @@ module Facet
       private def self.seed_document_directories(
         db : DB::Connection,
         dirs : Array(String),
+        report : Report,
       ) : Nil
         dirs.select do |dir|
           !documents_file(dir).nil?
@@ -571,7 +594,7 @@ module Facet
           next if domain.nil? || doctype.nil?
 
           documents_path = documents_file(dir)
-          seed_dir_documents(db, domain, doctype, documents_path) if documents_path
+          seed_dir_documents(db, domain, doctype, documents_path, report) if documents_path
         end
       end
 
@@ -589,48 +612,278 @@ module Facet
         domain : String,
         doctype : String,
         documents_path : String,
+        report : Report? = nil,
       ) : Nil
         docs = JSON.parse(parse_content(documents_path)).as_a
+        dir = "#{domain}.#{doctype}"
+        opted_in = replace_seed_documents.includes?(dir)
+
         docs.each do |doc|
           doc_id = doc["id"].as_s
-
-          # Per-document idempotency: any row created by another path must not
-          # collide with the seed. A tombstone also stays deleted with its
-          # content unchanged; only a missing row is filled.
-          next if Util::Projections.row_exists?(db, domain, doctype, doc_id)
-
-          content = doc["content"]?.try(&.to_json) || "{}"
+          content_json = JSON.parse(doc["content"]?.try(&.to_json) || "{}")
           meta_overrides = doc["meta"]?.try do |meta|
             hash = meta.as_h?
             next nil unless hash
             hash.each_with_object(Hash(String, JSON::Any).new) { |(k, v), acc| acc[k] = v }
           end
 
-          ensure_definition_parent(db, domain, doctype, meta_overrides)
-
-          # One transaction per document — the same unit the HTTP create
-          # route uses — so a hook's side effects roll back with its
-          # mutation when anything fails.
-          result = Database.with_transaction(db, ignore_if_set: true) do |txn|
-            Document::Create.create_from_parsed(
-              txn,
-              domain,
-              doctype,
-              JSON.parse(content),
-              RBAC::AuthContext.system,
-              "system",
-              cause: Mutation::Cause.root(Mutation::CauseKind::Seed),
-              meta_overrides: meta_overrides,
-              doc_id: doc_id,
-              skip_authorization: true,
-            )
+          if opted_in
+            reconcile_opted_in_document(db, domain, doctype, doc_id, content_json, meta_overrides, report)
+            next
           end
-          unless result.is_a?(Document::Create::Result)
-            error = result.as(Facet::ServiceError)
-            detail = error.details.try(&.map(&.message).join("; "))
-            raise "Seed document #{domain}.#{doctype}##{doc_id} failed: #{error.message}#{detail ? " (#{detail})" : ""}"
+
+          # Per-document idempotency: any row created by another path must not
+          # collide with the seed. A tombstone also stays deleted with its
+          # content unchanged; only a missing row is filled.
+          next if Util::Projections.row_exists?(db, domain, doctype, doc_id)
+
+          create_seed_document(db, domain, doctype, doc_id, content_json, meta_overrides)
+          report.try { |r| r.documents_created << "#{dir}##{doc_id}" }
+        end
+      end
+
+      # Creates one missing seed document through the real pipeline, in one
+      # transaction. A create failure aborts the boot: a seed document that
+      # cannot pass the same rules as API-authored documents is a seed bug,
+      # never a silent gap. When `seed_hash` is set (an opted-in directory),
+      # the ledger row is written in the same transaction.
+      private def self.create_seed_document(
+        db : DB::Connection,
+        domain : String,
+        doctype : String,
+        doc_id : String,
+        content : JSON::Any,
+        meta_overrides : Hash(String, JSON::Any)?,
+        seed_hash : String? = nil,
+      ) : Nil
+        ensure_definition_parent(db, domain, doctype, meta_overrides)
+
+        # One transaction per document — the same unit the HTTP create
+        # route uses — so a hook's side effects roll back with its
+        # mutation when anything fails.
+        result = Database.with_transaction(db, ignore_if_set: true) do |txn|
+          created = Document::Create.create_from_parsed(
+            txn,
+            domain,
+            doctype,
+            content,
+            RBAC::AuthContext.system,
+            "system",
+            cause: Mutation::Cause.root(Mutation::CauseKind::Seed),
+            meta_overrides: meta_overrides,
+            doc_id: doc_id,
+            skip_authorization: true,
+          )
+          if created.is_a?(Document::Create::Result) && (hash = seed_hash)
+            upsert_seed_document(txn, domain, doctype, doc_id, hash)
+          end
+          created
+        end
+        return if result.is_a?(Document::Create::Result)
+
+        error = result.as(Facet::ServiceError)
+        detail = error.details.try(&.map(&.message).join("; "))
+        raise "Seed document #{domain}.#{doctype}##{doc_id} failed: #{error.message}#{detail ? " (#{detail})" : ""}"
+      end
+
+      # Reconciles one entry of an opted-in seed directory against its stored
+      # row. A missing row is created (loud on failure); a tombstone stays
+      # deleted and never gets a ledger write. A live row follows the
+      # seed-change rule (see `reconcile_live_document`). Any failure on the
+      # live-row path — an exception or a refused update — is logged and
+      # reported: content and ledger stay unchanged and the next reconcile
+      # retries it.
+      private def self.reconcile_opted_in_document(
+        db : DB::Connection,
+        domain : String,
+        doctype : String,
+        doc_id : String,
+        seed_content : JSON::Any,
+        meta_overrides : Hash(String, JSON::Any)?,
+        report : Report?,
+      ) : Nil
+        key = "#{domain}.#{doctype}##{doc_id}"
+        seed_hash = Util::CanonicalJson.sha256(seed_content)
+
+        unless Util::Projections.row_exists?(db, domain, doctype, doc_id)
+          create_seed_document(db, domain, doctype, doc_id, seed_content, meta_overrides, seed_hash: seed_hash)
+          report.try { |r| r.documents_created << key }
+          return
+        end
+
+        begin
+          stored, tombstoned = db.query_one(
+            "SELECT content, deleted_at IS NOT NULL FROM projections " \
+            "WHERE domain = $1 AND doc_type = $2 AND id = $3",
+            domain, doctype, doc_id,
+            as: {JSON::Any, Bool},
+          )
+          return if tombstoned
+
+          reconcile_live_document(db, domain, doctype, doc_id, stored, seed_content, seed_hash, key, report)
+        rescue ex : Exception
+          Log.for("facet.doctype.seed").warn(exception: ex) do
+            "Seed document #{key} could not be reconciled: #{ex.message} — stored row and ledger unchanged, retried at the next boot"
+          end
+          report.try { |r| r.documents_failed << key }
+        end
+      end
+
+      # The reconcile decision for one live row of an opted-in seed directory:
+      #
+      # 1. the row already carries the seed content — record the ledger,
+      #    done;
+      # 2. the recorded baseline is the ledger hash, else the content hash
+      #    of the row's seed `create` mutation (recorded as the baseline);
+      # 3. baseline == seed hash — the seed did not change, keep the row
+      #    (a user edit survives);
+      # 4. baseline != seed hash — the seed changed, replace the row;
+      # 5. no ledger and no seed create mutation — the row is not a pristine
+      #    seed row (compaction never removes a lone `create`, so a missing
+      #    one is not a compacted seed row): keep it, adopt the current seed
+      #    hash as the baseline and warn once.
+      private def self.reconcile_live_document(
+        db : DB::Connection,
+        domain : String,
+        doctype : String,
+        doc_id : String,
+        stored : JSON::Any,
+        seed_content : JSON::Any,
+        seed_hash : String,
+        key : String,
+        report : Report?,
+      ) : Nil
+        if Util::CanonicalJson.encode(stored) == Util::CanonicalJson.encode(seed_content)
+          upsert_seed_document(db, domain, doctype, doc_id, seed_hash)
+          return
+        end
+
+        recorded = ledger_hash(db, domain, doctype, doc_id)
+        if recorded.nil?
+          if baseline = seed_create_baseline_hash(db, domain, doctype, doc_id)
+            recorded = baseline
+            # Record the derived baseline only when the row is kept: the
+            # replace path writes the new hash in its own transaction, so a
+            # failed replace leaves the ledger untouched.
+            if recorded == seed_hash
+              upsert_seed_document(db, domain, doctype, doc_id, baseline)
+              return
+            end
           end
         end
+
+        return if recorded == seed_hash
+
+        if recorded
+          replace_seed_document(db, domain, doctype, doc_id, seed_content, seed_hash, key, report)
+          return
+        end
+
+        upsert_seed_document(db, domain, doctype, doc_id, seed_hash)
+        Log.for("facet.doctype.seed").warn do
+          "Seed document #{key} has no seed baseline and no seed create mutation — adopted the current seed as its baseline and kept the stored row"
+        end
+        report.try { |r| r.documents_kept << key }
+      end
+
+      # Replaces one live row with the seed content through the real update
+      # pipeline and records the seed hash in the same transaction. A refused
+      # update returns the `ServiceError` as the block value so
+      # `with_transaction` rolls back: content and ledger stay unchanged. A
+      # success commits both.
+      private def self.replace_seed_document(
+        db : DB::Connection,
+        domain : String,
+        doctype : String,
+        doc_id : String,
+        seed_content : JSON::Any,
+        seed_hash : String,
+        key : String,
+        report : Report?,
+      ) : Nil
+        outcome = Database.with_transaction(db, ignore_if_set: true) do |txn|
+          result = Document::Update.call(
+            txn,
+            domain,
+            doctype,
+            doc_id,
+            seed_content.to_json,
+            RBAC::AuthContext.system,
+            cause: Mutation::Cause.root(Mutation::CauseKind::Seed),
+            skip_authorization: true,
+          )
+          case result
+          in Document::Update::Result
+            upsert_seed_document(txn, domain, doctype, doc_id, seed_hash)
+            result
+          in Facet::ServiceError
+            result
+          end
+        end
+
+        case outcome
+        in Document::Update::Result
+          report.try { |r| r.documents_updated << key }
+        in Facet::ServiceError
+          detail = outcome.details.try(&.map(&.message).join("; "))
+          Log.for("facet.doctype.seed").warn do
+            "Seed document #{key} replace refused: #{outcome.message}#{detail ? " (#{detail})" : ""} — stored row and ledger unchanged, retried at the next boot"
+          end
+          report.try { |r| r.documents_failed << key }
+        end
+      end
+
+      # Upserts the ledger row of migration 0025 — the seed content hash the
+      # reconcile last applied to one seed document.
+      private def self.upsert_seed_document(
+        db : DB::Connection,
+        domain : String,
+        doctype : String,
+        doc_id : String,
+        seed_hash : String,
+      ) : Nil
+        db.exec(
+          "INSERT INTO seed_documents (domain, doc_type, doc_id, seed_hash) VALUES ($1, $2, $3, $4) " \
+          "ON CONFLICT (domain, doc_type, doc_id) DO UPDATE SET seed_hash = EXCLUDED.seed_hash, applied_at = now()",
+          domain, doctype, doc_id, seed_hash,
+        )
+      end
+
+      # The seed hash recorded for one seed document, or nil when the ledger
+      # has no row for it.
+      private def self.ledger_hash(
+        db : DB::Connection,
+        domain : String,
+        doctype : String,
+        doc_id : String,
+      ) : String?
+        db.query_one?(
+          "SELECT seed_hash FROM seed_documents WHERE domain = $1 AND doc_type = $2 AND doc_id = $3",
+          domain, doctype, doc_id,
+          as: String,
+        )
+      end
+
+      # Hashes the content carried by the row's seed `create` mutation — the
+      # baseline of a row that predates the ledger. Nil when no seed create
+      # mutation exists for the row.
+      private def self.seed_create_baseline_hash(
+        db : DB::Connection,
+        domain : String,
+        doctype : String,
+        doc_id : String,
+      ) : String?
+        content = db.query_one?(
+          "SELECT arguments->'content' FROM mutations " \
+          "WHERE domain = $1 AND doc_type = $2 AND doc_id = $3 " \
+          "AND action = 'create' AND cause_kind = 'seed' " \
+          "ORDER BY idx ASC LIMIT 1",
+          domain, doctype, doc_id,
+          as: JSON::Any?,
+        )
+        return nil if content.nil? || content.raw.nil?
+
+        Util::CanonicalJson.sha256(content)
       end
 
       # Isolated `ensure_doctype` calls do not run the full definition pass.

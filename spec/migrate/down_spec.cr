@@ -92,10 +92,12 @@ describe "Facet::Migrate.down", tags: "db" do
       # All migrations up.
       Facet::Migrate.run
       migratedown_applied(scratch_url).should eq(all_files)
+      migratedown_table_exists?(scratch_url, "seed_documents").should be_true
 
       # One step: the latest applied migration reverts and leaves the rest.
       Facet::Migrate.down(nil, yes: true)
       migratedown_applied(scratch_url).should eq(all_files[0..-2])
+      migratedown_table_exists?(scratch_url, "seed_documents").should be_false
 
       # Down to a `NNNN` prefix target: everything newer reverts, the target
       # itself stays applied.

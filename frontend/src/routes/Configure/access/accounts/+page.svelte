@@ -2,8 +2,7 @@
 <!-- Copyright (c) 2026 Amplitude Solutions Ltd -->
 
 <script lang="ts">
-	import { Plus, KeyRound } from '@lucide/svelte';
-	import { goto } from '$app/navigation';
+	import { Plus } from '@lucide/svelte';
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
 
@@ -11,7 +10,6 @@
 	import Button from '$lib/components/primitives/actions/Button.svelte';
 	import Can from '$lib/components/primitives/surfaces/Can.svelte';
 	import ListView from '$lib/components/primitives/data/ListView.svelte';
-	import NewServiceAccountDialog from '$lib/components/features/admin/NewServiceAccountDialog.svelte';
 	import { setSearchParams } from '$lib/utils/searchParams.js';
 	import type { DoctypeDef } from '$lib/doctype/types.js';
 	import * as m from '$lib/paraglide/messages';
@@ -24,8 +22,9 @@
 	 * columns from the doctype's fallback rule) with the shared filter
 	 * toolbar (search over `email` + `name`, filter chips for
 	 * `email` / `status` / `organizational_unit`), sorting, pagination, and
-	 * the QuickView peek on row click. Create and edit are the standard
-	 * document form routes; the credential bootstrap actions (invite,
+	 * the QuickView peek on row click. Creation opens the custom account
+	 * create page (`/Configure/access/accounts/new`); edit stays on the
+	 * standard document form route. The credential bootstrap actions (invite,
 	 * temporary password, MFA reset) live on the account show page.
 	 */
 
@@ -35,9 +34,9 @@
 	const driver = $derived(data.driver);
 	const parentDocId = $derived(data.parentDocTypeId);
 
-	// The create form returns here after saving (`?from=`), so a new account
-	// lands back in Configure instead of the app-domain show page.
-	const newHref = $derived(`/iam/Account/new?from=${encodeURIComponent(page.url.pathname)}`);
+	// The custom create page covers both person accounts and service
+	// accounts, so a new account lands in the Configure shell.
+	const newHref = resolve('/Configure/access/accounts/new');
 
 	// The QuickView peek's "open full page" link targets the Configure account
 	// detail, so opening an account keeps the Configure shell (the live
@@ -51,12 +50,6 @@
 
 	function setTrashMode(on: boolean): void {
 		setSearchParams({ deleted: on ? 'true' : null });
-	}
-
-	let serviceAccountOpen = $state(false);
-
-	function handleServiceAccountCreated(id: string): void {
-		void goto(resolve('/Configure/access/accounts/[id]', { id }));
 	}
 </script>
 
@@ -88,20 +81,12 @@
 					{/snippet}
 					{m.configure_accounts_new_button()}
 				</Button>
-				<Button variant="secondary" size="sm" onclick={() => (serviceAccountOpen = true)}>
-					{#snippet iconLeft()}
-						<KeyRound size={14} strokeWidth={2} aria-hidden="true" />
-					{/snippet}
-					{m.configure_accounts_new_service_account_button()}
-				</Button>
 			</Can>
 		{/snippet}
 	</PageHeader>
 
 	<ListView {driver} doctype={def} {parentDocId} showTabs={false} {includeDeleted} {detailHref} />
 </div>
-
-<NewServiceAccountDialog bind:open={serviceAccountOpen} oncreated={handleServiceAccountCreated} />
 
 <style>
 	.page {

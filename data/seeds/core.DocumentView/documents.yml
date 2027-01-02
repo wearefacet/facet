@@ -270,10 +270,18 @@
       type: col
       children:
       - type: row
-        layout: auto 1fr
+        layout: auto auto 1fr
         children:
         - type: capsule
           value: $status
+        - type: if
+          field: service_account
+          children:
+          - type: capsule
+            value: Service account
+          else:
+          - type: capsule
+            value: Person
       - type: hr
       - type: section
         label: Identity

@@ -140,6 +140,7 @@ The loaders read the keys below:
 | iam.mfa.totp | `issuer` | string | "Facet" | Issuer name in the otpauth URI. |
 | iam.mfa.totp | `window` | integer | 1 | Accepted TOTP time steps around the current one. |
 | iam.oidc | `provision_roles` | string[] | [] | Roles every OIDC-provisioned account receives when its provider sets no default_role; entries are iam.Roles references. |
+| iam.service_accounts | `email_domain` | string | "service-acct.facet" | Domain appended to service-account emails: <id>@<domain> for standalone accounts and app-<slug>@<domain> for app-owned accounts; lowercase hostname with at least one dot. |
 | import_export | `export_batch_bytes` | integer | 8388608 | Byte budget of one document-export batch. |
 | import_export | `export_batch_rows` | integer | 500 | Maximum number of rows in one document-export batch. |
 | import_export | `export_max_row_bytes` | integer | 8388608 | Maximum byte size of one exported document row. |

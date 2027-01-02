@@ -27,6 +27,7 @@
   "purpose_iam_mfa_enforcement": "`preferred` demande l’enrôlement sans jamais bloquer ; `always` bloque toute connexion d’un compte non enrôlé à l’étape d’enrôlement.",
   "purpose_iam_mfa_type": "`totp` active la MFA TOTP ; `none` la désactive — aucune demande de vérification, aucun blocage à l’étape d’enrôlement.",
   "purpose_iam_oidc_provision_roles": "Rôles attribués à chaque compte provisionné en JIT dont le fournisseur ne définit pas `default_role` — par exemple un rôle `employee`.",
+  "purpose_iam_service_accounts_email_domain": "Domaine ajouté à chaque adresse de compte de service : `<id>@<domaine>` pour un compte autonome et `app-<slug>@<domaine>` pour un compte détenu par une application. Nom d’hôte en minuscules avec au moins un point ; la valeur par défaut est `service-acct.facet`.",
   "purpose_localization_default_language": "Code de langue appliqué aux comptes qui n’ont pas leur propre langue.",
   "purpose_localization_default_timezone": "Nom de fuseau horaire IANA (par exemple `Europe/Paris`) appliqué aux comptes sans fuseau horaire défini, ou `auto` pour utiliser le fuseau horaire du navigateur — la valeur par défaut intégrée.",
   "purpose_mail_adapter": "`dev` écrit les courriels dans `stdout` ; `smtp` les distribue via le sous-objet `smtp`.",

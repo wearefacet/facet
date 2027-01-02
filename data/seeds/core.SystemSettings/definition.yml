@@ -213,6 +213,15 @@ fields:
             items:
               type: reference
               doctype: iam.Roles
+      service_accounts:
+        type: object
+        title: Service accounts
+        description: "Machine-identity naming rules. The email domain generates the address of every service account — standalone accounts and app-owned accounts."
+        properties:
+          email_domain:
+            type: string
+            title: Service account email domain
+            description: "Lowercase hostname appended after '@' to form every service-account email (id@domain). App-owned service accounts use the 'app-' prefix in the local part, and standalone ids cannot start with 'app-'. The write gate requires lowercase labels with at least one dot. Empty follows the file; the file default is service-acct.facet."
       change_password_expiration:
         type: integer
         title: Credential token TTL

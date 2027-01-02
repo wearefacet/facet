@@ -4,7 +4,7 @@ description: "Passez Facet à une nouvelle version, annulez une version sans ris
 type: how-to
 audience: [operator]
 features: [PLT-15, PLT-11]
-verified_at: eee55a2
+verified_at: 340bce9
 sidebar:
   order: 4
 ---
@@ -64,7 +64,18 @@ render config (when absent) → migrate → seed:core → server
 ```
 
 Chaque étape est idempotente. L’étape de migration effectue trois
-tentatives, puis le démarrage s’arrête. Après le démarrage, contrôlez la disponibilité :
+tentatives, puis le démarrage s’arrête.
+
+L’étape `seed:core` réconcilie le corpus de seed livré avec la base. Une
+version qui modifie un modèle `core.DocumentView` livré remplace la copie
+stockée, même si quelqu’un l’a modifiée localement. Pour garder vos
+modifications après une mise à niveau, créez votre propre vue au lieu de
+modifier une vue livrée. Les vues que vous créez ne sont jamais modifiées. Si
+un remplacement échoue, le démarrage écrit un avertissement et réessaie le
+remplacement au démarrage suivant ; le serveur démarre quand même. Un échec
+de création d’un document de seed manquant arrête le démarrage.
+
+Après le démarrage, contrôlez la disponibilité :
 
 ```sh
 curl -sf https://facet.example.tld/Healthcheck

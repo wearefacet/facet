@@ -12,9 +12,9 @@ import { test, expect, type Browser, type BrowserContext, type Locator, type Pag
  * UI paths this file pins (drive what the app actually has):
  * - `/Configure/access` redirects to the roles list; the accounts admin is
  *   `/Configure/access/accounts` (the Configure sidebar's Accounts link).
- * - Creating an account is the standard document form at
- *   `/iam/Account/new`; the seeded create hook starts every human account
- *   `pending` regardless of the submitted status.
+ * - Creating an account uses the custom create page at
+ *   `/Configure/access/accounts/new`; the seeded create hook starts every
+ *   human account `pending` regardless of the submitted status.
  * - Role assignment is its own surface: `/Configure/access/assignments` in
  *   "By account" mode. The temporary password lives with the other
  *   credential actions on the account show page (the
@@ -247,19 +247,21 @@ test('user lifecycle: create, bootstrap, disable, recover', async ({ page, brows
 		// `Button href` renders `a[role=button]` — the affordance is a
 		// button role even though it navigates.
 		await page.getByRole('button', { name: 'New account' }).click();
-		// The create link carries a `from` return param, but a new account
-		// overrides it: it lands on its show page, where the invite and
-		// credential actions live (QB-09).
-		await expect(page).toHaveURL(/\/iam\/Account\/new(\?.*)?$/);
+		// The custom create page covers person and service accounts alike; a
+		// created account lands on its Configure detail page, where the invite
+		// and credential actions live.
+		await expect(page).toHaveURL(/\/Configure\/access\/accounts\/new$/);
 
 		await page.getByLabel('Email').fill(ACCOUNT_EMAIL);
 		await page.getByLabel('Display Name').fill(ACCOUNT_NAME);
 		// The submitted status (active by default) is irrelevant — the
 		// create hook starts every human account `pending`.
-		await page.getByRole('button', { name: 'Create' }).click();
+		await page.getByRole('button', { name: 'Create account' }).click();
 
-		await expect(page).toHaveURL(/\/iam\/Account\/[^/]+$/);
-		await expect(page.getByRole('heading', { name: ACCOUNT_NAME }).first()).toBeVisible();
+		await expect(page).toHaveURL(/\/Configure\/access\/accounts\/[^/]+$/);
+		await expect(
+			page.getByRole('heading', { name: `Account: ${ACCOUNT_NAME}` }).first()
+		).toBeVisible();
 
 		// The list still carries the new row, rendering `pending`.
 		await page.goto('/Configure/access/accounts');

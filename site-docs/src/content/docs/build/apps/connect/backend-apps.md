@@ -142,8 +142,10 @@ Store the `key` now. It shows exactly once, and no route returns it again.
 
 The service account appears at the first issuance. Facet provisions it as
 an `iam.Account` with `service_account: true` and the email
-`svc.brw-stock-sync@apps.facet.invalid`. It holds exactly the pinned role
-and cannot log in with email and password.
+`app-brw-stock-sync@service-acct.facet` — the `app-` prefix plus the app
+slug, at the configured service-account domain
+(`iam.service_accounts.email_domain`, default `service-acct.facet`). It
+holds exactly the pinned role and cannot log in with email and password.
 
 | Route | Verb | Behaviour |
 | --- | --- | --- |
@@ -213,7 +215,7 @@ shows the effective intersection, the key's identity, and its channels:
 {
   "account": {
     "display_name": "Brightwater stock sync",
-    "email": "svc.brw-stock-sync@apps.facet.invalid"
+    "email": "app-brw-stock-sync@service-acct.facet"
   },
   "active_role": "iam.Roles.stock_sync",
   "expires_at": null,

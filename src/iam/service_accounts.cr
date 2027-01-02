@@ -2,7 +2,6 @@
 # Copyright (c) 2026 Amplitude Solutions Ltd
 
 require "json"
-require "random/secure"
 require "../database"
 require "../error"
 require "../document/create"
@@ -26,25 +25,17 @@ module Facet
     # This module is not `Facet::App::ServiceAccounts`: that module provisions
     # the single service account a backend app owns.
     module ServiceAccounts
-      # Placeholder email domain for service accounts. `.invalid` is a
-      # reserved TLD: the address can never receive mail.
-      SERVICE_EMAIL_DOMAIN = "service.facet.invalid"
+      # Maximum length of the operator-entered service-account id.
+      SERVICE_ID_MAX_LENGTH = 40
 
-      # The slug fallback when the account name carries no ASCII letter or
-      # digit.
-      DEFAULT_SLUG = "service-account"
+      # The id is a lowercase DNS-label-like slug: letters, digits, and inner
+      # hyphens, with no leading or trailing hyphen.
+      SERVICE_ID_PATTERN = /\A[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\z/
 
-      # Maximum length of the name-derived slug part of the email.
-      SLUG_MAX_LENGTH = 40
-
-      # Length of the collision suffix appended to the slug.
-      SUFFIX_LENGTH = 4
-
-      # Number of suffixed email attempts after the base email is taken.
-      EMAIL_COLLISION_ATTEMPTS = 10
-
-      # Characters used by the collision suffix (lowercase ASCII alphanumeric).
-      SUFFIX_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789"
+      # Reserved local-part prefix for app-owned service accounts. A standalone
+      # service account cannot take it, so the two provisioning paths never
+      # collide on the same address.
+      RESERVED_SERVICE_ID_PREFIX = "app-"
 
       # The refusal for the key routes on a human account.
       HUMAN_ACCOUNT_MESSAGE = "API keys for human accounts are self-service — " \
@@ -78,18 +69,27 @@ module Facet
       # operator as its actioner.
       def self.create(
         db : DB::Connection,
+        id : String,
         name : String,
         roles : Array(String),
         auth_context : RBAC::AuthContext,
       ) : Created | Facet::ServiceError
-        return Facet::ServiceError.new(422, "'name' must not be blank") if name.strip.empty?
+        id = id.strip
+        name = name.strip
+        if error = validate_id(id)
+          return error
+        end
+        return Facet::ServiceError.new(422, "'name' must not be blank") if name.empty?
         return Facet::ServiceError.new(422, "'roles' must not be empty") if roles.empty?
         if error = role_reference_error(db, roles)
           return error
         end
 
-        email = allocate_email(db, name)
-        return email if email.is_a?(Facet::ServiceError)
+        email = email_for(id, IAM::Policy.service_account_email_domain(db))
+        if email_taken?(db, email)
+          return Facet::ServiceError.new(422,
+            "The email '#{email}' is already used by another account — choose a different id")
+        end
 
         default_role = roles.first
         content = account_content(email, name, roles, default_role)
@@ -215,21 +215,27 @@ module Facet
         )
       end
 
-      # The service-account email slug for a display name: ASCII lowercase,
-      # non-alphanumeric runs collapsed to one `-`, trimmed of leading and
-      # trailing `-`, capped to `SLUG_MAX_LENGTH`.
-      def self.slug_for(name : String) : String
-        slug = name.downcase.gsub(/[^a-z0-9]+/, "-")
-        slug = slug.gsub(/\A-+|-+\z/, "")
-        if slug.size > SLUG_MAX_LENGTH
-          slug = slug[0, SLUG_MAX_LENGTH].gsub(/-+\z/, "")
-        end
-        slug.empty? ? DEFAULT_SLUG : slug
+      # The service-account email for an id and domain.
+      def self.email_for(id : String, domain : String) : String
+        "#{id}@#{domain}"
       end
 
-      # The service-account email for a slug.
-      def self.email_for(slug : String) : String
-        "svc.#{slug}@#{SERVICE_EMAIL_DOMAIN}"
+      # Validates the operator-entered id. Returns the 422 refusal or nil.
+      def self.validate_id(id : String) : Facet::ServiceError?
+        return Facet::ServiceError.new(422, "'id' must not be blank") if id.empty?
+        if id.size > SERVICE_ID_MAX_LENGTH
+          return Facet::ServiceError.new(422,
+            "'id' must be at most #{SERVICE_ID_MAX_LENGTH} characters")
+        end
+        if id.starts_with?(RESERVED_SERVICE_ID_PREFIX)
+          return Facet::ServiceError.new(422,
+            "'id' must not start with '#{RESERVED_SERVICE_ID_PREFIX}' — that prefix is reserved for app service accounts")
+        end
+        unless SERVICE_ID_PATTERN.matches?(id)
+          return Facet::ServiceError.new(422,
+            "'id' must be a lowercase slug: letters, digits, and inner hyphens only (for example 'test-service')")
+        end
+        nil
       end
 
       # ── Private ────────────────────────────────────────────────────────
@@ -270,26 +276,6 @@ module Facet
         nil
       end
 
-      # Allocates a live-free service-account email for `name`. On a
-      # collision, appends a random suffix to the slug and retries a bounded
-      # number of times.
-      private def self.allocate_email(
-        db : DB::Connection,
-        name : String,
-      ) : String | Facet::ServiceError
-        slug = slug_for(name)
-        candidate = email_for(slug)
-        return candidate unless email_taken?(db, candidate)
-
-        EMAIL_COLLISION_ATTEMPTS.times do
-          candidate = email_for("#{slug}-#{random_suffix}")
-          return candidate unless email_taken?(db, candidate)
-        end
-
-        Facet::ServiceError.new(422,
-          "Could not allocate a unique service-account email — try a different name")
-      end
-
       private def self.email_taken?(db : DB::Connection, email : String) : Bool
         !db.query_one?(
           "SELECT 1 FROM projections WHERE domain = 'iam' AND doc_type = 'Account' " \
@@ -297,15 +283,6 @@ module Facet
           email,
           as: Int32,
         ).nil?
-      end
-
-      private def self.random_suffix : String
-        bytes = Random::Secure.random_bytes(SUFFIX_LENGTH)
-        String.build(SUFFIX_LENGTH) do |io|
-          bytes.each do |byte|
-            io << SUFFIX_ALPHABET[byte % SUFFIX_ALPHABET.size]
-          end
-        end
       end
 
       # The default pinned role when the request names none: `default_role`

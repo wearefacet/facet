@@ -39,9 +39,10 @@ module Facet
     # it. The OIDC login path never consults the local MFA policy — the
     # IdP is the factor of record.
     module Policy
-      MFA_TYPES       = %w[none totp]
-      MFA_ENFORCEMENT = %w[preferred always]
-      AUTH_MODES      = %w[hybrid oidc_only]
+      MFA_TYPES                            = %w[none totp]
+      MFA_ENFORCEMENT                      = %w[preferred always]
+      AUTH_MODES                           = %w[hybrid oidc_only]
+      DEFAULT_SERVICE_ACCOUNT_EMAIL_DOMAIN = Facet::IAM::ServiceAccountEmailDomain::DEFAULT
 
       # The effective MFA factor type: `"none"` (MFA off — no challenge, no
       # enroll hold; enrolled accounts keep their factor data and
@@ -100,6 +101,15 @@ module Facet
       # references); an empty list means no instance baseline.
       def self.provision_roles(db : DB::Connection) : Array(String)
         SystemSettings.uncached_string_array_at(db, "iam.oidc.provision_roles")
+      end
+
+      # The domain appended to every service-account local part. Uncached —
+      # see the module comment: a save applies at the next provisioning
+      # without a stale-cache window. Both standalone and app-owned service
+      # accounts read through here.
+      def self.service_account_email_domain(db : DB::Connection) : String
+        SystemSettings.uncached_string_at(db, "iam.service_accounts.email_domain") ||
+          DEFAULT_SERVICE_ACCOUNT_EMAIL_DOMAIN
       end
     end
   end

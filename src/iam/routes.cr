@@ -822,6 +822,11 @@ module Facet
         body = Facet::HTTP::Helpers.require_body(env) || return
         parsed = Facet::HTTP::Helpers.parse_json_object(env, body) || return
 
+        id = parsed["id"]?.try(&.as_s?)
+        if id.nil? || id.strip.empty?
+          return Facet::HTTP::Helpers.error_response(env, 422, "Missing or blank 'id' field")
+        end
+
         name = parsed["name"]?.try(&.as_s?)
         if name.nil? || name.strip.empty?
           return Facet::HTTP::Helpers.error_response(env, 422, "Missing or blank 'name' field")
@@ -830,7 +835,7 @@ module Facet
         roles = parse_service_account_roles(env, parsed) || return
 
         result = Database.with_db do |db|
-          Facet::IAM::ServiceAccounts.create(db, name.strip, roles, ac)
+          Facet::IAM::ServiceAccounts.create(db, id.strip, name.strip, roles, ac)
         end
         Event::Publisher.flush
 
